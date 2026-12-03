@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Setup Java JDK 17
         uses: actions/setup-java@v4
@@ -32,9 +32,14 @@ jobs:
       - name: Setup Android Capacitor and Build APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          if [ ! -f "capacitor.config.ts" ] && [ ! -f "capacitor.config.json" ]; then
-            npx cap init "Council Collegiate School" "com.ccscollege.app" --web-dir=dist
-          fi
+          rm -f capacitor.config.ts
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.ccscollege.app",
+            "appName": "Council Collegiate School",
+            "webDir": "dist"
+          }
+          EOF
           if [ ! -d "android" ]; then
             npx cap add android
           fi
