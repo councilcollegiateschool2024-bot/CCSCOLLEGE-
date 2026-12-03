@@ -1,0 +1,5893 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  browserPopupRedirectResolver,
+  createGoogleProvider,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import {
+  BOOTSTRAPPED_HEADTEACHER_EMAIL,
+  calculateOverallResult,
+  calculateWorkAndOvertime,
+  findLinkedStudentsForProfile,
+  formatDateDMY,
+  generateSafeId,
+  getCachedSchoolLogo,
+  getCurrentHHMM,
+  getTodayISO,
+  makeExamSubjectKey,
+  normalizeMarkSystemConfig,
+  normalizePhone,
+  phoneToRegistryId,
+  resolveAssignedClassTeacher,
+  resolveOfficialSubject,
+  resolveSchoolLogoUrl,
+  SCHOOL_ID,
+  SCHOOL_LOGO_URL,
+  setCachedSchoolLogo,
+} from '../lib/utils';
+import {
+  buildConsecutiveLateManagementNotice,
+  buildConsecutiveLatePersonNotice,
+  detectThreeDayConsecutiveLate,
+} from '../lib/lateAlarm';
+import {
+  getExplicitDeletedIdsSync,
+  getIndexedDbExplicitDeletedIds,
+  getIndexedDbMarkSystem,
+  getIndexedDbProfileMedia,
+  getIndexedDbResults,
+  getIndexedDbSchoolSettings,
+  getIndexedDbSchoolSnapshot,
+  getLocalMarkSystemSync,
+  getLocalProfileMediaSync,
+  getLocalResultsSync,
+  getLocalSchoolSettingsSync,
+  getLocalSchoolSnapshotSync,
+  persistMarkSystemLocally,
+  persistProfileMediaLocally,
+  persistResultsLocally,
+  persistSchoolSettingsLocally,
+  persistSchoolSnapshotLocally,
+  pickNewestMarkSystem,
+  recordExplicitDeletionLocally,
+} from '../lib/markSystemStorage';
+import {
+  autoRestoreFromDriveApi,
+  changePasswordApi,
+  fetchSchoolStateApi,
+  fetchSession,
+  loginWithMobileApi,
+  logoutApi,
+  registerWithMobileApi,
+  restoreInitialBackupApi,
+  runSchoolActionApi,
+  syncCredentialsApi,
+} from '../lib/authApi';
+import {
+  backupHasMeaningfulRecords,
+  DEFAULT_GOOGLE_DRIVE_BACKUP_URL,
+  fetchBackupFromGoogleDrive,
+  getGdrivePendingSync,
+  getStoredGdriveLastSyncAt,
+  getStoredGdriveUrl,
+  hasAutoRestoreAttempted,
+  hasLocalDbSnapshot,
+  isValidGoogleDriveWebhookUrl,
+  markAutoRestoreAttempted,
+  parseBackupSnapshot,
+  pushBackupToGoogleDrive,
+  resolveEffectiveGdriveUrl,
+  saveLocalDbSnapshot,
+  setGdrivePendingSync,
+  setStoredGdriveLastSyncAt,
+  setStoredGdriveUrl,
+} from '../lib/googleDriveSync';
+import { persistPasswordChangeLocally } from '../lib/credentialPersistence';
+import {
+  getSavedUiLanguage,
+  localizeToastMessage,
+  saveUiLanguage,
+  type AppLang,
+} from '../lib/i18n';
+import {
+  createDefaultMarkSystem,
+  type AdmissionRecord,
+  type AttendanceRecord,
+  type CertificateRecord,
+  type ClassSubjectMarkRule,
+  type CloudSyncStatus,
+  type EntityProfileTarget,
+  type ExamResultRecord,
+  type ExamRoutineDateRow,
+  type ExamRoutineRecord,
+  type ExamScheduleDates,
+  type ExamScheduleRecord,
+  type FeeReceiptRecord,
+  type LeaveRecord,
+  type MarkSystemConfig,
+  type MasterExamRoutineRecord,
+  type NoticeRecord,
+  type NotificationRecord,
+  type PhoneRegistryRecord,
+  type SalaryTransactionType,
+  type SchoolSettings,
+  type StaffMember,
+  type StudentExtraDueItem,
+  type StudentRecord,
+  type SubjectMark,
+  type TeacherSalaryTransaction,
+  type UserProfile,
+  type UserRole,
+} from '../types';
+import { getDayNameFromISO, sortRoutineRows } from '../lib/examRoutineUtils';
+
+export interface SessionAuthUser {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  provider: 'mobile' | 'google';
+}
+
+export interface ToastItem {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  message: string;
+}
+
+export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
+  schoolName: 'Council Collegiate School and College',
+  schoolNameBn: 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+  eiin: '108452',
+  schoolCode: '491957',
+  emisCode: '00702040143',
+  isActiveStatus: true,
+  teachingApproved: true,
+  division: 'Rangpur',
+  divisionBn: 'রংপুর',
+  district: 'Thakurgaon',
+  districtBn: 'ঠাকুরগাঁও',
+  upazila: 'Ranishankail',
+  upazilaBn: 'রানীসংকৈল',
+  cluster: 'Kadihat',
+  clusterBn: 'কাদিহাট',
+  unionWard: 'No. 1 Dharmagarh',
+  unionWardBn: '১নং ধর্মগড়',
+  schoolType: 'Kindergarten',
+  schoolTypeBn: 'কিন্ডারগার্টেন',
+  schoolGrade: 'Not Applicable',
+  schoolGradeBn: 'প্রযোজ্য নয়',
+  approvedPosts: 8,
+  vacantPosts: 0,
+  reservedPosts: 0,
+  isModelSchool: false,
+  establishedYear: '2024',
+  address: 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+  schoolLogoUrl: SCHOOL_LOGO_URL,
+  language: 'en',
+  academicSession: '2026',
+  defaultMonthlyFee: 1500,
+  defaultExamFee: 600,
+  schoolLat: 25.8856,
+  schoolLng: 88.2672,
+  geofenceRadiusMeters: 1000,
+  attendanceStartTime: '08:00',
+  lateThresholdTime: '08:30',
+  standardOutTime: '14:00',
+  attendanceCutoffTime: '10:00',
+  attendanceCutoffEnabled: true,
+  overtimeEnabled: false,
+  headteacherName: 'Md. Sohel Rana',
+  headteacherNameBn: 'মোঃ সোহেল রানা',
+  headteacherSignature: '',
+  smsProvider: 'SMSGat',
+  smsSenderId: 'CCS&C',
+  smsApiUrl: 'https://api.smsgat.com/v1/send',
+  smsAutoAttendance: true,
+  smsAutoFees: true,
+  smsAutoNotice: false,
+  googleDriveBackupUrl: DEFAULT_GOOGLE_DRIVE_BACKUP_URL,
+  schoolId: SCHOOL_ID,
+};
+
+interface SchoolContextValue {
+  authUser: SessionAuthUser | null;
+  authLoading: boolean;
+  authSigningIn: boolean;
+  needsInitialSetup: boolean;
+  canInitialRestore: boolean;
+  currentProfile: UserProfile | null;
+  effectiveRole: UserRole;
+  rolePreview: UserRole | null;
+  setRolePreview: (role: UserRole | null) => void;
+  language: AppLang;
+  setLanguage: (lang: AppLang) => void;
+  settings: SchoolSettings;
+  schoolLogoUrl: string;
+  users: UserProfile[];
+  students: StudentRecord[];
+  linkedStudents: StudentRecord[];
+  linkedStudent: StudentRecord | null;
+  staff: StaffMember[];
+  attendance: AttendanceRecord[];
+  notices: NoticeRecord[];
+  admissions: AdmissionRecord[];
+  examRoutines: ExamRoutineRecord[];
+  examRoutineSheets: MasterExamRoutineRecord[];
+  examSchedules: ExamScheduleRecord[];
+  results: ExamResultRecord[];
+  fees: FeeReceiptRecord[];
+  teacherSalaries: TeacherSalaryTransaction[];
+  leaves: LeaveRecord[];
+  certificates: CertificateRecord[];
+  notifications: NotificationRecord[];
+  phoneRegistry: PhoneRegistryRecord[];
+  toasts: ToastItem[];
+  pushToast: (type: ToastItem['type'], message: string) => void;
+  dismissToast: (id: string) => void;
+  loginWithMobile: (input: {
+    phoneCode: string;
+    phoneNumber: string;
+    password: string;
+  }) => Promise<void>;
+  registerWithMobile: (input: {
+    fullName: string;
+    fullNameBn?: string;
+    fatherName?: string;
+    fatherNameBn?: string;
+    motherName?: string;
+    motherNameBn?: string;
+    phoneCode: string;
+    phoneNumber: string;
+    password: string;
+    role: 'teacher' | 'staff' | 'student';
+    designation?: string;
+    guardianName?: string;
+    studentClass?: string;
+    studentRoll?: string;
+    presentAddress?: UserProfile['presentAddress'];
+    permanentAddress?: UserProfile['permanentAddress'];
+    sameAsPresentAddress?: boolean;
+    identityDocType?: UserProfile['identityDocType'];
+    identityDoc?: UserProfile['identityDoc'];
+    fatherNidDoc?: UserProfile['fatherNidDoc'];
+    motherNidDoc?: UserProfile['motherNidDoc'];
+    nidDocuments?: UserProfile['nidDocuments'];
+    academicCertificates?: UserProfile['academicCertificates'];
+    trainingCertificates?: UserProfile['trainingCertificates'];
+    avatarUrl?: string;
+    signatureDataUrl?: string;
+  }) => Promise<{ pendingApproval: boolean; message: string }>;
+  loginWithGoogle: () => Promise<void>;
+  logout: () => Promise<void>;
+  changePassword: (input: {
+    currentPassword?: string;
+    otpResetToken?: string;
+    newPassword: string;
+    confirmNewPassword: string;
+  }) => Promise<string>;
+  saveSettings: (patch: Partial<SchoolSettings>) => Promise<void>;
+  markSystem: MarkSystemConfig;
+  saveMarkSystem: (config: MarkSystemConfig, options?: { toastMessage?: string }) => Promise<void>;
+  saveSubjectMarkRule: (className: string, rule: ClassSubjectMarkRule) => Promise<void>;
+  saveExamSubjectMarkRule: (input: {
+    examName: string;
+    className: string;
+    subjectName: string;
+    fullMarks: number;
+    passMarks: number;
+    writtenMarks?: number;
+    oralMarks?: number;
+    practicalMarks?: number;
+  }) => Promise<void>;
+  updateOwnProfile: (patch: Partial<UserProfile> & { newPassword?: string }) => Promise<void>;
+  updateUserAccount: (
+    userId: string,
+    patch: Partial<Pick<UserProfile, 'role' | 'status' | 'fullName' | 'designation' | 'qualification'>>
+  ) => Promise<void>;
+  transferHeadteacherRole: (targetUserId: string) => Promise<void>;
+  rejectAndDeleteUser: (user: UserProfile) => Promise<void>;
+  addStudent: (input: Omit<StudentRecord, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
+  updateStudent: (studentId: string, patch: Partial<StudentRecord>) => Promise<void>;
+  deleteStudent: (student: StudentRecord) => Promise<void>;
+  promoteStudents: (studentIds: string[], targetClass: string, targetSession: string) => Promise<void>;
+  addStaff: (input: Omit<StaffMember, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
+  updateStaff: (staffId: string, patch: Partial<StaffMember>) => Promise<void>;
+  deleteStaff: (member: StaffMember) => Promise<void>;
+  markStudentAttendance: (student: StudentRecord, date: string, status: AttendanceRecord['status']) => Promise<void>;
+  markStaffCheckIn: (
+    memberId: string,
+    memberName: string,
+    roleType: string,
+    lat: number,
+    lng: number,
+    distanceMeters: number,
+    withinGeofence: boolean
+  ) => Promise<void>;
+  markStaffCheckOut: (
+    record: AttendanceRecord,
+    lat?: number,
+    lng?: number,
+    distanceMeters?: number,
+    withinGeofence?: boolean
+  ) => Promise<void>;
+  markBypassPresent: (input: {
+    targetType: 'student' | 'staff';
+    targetId: string;
+    targetName: string;
+    date: string;
+    bypassReason: string;
+    className?: string;
+    rollNumber?: string;
+    roleType?: string;
+  }) => Promise<void>;
+  createNotice: (input: {
+    title: string;
+    body: string;
+    category: string;
+    attachmentLabel?: string;
+    priority: NoticeRecord['priority'];
+    isPinned?: boolean;
+  }) => Promise<void>;
+  toggleArchiveNotice: (notice: NoticeRecord) => Promise<void>;
+  deleteNotice: (noticeId: string) => Promise<void>;
+  submitAdmission: (input: {
+    applicantName: string;
+    applicantNameBn?: string;
+    fatherName?: string;
+    fatherNameBn?: string;
+    motherName?: string;
+    motherNameBn?: string;
+    appliedClass: string;
+    guardianName: string;
+    phoneCode: string;
+    phoneNumber: string;
+    previousSchool?: string;
+    dateOfBirth?: string;
+    gender?: string;
+    address?: string;
+    presentAddress?: AdmissionRecord['presentAddress'];
+    permanentAddress?: AdmissionRecord['permanentAddress'];
+    sameAsPresentAddress?: boolean;
+    identityDocType?: AdmissionRecord['identityDocType'];
+    identityDoc?: AdmissionRecord['identityDoc'];
+    fatherNidDoc?: AdmissionRecord['fatherNidDoc'];
+    motherNidDoc?: AdmissionRecord['motherNidDoc'];
+    nidDocuments?: AdmissionRecord['nidDocuments'];
+    dafEnabled?: boolean;
+    customAdmissionFee?: number | null;
+    dmfEnabled?: boolean;
+    customMonthlyFee?: number | null;
+    admissionType?: AdmissionRecord['admissionType'];
+    admissionYear?: string;
+    verificationStatus?: AdmissionRecord['verificationStatus'];
+    verificationMismatches?: AdmissionRecord['verificationMismatches'];
+    verificationSummary?: string;
+    verificationCheckedAt?: string;
+  }) => Promise<void>;
+  updateAdmission: (
+    admissionId: string,
+    patch: Partial<
+      Pick<
+        AdmissionRecord,
+        | 'applicantName'
+        | 'applicantNameBn'
+        | 'fatherName'
+        | 'fatherNameBn'
+        | 'motherName'
+        | 'motherNameBn'
+        | 'appliedClass'
+        | 'guardianName'
+        | 'dateOfBirth'
+        | 'gender'
+        | 'previousSchool'
+        | 'address'
+      >
+    > & { markResolved?: boolean }
+  ) => Promise<void>;
+  approveAdmission: (
+    admission: AdmissionRecord,
+    options?: { overrideReason?: string }
+  ) => Promise<void>;
+  rejectAndDeleteAdmission: (admission: AdmissionRecord) => Promise<void>;
+  syncMarksheetSnapshot: (result: ExamResultRecord) => Promise<void>;
+  addExamRoutine: (input: Omit<ExamRoutineRecord, 'id' | 'createdBy' | 'schoolId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  deleteExamRoutine: (id: string) => Promise<void>;
+  saveExamRoutineSheet: (input: {
+    id?: string;
+    examKey: string;
+    examName: string;
+    session?: string;
+    startTime: string;
+    endTime: string;
+    rows: ExamRoutineDateRow[];
+    submitForApproval?: boolean;
+  }) => Promise<MasterExamRoutineRecord>;
+  approveExamRoutineSheet: (
+    sheetId: string,
+    edited?: { startTime?: string; endTime?: string; rows?: ExamRoutineDateRow[] }
+  ) => Promise<void>;
+  rejectExamRoutineSheet: (sheetId: string) => Promise<void>;
+  deleteExamRoutineSheet: (sheetId: string) => Promise<void>;
+  saveExamSchedule: (input: {
+    id?: string;
+    examKey: string;
+    examName: string;
+    session?: string;
+    dates: ExamScheduleDates;
+  }) => Promise<{ stage: 'pending_headteacher' | 'pending_admin' }>;
+  approveExamScheduleInitial: (scheduleId: string, editedDates?: ExamScheduleDates) => Promise<void>;
+  approveExamScheduleChange: (scheduleId: string) => Promise<void>;
+  rejectExamSchedule: (scheduleId: string) => Promise<void>;
+  saveExamResult: (input: {
+    id?: string;
+    examName: string;
+    session: string;
+    className: string;
+    studentId: string;
+    studentName: string;
+    rollNumber: string;
+    subjects: SubjectMark[];
+    published: boolean;
+  }) => Promise<void>;
+  saveSubjectMarksBatch: (input: {
+    examName: string;
+    session?: string;
+    className: string;
+    subjectCode: string;
+    subject: string;
+    fullMarks: number;
+    passMarks: number;
+    writtenFull: number;
+    oralFull: number;
+    practicalFull: number;
+    entries: Array<{
+      studentId: string;
+      studentName: string;
+      rollNumber: string;
+      writtenMarks: number;
+      oralMarks: number;
+      practicalMarks: number;
+      obtainedMarks: number;
+      grade: string;
+      gpa: number;
+    }>;
+  }) => Promise<number>;
+  collectFee: (input: {
+    studentId: string;
+    studentName: string;
+    className: string;
+    rollNumber?: string;
+    feeType: string;
+    month?: string;
+    session?: string;
+    amount: number;
+    paymentMethod: FeeReceiptRecord['paymentMethod'];
+    notes?: string;
+  }) => Promise<FeeReceiptRecord>;
+  updateFee: (
+    feeId: string,
+    patch: {
+      feeType?: string;
+      month?: string;
+      amount?: number;
+      paymentMethod?: FeeReceiptRecord['paymentMethod'];
+      notes?: string;
+    }
+  ) => Promise<void>;
+  deleteFee: (feeId: string) => Promise<void>;
+  addStudentExtraDue: (
+    studentId: string,
+    input: { amount: number; note: string; educationYear?: string }
+  ) => Promise<void>;
+  removeStudentExtraDue: (studentId: string, dueId: string) => Promise<void>;
+  updateStaffMonthlySalary: (staffId: string, monthlySalary: number) => Promise<void>;
+  recordTeacherSalary: (input: {
+    staffId: string;
+    type: SalaryTransactionType;
+    salaryMonth: string;
+    amount: number;
+    advanceAdjusted?: number;
+    paymentMethod: TeacherSalaryTransaction['paymentMethod'];
+    paymentDate: string;
+    notes?: string;
+  }) => Promise<TeacherSalaryTransaction>;
+  deleteTeacherSalary: (salaryId: string) => Promise<void>;
+  submitLeave: (input: {
+    leaveMode: LeaveRecord['leaveMode'];
+    startDate: string;
+    endDate: string;
+    days: number;
+    hours: number;
+    reason: string;
+  }) => Promise<void>;
+  approveLeave: (leave: LeaveRecord) => Promise<void>;
+  rejectAndDeleteLeave: (leave: LeaveRecord) => Promise<void>;
+  issueCertificate: (input: {
+    certType: CertificateRecord['certType'];
+    student: StudentRecord;
+    issueDate: string;
+    remarks: string;
+    includeResult?: boolean;
+    gpa?: string;
+    examName?: string;
+  }) => Promise<CertificateRecord>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  submitLateAlarmReason: (notificationId: string, reason: string) => Promise<void>;
+  exportSchoolBackup: () => string;
+  restoreSchoolBackup: (jsonString: string) => Promise<void>;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudLastSyncAt: string;
+  cloudSyncError: string;
+  autoRestoringFromDrive: boolean;
+  isOnline: boolean;
+  saveAndTestGoogleDriveSync: (url: string) => Promise<void>;
+  syncNowToGoogleDrive: () => Promise<void>;
+  restoreFromGoogleDrive: (urlOverride?: string) => Promise<void>;
+  activeEntityProfile: EntityProfileTarget | null;
+  openEntityProfile: (target: EntityProfileTarget) => void;
+  closeEntityProfile: () => void;
+}
+
+const SchoolContext = createContext<SchoolContextValue | null>(null);
+
+export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [mobileUser, setMobileUser] = useState<UserProfile | null>(null);
+  const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
+  const [canInitialRestore, setCanInitialRestore] = useState<boolean>(() => !hasLocalDbSnapshot());
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [firebaseChecked, setFirebaseChecked] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authSigningIn, setAuthSigningIn] = useState(false);
+  const signingInRef = useRef(false);
+  const seedingRef = useRef(false);
+  const [currentProfile, setCurrentProfile] = useState<UserProfile | null>(null);
+  const [rolePreview, setRolePreview] = useState<UserRole | null>(null);
+  const [settings, setSettings] = useState<SchoolSettings>(() => {
+    const cached = getLocalSchoolSettingsSync();
+    const cachedGdriveUrl = resolveEffectiveGdriveUrl(cached?.googleDriveBackupUrl);
+    const cachedLastSync = cached?.googleDriveLastSyncAt || getStoredGdriveLastSyncAt();
+    return {
+      ...DEFAULT_SCHOOL_SETTINGS,
+      ...(cached || {}),
+      googleDriveBackupUrl: cachedGdriveUrl,
+      googleDriveLastSyncAt: cachedLastSync,
+      schoolLogoUrl: cached?.schoolLogoUrl || getCachedSchoolLogo(),
+      markSystem: getLocalMarkSystemSync() || cached?.markSystem || createDefaultMarkSystem(),
+    };
+  });
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [autoRestoringFromDrive, setAutoRestoringFromDrive] = useState(false);
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState<string>(() => {
+    const cached = getLocalSchoolSettingsSync();
+    return cached?.googleDriveLastSyncAt || getStoredGdriveLastSyncAt() || '';
+  });
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>(() => {
+    const cached = getLocalSchoolSettingsSync();
+    const hasUrl = Boolean(resolveEffectiveGdriveUrl(cached?.googleDriveBackupUrl));
+    if (!hasUrl) return 'idle';
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return 'offline';
+    if (getGdrivePendingSync()) return 'offline';
+    return cached?.googleDriveLastSyncAt || getStoredGdriveLastSyncAt() ? 'synced' : 'idle';
+  });
+  const [cloudSyncError, setCloudSyncError] = useState<string>('');
+  const syncHydratedRef = useRef(false);
+  const lastSyncedFingerprintRef = useRef<string>('');
+  const suppressAutoSyncUntilRef = useRef<number>(0);
+  const syncInFlightRef = useRef(false);
+  const latestSnapshotRef = useRef<string>('');
+  const latestFingerprintRef = useRef<string>('');
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [notices, setNotices] = useState<NoticeRecord[]>([]);
+  const [admissions, setAdmissions] = useState<AdmissionRecord[]>([]);
+  const [examRoutines, setExamRoutines] = useState<ExamRoutineRecord[]>([]);
+  const [examRoutineSheets, setExamRoutineSheets] = useState<MasterExamRoutineRecord[]>([]);
+  const [examSchedules, setExamSchedules] = useState<ExamScheduleRecord[]>([]);
+  const [results, setResults] = useState<ExamResultRecord[]>(() => getLocalResultsSync());
+  const [fees, setFees] = useState<FeeReceiptRecord[]>([]);
+  const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryTransaction[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRecord[]>([]);
+  const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [phoneRegistry, setPhoneRegistry] = useState<PhoneRegistryRecord[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [activeEntityProfile, setActiveEntityProfile] = useState<EntityProfileTarget | null>(null);
+  const openEntityProfile = useCallback((target: EntityProfileTarget) => {
+    setActiveEntityProfile(target);
+  }, []);
+  const closeEntityProfile = useCallback(() => {
+    setActiveEntityProfile(null);
+  }, []);
+
+  const isMobileMode = Boolean(mobileUser);
+  const authLoading = !sessionChecked || (!mobileUser && !firebaseChecked);
+
+  const authUser: SessionAuthUser | null = useMemo(() => {
+    if (mobileUser) {
+      return {
+        uid: mobileUser.uid,
+        displayName: mobileUser.fullName,
+        email: mobileUser.email || mobileUser.normalizedPhone || null,
+        emailVerified: true,
+        provider: 'mobile',
+      };
+    }
+    if (firebaseUser) {
+      return {
+        uid: firebaseUser.uid,
+        displayName: firebaseUser.displayName,
+        email: firebaseUser.email,
+        emailVerified: firebaseUser.emailVerified,
+        provider: 'google',
+      };
+    }
+    return null;
+  }, [firebaseUser, mobileUser]);
+
+  const [uiLanguage, setUiLanguageState] = useState<AppLang>(() =>
+    getSavedUiLanguage(settings.language || 'en')
+  );
+  const uiLanguageRef = useRef<AppLang>(uiLanguage);
+
+  useEffect(() => {
+    uiLanguageRef.current = uiLanguage;
+    saveUiLanguage(uiLanguage);
+  }, [uiLanguage]);
+
+  const setLanguage = useCallback((lang: AppLang) => {
+    uiLanguageRef.current = lang;
+    setUiLanguageState(lang);
+    saveUiLanguage(lang);
+    setSettings((prev) => (prev.language === lang ? prev : { ...prev, language: lang }));
+  }, []);
+
+  const pushToast = useCallback((type: ToastItem['type'], message: string) => {
+    const id = generateSafeId('toast');
+    const localized = localizeToastMessage(message, uiLanguageRef.current);
+    setToasts((prev) => [...prev, { id, type, message: localized }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const refreshServerState = useCallback(async () => {
+    const data = await fetchSchoolStateApi();
+    const cachedMediaMap =
+      (await getIndexedDbProfileMedia().catch(() => null)) || getLocalProfileMediaSync();
+    const applyProfileMedia = <T extends { uid?: string; id?: string; avatarUrl?: string; signatureDataUrl?: string }>(
+      item: T
+    ): T => {
+      const key = item.uid || item.id || '';
+      const savedMedia = key ? cachedMediaMap[key] : undefined;
+      if (!savedMedia) return item;
+      return {
+        ...item,
+        avatarUrl: item.avatarUrl || savedMedia.avatarUrl || '',
+        signatureDataUrl:
+          'signatureDataUrl' in item
+            ? item.signatureDataUrl || savedMedia.signatureDataUrl || ''
+            : item.signatureDataUrl,
+      };
+    };
+
+    const hydratedCurrentProfile = data.currentProfile
+      ? applyProfileMedia(data.currentProfile)
+      : data.currentProfile;
+    setMobileUser(hydratedCurrentProfile);
+    setCurrentProfile(hydratedCurrentProfile);
+    const raw = data.settings || {};
+    const localSettingsCached =
+      (await getIndexedDbSchoolSettings().catch(() => null)) || getLocalSchoolSettingsSync();
+    const resolvedLogo = resolveSchoolLogoUrl(
+      raw.schoolLogoUrl && raw.schoolLogoUrl.trim().length > 0
+        ? raw.schoolLogoUrl
+        : localSettingsCached?.schoolLogoUrl || SCHOOL_LOGO_URL
+    );
+    const resolvedAddress =
+      !raw.address ||
+      raw.address === 'Council Road, Academic Zone, Dhaka, Bangladesh' ||
+      raw.address === 'Ranisonkail, Thakurgaon, Bangladesh'
+        ? DEFAULT_SCHOOL_SETTINGS.address
+        : raw.address;
+    const serverMarkSystem = raw.markSystem
+      ? normalizeMarkSystemConfig(raw.markSystem)
+      : null;
+    const localMarkSystem = getLocalMarkSystemSync();
+    const idbMarkSystem = await getIndexedDbMarkSystem();
+    const resolvedMarkSystem =
+      pickNewestMarkSystem(serverMarkSystem, localMarkSystem, idbMarkSystem) ||
+      createDefaultMarkSystem();
+    if (resolvedMarkSystem.updatedAt) {
+      void persistMarkSystemLocally(resolvedMarkSystem);
+    }
+    const resolvedHeadteacherSignature =
+      (raw.headteacherSignature && raw.headteacherSignature.trim().length > 0
+        ? raw.headteacherSignature
+        : '') ||
+      (hydratedCurrentProfile?.role === 'headteacher' && hydratedCurrentProfile.signatureDataUrl
+        ? hydratedCurrentProfile.signatureDataUrl
+        : '') ||
+      localSettingsCached?.headteacherSignature ||
+      '';
+    const resolvedSettings: SchoolSettings = {
+      ...DEFAULT_SCHOOL_SETTINGS,
+      ...raw,
+      schoolNameBn:
+        !raw.schoolNameBn || raw.schoolNameBn === 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ'
+          ? DEFAULT_SCHOOL_SETTINGS.schoolNameBn
+          : raw.schoolNameBn,
+      establishedYear: raw.establishedYear || '2024',
+      address: resolvedAddress,
+      schoolLogoUrl: resolvedLogo,
+      headteacherSignature: resolvedHeadteacherSignature,
+      markSystem: resolvedMarkSystem,
+    };
+    setSettings(resolvedSettings);
+    void persistSchoolSettingsLocally(resolvedSettings);
+    setCachedSchoolLogo(resolvedLogo);
+
+    const hydratedUsers = (data.users || []).map((u) => applyProfileMedia(u));
+    const localSnap = getLocalSchoolSnapshotSync();
+    const idbSnap = await getIndexedDbSchoolSnapshot().catch(() => null);
+    const cachedSnap = idbSnap || localSnap;
+    const localDeleted = getExplicitDeletedIdsSync();
+    const idbDeleted = await getIndexedDbExplicitDeletedIds().catch(() => []);
+    const serverDeleted = Array.isArray(data.deletedIds) ? data.deletedIds : [];
+    const deletedSet = new Set<string>([...localDeleted, ...idbDeleted, ...serverDeleted]);
+    if (serverDeleted.length > 0) {
+      void recordExplicitDeletionLocally(serverDeleted);
+    }
+
+    const canRecoverSchoolWide =
+      hydratedCurrentProfile?.status === 'approved' &&
+      (hydratedCurrentProfile.role === 'headteacher' || hydratedCurrentProfile.role === 'admin');
+
+    const mergeProtected = <T extends { id: string }>(
+      serverList: T[],
+      cachedList: T[] | undefined
+    ): { merged: T[]; missing: T[] } => {
+      if (!canRecoverSchoolWide || !Array.isArray(cachedList) || cachedList.length === 0) {
+        return { merged: serverList, missing: [] };
+      }
+      const existingIds = new Set(serverList.map((item) => item.id));
+      const missing: T[] = [];
+      for (const item of cachedList) {
+        if (
+          !item?.id ||
+          item.id.includes('_seed_') ||
+          deletedSet.has(item.id) ||
+          existingIds.has(item.id)
+        ) {
+          continue;
+        }
+        missing.push(item);
+        existingIds.add(item.id);
+      }
+      return {
+        merged: missing.length > 0 ? [...serverList, ...missing] : serverList,
+        missing,
+      };
+    };
+
+    const studentsMerge = mergeProtected(data.students || [], cachedSnap?.students);
+    const hydratedStudents = studentsMerge.merged;
+
+    const rawStaffMerge = mergeProtected(data.staff || [], cachedSnap?.staff);
+    const hydratedStaff = rawStaffMerge.merged.map((m) => {
+      const matchedUser = hydratedUsers.find(
+        (u) => u.normalizedPhone && u.normalizedPhone === m.normalizedPhone
+      );
+      const savedMedia =
+        cachedMediaMap[m.id] || (matchedUser ? cachedMediaMap[matchedUser.uid] : undefined);
+      return {
+        ...m,
+        avatarUrl: m.avatarUrl || matchedUser?.avatarUrl || savedMedia?.avatarUrl || '',
+        signatureDataUrl:
+          m.signatureDataUrl || matchedUser?.signatureDataUrl || savedMedia?.signatureDataUrl || '',
+      };
+    });
+
+    const attendanceMerge = mergeProtected(data.attendance || [], cachedSnap?.attendance);
+    const noticesMerge = mergeProtected(data.notices || [], cachedSnap?.notices);
+    const admissionsMerge = mergeProtected(data.admissions || [], cachedSnap?.admissions);
+    const routinesMerge = mergeProtected(data.examRoutines || [], cachedSnap?.examRoutines);
+    const routineSheetsMerge = mergeProtected(
+      data.examRoutineSheets || [],
+      cachedSnap?.examRoutineSheets
+    );
+    const schedulesMerge = mergeProtected(data.examSchedules || [], cachedSnap?.examSchedules);
+    const resultsMerge = mergeProtected(data.results || [], cachedSnap?.results);
+    const leavesMerge = mergeProtected(data.leaves || [], cachedSnap?.leaves);
+    const certsMerge = mergeProtected(data.certificates || [], cachedSnap?.certificates);
+
+    const hydratedAttendance = attendanceMerge.merged;
+    const hydratedNotices = noticesMerge.merged;
+    const hydratedAdmissions = admissionsMerge.merged;
+    const hydratedExamRoutines = routinesMerge.merged;
+    const hydratedExamRoutineSheets = routineSheetsMerge.merged;
+    const hydratedExamSchedules = schedulesMerge.merged;
+    const incomingResults = resultsMerge.merged;
+    const hydratedFees = data.fees || [];
+    const hydratedTeacherSalaries = data.teacherSalaries || [];
+    const hydratedLeaves = leavesMerge.merged;
+    const hydratedCertificates = certsMerge.merged;
+    const hydratedNotifications = data.notifications || [];
+
+    const hasMissingToSync =
+      canRecoverSchoolWide &&
+      (studentsMerge.missing.length > 0 ||
+        rawStaffMerge.missing.length > 0 ||
+        attendanceMerge.missing.length > 0 ||
+        noticesMerge.missing.length > 0 ||
+        admissionsMerge.missing.length > 0 ||
+        routinesMerge.missing.length > 0 ||
+        routineSheetsMerge.missing.length > 0 ||
+        schedulesMerge.missing.length > 0 ||
+        resultsMerge.missing.length > 0 ||
+        leavesMerge.missing.length > 0 ||
+        certsMerge.missing.length > 0);
+
+    if (hasMissingToSync) {
+      void runSchoolActionApi('restoreMissingRecords', {
+        deletedIds: Array.from(deletedSet),
+        staff: rawStaffMerge.missing,
+        students: studentsMerge.missing,
+        attendance: attendanceMerge.missing,
+        notices: noticesMerge.missing,
+        admissions: admissionsMerge.missing,
+        examRoutines: routinesMerge.missing,
+        examRoutineSheets: routineSheetsMerge.missing,
+        examSchedules: schedulesMerge.missing,
+        results: resultsMerge.missing,
+        leaves: leavesMerge.missing,
+        certificates: certsMerge.missing,
+      }).catch(() => {
+        // Local IndexedDB copy remains safely preserved until next sync
+      });
+    }
+
+    setUsers(hydratedUsers);
+    setStudents(hydratedStudents);
+    setStaff(hydratedStaff);
+    setAttendance(hydratedAttendance);
+    setNotices(hydratedNotices);
+    setAdmissions(hydratedAdmissions);
+    setExamRoutines(hydratedExamRoutines);
+    setExamRoutineSheets(hydratedExamRoutineSheets);
+    setExamSchedules(hydratedExamSchedules);
+    setResults(incomingResults);
+    void persistResultsLocally(incomingResults);
+    setFees(hydratedFees);
+    setTeacherSalaries(hydratedTeacherSalaries);
+    setLeaves(hydratedLeaves);
+    setCertificates(hydratedCertificates);
+    setNotifications(hydratedNotifications);
+    setPhoneRegistry(data.phoneRegistry || []);
+
+    // Persist complete snapshot to both localStorage and IndexedDB for permanent survival
+    void persistSchoolSnapshotLocally({
+      settings: resolvedSettings,
+      users: hydratedUsers,
+      students: hydratedStudents,
+      staff: hydratedStaff,
+      attendance: hydratedAttendance,
+      notices: hydratedNotices,
+      admissions: hydratedAdmissions,
+      examRoutines: hydratedExamRoutines,
+      examRoutineSheets: hydratedExamRoutineSheets,
+      examSchedules: hydratedExamSchedules,
+      results: incomingResults,
+      fees: hydratedFees,
+      teacherSalaries: hydratedTeacherSalaries,
+      leaves: hydratedLeaves,
+      certificates: hydratedCertificates,
+      notifications: hydratedNotifications,
+    });
+  }, []);
+
+  const isBootstrappedHT =
+    !isMobileMode &&
+    firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_HEADTEACHER_EMAIL &&
+    firebaseUser?.emailVerified === true;
+
+  const actualRole: UserRole = useMemo(() => {
+    if (isBootstrappedHT) return 'headteacher';
+    if (currentProfile && currentProfile.status === 'approved') {
+      return currentProfile.role;
+    }
+    return 'student';
+  }, [currentProfile, isBootstrappedHT]);
+
+  const effectiveRole: UserRole = useMemo(() => {
+    if (actualRole === 'headteacher' && rolePreview) {
+      return rolePreview;
+    }
+    return actualRole;
+  }, [actualRole, rolePreview]);
+
+  const linkedStudents: StudentRecord[] = useMemo(() => {
+    if (effectiveRole !== 'student') return [];
+    const matched = findLinkedStudentsForProfile(currentProfile, students);
+    if (matched.length > 0) return matched;
+    // Role preview fallback for Headteacher previewing Student mode
+    if (actualRole === 'headteacher' && rolePreview === 'student' && students.length > 0) {
+      return [students[0]];
+    }
+    return [];
+  }, [actualRole, currentProfile, effectiveRole, rolePreview, students]);
+
+  const linkedStudent: StudentRecord | null = linkedStudents[0] || null;
+
+  // Seed permanent core accounts (idempotent, never overwrites existing) & initial school records once
+  const seedInitialDataIfNeeded = useCallback(async (uid: string, displayName: string) => {
+    if (seedingRef.current) return;
+    seedingRef.current = true;
+    try {
+      const safeCreatePhoneLock = async (
+        norm: string,
+        entityType: PhoneRegistryRecord['entityType'],
+        entityId: string
+      ) => {
+        const regRef = doc(db, 'phoneRegistry', phoneToRegistryId(norm));
+        const existingReg = await getDoc(regRef);
+        if (existingReg.exists()) return;
+        await setDoc(regRef, {
+          normalizedPhone: norm,
+          entityType,
+          entityId,
+          ownerId: uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+      };
+
+      const permanentCoreDocs = [
+        {
+          uid: 'core_headteacher_sohel',
+          fullName: 'Md. Sohel Rana',
+          email: '8801324221733@ccs.school',
+          role: 'headteacher',
+          status: 'approved',
+          phoneCode: '+880',
+          phoneNumber: '1324221733',
+          normalizedPhone: '+8801324221733',
+          designation: 'Headteacher',
+          qualification: 'M.A., M.Ed.',
+          avatarUrl: '',
+          signatureDataUrl: '',
+          isProtected: false,
+        },
+        {
+          uid: 'core_admin_main',
+          fullName: 'Admin',
+          email: '8801792997726@ccs.school',
+          role: 'admin',
+          status: 'approved',
+          phoneCode: '+880',
+          phoneNumber: '1792997726',
+          normalizedPhone: '+8801792997726',
+          designation: 'System Administrator',
+          qualification: '',
+          avatarUrl: '',
+          signatureDataUrl: '',
+          isProtected: true,
+        },
+      ];
+
+      for (const core of permanentCoreDocs) {
+        const coreRef = doc(db, 'users', core.uid);
+        const existingCore = await getDoc(coreRef);
+        if (!existingCore.exists()) {
+          await setDoc(coreRef, {
+            ...core,
+            schoolId: SCHOOL_ID,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await safeCreatePhoneLock(core.normalizedPhone, 'user', core.uid);
+      }
+
+      const settingsRef = doc(db, 'schoolSettings', 'main');
+      const existingSettings = await getDoc(settingsRef);
+      if (!existingSettings.exists()) {
+        const safeAuthorName =
+          (displayName || 'Md. Sohel Rana').trim().slice(0, 120) || 'Md. Sohel Rana';
+        await setDoc(settingsRef, {
+          ...DEFAULT_SCHOOL_SETTINGS,
+          headteacherName: safeAuthorName,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Ensure ONLY the official Headteacher directory card exists (zero fake subjects/students/notices/logs)
+      const headteacherStaffRef = doc(db, 'staff', 'stf_headteacher_sohel');
+      const existingHtStaff = await getDoc(headteacherStaffRef);
+      if (!existingHtStaff.exists()) {
+        const htNorm = normalizePhone('+880', '1324221733');
+        await setDoc(headteacherStaffRef, {
+          fullName: 'Md. Sohel Rana',
+          roleType: 'headteacher',
+          designation: 'Headteacher',
+          qualification: 'M.A., M.Ed.',
+          subjects: [],
+          assignedClasses: [],
+          bio: '',
+          avatarUrl: '',
+          phoneCode: '+880',
+          phoneNumber: '1324221733',
+          normalizedPhone: htNorm,
+          email: '',
+          joiningDate: '2024-01-01',
+          status: 'active',
+          qrCodeValue: 'CCS|STAFF|stf_headteacher_sohel|Md. Sohel Rana|Headteacher',
+          schoolId: SCHOOL_ID,
+          ownerId: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } finally {
+      seedingRef.current = false;
+    }
+  }, []);
+
+  // Primary Mobile Number & Password Session Bootstrap (HttpOnly cookie survives reloads & restarts)
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const localSnap = getLocalSchoolSnapshotSync();
+        const idbSnap = await getIndexedDbSchoolSnapshot();
+        const bestSnap = idbSnap || localSnap;
+        const idbSettings = await getIndexedDbSchoolSettings();
+        if (active && (idbSettings || bestSnap?.settings)) {
+          const cachedSettings = { ...(bestSnap?.settings || {}), ...(idbSettings || {}) };
+          setSettings((prev) => ({
+            ...DEFAULT_SCHOOL_SETTINGS,
+            ...cachedSettings,
+            ...prev,
+            headteacherSignature:
+              prev.headteacherSignature || cachedSettings.headteacherSignature || '',
+            schoolCode: prev.schoolCode || cachedSettings.schoolCode || DEFAULT_SCHOOL_SETTINGS.schoolCode,
+            emisCode: prev.emisCode || cachedSettings.emisCode || DEFAULT_SCHOOL_SETTINGS.emisCode,
+          }));
+        }
+        const idbSaved = await getIndexedDbMarkSystem();
+        if (active && idbSaved && idbSaved.updatedAt) {
+          setSettings((prev) => {
+            const best = pickNewestMarkSystem(prev.markSystem, idbSaved);
+            return best ? { ...prev, markSystem: best } : prev;
+          });
+        }
+        const idbResults = await getIndexedDbResults();
+        if (active && idbResults.length > 0) {
+          setResults((prev) => (prev.length > 0 ? prev : idbResults));
+        }
+        let res = await fetchSession();
+        if (!active) return;
+
+        // Zero-Friction Auto-Restore on fresh install / empty device when Google Drive URL is configured
+        const isEmptyLocal = !hasLocalDbSnapshot() && (!bestSnap || !(bestSnap.students?.length || bestSnap.staff?.length));
+        const configuredUrl = resolveEffectiveGdriveUrl(
+          idbSettings?.googleDriveBackupUrl || bestSnap?.settings?.googleDriveBackupUrl
+        );
+        const shouldAutoRestore =
+          !hasAutoRestoreAttempted() &&
+          (Boolean(res.canInitialRestore) || isEmptyLocal) &&
+          (Boolean(configuredUrl) || Boolean(res.hasDefaultBackupUrl)) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+        if (shouldAutoRestore) {
+          markAutoRestoreAttempted();
+          setAutoRestoringFromDrive(true);
+          try {
+            let restored = false;
+            let syncedAt = '';
+            // 1. Try server-side zero-friction auto-restore first (works in Web & Android WebView without CORS issues)
+            if (res.canInitialRestore) {
+              const serverRestore = await autoRestoreFromDriveApi(configuredUrl || undefined);
+              if (serverRestore.restored) {
+                restored = true;
+                syncedAt = serverRestore.syncedAt || new Date().toISOString();
+              }
+            }
+            // 2. If not restored via server default, try direct GET from configured client URL
+            if (!restored && configuredUrl) {
+              const { rawJson, parsed } = await fetchBackupFromGoogleDrive(configuredUrl);
+              if (backupHasMeaningfulRecords(parsed)) {
+                saveLocalDbSnapshot(rawJson);
+                if (res.canInitialRestore) {
+                  await restoreInitialBackupApi({
+                    backup: parsed as unknown as Record<string, unknown>,
+                    backupUrl: configuredUrl,
+                  });
+                }
+                if (parsed.settings && typeof parsed.settings === 'object') {
+                  const nextS: SchoolSettings = {
+                    ...DEFAULT_SCHOOL_SETTINGS,
+                    ...(parsed.settings as Partial<SchoolSettings>),
+                    googleDriveBackupUrl: configuredUrl,
+                  };
+                  setSettings(nextS);
+                  void persistSchoolSettingsLocally(nextS);
+                  if (nextS.schoolLogoUrl) {
+                    setCachedSchoolLogo(resolveSchoolLogoUrl(nextS.schoolLogoUrl));
+                  }
+                }
+                void persistSchoolSnapshotLocally({
+                  settings: (parsed.settings as Partial<SchoolSettings>) || undefined,
+                  users: Array.isArray(parsed.users) ? (parsed.users as unknown as UserProfile[]) : undefined,
+                  students: Array.isArray(parsed.students) ? (parsed.students as unknown as StudentRecord[]) : undefined,
+                  staff: Array.isArray(parsed.staff) ? (parsed.staff as unknown as StaffMember[]) : undefined,
+                  attendance: Array.isArray(parsed.attendance) ? (parsed.attendance as unknown as AttendanceRecord[]) : undefined,
+                  notices: Array.isArray(parsed.notices) ? (parsed.notices as unknown as NoticeRecord[]) : undefined,
+                  admissions: Array.isArray(parsed.admissions) ? (parsed.admissions as unknown as AdmissionRecord[]) : undefined,
+                  examRoutines: Array.isArray(parsed.examRoutines) ? (parsed.examRoutines as unknown as ExamRoutineRecord[]) : undefined,
+                  examRoutineSheets: Array.isArray(parsed.examRoutineSheets)
+                    ? (parsed.examRoutineSheets as unknown as MasterExamRoutineRecord[])
+                    : undefined,
+                  examSchedules: Array.isArray(parsed.examSchedules)
+                    ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
+                    : undefined,
+                  results: Array.isArray(parsed.results) ? (parsed.results as unknown as ExamResultRecord[]) : undefined,
+                  fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
+                  leaves: Array.isArray(parsed.leaves) ? (parsed.leaves as unknown as LeaveRecord[]) : undefined,
+                  certificates: Array.isArray(parsed.certificates)
+                    ? (parsed.certificates as unknown as CertificateRecord[])
+                    : undefined,
+                  notifications: Array.isArray(parsed.notifications)
+                    ? (parsed.notifications as unknown as NotificationRecord[])
+                    : undefined,
+                });
+                restored = true;
+                syncedAt = new Date().toISOString();
+              }
+            }
+
+            if (restored && active) {
+              suppressAutoSyncUntilRef.current = Date.now() + 5000;
+              if (syncedAt) {
+                setCloudLastSyncAt(syncedAt);
+                setStoredGdriveLastSyncAt(syncedAt);
+                setCloudSyncStatus('synced');
+              }
+              res = await fetchSession();
+              if (!active) return;
+              pushToast(
+                'success',
+                'School data automatically restored from Google Drive!'
+              );
+            }
+          } catch {
+            // Non-blocking: if Drive file is empty or unreachable on boot, continue normally
+          } finally {
+            if (active) setAutoRestoringFromDrive(false);
+          }
+        }
+
+        setNeedsInitialSetup(Boolean(res.needsInitialSetup));
+        setCanInitialRestore(Boolean(res.canInitialRestore) || !hasLocalDbSnapshot());
+        if (res.schoolMeta) {
+          const resolvedLogo = resolveSchoolLogoUrl(
+            res.schoolMeta.schoolLogoUrl && res.schoolMeta.schoolLogoUrl.trim().length > 0
+              ? res.schoolMeta.schoolLogoUrl
+              : SCHOOL_LOGO_URL
+          );
+          setSettings((prev) => ({
+            ...prev,
+            schoolName: res.schoolMeta?.schoolName || prev.schoolName,
+            establishedYear: res.schoolMeta?.establishedYear || prev.establishedYear || '2024',
+            address: res.schoolMeta?.address || prev.address,
+            schoolLogoUrl: resolvedLogo,
+          }));
+          setCachedSchoolLogo(resolvedLogo);
+        }
+        if (res.authenticated && res.user) {
+          if (bestSnap) {
+            if (bestSnap.students?.length) setStudents((prev) => (prev.length ? prev : bestSnap.students!));
+            if (bestSnap.staff?.length) setStaff((prev) => (prev.length ? prev : bestSnap.staff!));
+            if (bestSnap.attendance?.length) setAttendance((prev) => (prev.length ? prev : bestSnap.attendance!));
+            if (bestSnap.notices?.length) setNotices((prev) => (prev.length ? prev : bestSnap.notices!));
+            if (bestSnap.admissions?.length) setAdmissions((prev) => (prev.length ? prev : bestSnap.admissions!));
+            if (bestSnap.examRoutines?.length) setExamRoutines((prev) => (prev.length ? prev : bestSnap.examRoutines!));
+            if (bestSnap.examRoutineSheets?.length) {
+              setExamRoutineSheets((prev) => (prev.length ? prev : bestSnap.examRoutineSheets!));
+            }
+            if (bestSnap.examSchedules?.length) setExamSchedules((prev) => (prev.length ? prev : bestSnap.examSchedules!));
+            if (bestSnap.fees?.length) setFees((prev) => (prev.length ? prev : bestSnap.fees!));
+            if (bestSnap.leaves?.length) setLeaves((prev) => (prev.length ? prev : bestSnap.leaves!));
+            if (bestSnap.certificates?.length) setCertificates((prev) => (prev.length ? prev : bestSnap.certificates!));
+          }
+          setMobileUser(res.user);
+          setCurrentProfile(res.user);
+          await refreshServerState();
+        } else {
+          setMobileUser(null);
+        }
+      } catch {
+        if (active) setMobileUser(null);
+      } finally {
+        if (active) setSessionChecked(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [refreshServerState]);
+
+  // Secondary Google / Firebase Auth listener & user profile bootstrap
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setFirebaseUser(user);
+      if (!user) {
+        setAuthReady(false);
+        setFirebaseChecked(true);
+        return;
+      }
+
+      try {
+        await user.getIdToken();
+        if (!active) return;
+
+        const userRef = doc(db, 'users', user.uid);
+        const snap = await getDoc(userRef);
+        const isHT =
+          user.email?.toLowerCase() === BOOTSTRAPPED_HEADTEACHER_EMAIL &&
+          user.emailVerified === true;
+
+        if (!snap.exists()) {
+          const safeName =
+            (user.displayName || (isHT ? 'Headteacher, CCS&C' : 'School Member'))
+              .trim()
+              .slice(0, 120) || 'School Member';
+          const safeEmail = (user.email || `${user.uid}@ccs.local`).trim().slice(0, 160);
+          const safeAvatar = user.photoURL && user.photoURL.length <= 500 ? user.photoURL : '';
+
+          const newProfile = {
+            uid: user.uid,
+            fullName: safeName,
+            email: safeEmail,
+            role: isHT ? 'headteacher' : 'student',
+            status: isHT ? 'approved' : 'pending',
+            phoneCode: '+880',
+            phoneNumber: '',
+            normalizedPhone: '',
+            designation: isHT ? 'Headteacher' : 'Pending Verification',
+            qualification: isHT ? 'M.A., M.Ed.' : '',
+            avatarUrl: safeAvatar,
+            signatureDataUrl: '',
+            schoolId: SCHOOL_ID,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(userRef, newProfile);
+        }
+
+        if (isHT) {
+          try {
+            await seedInitialDataIfNeeded(user.uid, user.displayName || 'Headteacher');
+          } catch (seedErr) {
+            console.warn('Initial institutional seed skipped or partially present:', seedErr);
+          }
+        }
+      } catch (err) {
+        console.error('Auth bootstrap error:', {
+          uid: user.uid,
+          email: user.email,
+          emailVerified: user.emailVerified,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (active) {
+          setAuthReady(true);
+          setFirebaseChecked(true);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [seedInitialDataIfNeeded]);
+
+  // Real-time Firestore listeners (active only in Google Sign-In mode; cleared cleanly on logout)
+  useEffect(() => {
+    if (isMobileMode) {
+      return;
+    }
+    if (!firebaseUser || !authReady) {
+      if (!firebaseUser) {
+        setCurrentProfile(null);
+        setRolePreview(null);
+        setUsers([]);
+        setStudents([]);
+        setStaff([]);
+        setAttendance([]);
+        setNotices([]);
+        setAdmissions([]);
+        setExamRoutines([]);
+        setExamRoutineSheets([]);
+        setExamSchedules([]);
+        setResults([]);
+        setFees([]);
+        setLeaves([]);
+        setCertificates([]);
+        setNotifications([]);
+        setPhoneRegistry([]);
+      }
+      return;
+    }
+
+    const unsubs: Array<() => void> = [];
+
+    // 1. Current user profile
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', firebaseUser.uid),
+        (snap) => {
+          if (snap.exists()) {
+            setCurrentProfile({ id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) });
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`)
+      )
+    );
+
+    // 2. Users collection (bootstrapped headteacher lists all, others list own)
+    const usersQuery = isBootstrappedHT
+      ? query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID))
+      : query(collection(db, 'users'), where('uid', '==', firebaseUser.uid));
+    unsubs.push(
+      onSnapshot(
+        usersQuery,
+        (snap) => {
+          setUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserProfile, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+      )
+    );
+
+    // 3. School Settings
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'schoolSettings', 'main'),
+        (snap) => {
+          if (snap.exists()) {
+            const raw = snap.data() as Partial<SchoolSettings>;
+            const resolvedLogo = resolveSchoolLogoUrl(
+              raw.schoolLogoUrl && raw.schoolLogoUrl.trim().length > 0
+                ? raw.schoolLogoUrl
+                : SCHOOL_LOGO_URL
+            );
+            const resolvedAddress =
+              !raw.address ||
+              raw.address === 'Council Road, Academic Zone, Dhaka, Bangladesh' ||
+              raw.address === 'Ranisonkail, Thakurgaon, Bangladesh'
+                ? DEFAULT_SCHOOL_SETTINGS.address
+                : raw.address;
+            const remoteMark = raw.markSystem
+              ? normalizeMarkSystemConfig(raw.markSystem)
+              : null;
+            const localMark = getLocalMarkSystemSync();
+            const bestMark =
+              pickNewestMarkSystem(remoteMark, localMark) || createDefaultMarkSystem();
+            if (bestMark.updatedAt) {
+              void persistMarkSystemLocally(bestMark);
+            }
+            const mergedSettings: SchoolSettings = {
+              ...DEFAULT_SCHOOL_SETTINGS,
+              ...raw,
+              schoolNameBn:
+                !raw.schoolNameBn || raw.schoolNameBn === 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ'
+                  ? DEFAULT_SCHOOL_SETTINGS.schoolNameBn
+                  : raw.schoolNameBn,
+              establishedYear: raw.establishedYear || '2024',
+              address: resolvedAddress,
+              schoolLogoUrl: resolvedLogo,
+              markSystem: bestMark,
+            };
+            setSettings(mergedSettings);
+            void persistSchoolSettingsLocally(mergedSettings);
+            setCachedSchoolLogo(resolvedLogo);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'schoolSettings/main')
+      )
+    );
+
+    const bindSchoolCollection = <T extends { id: string }>(
+      colName: string,
+      setter: React.Dispatch<React.SetStateAction<T[]>>
+    ) => {
+      const q = query(collection(db, colName), where('schoolId', '==', SCHOOL_ID));
+      unsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) })) as T[];
+            setter(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, colName)
+        )
+      );
+    };
+
+    bindSchoolCollection<StudentRecord>('students', setStudents);
+    bindSchoolCollection<StaffMember>('staff', setStaff);
+    bindSchoolCollection<AttendanceRecord>('attendance', setAttendance);
+    bindSchoolCollection<NoticeRecord>('notices', setNotices);
+    bindSchoolCollection<AdmissionRecord>('admissions', setAdmissions);
+    bindSchoolCollection<ExamRoutineRecord>('examRoutines', setExamRoutines);
+    bindSchoolCollection<MasterExamRoutineRecord>('examRoutineSheets', setExamRoutineSheets);
+    bindSchoolCollection<ExamScheduleRecord>('examSchedules', setExamSchedules);
+    bindSchoolCollection<ExamResultRecord>('results', setResults);
+    if (actualRole === 'headteacher' || actualRole === 'admin' || actualRole === 'accountant') {
+      bindSchoolCollection<FeeReceiptRecord>('fees', setFees);
+    } else if (actualRole === 'student' && currentProfile?.normalizedPhone) {
+      const ownFeeQ = query(
+        collection(db, 'fees'),
+        where('schoolId', '==', SCHOOL_ID),
+        where('studentOwnerPhone', '==', currentProfile.normalizedPhone)
+      );
+      unsubs.push(
+        onSnapshot(
+          ownFeeQ,
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            })) as FeeReceiptRecord[];
+            setFees(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'fees')
+        )
+      );
+    } else {
+      // Strictly hide school-wide fees from Teacher & Staff accounts
+      setFees([]);
+    }
+    if (actualRole === 'headteacher' || actualRole === 'admin') {
+      bindSchoolCollection<TeacherSalaryTransaction>('teacherSalaries', setTeacherSalaries);
+    } else if (actualRole !== 'student') {
+      const ownSalQ = currentProfile?.normalizedPhone
+        ? query(
+            collection(db, 'teacherSalaries'),
+            where('schoolId', '==', SCHOOL_ID),
+            where('staffNormalizedPhone', '==', currentProfile.normalizedPhone)
+          )
+        : query(
+            collection(db, 'teacherSalaries'),
+            where('schoolId', '==', SCHOOL_ID),
+            where('staffUserId', '==', firebaseUser.uid)
+          );
+      unsubs.push(
+        onSnapshot(
+          ownSalQ,
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            })) as TeacherSalaryTransaction[];
+            setTeacherSalaries(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'teacherSalaries')
+        )
+      );
+    } else {
+      setTeacherSalaries([]);
+    }
+    bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
+    bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
+    bindSchoolCollection<NotificationRecord>('notifications', setNotifications);
+    bindSchoolCollection<PhoneRegistryRecord>('phoneRegistry', setPhoneRegistry);
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [actualRole, authReady, currentProfile?.normalizedPhone, firebaseUser, isBootstrappedHT, isMobileMode]);
+
+  // Keep localStorage mirror of Google Drive URL and last sync timestamp in sync with loaded settings
+  useEffect(() => {
+    const effectiveUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+    if (effectiveUrl && isValidGoogleDriveWebhookUrl(effectiveUrl)) {
+      setStoredGdriveUrl(effectiveUrl);
+    }
+    if (settings.googleDriveLastSyncAt) {
+      setCloudLastSyncAt((prev) =>
+        !prev || settings.googleDriveLastSyncAt! > prev ? settings.googleDriveLastSyncAt! : prev
+      );
+      setStoredGdriveLastSyncAt(settings.googleDriveLastSyncAt);
+    }
+  }, [settings.googleDriveBackupUrl, settings.googleDriveLastSyncAt]);
+
+  // Helper to push the latest database JSON snapshot to Google Drive
+  const executeGoogleDrivePush = useCallback(
+    async (
+      targetUrl: string,
+      snapshotJson: string,
+      fingerprint: string,
+      opts?: { silent?: boolean; isTest?: boolean }
+    ): Promise<string> => {
+      if (syncInFlightRef.current && !opts?.isTest) {
+        return cloudLastSyncAt;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setGdrivePendingSync(true);
+        setCloudSyncStatus('offline');
+        setCloudSyncError('');
+        if (!opts?.silent) {
+          throw new Error('Offline — changes saved locally and will sync automatically when online.');
+        }
+        return cloudLastSyncAt;
+      }
+
+      syncInFlightRef.current = true;
+      setCloudSyncStatus('syncing');
+      setCloudSyncError('');
+      try {
+        const { syncedAt } = await pushBackupToGoogleDrive(targetUrl, snapshotJson, {
+          isTest: opts?.isTest,
+        });
+        lastSyncedFingerprintRef.current = fingerprint;
+        setCloudLastSyncAt(syncedAt);
+        setStoredGdriveLastSyncAt(syncedAt);
+        setGdrivePendingSync(false);
+        setCloudSyncStatus('synced');
+        setCloudSyncError('');
+        return syncedAt;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Google Drive sync failed';
+        const offlineFailure =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          msg === 'Offline' ||
+          /failed to fetch|networkerror/i.test(msg);
+        setGdrivePendingSync(true);
+        if (offlineFailure) {
+          setCloudSyncStatus('offline');
+          setCloudSyncError('');
+        } else {
+          setCloudSyncStatus('error');
+          setCloudSyncError(msg);
+        }
+        if (!opts?.silent) {
+          throw err;
+        }
+        return cloudLastSyncAt;
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [cloudLastSyncAt]
+  );
+
+  // Track browser online/offline transitions and auto-flush pending cloud sync immediately on reconnect
+  useEffect(() => {
+    const handleOffline = () => {
+      setIsOnline(false);
+      const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+      if (activeUrl) {
+        setCloudSyncStatus('offline');
+      }
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+      if (!authUser || !activeUrl) return;
+      const hasPending =
+        getGdrivePendingSync() ||
+        (latestFingerprintRef.current &&
+          latestFingerprintRef.current !== lastSyncedFingerprintRef.current);
+      if (hasPending && latestSnapshotRef.current) {
+        void executeGoogleDrivePush(
+          activeUrl,
+          latestSnapshotRef.current,
+          latestFingerprintRef.current,
+          { silent: true }
+        );
+      } else if (cloudLastSyncAt) {
+        setCloudSyncStatus('synced');
+      }
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [authUser, cloudLastSyncAt, executeGoogleDrivePush, settings.googleDriveBackupUrl]);
+
+  // Reset sync hydration tracking when user logs out
+  useEffect(() => {
+    if (!authUser) {
+      syncHydratedRef.current = false;
+      lastSyncedFingerprintRef.current = '';
+    }
+  }, [authUser]);
+
+  // Continuously mirror authenticated school records to localStorage + IndexedDB FIRST,
+  // and automatically push a real-time background POST (Content-Type: text/plain) to Google Drive on every change.
+  useEffect(() => {
+    if (!authUser) return;
+
+    const settingsForFingerprint = {
+      ...settings,
+      googleDriveLastSyncAt: undefined,
+      updatedAt: undefined,
+    };
+    const coreSnapshotObj = {
+      version: 2,
+      schoolId: SCHOOL_ID,
+      settings: settingsForFingerprint,
+      users,
+      students,
+      staff,
+      attendance,
+      notices,
+      admissions,
+      examRoutines,
+      examRoutineSheets,
+      examSchedules,
+      results,
+      fees,
+      teacherSalaries,
+      leaves,
+      certificates,
+      notifications,
+      phoneRegistry,
+    };
+    const fingerprint = JSON.stringify(coreSnapshotObj);
+    const fullSnapshotJson = JSON.stringify({
+      ...coreSnapshotObj,
+      exportedAt: new Date().toISOString(),
+      settings,
+    });
+
+    latestFingerprintRef.current = fingerprint;
+    latestSnapshotRef.current = fullSnapshotJson;
+
+    // 1. Always save locally first (localStorage + IndexedDB)
+    saveLocalDbSnapshot(fullSnapshotJson);
+    const localTimer = window.setTimeout(() => {
+      void persistSchoolSnapshotLocally({
+        settings,
+        users,
+        students,
+        staff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        teacherSalaries,
+        leaves,
+        certificates,
+        notifications,
+      });
+    }, 450);
+
+    // 2. Real-time Google Drive Auto-Sync (1.5s debounce)
+    const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+    if (!activeUrl) {
+      return () => window.clearTimeout(localTimer);
+    }
+
+    // Allow initial state hydration to finish before watching deltas (unless an offline sync is pending)
+    if (!syncHydratedRef.current) {
+      const hydrateTimer = window.setTimeout(() => {
+        syncHydratedRef.current = true;
+        if (getGdrivePendingSync()) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setCloudSyncStatus('offline');
+          } else {
+            void executeGoogleDrivePush(activeUrl, fullSnapshotJson, fingerprint, { silent: true });
+          }
+        } else {
+          lastSyncedFingerprintRef.current = fingerprint;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setCloudSyncStatus('offline');
+          } else if (cloudLastSyncAt || settings.googleDriveLastSyncAt) {
+            setCloudSyncStatus('synced');
+          }
+        }
+      }, 1500);
+      return () => {
+        window.clearTimeout(localTimer);
+        window.clearTimeout(hydrateTimer);
+      };
+    }
+
+    if (Date.now() < suppressAutoSyncUntilRef.current) {
+      lastSyncedFingerprintRef.current = fingerprint;
+      return () => window.clearTimeout(localTimer);
+    }
+
+    if (fingerprint === lastSyncedFingerprintRef.current && !getGdrivePendingSync()) {
+      return () => window.clearTimeout(localTimer);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setGdrivePendingSync(true);
+      setCloudSyncStatus('offline');
+      return () => window.clearTimeout(localTimer);
+    }
+
+    const syncTimer = window.setTimeout(() => {
+      void executeGoogleDrivePush(activeUrl, fullSnapshotJson, fingerprint, { silent: true });
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(localTimer);
+      window.clearTimeout(syncTimer);
+    };
+  }, [
+    admissions,
+    attendance,
+    authUser,
+    certificates,
+    cloudLastSyncAt,
+    examRoutineSheets,
+    examRoutines,
+    examSchedules,
+    executeGoogleDrivePush,
+    fees,
+    teacherSalaries,
+    leaves,
+    notices,
+    notifications,
+    phoneRegistry,
+    results,
+    settings,
+    staff,
+    students,
+    users,
+  ]);
+
+  // Duplicate Mobile Number Protection (strict across all records & Firestore phoneRegistry)
+  const checkDuplicatePhone = useCallback(
+    async (normalized: string, excludeEntityId?: string) => {
+      if (!normalized || normalized.length < 6) return;
+      const regId = phoneToRegistryId(normalized);
+      const localMatch = phoneRegistry.find(
+        (r) => r.id === regId && r.entityId !== excludeEntityId
+      );
+      if (localMatch) {
+        throw new Error(
+          `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
+        );
+      }
+      const studentMatch = students.find(
+        (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+      );
+      if (studentMatch) {
+        throw new Error(
+          `Duplicate mobile number blocked: ${normalized} is already used by student ${studentMatch.fullName}.`
+        );
+      }
+      const staffMatch = staff.find(
+        (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+      );
+      if (staffMatch) {
+        throw new Error(
+          `Duplicate mobile number blocked: ${normalized} is already used by ${staffMatch.fullName}.`
+        );
+      }
+      const admMatch = admissions.find(
+        (a) => a.normalizedPhone === normalized && a.id !== excludeEntityId
+      );
+      if (admMatch) {
+        throw new Error(
+          `Duplicate mobile number blocked: ${normalized} is already used in an admission application.`
+        );
+      }
+      const regSnap = await getDoc(doc(db, 'phoneRegistry', regId));
+      if (regSnap.exists() && regSnap.data().entityId !== excludeEntityId) {
+        throw new Error(
+          `Duplicate mobile number blocked: ${normalized} already exists in school records.`
+        );
+      }
+    },
+    [admissions, phoneRegistry, staff, students]
+  );
+
+  const registerPhoneLock = useCallback(
+    async (
+      normalized: string,
+      entityType: PhoneRegistryRecord['entityType'],
+      entityId: string
+    ) => {
+      if (!normalized || !authUser) return;
+      const regId = phoneToRegistryId(normalized);
+      try {
+        await setDoc(doc(db, 'phoneRegistry', regId), {
+          normalizedPhone: normalized,
+          entityType,
+          entityId,
+          ownerId: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `phoneRegistry/${regId}`);
+      }
+    },
+    [authUser]
+  );
+
+  const releasePhoneLock = useCallback(async (normalized?: string) => {
+    if (!normalized) return;
+    const regId = phoneToRegistryId(normalized);
+    try {
+      await deleteDoc(doc(db, 'phoneRegistry', regId));
+    } catch {
+      // Ignore if lock was not present
+    }
+  }, []);
+
+  const pushNotificationDoc = useCallback(
+    async (
+      title: string,
+      message: string,
+      category: NotificationRecord['category'],
+      targetUid = 'all',
+      relatedEntityType?: NotificationRecord['relatedEntityType'],
+      relatedEntityId?: string
+    ) => {
+      if (!authUser) return;
+      const id = generateSafeId('notif');
+      try {
+        await setDoc(doc(db, 'notifications', id), {
+          title: title.slice(0, 160),
+          message: message.slice(0, 400),
+          category,
+          targetUid,
+          ...(relatedEntityType ? { relatedEntityType } : {}),
+          ...(relatedEntityId ? { relatedEntityId: relatedEntityId.slice(0, 128) } : {}),
+          isRead: false,
+          createdBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error('Notification creation skipped:', err);
+      }
+    },
+    [authUser]
+  );
+
+  const loginWithMobile: SchoolContextValue['loginWithMobile'] = useCallback(
+    async (input) => {
+      setAuthSigningIn(true);
+      try {
+        const res = await loginWithMobileApi(input);
+        setMobileUser(res.user);
+        setCurrentProfile(res.user);
+        setNeedsInitialSetup(false);
+        await refreshServerState();
+        pushToast('success', 'Signed in to Council Collegiate School & College');
+      } finally {
+        setAuthSigningIn(false);
+      }
+    },
+    [pushToast, refreshServerState]
+  );
+
+  const registerWithMobile: SchoolContextValue['registerWithMobile'] = useCallback(
+    async (input) => {
+      setAuthSigningIn(true);
+      try {
+        const res = await registerWithMobileApi(input);
+        if (res.pendingApproval || res.user?.status === 'pending') {
+          const msg =
+            res.message ||
+            'Registration submitted! Your account is awaiting Headteacher or Admin approval.';
+          pushToast('success', msg);
+          return { pendingApproval: true, message: msg };
+        }
+        setMobileUser(res.user);
+        setCurrentProfile(res.user);
+        setNeedsInitialSetup(false);
+        await refreshServerState();
+        const msg = res.message || 'Account created and signed in.';
+        pushToast('success', msg);
+        return { pendingApproval: false, message: msg };
+      } finally {
+        setAuthSigningIn(false);
+      }
+    },
+    [pushToast, refreshServerState]
+  );
+
+  const changePassword: SchoolContextValue['changePassword'] = useCallback(
+    async (input) => {
+      const res = await changePasswordApi(input);
+      if (res.user) {
+        setMobileUser(res.user);
+        setCurrentProfile(res.user);
+        if (res.user.normalizedPhone) {
+          await persistPasswordChangeLocally(res.user.normalizedPhone, res.user.uid);
+        }
+      }
+      await refreshServerState();
+      pushToast('success', res.message || 'New password saved permanently.');
+      return res.message || 'New password saved permanently.';
+    },
+    [pushToast, refreshServerState]
+  );
+
+  const loginWithGoogle = useCallback(async () => {
+    if (signingInRef.current || auth.currentUser) return;
+    signingInRef.current = true;
+    setAuthSigningIn(true);
+    try {
+      const provider = createGoogleProvider();
+      await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+      pushToast('success', 'Signed in to Council Collegiate School & College');
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const msg = err instanceof Error ? err.message : 'Sign-in failed';
+      if (auth.currentUser) {
+        pushToast('success', 'Signed in to Council Collegiate School & College');
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        pushToast('info', 'Google sign-in popup was closed before completing.');
+      } else if (code === 'auth/popup-blocked') {
+        pushToast('error', 'Popup was blocked by your browser. Please allow popups for this site.');
+      } else {
+        pushToast('error', msg);
+      }
+    } finally {
+      signingInRef.current = false;
+      setAuthSigningIn(false);
+    }
+  }, [pushToast]);
+
+  const logout = useCallback(async () => {
+    try {
+      await logoutApi();
+    } catch {
+      // Ignore network errors when clearing server session
+    }
+    if (auth.currentUser) {
+      try {
+        await signOut(auth);
+      } catch {
+        // Ignore Firebase sign-out errors
+      }
+    }
+    setMobileUser(null);
+    setFirebaseUser(null);
+    setCurrentProfile(null);
+    setRolePreview(null);
+    setUsers([]);
+    setStudents([]);
+    setStaff([]);
+    setAttendance([]);
+    setNotices([]);
+    setAdmissions([]);
+    setExamRoutines([]);
+    setExamRoutineSheets([]);
+    setExamSchedules([]);
+    setResults([]);
+    setFees([]);
+    setLeaves([]);
+    setCertificates([]);
+    setNotifications([]);
+    setPhoneRegistry([]);
+    try {
+      const res = await fetchSession();
+      setNeedsInitialSetup(Boolean(res.needsInitialSetup));
+    } catch {
+      // Preserve current state
+    }
+    pushToast('info', 'Logged out successfully');
+  }, [pushToast]);
+
+  const saveSettings = useCallback(
+    async (patch: Partial<SchoolSettings>) => {
+      if (!authUser) return;
+      const nextLogo =
+        typeof patch.schoolLogoUrl === 'string'
+          ? patch.schoolLogoUrl.slice(0, 350000)
+          : settings.schoolLogoUrl || SCHOOL_LOGO_URL;
+      const nextEstablished =
+        typeof patch.establishedYear === 'string'
+          ? patch.establishedYear.trim().slice(0, 16) || '2024'
+          : settings.establishedYear || '2024';
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi('saveSettings', {
+          ...patch,
+          establishedYear: nextEstablished,
+          schoolLogoUrl: nextLogo,
+        });
+        const returnedSettings = (res as { settings?: Partial<SchoolSettings> } | undefined)?.settings;
+        const nextMerged: SchoolSettings = {
+          ...DEFAULT_SCHOOL_SETTINGS,
+          ...settings,
+          ...patch,
+          ...(returnedSettings || {}),
+          establishedYear: nextEstablished,
+          schoolLogoUrl: nextLogo,
+        };
+        setSettings(nextMerged);
+        if (patch.language === 'en' || patch.language === 'bn') {
+          uiLanguageRef.current = patch.language;
+          setUiLanguageState(patch.language);
+          saveUiLanguage(patch.language);
+        }
+        void persistSchoolSettingsLocally(nextMerged);
+        setCachedSchoolLogo(nextLogo);
+        await refreshServerState();
+        pushToast('success', 'Settings permanently saved across all devices');
+        return;
+      }
+
+      const merged: Record<string, unknown> = {
+        ...DEFAULT_SCHOOL_SETTINGS,
+        ...settings,
+        ...patch,
+        establishedYear: nextEstablished,
+        schoolLogoUrl: nextLogo,
+        schoolId: SCHOOL_ID,
+        updatedBy: authUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'schoolSettings', 'main'), merged, { merge: false });
+        const localCopy: SchoolSettings = {
+          ...DEFAULT_SCHOOL_SETTINGS,
+          ...settings,
+          ...patch,
+          establishedYear: nextEstablished,
+          schoolLogoUrl: nextLogo,
+          schoolId: SCHOOL_ID,
+          updatedBy: authUser.uid,
+        };
+        setSettings(localCopy);
+        if (patch.language === 'en' || patch.language === 'bn') {
+          uiLanguageRef.current = patch.language;
+          setUiLanguageState(patch.language);
+          saveUiLanguage(patch.language);
+        }
+        void persistSchoolSettingsLocally(localCopy);
+        setCachedSchoolLogo(nextLogo);
+        if (patch.markSystem) {
+          void persistMarkSystemLocally(normalizeMarkSystemConfig(patch.markSystem));
+        }
+        pushToast('success', 'Settings permanently saved across all devices');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'schoolSettings/main');
+      }
+    },
+    [authUser, isMobileMode, pushToast, refreshServerState, settings]
+  );
+
+  const markSystem = useMemo<MarkSystemConfig>(
+    () => normalizeMarkSystemConfig(settings.markSystem),
+    [settings.markSystem]
+  );
+
+  const markSystemRef = useRef<MarkSystemConfig>(markSystem);
+  useEffect(() => {
+    markSystemRef.current = markSystem;
+  }, [markSystem]);
+
+  const saveMarkSystem = useCallback(
+    async (config: MarkSystemConfig, options?: { toastMessage?: string }) => {
+      if (!authUser) return;
+      const stamped: MarkSystemConfig = normalizeMarkSystemConfig({
+        ...config,
+        version: (config.version || 1) + 1,
+        updatedAt: new Date().toISOString(),
+        updatedBy: authUser.uid,
+      });
+      // Synchronously update ref & state and persist locally to BOTH localStorage and IndexedDB
+      markSystemRef.current = stamped;
+      await persistMarkSystemLocally(stamped);
+      setSettings((prev) => ({ ...prev, markSystem: stamped }));
+
+      const successMsg =
+        options?.toastMessage ||
+        'Mark System permanently saved to database, localStorage, and IndexedDB';
+
+      if (isMobileMode) {
+        await runSchoolActionApi('saveSettings', { markSystem: stamped });
+        await refreshServerState();
+        pushToast('success', successMsg);
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'schoolSettings', 'main'), {
+          markSystem: stamped,
+          updatedBy: authUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', successMsg);
+      } catch (err) {
+        // Fallback to setDoc only if schoolSettings/main does not exist yet
+        const merged: Record<string, unknown> = {
+          ...settings,
+          markSystem: stamped,
+          schoolId: SCHOOL_ID,
+          updatedBy: authUser.uid,
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await setDoc(doc(db, 'schoolSettings', 'main'), merged, { merge: false });
+          pushToast('success', successMsg);
+        } catch (innerErr) {
+          handleFirestoreError(innerErr || err, OperationType.WRITE, 'schoolSettings/main');
+        }
+      }
+    },
+    [authUser, isMobileMode, pushToast, refreshServerState, settings]
+  );
+
+  const saveSubjectMarkRule = useCallback(
+    async (className: string, rule: ClassSubjectMarkRule) => {
+      const latest = normalizeMarkSystemConfig(markSystemRef.current);
+      const nextClassRules = (latest.classes[className] || []).map((existing) =>
+        existing.name === rule.name ? { ...existing, ...rule } : existing
+      );
+      const nextConfig: MarkSystemConfig = {
+        ...latest,
+        classes: {
+          ...latest.classes,
+          [className]: nextClassRules,
+        },
+      };
+      await saveMarkSystem(nextConfig, {
+        toastMessage: `Class ${className} · ${rule.code} - ${rule.name} saved permanently`,
+      });
+    },
+    [saveMarkSystem]
+  );
+
+  const saveExamSubjectMarkRule: SchoolContextValue['saveExamSubjectMarkRule'] = useCallback(
+    async ({
+      examName,
+      className,
+      subjectName,
+      fullMarks,
+      passMarks,
+      writtenMarks: explicitWritten,
+      oralMarks: explicitOral,
+      practicalMarks: explicitPractical,
+    }) => {
+      if (!authUser) return;
+      const cleanFull = Math.max(1, Math.min(500, Math.round(Number(fullMarks) || 100)));
+      const cleanPass = Math.max(0, Math.min(cleanFull, Math.round(Number(passMarks) || 0)));
+      const latest = normalizeMarkSystemConfig(markSystemRef.current);
+      const official = resolveOfficialSubject(subjectName);
+      const baseRule = (latest.classes[className] || []).find(
+        (r) => r.name.toLowerCase() === official.name.toLowerCase() || r.code === official.code
+      );
+
+      let writtenMarks = cleanFull;
+      let oralMarks = 0;
+      let practicalMarks = 0;
+
+      const hasExplicitBreakdown =
+        explicitWritten !== undefined ||
+        explicitOral !== undefined ||
+        explicitPractical !== undefined;
+
+      if (hasExplicitBreakdown) {
+        const w = Math.max(0, Math.round(Number(explicitWritten ?? 0)));
+        const o = Math.max(0, Math.round(Number(explicitOral ?? 0)));
+        const p = Math.max(0, Math.round(Number(explicitPractical ?? 0)));
+        if (w + o + p === cleanFull) {
+          writtenMarks = w;
+          oralMarks = o;
+          practicalMarks = p;
+        }
+      } else if (baseRule && cleanFull === baseRule.fullMarks) {
+        writtenMarks = baseRule.writtenMarks;
+        oralMarks = baseRule.oralMarks;
+        practicalMarks = baseRule.practicalMarks;
+      } else if (
+        baseRule &&
+        baseRule.writtenMarks === 0 &&
+        baseRule.oralMarks === 0 &&
+        baseRule.practicalMarks > 0
+      ) {
+        writtenMarks = 0;
+        oralMarks = 0;
+        practicalMarks = cleanFull;
+      }
+
+      const key = makeExamSubjectKey(examName, className, official.name);
+      const nextOverrides = {
+        ...(latest.examOverrides || {}),
+        [key]: {
+          fullMarks: cleanFull,
+          passMarks: cleanPass,
+          writtenMarks,
+          oralMarks,
+          practicalMarks,
+          updatedAt: new Date().toISOString(),
+          updatedBy: authUser.uid,
+        },
+      };
+
+      const nextConfig: MarkSystemConfig = {
+        ...latest,
+        examOverrides: nextOverrides,
+      };
+      await saveMarkSystem(nextConfig, {
+        toastMessage: `${examName} · Class ${className} · ${official.code} - ${official.name} (Total: ${cleanFull}, Pass: ${cleanPass}) saved`,
+      });
+    },
+    [authUser, saveMarkSystem]
+  );
+
+  const updateOwnProfile: SchoolContextValue['updateOwnProfile'] = useCallback(
+    async (patch) => {
+      if (!authUser || !currentProfile) return;
+      if (effectiveRole === 'student' || currentProfile.role === 'student') {
+        throw new Error('Student profiles are strictly read-only and cannot be edited.');
+      }
+      const newCode = patch.phoneCode ?? currentProfile.phoneCode ?? '+880';
+      const newNum = patch.phoneNumber ?? currentProfile.phoneNumber ?? '';
+      const newNorm = newNum ? normalizePhone(newCode, newNum) : '';
+
+      const nextAvatarUrl =
+        patch.avatarUrl !== undefined
+          ? patch.avatarUrl.slice(0, 160000)
+          : currentProfile.avatarUrl ?? '';
+      const nextSignatureUrl =
+        patch.signatureDataUrl !== undefined
+          ? patch.signatureDataUrl.slice(0, 120000)
+          : currentProfile.signatureDataUrl ?? '';
+
+      // Immediately persist profile photo, digital signature & uploaded documents to localStorage + IndexedDB
+      await persistProfileMediaLocally(authUser.uid, {
+        avatarUrl: nextAvatarUrl,
+        signatureDataUrl: nextSignatureUrl,
+        ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+        ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+        ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+        ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+        ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
+        ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+      });
+      if (
+        patch.signatureDataUrl !== undefined &&
+        (actualRole === 'headteacher' || isBootstrappedHT)
+      ) {
+        setSettings((prev) => {
+          const updated = {
+            ...prev,
+            headteacherSignature: nextSignatureUrl,
+            headteacherName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
+            ...(patch.fullNameBn !== undefined ? { headteacherNameBn: patch.fullNameBn.trim().slice(0, 120) } : {}),
+          };
+          void persistSchoolSettingsLocally(updated);
+          return updated;
+        });
+      }
+
+      if (isMobileMode) {
+        await runSchoolActionApi('updateOwnProfile', {
+          fullName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
+          ...(patch.fullNameBn !== undefined ? { fullNameBn: patch.fullNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.fatherName !== undefined ? { fatherName: patch.fatherName.trim().slice(0, 120) } : {}),
+          ...(patch.fatherNameBn !== undefined ? { fatherNameBn: patch.fatherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.motherName !== undefined ? { motherName: patch.motherName.trim().slice(0, 120) } : {}),
+          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+          ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+          ...(patch.sameAsPresentAddress !== undefined ? { sameAsPresentAddress: Boolean(patch.sameAsPresentAddress) } : {}),
+          ...(patch.identityDocType !== undefined ? { identityDocType: patch.identityDocType } : {}),
+          ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+          ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+          ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+          ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+          ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
+          ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+          phoneCode: newCode.slice(0, 10),
+          phoneNumber: newNum.slice(0, 24),
+          designation: (patch.designation ?? currentProfile.designation ?? '').slice(0, 100),
+          qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+          ...(patch.avatarUrl !== undefined ? { avatarUrl: nextAvatarUrl } : {}),
+          ...(patch.bio !== undefined ? { bio: patch.bio.slice(0, 500) } : {}),
+          ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
+          ...(patch.assignedClasses !== undefined
+            ? { assignedClasses: patch.assignedClasses.slice(0, 15) }
+            : {}),
+          signatureDataUrl: nextSignatureUrl,
+          newPassword: patch.newPassword || '',
+        });
+        await refreshServerState();
+        pushToast(
+          'success',
+          patch.newPassword
+            ? 'Profile and login password updated permanently'
+            : 'Profile photo, signature, documents & details saved permanently'
+        );
+        return;
+      }
+
+      if (newNorm && newNorm !== currentProfile.normalizedPhone) {
+        await checkDuplicatePhone(newNorm, authUser.uid);
+        if (currentProfile.normalizedPhone) {
+          await releasePhoneLock(currentProfile.normalizedPhone);
+        }
+        await registerPhoneLock(newNorm, 'user', authUser.uid);
+      }
+
+      const payload: Record<string, unknown> = {
+        fullName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
+        fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+        fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
+        fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
+        motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
+        motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+        ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+        ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+        sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
+        identityDocType: patch.identityDocType ?? currentProfile.identityDocType ?? 'nid',
+        ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+        ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+        ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+        ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+        ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
+        ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+        phoneCode: newCode.slice(0, 10),
+        phoneNumber: newNum.slice(0, 24),
+        normalizedPhone: newNorm.slice(0, 32),
+        designation: (patch.designation ?? currentProfile.designation ?? '').slice(0, 100),
+        qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+        subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
+        assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
+        bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
+        studentClass: (patch.studentClass ?? currentProfile.studentClass ?? '').slice(0, 40),
+        studentRoll: (patch.studentRoll ?? currentProfile.studentRoll ?? '').slice(0, 30),
+        avatarUrl: (patch.avatarUrl ?? currentProfile.avatarUrl ?? '').slice(0, 160000),
+        signatureDataUrl: (patch.signatureDataUrl ?? currentProfile.signatureDataUrl ?? '').slice(0, 120000),
+        securityPin: '',
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await updateDoc(doc(db, 'users', authUser.uid), payload);
+        if (firebaseUser && (patch.newPassword || newNorm)) {
+          const idToken = await firebaseUser.getIdToken();
+          await syncCredentialsApi(
+            {
+              fullName: payload.fullName as string,
+              phoneCode: newCode,
+              phoneNumber: newNum,
+              newPassword: patch.newPassword || undefined,
+              designation: payload.designation as string,
+              qualification: payload.qualification as string,
+              signatureDataUrl: payload.signatureDataUrl as string,
+            },
+            idToken
+          );
+        }
+        if (
+          patch.signatureDataUrl !== undefined &&
+          (actualRole === 'headteacher' || isBootstrappedHT)
+        ) {
+          await saveSettings({
+            headteacherSignature: patch.signatureDataUrl,
+            headteacherName: payload.fullName as string,
+          });
+        } else {
+          pushToast(
+            'success',
+            patch.newPassword
+              ? 'Profile and login password updated successfully'
+              : 'Profile updated successfully'
+          );
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${authUser.uid}`);
+      }
+    },
+    [
+      actualRole,
+      authUser,
+      checkDuplicatePhone,
+      currentProfile,
+      firebaseUser,
+      isBootstrappedHT,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      registerPhoneLock,
+      releasePhoneLock,
+      saveSettings,
+    ]
+  );
+
+  const updateUserAccount = useCallback(
+    async (
+      userId: string,
+      patch: Partial<Pick<UserProfile, 'role' | 'status' | 'fullName' | 'designation' | 'qualification'>>
+    ) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('updateUserAccount', { userId, ...patch });
+        await refreshServerState();
+        pushToast('success', 'Account role & status updated');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'users', userId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        if (patch.status === 'approved') {
+          void pushNotificationDoc(
+            'Account Approved',
+            `Your account has been approved by ${currentProfile?.fullName || 'School Administration'}.`,
+            'account',
+            userId,
+            'user',
+            userId
+          );
+        }
+        pushToast('success', 'Account role & status updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+      }
+    },
+    [currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+  );
+
+  const transferHeadteacherRole = useCallback(
+    async (targetUserId: string) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('transferHeadteacherRole', { targetUserId });
+        await refreshServerState();
+        pushToast('success', 'Headteacher leadership transferred successfully');
+        return;
+      }
+      try {
+        const target = users.find((u) => u.id === targetUserId || u.uid === targetUserId);
+        if (!target) {
+          throw new Error('Selected account was not found.');
+        }
+        const currentHeadteachers = users.filter(
+          (u) => u.role === 'headteacher' && u.status === 'approved' && u.id !== target.id
+        );
+        await updateDoc(doc(db, 'users', target.id), {
+          role: 'headteacher',
+          status: 'approved',
+          designation: target.designation || 'Headteacher',
+          updatedAt: serverTimestamp(),
+        });
+        for (const prev of currentHeadteachers) {
+          await updateDoc(doc(db, 'users', prev.id), {
+            role: 'teacher',
+            status: 'approved',
+            isProtected: false,
+            updatedAt: serverTimestamp(),
+          });
+          const prevStaff = staff.find((s) => s.normalizedPhone === prev.normalizedPhone);
+          if (prevStaff) {
+            await updateDoc(doc(db, 'staff', prevStaff.id), {
+              roleType: 'teacher',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        const targetStaff = staff.find((s) => s.normalizedPhone === target.normalizedPhone);
+        if (targetStaff) {
+          await updateDoc(doc(db, 'staff', targetStaff.id), {
+            roleType: 'headteacher',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await saveSettings({
+          headteacherName: target.fullName,
+          headteacherSignature: target.signatureDataUrl || '',
+        });
+        pushToast('success', `Headteacher role transferred to ${target.fullName}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, saveSettings, staff, users]
+  );
+
+  const rejectAndDeleteUser = useCallback(
+    async (user: UserProfile) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('rejectAndDeleteUser', { userId: user.uid || user.id });
+        await refreshServerState();
+        pushToast('info', `Account "${user.fullName}" permanently deleted`);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'users', user.id));
+        if (user.normalizedPhone) await releasePhoneLock(user.normalizedPhone);
+        pushToast('info', `Account "${user.fullName}" permanently deleted`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+  );
+
+  const addStudent: SchoolContextValue['addStudent'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      const norm = normalizePhone(input.phoneCode || '+880', input.phoneNumber || '');
+      if (!norm || norm.length < 6) {
+        throw new Error('Please enter a valid guardian mobile number.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('addStudent', { ...input });
+        await refreshServerState();
+        pushToast('success', `Student "${input.fullName.trim()}" added`);
+        return;
+      }
+      await checkDuplicatePhone(norm);
+      const id = generateSafeId('stu');
+      const payload = {
+        fullName: input.fullName.trim().slice(0, 120),
+        fullNameBn: (input.fullNameBn || '').trim().slice(0, 120),
+        fatherName: (input.fatherName || '').trim().slice(0, 120),
+        fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
+        motherName: (input.motherName || '').trim().slice(0, 120),
+        motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
+        className: input.className.slice(0, 40),
+        section: (input.section || 'A').slice(0, 20),
+        rollNumber: input.rollNumber.trim().slice(0, 30),
+        session: (input.session || settings.academicSession).slice(0, 32),
+        guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
+        phoneCode: (input.phoneCode || '+880').slice(0, 10),
+        phoneNumber: (input.phoneNumber || '').slice(0, 24),
+        normalizedPhone: norm,
+        address: (input.address || '').slice(0, 240),
+        ...(input.presentAddress ? { presentAddress: input.presentAddress } : {}),
+        ...(input.permanentAddress ? { permanentAddress: input.permanentAddress } : {}),
+        sameAsPresentAddress: Boolean(input.sameAsPresentAddress),
+        avatarUrl: (input.avatarUrl || '').slice(0, 160000),
+        identityDocType: input.identityDocType || 'birth_certificate',
+        ...(input.identityDoc !== undefined ? { identityDoc: input.identityDoc } : {}),
+        ...(input.fatherNidDoc !== undefined ? { fatherNidDoc: input.fatherNidDoc } : {}),
+        ...(input.motherNidDoc !== undefined ? { motherNidDoc: input.motherNidDoc } : {}),
+        ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
+        bloodGroup: (input.bloodGroup || '').slice(0, 10),
+        dateOfBirth: (input.dateOfBirth || '').slice(0, 24),
+        gender: (input.gender || 'Male').slice(0, 20),
+        status: input.status || 'active',
+        admissionType:
+          input.admissionType === 'regular' ? 'regular' : 'new_admission',
+        admissionYear: (input.admissionYear || input.session || settings.academicSession).slice(0, 16),
+        includeAdmissionFee: input.admissionType !== 'regular',
+        ...(input.dafEnabled !== undefined ? { dafEnabled: Boolean(input.dafEnabled) } : {}),
+        ...(input.dafEnabled && input.customAdmissionFee !== undefined && input.customAdmissionFee !== null
+          ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customAdmissionFee) || 0))) }
+          : {}),
+        ...(input.dmfEnabled !== undefined ? { dmfEnabled: Boolean(input.dmfEnabled) } : {}),
+        ...(input.customMonthlyFee !== undefined && input.customMonthlyFee !== null
+          ? {
+              dmfEnabled: input.dmfEnabled !== undefined ? Boolean(input.dmfEnabled) : true,
+              customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customMonthlyFee) || 0))),
+            }
+          : {}),
+        qrCodeValue: `CCS|STUDENT|${id}|${input.fullName.trim()}|${input.className}|${input.rollNumber.trim()}`.slice(0, 120),
+        schoolId: SCHOOL_ID,
+        ownerId: authUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'students', id), payload);
+        await registerPhoneLock(norm, 'student', id);
+        pushToast('success', `Student "${payload.fullName}" added`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `students/${id}`);
+      }
+    },
+    [authUser, checkDuplicatePhone, effectiveRole, isMobileMode, pushToast, refreshServerState, registerPhoneLock, settings.academicSession]
+  );
+
+  const updateStudent = useCallback(
+    async (studentId: string, patch: Partial<StudentRecord>) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStudent', { studentId, patch });
+        await refreshServerState();
+        pushToast('success', 'Student record updated');
+        return;
+      }
+      const existing = students.find((s) => s.id === studentId);
+      if (!existing) return;
+      const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
+      const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
+      const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
+      if (norm !== existing.normalizedPhone) {
+        await checkDuplicatePhone(norm, studentId);
+        await releasePhoneLock(existing.normalizedPhone);
+        await registerPhoneLock(norm, 'student', studentId);
+      }
+      const updatePayload: Record<string, unknown> = {
+        fullName: (patch.fullName ?? existing.fullName).slice(0, 120),
+        fullNameBn: (patch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 120),
+        fatherName: (patch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
+        fatherNameBn: (patch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 120),
+        motherName: (patch.motherName ?? existing.motherName ?? '').slice(0, 120),
+        motherNameBn: (patch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
+        className: (patch.className ?? existing.className).slice(0, 40),
+        section: (patch.section ?? existing.section ?? 'A').slice(0, 20),
+        rollNumber: (patch.rollNumber ?? existing.rollNumber).slice(0, 30),
+        session: (patch.session ?? existing.session ?? settings.academicSession).slice(0, 32),
+        guardianName: (patch.guardianName ?? existing.guardianName).slice(0, 120),
+        phoneCode: code.slice(0, 10),
+        phoneNumber: num.slice(0, 24),
+        normalizedPhone: norm,
+        address: (patch.address ?? existing.address ?? '').slice(0, 240),
+        ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+        ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+        sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
+        avatarUrl: (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 160000),
+        identityDocType: patch.identityDocType ?? existing.identityDocType ?? 'birth_certificate',
+        ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+        ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+        ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+        ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+        bloodGroup: (patch.bloodGroup ?? existing.bloodGroup ?? '').slice(0, 10),
+        dateOfBirth: (patch.dateOfBirth ?? existing.dateOfBirth ?? '').slice(0, 24),
+        gender: (patch.gender ?? existing.gender ?? 'Male').slice(0, 20),
+        status: patch.status ?? existing.status,
+        ...('admissionType' in patch || 'includeAdmissionFee' in patch
+          ? (() => {
+              const nextAdmType =
+                patch.admissionType === 'new_admission' ||
+                (patch.admissionType === undefined && patch.includeAdmissionFee === true)
+                  ? 'new_admission'
+                  : 'regular';
+              return {
+                admissionType: nextAdmType,
+                includeAdmissionFee: nextAdmType === 'new_admission',
+                ...(nextAdmType === 'new_admission'
+                  ? {
+                      admissionYear: (
+                        patch.admissionYear ||
+                        patch.session ||
+                        existing.admissionYear ||
+                        existing.session ||
+                        settings.academicSession
+                      ).slice(0, 16),
+                    }
+                  : {}),
+              };
+            })()
+          : {}),
+        ...('admissionYear' in patch && patch.admissionYear
+          ? { admissionYear: String(patch.admissionYear).slice(0, 16) }
+          : {}),
+        ...(effectiveRole === 'admin' || effectiveRole === 'headteacher'
+          ? {
+              ...('dafEnabled' in patch ? { dafEnabled: Boolean(patch.dafEnabled) } : {}),
+              ...('customAdmissionFee' in patch
+                ? {
+                    customAdmissionFee:
+                      patch.customAdmissionFee === null || patch.customAdmissionFee === undefined
+                        ? null
+                        : Math.max(0, Math.min(1000000, Math.round(Number(patch.customAdmissionFee) || 0))),
+                  }
+                : {}),
+              ...('dmfEnabled' in patch ? { dmfEnabled: Boolean(patch.dmfEnabled) } : {}),
+              ...('customMonthlyFee' in patch
+                ? {
+                    customMonthlyFee:
+                      patch.customMonthlyFee === null || patch.customMonthlyFee === undefined
+                        ? null
+                        : Math.max(0, Math.min(1000000, Math.round(Number(patch.customMonthlyFee) || 0))),
+                  }
+                : {}),
+            }
+          : {}),
+        ...('extraDues' in patch &&
+        (effectiveRole === 'admin' || effectiveRole === 'headteacher' || effectiveRole === 'accountant')
+          ? { extraDues: Array.isArray(patch.extraDues) ? patch.extraDues.slice(0, 50) : [] }
+          : {}),
+        qrCodeValue: `CCS|STUDENT|${studentId}|${(patch.fullName ?? existing.fullName)}|${(patch.className ?? existing.className)}|${(patch.rollNumber ?? existing.rollNumber)}`.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await updateDoc(doc(db, 'students', studentId), updatePayload);
+        pushToast('success', 'Student record updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+      }
+    },
+    [checkDuplicatePhone, effectiveRole, isMobileMode, pushToast, refreshServerState, registerPhoneLock, releasePhoneLock, settings.academicSession, students]
+  );
+
+  const deleteStudent = useCallback(
+    async (student: StudentRecord) => {
+      await recordExplicitDeletionLocally(student.id);
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteStudent', { studentId: student.id });
+        await refreshServerState();
+        pushToast('info', `Student "${student.fullName}" permanently deleted`);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'students', student.id));
+        await releasePhoneLock(student.normalizedPhone);
+        pushToast('info', `Student "${student.fullName}" permanently deleted`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `students/${student.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+  );
+
+  const promoteStudents = useCallback(
+    async (studentIds: string[], targetClass: string, targetSession: string) => {
+      const isGraduated = targetClass === 'Graduated/Passed Out';
+      if (isMobileMode) {
+        await runSchoolActionApi('promoteStudents', { studentIds, targetClass, targetSession });
+        await refreshServerState();
+        pushToast(
+          'success',
+          isGraduated
+            ? `Marked ${studentIds.length} student(s) as ${targetClass} (${targetSession})`
+            : `Promoted ${studentIds.length} student(s) to ${targetClass} (${targetSession})`
+        );
+        return;
+      }
+      for (const sid of studentIds) {
+        const s = students.find((x) => x.id === sid);
+        if (!s) continue;
+        try {
+          await updateDoc(doc(db, 'students', sid), {
+            className: targetClass,
+            session: targetSession,
+            status: isGraduated ? 'alumni' : 'promoted',
+            admissionType: 'regular',
+            includeAdmissionFee: false,
+            qrCodeValue: `CCS|STUDENT|${sid}|${s.fullName}|${targetClass}|${s.rollNumber}`.slice(0, 120),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `students/${sid}`);
+        }
+      }
+      pushToast(
+        'success',
+        isGraduated
+          ? `Marked ${studentIds.length} student(s) as ${targetClass} (${targetSession})`
+          : `Promoted ${studentIds.length} student(s) to ${targetClass} (${targetSession})`
+      );
+    },
+    [isMobileMode, pushToast, refreshServerState, students]
+  );
+
+  const addStaff: SchoolContextValue['addStaff'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      const norm = normalizePhone(input.phoneCode || '+880', input.phoneNumber || '');
+      if (!norm || norm.length < 6) {
+        throw new Error('Please enter a valid mobile number.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('addStaff', { ...input });
+        await refreshServerState();
+        pushToast('success', `${input.fullName.trim()} added to Teachers & Staff`);
+        return;
+      }
+      await checkDuplicatePhone(norm);
+      const id = generateSafeId('stf');
+      const subjects = (input.subjects || []).map((s) => s.trim()).filter(Boolean).slice(0, 10);
+      const assignedClasses = (input.assignedClasses || [])
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .slice(0, 15);
+      const payload = {
+        fullName: input.fullName.trim().slice(0, 120),
+        fullNameBn: (input.fullNameBn || '').trim().slice(0, 120),
+        fatherName: (input.fatherName || '').trim().slice(0, 120),
+        fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
+        motherName: (input.motherName || '').trim().slice(0, 120),
+        motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
+        roleType: input.roleType,
+        designation: input.designation.trim().slice(0, 100),
+        qualification: (input.qualification || '').trim().slice(0, 160),
+        subjects,
+        assignedClasses,
+        bio: (input.bio || '').trim().slice(0, 500),
+        avatarUrl: (input.avatarUrl || '').slice(0, 160000),
+        signatureDataUrl: (input.signatureDataUrl || '').slice(0, 120000),
+        address: (input.address || '').slice(0, 240),
+        ...(input.presentAddress ? { presentAddress: input.presentAddress } : {}),
+        ...(input.permanentAddress ? { permanentAddress: input.permanentAddress } : {}),
+        sameAsPresentAddress: Boolean(input.sameAsPresentAddress),
+        identityDocType: input.identityDocType || 'nid',
+        ...(input.identityDoc !== undefined ? { identityDoc: input.identityDoc } : {}),
+        ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
+        ...(input.academicCertificates !== undefined ? { academicCertificates: input.academicCertificates } : {}),
+        ...(input.trainingCertificates !== undefined ? { trainingCertificates: input.trainingCertificates } : {}),
+        phoneCode: (input.phoneCode || '+880').slice(0, 10),
+        phoneNumber: (input.phoneNumber || '').slice(0, 24),
+        normalizedPhone: norm,
+        email: (input.email || '').trim().slice(0, 160),
+        joiningDate: (input.joiningDate || getTodayISO()).slice(0, 24),
+        status: input.status || 'active',
+        qrCodeValue: `CCS|STAFF|${id}|${input.fullName.trim()}|${input.designation.trim()}`.slice(0, 120),
+        schoolId: SCHOOL_ID,
+        ownerId: authUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'staff', id), payload);
+        await registerPhoneLock(norm, 'staff', id);
+        pushToast('success', `${payload.fullName} added to Teachers & Staff`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `staff/${id}`);
+      }
+    },
+    [authUser, checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock]
+  );
+
+  const updateStaff = useCallback(
+    async (staffId: string, patch: Partial<StaffMember>) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStaff', { staffId, patch });
+        await refreshServerState();
+        pushToast('success', 'Teacher/Staff profile updated');
+        return;
+      }
+      const existing = staff.find((s) => s.id === staffId);
+      if (!existing) return;
+      const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
+      const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
+      const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
+      if (norm !== existing.normalizedPhone) {
+        await checkDuplicatePhone(norm, staffId);
+        await releasePhoneLock(existing.normalizedPhone);
+        await registerPhoneLock(norm, 'staff', staffId);
+      }
+      const subjects = (patch.subjects ?? existing.subjects ?? []).slice(0, 10);
+      const assignedClasses = (patch.assignedClasses ?? existing.assignedClasses ?? []).slice(0, 15);
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          fullName: (patch.fullName ?? existing.fullName).slice(0, 120),
+          fullNameBn: (patch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 120),
+          fatherName: (patch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
+          fatherNameBn: (patch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 120),
+          motherName: (patch.motherName ?? existing.motherName ?? '').slice(0, 120),
+          motherNameBn: (patch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
+          roleType: patch.roleType ?? existing.roleType,
+          designation: (patch.designation ?? existing.designation).slice(0, 100),
+          qualification: (patch.qualification ?? existing.qualification ?? '').slice(0, 160),
+          subjects,
+          assignedClasses,
+          bio: (patch.bio ?? existing.bio ?? '').slice(0, 500),
+          avatarUrl: (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 160000),
+          signatureDataUrl: (patch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 120000),
+          address: (patch.address ?? existing.address ?? '').slice(0, 240),
+          ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+          ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+          sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
+          identityDocType: patch.identityDocType ?? existing.identityDocType ?? 'nid',
+          ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+          ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+          ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
+          ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+          phoneCode: code.slice(0, 10),
+          phoneNumber: num.slice(0, 24),
+          normalizedPhone: norm,
+          email: (patch.email ?? existing.email ?? '').slice(0, 160),
+          joiningDate: (patch.joiningDate ?? existing.joiningDate ?? '').slice(0, 24),
+          ...('monthlySalary' in patch || existing.monthlySalary !== undefined
+            ? {
+                monthlySalary: Math.max(
+                  0,
+                  Math.min(10000000, Math.round(Number(patch.monthlySalary ?? existing.monthlySalary ?? 0) || 0))
+                ),
+              }
+            : {}),
+          status: patch.status ?? existing.status,
+          qrCodeValue: `CCS|STAFF|${staffId}|${(patch.fullName ?? existing.fullName)}|${(patch.designation ?? existing.designation)}`.slice(0, 120),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Teacher/Staff profile updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
+      }
+    },
+    [checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock, releasePhoneLock, staff]
+  );
+
+  const deleteStaff = useCallback(
+    async (member: StaffMember) => {
+      await recordExplicitDeletionLocally(member.id);
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteStaff', { staffId: member.id });
+        await refreshServerState();
+        pushToast('info', `${member.fullName} permanently deleted`);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'staff', member.id));
+        await releasePhoneLock(member.normalizedPhone);
+        pushToast('info', `${member.fullName} permanently deleted`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `staff/${member.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+  );
+
+  const triggerThreeDayLateAlarmFirestore = useCallback(
+    async (
+      targetType: 'student' | 'staff',
+      targetId: string,
+      targetName: string,
+      date: string,
+      inTime: string,
+      className?: string
+    ) => {
+      if (!authUser) return;
+      const streak = detectThreeDayConsecutiveLate(attendance, targetType, targetId, date, inTime);
+      if (!streak.triggered) return;
+      if (notifications.some((n) => n.relatedEntityId === streak.streakKey)) return;
+
+      let targetPhone = '';
+      let personTargetUid = targetId;
+      let assignedClassTeacherUid = '';
+
+      if (targetType === 'student') {
+        const stu = students.find((s) => s.id === targetId);
+        targetPhone = (stu?.normalizedPhone || stu?.phoneNumber || '').trim();
+        const stuUser = users.find(
+          (u) =>
+            (targetPhone && u.normalizedPhone === targetPhone) ||
+            (u.role === 'student' &&
+              u.studentClass?.toLowerCase() === (className || stu?.className || '').toLowerCase() &&
+              u.studentRoll === stu?.rollNumber)
+        );
+        if (stuUser) personTargetUid = stuUser.uid;
+        const ct = resolveAssignedClassTeacher(settings, className || stu?.className, staff, users);
+        if (ct?.userId) assignedClassTeacherUid = ct.userId;
+      } else {
+        const stf = staff.find((s) => s.id === targetId || s.ownerId === targetId);
+        const usr = users.find(
+          (u) => u.uid === targetId || (stf?.normalizedPhone && u.normalizedPhone === stf.normalizedPhone)
+        );
+        targetPhone = (stf?.normalizedPhone || usr?.normalizedPhone || '').trim();
+        if (usr) personTargetUid = usr.uid;
+      }
+
+      const personCopy = buildConsecutiveLatePersonNotice({
+        headteacherName: settings.headteacherName || 'Md. Sohel Rana',
+        headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
+        lateDates: streak.streakDates,
+      });
+      const mgmtCopy = buildConsecutiveLateManagementNotice({
+        headteacherName: settings.headteacherName || 'Md. Sohel Rana',
+        headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
+        targetType,
+        targetName,
+        className,
+        lateDates: streak.streakDates,
+      });
+
+      const personNotifId = generateSafeId('notif');
+      const mgmtNotifId = generateSafeId('notif');
+
+      try {
+        await setDoc(doc(db, 'notifications', personNotifId), {
+          title: personCopy.title.slice(0, 180),
+          message: personCopy.message.slice(0, 700),
+          category: 'attendance',
+          targetUid: personTargetUid.slice(0, 128),
+          relatedEntityType: 'attendance',
+          relatedEntityId: streak.streakKey.slice(0, 128),
+          alarmType: 'consecutive_late_person',
+          senderName: personCopy.senderName.slice(0, 140),
+          senderNameBn: personCopy.senderNameBn.slice(0, 140),
+          lateTargetType: targetType,
+          lateTargetId: targetId.slice(0, 128),
+          lateTargetName: targetName.slice(0, 120),
+          ...(className ? { lateTargetClass: className.slice(0, 40) } : {}),
+          ...(targetPhone ? { lateTargetPhone: targetPhone.slice(0, 30) } : {}),
+          lateDates: streak.streakDates.slice(0, 5),
+          requiresReasonReply: true,
+          isRead: false,
+          createdBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+
+        await setDoc(doc(db, 'notifications', mgmtNotifId), {
+          title: mgmtCopy.title.slice(0, 180),
+          message: mgmtCopy.message.slice(0, 700),
+          category: 'attendance',
+          targetUid: 'late_managers',
+          relatedEntityType: 'attendance',
+          relatedEntityId: `${streak.streakKey}_mgmt`.slice(0, 128),
+          alarmType: 'consecutive_late_management',
+          senderName: mgmtCopy.senderName.slice(0, 140),
+          senderNameBn: mgmtCopy.senderNameBn.slice(0, 140),
+          lateTargetType: targetType,
+          lateTargetId: targetId.slice(0, 128),
+          lateTargetName: targetName.slice(0, 120),
+          ...(className ? { lateTargetClass: className.slice(0, 40) } : {}),
+          ...(targetPhone ? { lateTargetPhone: targetPhone.slice(0, 30) } : {}),
+          lateDates: streak.streakDates.slice(0, 5),
+          ...(assignedClassTeacherUid ? { assignedClassTeacherUid } : {}),
+          linkedPersonNotifId: personNotifId,
+          isRead: false,
+          createdBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking automatic alarm
+      }
+    },
+    [attendance, authUser, notifications, settings, staff, students, users]
+  );
+
+  const markStudentAttendance = useCallback(
+    async (student: StudentRecord, date: string, status: AttendanceRecord['status']) => {
+      if (!authUser) return;
+      const nowTime = getCurrentHHMM();
+      if (isMobileMode) {
+        await runSchoolActionApi('markStudentAttendance', {
+          date,
+          targetId: student.id,
+          targetName: student.fullName.slice(0, 120),
+          className: student.className.slice(0, 40),
+          rollNumber: student.rollNumber.slice(0, 30),
+          status,
+          inTime: nowTime,
+        });
+        await refreshServerState();
+        return;
+      }
+      const existing = attendance.find(
+        (a) => a.date === date && a.targetType === 'student' && a.targetId === student.id
+      );
+      if (existing) {
+        try {
+          await updateDoc(doc(db, 'attendance', existing.id), {
+            status,
+            ...(status === 'present' || status === 'late'
+              ? { inTime: existing.inTime || nowTime }
+              : {}),
+            updatedAt: serverTimestamp(),
+          });
+          if (status === 'late') {
+            void triggerThreeDayLateAlarmFirestore(
+              'student',
+              student.id,
+              student.fullName,
+              date,
+              existing.inTime || nowTime,
+              student.className
+            );
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `attendance/${existing.id}`);
+        }
+        return;
+      }
+      const id = generateSafeId('att');
+      try {
+        await setDoc(doc(db, 'attendance', id), {
+          date,
+          targetType: 'student',
+          targetId: student.id,
+          targetName: student.fullName.slice(0, 120),
+          className: student.className.slice(0, 40),
+          rollNumber: student.rollNumber.slice(0, 30),
+          status,
+          inTime: status === 'present' || status === 'late' ? nowTime : '',
+          markedBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        if (status === 'late') {
+          void triggerThreeDayLateAlarmFirestore(
+            'student',
+            student.id,
+            student.fullName,
+            date,
+            nowTime,
+            student.className
+          );
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `attendance/${id}`);
+      }
+    },
+    [attendance, authUser, isMobileMode, refreshServerState, triggerThreeDayLateAlarmFirestore]
+  );
+
+  const markStaffCheckIn = useCallback(
+    async (
+      memberId: string,
+      memberName: string,
+      roleType: string,
+      lat: number,
+      lng: number,
+      distanceMeters: number,
+      withinGeofence: boolean
+    ) => {
+      if (!authUser) return;
+      const date = getTodayISO();
+      const inTime = getCurrentHHMM();
+      const isLate = inTime > (settings.lateThresholdTime || '08:30');
+      if (isMobileMode) {
+        await runSchoolActionApi('markStaffCheckIn', {
+          date,
+          targetId: memberId,
+          targetName: memberName.slice(0, 120),
+          roleType: roleType.slice(0, 40),
+          status: isLate ? 'late' : 'present',
+          inTime,
+          lat,
+          lng,
+          distanceMeters,
+          withinGeofence,
+        });
+        await refreshServerState();
+        pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
+        return;
+      }
+      const id = generateSafeId('att');
+      try {
+        await setDoc(doc(db, 'attendance', id), {
+          date,
+          targetType: 'staff',
+          targetId: memberId,
+          targetName: memberName.slice(0, 120),
+          roleType: roleType.slice(0, 40),
+          status: isLate ? 'late' : 'present',
+          inTime,
+          outTime: '',
+          workMinutes: 0,
+          overtimeMinutes: 0,
+          lat,
+          lng,
+          distanceMeters,
+          withinGeofence,
+          markedBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
+        void pushNotificationDoc(
+          'Staff GPS Check-In',
+          `${memberName} checked in at ${inTime} (${distanceMeters}m from campus).`,
+          'attendance'
+        );
+        if (isLate) {
+          void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `attendance/${id}`);
+      }
+    },
+    [
+      authUser,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+      settings.lateThresholdTime,
+      triggerThreeDayLateAlarmFirestore,
+    ]
+  );
+
+  const markStaffCheckOut = useCallback(
+    async (
+      record: AttendanceRecord,
+      lat?: number,
+      lng?: number,
+      distanceMeters?: number,
+      withinGeofence?: boolean
+    ) => {
+      const outTime = getCurrentHHMM();
+      const { workMinutes } = calculateWorkAndOvertime(
+        record.inTime || settings.attendanceStartTime || '08:00',
+        outTime
+      );
+      if (isMobileMode) {
+        await runSchoolActionApi('markStaffCheckOut', {
+          recordId: record.id,
+          outTime,
+          workMinutes,
+          overtimeMinutes: 0,
+          lat,
+          lng,
+          distanceMeters,
+          withinGeofence,
+        });
+        await refreshServerState();
+        pushToast('success', `Out-Time recorded (${outTime})`);
+        return;
+      }
+      const updatePayload: Record<string, unknown> = {
+        outTime,
+        workMinutes,
+        overtimeMinutes: 0,
+        updatedAt: serverTimestamp(),
+      };
+      if (lat !== undefined) updatePayload.lat = lat;
+      if (lng !== undefined) updatePayload.lng = lng;
+      if (distanceMeters !== undefined) updatePayload.distanceMeters = distanceMeters;
+      if (withinGeofence !== undefined) updatePayload.withinGeofence = withinGeofence;
+      try {
+        await updateDoc(doc(db, 'attendance', record.id), updatePayload);
+        pushToast('success', `Out-Time recorded (${outTime})`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `attendance/${record.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, settings.attendanceStartTime]
+  );
+
+  const markBypassPresent: SchoolContextValue['markBypassPresent'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      if (effectiveRole !== 'headteacher' && effectiveRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can mark Bypass Present.');
+      }
+      const cleanReason = input.bypassReason.trim().slice(0, 300);
+      if (cleanReason.length < 2) {
+        throw new Error('A mandatory reason is required to mark Bypass Present.');
+      }
+      const inTime = getCurrentHHMM();
+      const markerName = (currentProfile?.fullName || authUser.displayName || 'School Admin').slice(0, 120);
+      if (isMobileMode) {
+        await runSchoolActionApi('markBypassPresent', {
+          targetType: input.targetType,
+          targetId: input.targetId,
+          targetName: input.targetName.slice(0, 120),
+          date: input.date,
+          inTime,
+          bypassReason: cleanReason,
+          className: input.className || '',
+          rollNumber: input.rollNumber || '',
+          roleType: input.roleType || 'teacher',
+        });
+        await refreshServerState();
+        pushToast('success', `Bypass Present saved for ${input.targetName}`);
+        return;
+      }
+      const existing = attendance.find(
+        (a) =>
+          a.date === input.date &&
+          a.targetType === input.targetType &&
+          a.targetId === input.targetId
+      );
+      if (existing) {
+        try {
+          await updateDoc(doc(db, 'attendance', existing.id), {
+            status: 'present',
+            inTime: existing.inTime || inTime,
+            isBypassPresent: true,
+            bypassReason: cleanReason,
+            bypassMarkedByName: markerName,
+            markedBy: authUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', `Bypass Present saved for ${input.targetName}`);
+          void pushNotificationDoc(
+            'Bypass Present Recorded',
+            `${input.targetName} was marked Bypass Present for ${input.date} by ${markerName}. Reason: ${cleanReason}`,
+            'attendance',
+            'all',
+            'attendance',
+            existing.id
+          );
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `attendance/${existing.id}`);
+        }
+        return;
+      }
+      const id = generateSafeId('att');
+      try {
+        await setDoc(doc(db, 'attendance', id), {
+          date: input.date,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          targetName: input.targetName.slice(0, 120),
+          ...(input.targetType === 'student'
+            ? {
+                className: (input.className || '').slice(0, 40),
+                rollNumber: (input.rollNumber || '').slice(0, 30),
+              }
+            : {
+                roleType: (input.roleType || 'teacher').slice(0, 40),
+                outTime: '',
+                workMinutes: 0,
+                overtimeMinutes: 0,
+                withinGeofence: true,
+              }),
+          status: 'present',
+          inTime,
+          isBypassPresent: true,
+          bypassReason: cleanReason,
+          bypassMarkedByName: markerName,
+          markedBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Bypass Present saved for ${input.targetName}`);
+        void pushNotificationDoc(
+          'Bypass Present Recorded',
+          `${input.targetName} was marked Bypass Present for ${input.date} by ${markerName}. Reason: ${cleanReason}`,
+          'attendance',
+          'all',
+          'attendance',
+          id
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `attendance/${id}`);
+      }
+    },
+    [
+      attendance,
+      authUser,
+      currentProfile?.fullName,
+      effectiveRole,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const createNotice: SchoolContextValue['createNotice'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      if (isMobileMode) {
+        await runSchoolActionApi('createNotice', { ...input });
+        await refreshServerState();
+        pushToast('success', 'Notice published to Notice Board');
+        return;
+      }
+      const id = generateSafeId('notice');
+      try {
+        await setDoc(doc(db, 'notices', id), {
+          title: input.title.trim().slice(0, 200),
+          body: input.body.trim().slice(0, 4000),
+          category: input.category.trim().slice(0, 40) || 'General',
+          attachmentLabel: (input.attachmentLabel || '').trim().slice(0, 160),
+          priority: input.priority,
+          status: 'published',
+          authorName: (currentProfile?.fullName || authUser.displayName || 'School Admin').slice(0, 120),
+          authorRole: actualRole,
+          authorId: authUser.uid,
+          isPinned: Boolean(input.isPinned),
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Notice published to Notice Board');
+        void pushNotificationDoc(
+          `New Notice: ${input.title.trim().slice(0, 80)}`,
+          input.body.trim().slice(0, 160),
+          'notice',
+          'all',
+          'notice',
+          id
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `notices/${id}`);
+      }
+    },
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+  );
+
+  const toggleArchiveNotice = useCallback(
+    async (notice: NoticeRecord) => {
+      const nextStatus = notice.status === 'published' ? 'archived' : 'published';
+      if (isMobileMode) {
+        await runSchoolActionApi('toggleArchiveNotice', { noticeId: notice.id });
+        await refreshServerState();
+        pushToast('info', nextStatus === 'archived' ? 'Notice archived (preserved in Notice Board)' : 'Notice republished');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'notices', notice.id), {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('info', nextStatus === 'archived' ? 'Notice archived (preserved in Notice Board)' : 'Notice republished');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notices/${notice.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const deleteNotice = useCallback(
+    async (noticeId: string) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteNotice', { noticeId });
+        await refreshServerState();
+        pushToast('info', 'Notice removed');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'notices', noticeId));
+        pushToast('info', 'Notice removed');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `notices/${noticeId}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const submitAdmission: SchoolContextValue['submitAdmission'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      const norm = normalizePhone(input.phoneCode, input.phoneNumber);
+      if (!norm || norm.length < 6) {
+        throw new Error('Please enter a valid guardian mobile number.');
+      }
+      const mismatches = Array.isArray(input.verificationMismatches)
+        ? input.verificationMismatches.slice(0, 25)
+        : [];
+      const verificationStatus =
+        input.verificationStatus || (mismatches.length > 0 ? 'mismatch' : 'unverified');
+      const checkedAt = input.verificationCheckedAt || new Date().toISOString();
+      if (isMobileMode) {
+        await runSchoolActionApi('submitAdmission', {
+          ...input,
+          verificationStatus,
+          verificationMismatches: mismatches,
+          verificationSummary: input.verificationSummary || '',
+          verificationCheckedAt: checkedAt,
+        });
+        await refreshServerState();
+        pushToast(
+          verificationStatus === 'mismatch' ? 'info' : 'success',
+          verificationStatus === 'mismatch'
+            ? 'Admission submitted with document verification alert for Admin & Headteacher review'
+            : 'Admission application submitted for Head Teacher approval'
+        );
+        return;
+      }
+      await checkDuplicatePhone(norm);
+      const id = generateSafeId('adm');
+      try {
+        await setDoc(doc(db, 'admissions', id), {
+          applicantName: input.applicantName.trim().slice(0, 120),
+          applicantNameBn: (input.applicantNameBn || '').trim().slice(0, 120),
+          fatherName: (input.fatherName || '').trim().slice(0, 120),
+          fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
+          motherName: (input.motherName || '').trim().slice(0, 120),
+          motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
+          appliedClass: input.appliedClass.slice(0, 40),
+          guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
+          phoneCode: input.phoneCode.slice(0, 10),
+          phoneNumber: input.phoneNumber.slice(0, 24),
+          normalizedPhone: norm,
+          previousSchool: (input.previousSchool || '').trim().slice(0, 160),
+          dateOfBirth: (input.dateOfBirth || '').slice(0, 24),
+          gender: (input.gender || 'Male').slice(0, 20),
+          address: (input.address || '').trim().slice(0, 240),
+          ...(input.presentAddress ? { presentAddress: input.presentAddress } : {}),
+          ...(input.permanentAddress ? { permanentAddress: input.permanentAddress } : {}),
+          sameAsPresentAddress: Boolean(input.sameAsPresentAddress),
+          identityDocType: input.identityDocType || 'birth_certificate',
+          ...(input.identityDoc !== undefined ? { identityDoc: input.identityDoc } : {}),
+          ...(input.fatherNidDoc !== undefined ? { fatherNidDoc: input.fatherNidDoc } : {}),
+          ...(input.motherNidDoc !== undefined ? { motherNidDoc: input.motherNidDoc } : {}),
+          ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
+          admissionType: 'new_admission',
+          admissionYear: (input.admissionYear || settings.academicSession).slice(0, 16),
+          dafEnabled: Boolean(input.dafEnabled),
+          ...(input.dafEnabled && input.customAdmissionFee !== undefined && input.customAdmissionFee !== null
+            ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customAdmissionFee) || 0))) }
+            : {}),
+          dmfEnabled: Boolean(input.dmfEnabled),
+          ...(input.dmfEnabled && input.customMonthlyFee !== undefined && input.customMonthlyFee !== null
+            ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customMonthlyFee) || 0))) }
+            : {}),
+          verificationStatus,
+          verificationMismatches: mismatches,
+          ...(input.verificationSummary ? { verificationSummary: input.verificationSummary.slice(0, 500) } : {}),
+          verificationCheckedAt: checkedAt,
+          status: 'pending',
+          submittedBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await registerPhoneLock(norm, 'admission', id);
+        pushToast(
+          verificationStatus === 'mismatch' ? 'info' : 'success',
+          verificationStatus === 'mismatch'
+            ? 'Admission submitted with document verification alert for Admin & Headteacher review'
+            : 'Admission application submitted for Head Teacher approval'
+        );
+        if (verificationStatus === 'mismatch' && mismatches.length > 0) {
+          const fieldSummary = mismatches
+            .slice(0, 4)
+            .map((m) => m.labelEn)
+            .join(', ');
+          void pushNotificationDoc(
+            `⚠️ Admission Document Mismatch: ${input.applicantName}`,
+            `${mismatches.length} mismatch/typing issue(s) found (${fieldSummary}) for Class ${input.appliedClass}. Open to review red-marked fields and resolve before approval.`,
+            'admission',
+            'admins',
+            'admission',
+            id
+          );
+        } else {
+          void pushNotificationDoc(
+            'New Admission Application',
+            `${input.applicantName} applied for ${input.appliedClass}.`,
+            'admission',
+            'admins',
+            'admission',
+            id
+          );
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `admissions/${id}`);
+      }
+    },
+    [authUser, checkDuplicatePhone, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, registerPhoneLock, settings.academicSession]
+  );
+
+  const updateAdmission: SchoolContextValue['updateAdmission'] = useCallback(
+    async (admissionId, patch) => {
+      if (!authUser) return;
+      if (isMobileMode) {
+        await runSchoolActionApi('updateAdmission', { admissionId, patch });
+        await refreshServerState();
+        pushToast(
+          'success',
+          patch.markResolved
+            ? 'Admission fields corrected and red-marked errors resolved'
+            : 'Admission application updated'
+        );
+        return;
+      }
+      const existing = admissions.find((a) => a.id === admissionId);
+      const resolverName = (currentProfile?.fullName || authUser.displayName || 'School Admin').slice(0, 120);
+      const nowIso = new Date().toISOString();
+      const updatePayload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (patch.applicantName !== undefined && patch.applicantName.trim()) {
+        updatePayload.applicantName = patch.applicantName.trim().slice(0, 120);
+      }
+      if (patch.applicantNameBn !== undefined) {
+        updatePayload.applicantNameBn = patch.applicantNameBn.trim().slice(0, 160);
+      }
+      if (patch.fatherName !== undefined) {
+        updatePayload.fatherName = patch.fatherName.trim().slice(0, 120);
+      }
+      if (patch.fatherNameBn !== undefined) {
+        updatePayload.fatherNameBn = patch.fatherNameBn.trim().slice(0, 160);
+      }
+      if (patch.motherName !== undefined) {
+        updatePayload.motherName = patch.motherName.trim().slice(0, 120);
+      }
+      if (patch.motherNameBn !== undefined) {
+        updatePayload.motherNameBn = patch.motherNameBn.trim().slice(0, 160);
+      }
+      if (patch.guardianName !== undefined && patch.guardianName.trim()) {
+        updatePayload.guardianName = patch.guardianName.trim().slice(0, 120);
+      }
+      if (patch.appliedClass !== undefined) {
+        updatePayload.appliedClass = patch.appliedClass.trim().slice(0, 40);
+      }
+      if (patch.dateOfBirth !== undefined) {
+        updatePayload.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
+      }
+      if (patch.gender !== undefined) {
+        updatePayload.gender = patch.gender.trim().slice(0, 20);
+      }
+      if (patch.previousSchool !== undefined) {
+        updatePayload.previousSchool = patch.previousSchool.trim().slice(0, 160);
+      }
+      if (patch.address !== undefined) {
+        updatePayload.address = patch.address.trim().slice(0, 320);
+      }
+      if (patch.markResolved) {
+        updatePayload.verificationStatus = 'verified';
+        updatePayload.verificationMismatches = (existing?.verificationMismatches || []).map((m) => ({
+          ...m,
+          resolved: true,
+        }));
+        updatePayload.verificationResolvedAt = nowIso;
+        updatePayload.verificationResolvedBy = resolverName;
+        updatePayload.verificationSummary = `All flagged fields reviewed and resolved by ${resolverName}.`;
+      }
+      try {
+        await updateDoc(doc(db, 'admissions', admissionId), updatePayload);
+        pushToast(
+          'success',
+          patch.markResolved
+            ? 'Admission fields corrected and red-marked errors resolved'
+            : 'Admission application updated'
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `admissions/${admissionId}`);
+      }
+    },
+    [admissions, authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const approveAdmission: SchoolContextValue['approveAdmission'] = useCallback(
+    async (admission, options) => {
+      if (!authUser) return;
+      const unresolvedMismatches = (admission.verificationMismatches || []).filter((m) => !m.resolved);
+      const hasUnresolved =
+        admission.verificationStatus === 'mismatch' || unresolvedMismatches.length > 0;
+      const cleanOverrideReason = (options?.overrideReason || '').trim().slice(0, 400);
+      if (hasUnresolved && cleanOverrideReason.length < 3) {
+        throw new Error(
+          'Please resolve the red-marked verification errors first or provide a mandatory Override Reason.'
+        );
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('approveAdmission', {
+          admissionId: admission.id,
+          ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
+        });
+        await refreshServerState();
+        pushToast('success', `${admission.applicantName} approved and enrolled`);
+        return;
+      }
+      try {
+        const approverName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
+        const nowIso = new Date().toISOString();
+        await updateDoc(doc(db, 'admissions', admission.id), {
+          status: 'approved',
+          reviewedBy: authUser.uid,
+          ...(cleanOverrideReason
+            ? {
+                approvalOverrideReason: cleanOverrideReason,
+                approvalOverrideBy: approverName,
+                approvalOverrideAt: nowIso,
+              }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+        const classStudents = students.filter((s) => s.className === admission.appliedClass);
+        const nextRoll = String(classStudents.length + 101);
+        const stuId = generateSafeId('stu');
+        await setDoc(doc(db, 'students', stuId), {
+          fullName: admission.applicantName.slice(0, 120),
+          fullNameBn: (admission.applicantNameBn || '').slice(0, 120),
+          fatherName: (admission.fatherName || '').slice(0, 120),
+          fatherNameBn: (admission.fatherNameBn || '').slice(0, 120),
+          motherName: (admission.motherName || '').slice(0, 120),
+          motherNameBn: (admission.motherNameBn || '').slice(0, 120),
+          className: admission.appliedClass.slice(0, 40),
+          section: 'A',
+          rollNumber: nextRoll,
+          session: settings.academicSession,
+          guardianName: admission.guardianName.slice(0, 120),
+          phoneCode: admission.phoneCode || '+880',
+          phoneNumber: admission.phoneNumber || '',
+          normalizedPhone: admission.normalizedPhone,
+          address: admission.address || '',
+          ...(admission.presentAddress ? { presentAddress: admission.presentAddress } : {}),
+          ...(admission.permanentAddress ? { permanentAddress: admission.permanentAddress } : {}),
+          sameAsPresentAddress: Boolean(admission.sameAsPresentAddress),
+          identityDocType: admission.identityDocType || 'birth_certificate',
+          ...(admission.identityDoc !== undefined ? { identityDoc: admission.identityDoc } : {}),
+          ...(admission.fatherNidDoc !== undefined ? { fatherNidDoc: admission.fatherNidDoc } : {}),
+          ...(admission.motherNidDoc !== undefined ? { motherNidDoc: admission.motherNidDoc } : {}),
+          ...(admission.nidDocuments !== undefined ? { nidDocuments: admission.nidDocuments } : {}),
+          bloodGroup: '',
+          dateOfBirth: admission.dateOfBirth || '',
+          gender: admission.gender || 'Male',
+          status: 'active',
+          admissionType: admission.admissionType === 'regular' ? 'regular' : 'new_admission',
+          admissionYear: (admission.admissionYear || settings.academicSession).slice(0, 16),
+          includeAdmissionFee: admission.admissionType !== 'regular',
+          ...(admission.dafEnabled ? { dafEnabled: true } : {}),
+          ...(admission.dafEnabled && admission.customAdmissionFee !== undefined && admission.customAdmissionFee !== null
+            ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customAdmissionFee) || 0))) }
+            : {}),
+          ...(admission.dmfEnabled ? { dmfEnabled: true } : {}),
+          ...(admission.dmfEnabled && admission.customMonthlyFee !== undefined && admission.customMonthlyFee !== null
+            ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customMonthlyFee) || 0))) }
+            : {}),
+          qrCodeValue: `CCS|STUDENT|${stuId}|${admission.applicantName}|${admission.appliedClass}|${nextRoll}`.slice(0, 120),
+          schoolId: SCHOOL_ID,
+          ownerId: authUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `${admission.applicantName} approved and enrolled (Roll ${nextRoll})`);
+        void pushNotificationDoc(
+          'Admission Approved',
+          cleanOverrideReason
+            ? `${admission.applicantName} admitted to Class ${admission.appliedClass} (Roll ${nextRoll}) with Override Reason: ${cleanOverrideReason}`
+            : `${admission.applicantName} has been admitted to Class ${admission.appliedClass} (Roll ${nextRoll}).`,
+          'admission',
+          admission.submittedBy || 'admins',
+          'admission',
+          admission.id
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `admissions/${admission.id}`);
+      }
+    },
+    [authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings.academicSession, students]
+  );
+
+  const rejectAndDeleteAdmission = useCallback(
+    async (admission: AdmissionRecord) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('rejectAndDeleteAdmission', { admissionId: admission.id });
+        await refreshServerState();
+        pushToast('info', `Application for "${admission.applicantName}" rejected and permanently deleted`);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'admissions', admission.id));
+        await releasePhoneLock(admission.normalizedPhone);
+        void pushNotificationDoc(
+          'Admission Application Rejected',
+          `The admission application for ${admission.applicantName} (Class ${admission.appliedClass}) was rejected.`,
+          'admission',
+          admission.submittedBy || 'all',
+          'admission',
+          admission.id
+        );
+        pushToast('info', `Application for "${admission.applicantName}" rejected and permanently deleted`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `admissions/${admission.id}`);
+      }
+    },
+    [isMobileMode, pushNotificationDoc, pushToast, refreshServerState, releasePhoneLock]
+  );
+
+  const addExamRoutine: SchoolContextValue['addExamRoutine'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      const resolvedSub = resolveOfficialSubject(input.subject, input.subjectCode);
+      const subjectCode = String(input.subjectCode || resolvedSub.code).trim().slice(0, 16);
+      const subjectName = resolvedSub.name;
+      if (isMobileMode) {
+        await runSchoolActionApi('addExamRoutine', {
+          ...input,
+          subjectCode,
+          subject: subjectName,
+        });
+        await refreshServerState();
+        pushToast('success', `Exam routine added: ${subjectCode} - ${subjectName}`);
+        return;
+      }
+      const id = generateSafeId('rtn');
+      try {
+        await setDoc(doc(db, 'examRoutines', id), {
+          examName: input.examName.trim().slice(0, 120),
+          className: input.className.slice(0, 40),
+          session: (input.session || settings.academicSession).slice(0, 32),
+          subjectCode,
+          subject: subjectName.slice(0, 100),
+          examDate: input.examDate.slice(0, 24),
+          startTime: input.startTime.slice(0, 16),
+          endTime: input.endTime.slice(0, 16),
+          roomNumber: (input.roomNumber || 'Room 101').slice(0, 40),
+          createdBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Exam routine added: ${subjectCode} - ${subjectName}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `examRoutines/${id}`);
+      }
+    },
+    [authUser, isMobileMode, pushToast, refreshServerState, settings.academicSession]
+  );
+
+  const deleteExamRoutine = useCallback(
+    async (id: string) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteExamRoutine', { id });
+        await refreshServerState();
+        pushToast('info', 'Exam schedule removed');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'examRoutines', id));
+        pushToast('info', 'Exam schedule removed');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `examRoutines/${id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const saveExamRoutineSheet: SchoolContextValue['saveExamRoutineSheet'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      const session = (input.session || settings.academicSession || '2026').trim().slice(0, 16);
+      const examName = input.examName.trim().slice(0, 140);
+      const startTime = (input.startTime || '10:00').trim().slice(0, 16);
+      const endTime = (input.endTime || '12:00').trim().slice(0, 16);
+      const cleanRows: ExamRoutineDateRow[] = sortRoutineRows(
+        (input.rows || [])
+          .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.examDate || '').trim()))
+          .map((r) => {
+            const iso = String(r.examDate).trim().slice(0, 10);
+            const cleanSubjects: Record<string, string> = {};
+            Object.entries(r.subjects || {}).forEach(([cls, sub]) => {
+              const val = String(sub || '').trim().slice(0, 100);
+              if (val) cleanSubjects[cls] = val;
+            });
+            return {
+              id: (r.id || generateSafeId('rrow')).slice(0, 80),
+              examDate: iso,
+              dayName: (r.dayName || getDayNameFromISO(iso).en || '').slice(0, 24),
+              subjects: cleanSubjects,
+            };
+          })
+      );
+
+      if (input.submitForApproval && cleanRows.length === 0) {
+        throw new Error('Please add and save at least one exam date row before submitting.');
+      }
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok: boolean; sheet: MasterExamRoutineRecord }>(
+          'saveExamRoutineSheet',
+          {
+            ...(input.id ? { id: input.id } : {}),
+            examKey: input.examKey,
+            examName,
+            session,
+            startTime,
+            endTime,
+            rows: cleanRows,
+            submitForApproval: Boolean(input.submitForApproval),
+          }
+        );
+        await refreshServerState();
+        pushToast(
+          'success',
+          input.submitForApproval
+            ? 'Final Exam Routine submitted to Headteacher for approval.'
+            : 'Exam Routine draft saved.'
+        );
+        return res.sheet;
+      }
+
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'School Staff').slice(0, 140);
+      const nowIso = new Date().toISOString();
+      const existing = examRoutineSheets.find(
+        (s) =>
+          (input.id && s.id === input.id) ||
+          (s.examKey === input.examKey && s.session === session)
+      );
+      const nextStatus: MasterExamRoutineRecord['status'] = input.submitForApproval
+        ? 'pending_headteacher'
+        : 'draft';
+
+      const id = existing ? existing.id : generateSafeId('exrtn');
+      const payload: Omit<MasterExamRoutineRecord, 'id'> = {
+        examKey: input.examKey.slice(0, 48),
+        examName,
+        session,
+        startTime,
+        endTime,
+        rows: cleanRows,
+        status: nextStatus,
+        createdBy: existing?.createdBy || authUser.uid,
+        createdByName: existing?.createdByName || actorName,
+        ...(input.submitForApproval ? { submittedAt: nowIso } : {}),
+        schoolId: SCHOOL_ID,
+      };
+
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'examRoutineSheets', id), {
+            examName,
+            startTime,
+            endTime,
+            rows: cleanRows,
+            status: nextStatus,
+            ...(input.submitForApproval ? { submittedAt: nowIso } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'examRoutineSheets', id), {
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (input.submitForApproval) {
+          const firstDate = cleanRows[0]?.examDate || '';
+          const lastDate = cleanRows[cleanRows.length - 1]?.examDate || '';
+          void pushNotificationDoc(
+            `Exam Routine Approval Required: ${examName}`,
+            `${actorName} submitted the final Exam Routine for ${examName} (${cleanRows.length} exam dates: ${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}). Tap to review, edit, or Approve & Publish.`,
+            'exam_routine',
+            'headteacher',
+            'exam_routine',
+            id
+          );
+          pushToast('success', 'Final Exam Routine submitted to Headteacher for approval.');
+        } else {
+          pushToast('success', 'Exam Routine draft saved.');
+        }
+
+        return { id, ...payload };
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `examRoutineSheets/${id}`
+        );
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examRoutineSheets,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+      settings.academicSession,
+    ]
+  );
+
+  const approveExamRoutineSheet: SchoolContextValue['approveExamRoutineSheet'] = useCallback(
+    async (sheetId, edited) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (isMobileMode) {
+        await runSchoolActionApi('approveExamRoutineSheet', {
+          id: sheetId,
+          ...(edited || {}),
+        });
+        await refreshServerState();
+        pushToast(
+          'success',
+          "Exam Routine approved and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards."
+        );
+        return;
+      }
+      const existing = examRoutineSheets.find((s) => s.id === sheetId);
+      if (!existing) throw new Error('Exam Routine not found.');
+      const nextRows = edited?.rows
+        ? sortRoutineRows(
+            edited.rows
+              .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.examDate || '').trim()))
+              .map((r) => {
+                const iso = String(r.examDate).trim().slice(0, 10);
+                const cleanSubjects: Record<string, string> = {};
+                Object.entries(r.subjects || {}).forEach(([cls, sub]) => {
+                  const val = String(sub || '').trim().slice(0, 100);
+                  if (val) cleanSubjects[cls] = val;
+                });
+                return {
+                  id: (r.id || generateSafeId('rrow')).slice(0, 80),
+                  examDate: iso,
+                  dayName: (r.dayName || getDayNameFromISO(iso).en || '').slice(0, 24),
+                  subjects: cleanSubjects,
+                };
+              })
+          )
+        : existing.rows;
+      if (nextRows.length === 0) {
+        throw new Error('At least one exam date row is required to approve the routine.');
+      }
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 140);
+      const nowIso = new Date().toISOString();
+      try {
+        await updateDoc(doc(db, 'examRoutineSheets', sheetId), {
+          startTime: (edited?.startTime || existing.startTime || '10:00').trim().slice(0, 16),
+          endTime: (edited?.endTime || existing.endTime || '12:00').trim().slice(0, 16),
+          rows: nextRows,
+          status: 'published',
+          headteacherApprovedBy: authUser.uid,
+          headteacherApprovedByName: actorName,
+          headteacherApprovedAt: nowIso,
+          updatedAt: serverTimestamp(),
+        });
+        const firstDate = nextRows[0]?.examDate || '';
+        const lastDate = nextRows[nextRows.length - 1]?.examDate || '';
+        void pushNotificationDoc(
+          `Exam Routine Published: ${existing.examName}`,
+          `${existing.examName} routine has been approved by Headteacher (${actorName}) and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards (${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}).`,
+          'exam_routine',
+          'all',
+          'exam_routine',
+          sheetId
+        );
+        pushToast(
+          'success',
+          "Exam Routine approved and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards."
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `examRoutineSheets/${sheetId}`);
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examRoutineSheets,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const rejectExamRoutineSheet: SchoolContextValue['rejectExamRoutineSheet'] = useCallback(
+    async (sheetId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (isMobileMode) {
+        await runSchoolActionApi('rejectExamRoutineSheet', { id: sheetId });
+        await refreshServerState();
+        pushToast('info', 'Exam Routine returned to draft for revision.');
+        return;
+      }
+      const existing = examRoutineSheets.find((s) => s.id === sheetId);
+      if (!existing) throw new Error('Exam Routine not found.');
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 140);
+      try {
+        await updateDoc(doc(db, 'examRoutineSheets', sheetId), {
+          status: 'draft',
+          updatedAt: serverTimestamp(),
+        });
+        void pushNotificationDoc(
+          `Exam Routine Returned for Revision: ${existing.examName}`,
+          `Headteacher (${actorName}) returned the Exam Routine for ${existing.examName} to draft for revision.`,
+          'exam_routine',
+          existing.createdBy || 'all',
+          'exam_routine',
+          sheetId
+        );
+        pushToast('info', 'Exam Routine returned to draft for revision.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `examRoutineSheets/${sheetId}`);
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examRoutineSheets,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const deleteExamRoutineSheet: SchoolContextValue['deleteExamRoutineSheet'] = useCallback(
+    async (sheetId) => {
+      if (!authUser) throw new Error('Not signed in');
+      recordExplicitDeletionLocally(sheetId);
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteExamRoutineSheet', { id: sheetId });
+        await refreshServerState();
+        pushToast('info', 'Exam Routine removed.');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'examRoutineSheets', sheetId));
+        pushToast('info', 'Exam Routine removed.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `examRoutineSheets/${sheetId}`);
+        throw err;
+      }
+    },
+    [authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const saveExamSchedule: SchoolContextValue['saveExamSchedule'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      const session = (input.session || settings.academicSession || '2026').trim().slice(0, 16);
+      const examName = input.examName.trim().slice(0, 140);
+      const cleanDates: ExamScheduleDates = {
+        examStartDate: input.dates.examStartDate.trim(),
+        examEndDate: input.dates.examEndDate.trim(),
+        markEntryDate: input.dates.markEntryDate.trim(),
+        markEntryLastDate: input.dates.markEntryLastDate.trim(),
+        resultPrepareDate: input.dates.resultPrepareDate.trim(),
+        resultPublishedDate: input.dates.resultPublishedDate.trim(),
+      };
+      const dateVals = Object.values(cleanDates);
+      if (dateVals.some((v) => !/^\d{4}-\d{2}-\d{2}$/.test(v))) {
+        throw new Error('All 6 examination schedule dates are required.');
+      }
+      if (cleanDates.examEndDate < cleanDates.examStartDate) {
+        throw new Error('Exam End Date cannot be earlier than Exam Start Date.');
+      }
+      if (cleanDates.markEntryLastDate < cleanDates.markEntryDate) {
+        throw new Error('Mark Entry Last Date cannot be earlier than Mark Entry Date.');
+      }
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{
+          ok: boolean;
+          stage: 'pending_headteacher' | 'pending_admin';
+        }>('saveExamSchedule', {
+          ...(input.id ? { id: input.id } : {}),
+          examKey: input.examKey,
+          examName,
+          session,
+          dates: cleanDates,
+        });
+        await refreshServerState();
+        pushToast(
+          'success',
+          res.stage === 'pending_admin'
+            ? 'Date change request sent to Admin for approval. Previous dates remain live until approved.'
+            : 'Examination Schedule saved and sent to Headteacher for approval.'
+        );
+        return { stage: res.stage };
+      }
+
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'School Staff').slice(0, 140);
+      const nowIso = new Date().toISOString();
+      const existing = examSchedules.find(
+        (s) =>
+          (input.id && s.id === input.id) ||
+          (s.examKey === input.examKey && s.session === session)
+      );
+
+      // Stage 2: Already published -> NEVER alter publishedDates; route to strict Admin approval
+      if (existing && existing.publishedDates) {
+        const prev = existing.publishedDates;
+        const changedParts: string[] = [];
+        const shortLabels: Record<keyof ExamScheduleDates, string> = {
+          examStartDate: 'Exam Start',
+          examEndDate: 'Exam End',
+          markEntryDate: 'Mark Entry',
+          markEntryLastDate: 'Mark Entry Last',
+          resultPrepareDate: 'Result Prepare',
+          resultPublishedDate: 'Result Publish',
+        };
+        (Object.keys(shortLabels) as Array<keyof ExamScheduleDates>).forEach((k) => {
+          if (prev[k] !== cleanDates[k]) {
+            changedParts.push(
+              `${shortLabels[k]}: ${formatDateDMY(prev[k], 'en')} → ${formatDateDMY(cleanDates[k], 'en')}`
+            );
+          }
+        });
+        if (changedParts.length === 0) {
+          throw new Error('No date changes were made compared to the currently published schedule.');
+        }
+        try {
+          await updateDoc(doc(db, 'examSchedules', existing.id), {
+            status: 'pending_admin',
+            pendingDates: cleanDates,
+            changeRequestedBy: authUser.uid,
+            changeRequestedByName: actorName,
+            changeRequestedAt: nowIso,
+            updatedAt: serverTimestamp(),
+          });
+          void pushNotificationDoc(
+            `Urgent: Exam Schedule Date Change Approval Required — ${existing.examName}`,
+            `${actorName} requested date changes for ${existing.examName} (${changedParts.join(' | ')}). Previous dates remain live on Home Page until Admin approves.`,
+            'exam_schedule',
+            'admin_only',
+            'exam_schedule',
+            existing.id
+          );
+          pushToast(
+            'success',
+            'Date change request sent to Admin for approval. Previous dates remain live until approved.'
+          );
+          return { stage: 'pending_admin' };
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `examSchedules/${existing.id}`);
+          throw err;
+        }
+      }
+
+      // Stage 1: Unpublished draft update
+      if (existing) {
+        try {
+          await updateDoc(doc(db, 'examSchedules', existing.id), {
+            examName,
+            pendingDates: cleanDates,
+            updatedAt: serverTimestamp(),
+          });
+          void pushNotificationDoc(
+            `Exam Schedule Approval Required: ${examName}`,
+            `${actorName} updated the pending Examination Schedule for ${examName} (Exam: ${formatDateDMY(cleanDates.examStartDate, 'en')} to ${formatDateDMY(cleanDates.examEndDate, 'en')}, Result Publish: ${formatDateDMY(cleanDates.resultPublishedDate, 'en')}). Tap to edit or Approve & Publish.`,
+            'exam_schedule',
+            'headteacher',
+            'exam_schedule',
+            existing.id
+          );
+          pushToast('success', 'Examination Schedule updated and sent to Headteacher for approval.');
+          return { stage: 'pending_headteacher' };
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `examSchedules/${existing.id}`);
+          throw err;
+        }
+      }
+
+      // Stage 1: Brand new schedule
+      const id = generateSafeId('exsch');
+      try {
+        await setDoc(doc(db, 'examSchedules', id), {
+          examKey: input.examKey,
+          examName,
+          session,
+          status: 'pending_headteacher',
+          publishedDates: null,
+          pendingDates: cleanDates,
+          createdBy: authUser.uid,
+          createdByName: actorName,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        void pushNotificationDoc(
+          `Exam Schedule Approval Required: ${examName}`,
+          `${actorName} submitted the Examination Schedule for ${examName} (Exam: ${formatDateDMY(cleanDates.examStartDate, 'en')} to ${formatDateDMY(cleanDates.examEndDate, 'en')}, Mark Entry: ${formatDateDMY(cleanDates.markEntryDate, 'en')} to ${formatDateDMY(cleanDates.markEntryLastDate, 'en')}, Result Publish: ${formatDateDMY(cleanDates.resultPublishedDate, 'en')}). Tap to review, edit, or Approve & Publish.`,
+          'exam_schedule',
+          'headteacher',
+          'exam_schedule',
+          id
+        );
+        pushToast('success', 'Examination Schedule saved and sent to Headteacher for approval.');
+        return { stage: 'pending_headteacher' };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `examSchedules/${id}`);
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examSchedules,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+      settings.academicSession,
+    ]
+  );
+
+  const approveExamScheduleInitial: SchoolContextValue['approveExamScheduleInitial'] = useCallback(
+    async (scheduleId, editedDates) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (editedDates) {
+        if (editedDates.examEndDate < editedDates.examStartDate) {
+          throw new Error('Exam End Date cannot be earlier than Exam Start Date.');
+        }
+        if (editedDates.markEntryLastDate < editedDates.markEntryDate) {
+          throw new Error('Mark Entry Last Date cannot be earlier than Mark Entry Date.');
+        }
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('approveExamScheduleInitial', {
+          id: scheduleId,
+          ...(editedDates ? { dates: editedDates } : {}),
+        });
+        await refreshServerState();
+        pushToast('success', 'Examination Schedule approved and published to the Home Page.');
+        return;
+      }
+      const existing = examSchedules.find((s) => s.id === scheduleId);
+      if (!existing) throw new Error('Examination Schedule not found.');
+      const finalDates = editedDates || existing.pendingDates;
+      if (!finalDates) throw new Error('Schedule dates are missing.');
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 140);
+      const nowIso = new Date().toISOString();
+      try {
+        await updateDoc(doc(db, 'examSchedules', scheduleId), {
+          status: 'published',
+          publishedDates: finalDates,
+          pendingDates: null,
+          headteacherApprovedBy: authUser.uid,
+          headteacherApprovedByName: actorName,
+          headteacherApprovedAt: nowIso,
+          updatedAt: serverTimestamp(),
+        });
+        void pushNotificationDoc(
+          `Examination Schedule Published: ${existing.examName}`,
+          `${existing.examName} schedule has been approved and published by Headteacher (${actorName}). Exam: ${formatDateDMY(finalDates.examStartDate, 'en')} to ${formatDateDMY(finalDates.examEndDate, 'en')} · Result Publish: ${formatDateDMY(finalDates.resultPublishedDate, 'en')}.`,
+          'exam_schedule',
+          'all',
+          'exam_schedule',
+          scheduleId
+        );
+        pushToast('success', 'Examination Schedule approved and published to the Home Page.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `examSchedules/${scheduleId}`);
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examSchedules,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const approveExamScheduleChange: SchoolContextValue['approveExamScheduleChange'] = useCallback(
+    async (scheduleId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (isMobileMode) {
+        await runSchoolActionApi('approveExamScheduleChange', { id: scheduleId });
+        await refreshServerState();
+        pushToast('success', 'Updated Examination Schedule dates approved and live on Home Page.');
+        return;
+      }
+      const existing = examSchedules.find((s) => s.id === scheduleId);
+      if (!existing || !existing.pendingDates) {
+        throw new Error('No pending date changes found for this Examination Schedule.');
+      }
+      const nextDates = existing.pendingDates;
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'Admin').slice(0, 140);
+      const nowIso = new Date().toISOString();
+      try {
+        await updateDoc(doc(db, 'examSchedules', scheduleId), {
+          status: 'published',
+          publishedDates: nextDates,
+          pendingDates: null,
+          adminApprovedBy: authUser.uid,
+          adminApprovedByName: actorName,
+          adminApprovedAt: nowIso,
+          updatedAt: serverTimestamp(),
+        });
+        void pushNotificationDoc(
+          `Exam Schedule Date Changes Approved: ${existing.examName}`,
+          `Admin (${actorName}) approved the updated dates for ${existing.examName}. New live dates are now displayed on the Home Page (Exam: ${formatDateDMY(nextDates.examStartDate, 'en')} to ${formatDateDMY(nextDates.examEndDate, 'en')} · Result Publish: ${formatDateDMY(nextDates.resultPublishedDate, 'en')}).`,
+          'exam_schedule',
+          'all',
+          'exam_schedule',
+          scheduleId
+        );
+        pushToast('success', 'Updated Examination Schedule dates approved and live on Home Page.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `examSchedules/${scheduleId}`);
+        throw err;
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examSchedules,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const rejectExamSchedule: SchoolContextValue['rejectExamSchedule'] = useCallback(
+    async (scheduleId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (isMobileMode) {
+        await runSchoolActionApi('rejectExamSchedule', { id: scheduleId });
+        await refreshServerState();
+        pushToast('info', 'Examination Schedule request declined.');
+        return;
+      }
+      const existing = examSchedules.find((s) => s.id === scheduleId);
+      if (!existing) throw new Error('Examination Schedule not found.');
+      const actorName = (currentProfile?.fullName || authUser.displayName || 'Admin').slice(0, 140);
+      if (existing.status === 'pending_headteacher') {
+        try {
+          await deleteDoc(doc(db, 'examSchedules', scheduleId));
+          pushToast('info', 'Pending Examination Schedule rejected and removed.');
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `examSchedules/${scheduleId}`);
+          throw err;
+        }
+        return;
+      }
+      if (existing.status === 'pending_admin') {
+        try {
+          await updateDoc(doc(db, 'examSchedules', scheduleId), {
+            status: 'published',
+            pendingDates: null,
+            updatedAt: serverTimestamp(),
+          });
+          void pushNotificationDoc(
+            `Exam Schedule Date Change Declined: ${existing.examName}`,
+            `Admin (${actorName}) declined the requested date changes for ${existing.examName}. Previously published dates remain live on the Home Page.`,
+            'exam_schedule',
+            'headteacher',
+            'exam_schedule',
+            scheduleId
+          );
+          pushToast('info', 'Date change request declined. Previous published dates remain live.');
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `examSchedules/${scheduleId}`);
+          throw err;
+        }
+      }
+    },
+    [
+      authUser,
+      currentProfile?.fullName,
+      examSchedules,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+    ]
+  );
+
+  const saveExamResult: SchoolContextValue['saveExamResult'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      const summary = calculateOverallResult(input.subjects, markSystem.gradeScale);
+      if (isMobileMode) {
+        await runSchoolActionApi('saveExamResult', {
+          ...input,
+          ...summary,
+        });
+        await refreshServerState();
+        pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
+        return;
+      }
+      const id = input.id || generateSafeId('res');
+      if (input.id) {
+        try {
+          await updateDoc(doc(db, 'results', id), {
+            subjects: input.subjects.slice(0, 15),
+            ...summary,
+            published: input.published,
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', `Result updated for ${input.studentName} (GPA ${summary.gpa.toFixed(2)})`);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `results/${id}`);
+        }
+        return;
+      }
+      try {
+        await setDoc(doc(db, 'results', id), {
+          examName: input.examName.trim().slice(0, 120),
+          session: (input.session || settings.academicSession).slice(0, 32),
+          className: input.className.slice(0, 40),
+          studentId: input.studentId,
+          studentName: input.studentName.slice(0, 120),
+          rollNumber: input.rollNumber.slice(0, 30),
+          subjects: input.subjects.slice(0, 15),
+          ...summary,
+          published: input.published,
+          enteredBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `results/${id}`);
+      }
+    },
+    [authUser, isMobileMode, markSystem.gradeScale, pushToast, refreshServerState, settings.academicSession]
+  );
+
+  const saveSubjectMarksBatch: SchoolContextValue['saveSubjectMarksBatch'] = useCallback(
+    async (input) => {
+      if (!authUser || input.entries.length === 0) return 0;
+      const cleanExam = input.examName.trim().slice(0, 120);
+      const session = (input.session || settings.academicSession || '2026').slice(0, 32);
+      const official = resolveOfficialSubject(input.subject, input.subjectCode);
+      const subjectCode = (input.subjectCode || official.code).trim().slice(0, 12);
+
+      // Compute updated records locally for immediate optimistic + localStorage/IndexedDB persistence
+      const updatedMap = new Map<string, ExamResultRecord>();
+      results.forEach((r) => updatedMap.set(r.id, r));
+
+      const recordsToPersist: Array<{ record: ExamResultRecord; isUpdate: boolean }> = [];
+
+      for (const entry of input.entries) {
+        const existing = results.find(
+          (r) =>
+            r.studentId === entry.studentId &&
+            r.className === input.className &&
+            r.examName.trim().toLowerCase() === cleanExam.toLowerCase()
+        );
+        const subjectMark: SubjectMark = {
+          subjectCode,
+          subject: official.name,
+          fullMarks: input.fullMarks,
+          passMarks: input.passMarks,
+          writtenFull: input.writtenFull,
+          oralFull: input.oralFull,
+          practicalFull: input.practicalFull,
+          writtenMarks: entry.writtenMarks,
+          oralMarks: entry.oralMarks,
+          practicalMarks: entry.practicalMarks,
+          obtainedMarks: entry.obtainedMarks,
+          grade: entry.grade,
+          gpa: entry.gpa,
+        };
+        const mergedSubjects = existing ? [...existing.subjects] : [];
+        const sIdx = mergedSubjects.findIndex(
+          (s) =>
+            s.subject.toLowerCase() === official.name.toLowerCase() ||
+            (subjectCode && s.subjectCode === subjectCode)
+        );
+        if (sIdx >= 0) mergedSubjects[sIdx] = subjectMark;
+        else mergedSubjects.push(subjectMark);
+
+        const summary = calculateOverallResult(mergedSubjects, markSystem.gradeScale);
+        const id = existing?.id || generateSafeId('res');
+        const nextRec: ExamResultRecord = {
+          id,
+          examName: cleanExam,
+          session,
+          className: input.className,
+          studentId: entry.studentId,
+          studentName: entry.studentName,
+          rollNumber: entry.rollNumber,
+          subjects: mergedSubjects.slice(0, 15),
+          totalMarks: summary.totalMarks,
+          obtainedTotal: summary.obtainedTotal,
+          gpa: summary.gpa,
+          letterGrade: summary.letterGrade,
+          published: true,
+          enteredBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          updatedAt: new Date().toISOString(),
+        };
+        updatedMap.set(id, nextRec);
+        recordsToPersist.push({ record: nextRec, isUpdate: Boolean(existing) });
+      }
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{
+          ok: boolean;
+          updatedCount: number;
+          records?: ExamResultRecord[];
+        }>('saveSubjectMarksBatch', {
+          examName: cleanExam,
+          session,
+          className: input.className,
+          subjectCode,
+          subject: official.name,
+          fullMarks: input.fullMarks,
+          passMarks: input.passMarks,
+          writtenFull: input.writtenFull,
+          oralFull: input.oralFull,
+          practicalFull: input.practicalFull,
+          entries: input.entries,
+        });
+        await refreshServerState();
+        const savedCount = res.updatedCount || input.entries.length;
+        pushToast(
+          'success',
+          `Saved ${subjectCode} - ${official.name} marks for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}`
+        );
+        return savedCount;
+      }
+
+      // Firestore mode: persist every updated student transcript + localStorage & IndexedDB
+      for (const { record, isUpdate } of recordsToPersist) {
+        try {
+          if (isUpdate) {
+            await updateDoc(doc(db, 'results', record.id), {
+              subjects: record.subjects,
+              totalMarks: record.totalMarks,
+              obtainedTotal: record.obtainedTotal,
+              gpa: record.gpa,
+              letterGrade: record.letterGrade,
+              published: true,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(doc(db, 'results', record.id), {
+              examName: record.examName,
+              session: record.session,
+              className: record.className,
+              studentId: record.studentId,
+              studentName: record.studentName,
+              rollNumber: record.rollNumber,
+              subjects: record.subjects,
+              totalMarks: record.totalMarks,
+              obtainedTotal: record.obtainedTotal,
+              gpa: record.gpa,
+              letterGrade: record.letterGrade,
+              published: true,
+              enteredBy: authUser.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            isUpdate ? OperationType.UPDATE : OperationType.CREATE,
+            `results/${record.id}`
+          );
+        }
+      }
+      const nextList = Array.from(updatedMap.values());
+      setResults(nextList);
+      await persistResultsLocally(nextList);
+      // Sync verifiable marksheet snapshots to Firestore so QR scans work publicly
+      for (const { record } of recordsToPersist) {
+        const student = students.find((s) => s.id === record.studentId);
+        const peers = nextList
+          .filter(
+            (r) =>
+              r.examName.trim().toLowerCase() === record.examName.trim().toLowerCase() &&
+              r.className === record.className
+          )
+          .sort((a, b) => b.gpa - a.gpa || b.obtainedTotal - a.obtainedTotal || Number(a.rollNumber) - Number(b.rollNumber));
+        const rankIdx = peers.findIndex((p) => p.id === record.id);
+        try {
+          await setDoc(doc(db, 'marksheetSnapshots', record.id), {
+            examName: record.examName.slice(0, 120),
+            session: (record.session || settings.academicSession || '2026').slice(0, 32),
+            className: record.className.slice(0, 40),
+            studentId: record.studentId.slice(0, 128),
+            studentName: (student?.fullName || record.studentName).slice(0, 120),
+            studentNameBn: (student?.fullNameBn || '').slice(0, 160),
+            fatherName: (student?.fatherName || '').slice(0, 120),
+            fatherNameBn: (student?.fatherNameBn || '').slice(0, 160),
+            motherName: (student?.motherName || '').slice(0, 120),
+            motherNameBn: (student?.motherNameBn || '').slice(0, 160),
+            rollNumber: record.rollNumber.slice(0, 30),
+            section: (student?.section || 'A').slice(0, 20),
+            studentAvatarUrl: (student?.avatarUrl || '').slice(0, 350000),
+            subjects: record.subjects.slice(0, 15),
+            totalMarks: Number(record.totalMarks),
+            obtainedTotal: Number(record.obtainedTotal),
+            gpa: Number(record.gpa),
+            letterGrade: record.letterGrade.slice(0, 10),
+            ...(rankIdx >= 0 ? { meritRank: rankIdx + 1 } : {}),
+            classTotalStudents: peers.length,
+            schoolName: (settings.schoolName || 'Council Collegiate School and College').slice(0, 140),
+            schoolNameBn: (settings.schoolNameBn || '').slice(0, 180),
+            eiin: (settings.eiin || '').slice(0, 32),
+            address: (settings.address || '').slice(0, 240),
+            schoolLogoUrl: resolveSchoolLogoUrl(settings.schoolLogoUrl).slice(0, 350000),
+            headteacherName: (settings.headteacherName || '').slice(0, 120),
+            headteacherNameBn: (settings.headteacherNameBn || '').slice(0, 120),
+            headteacherSignature: (settings.headteacherSignature || '').slice(0, 120000),
+            issuedAt: new Date().toISOString(),
+            schoolId: SCHOOL_ID,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-blocking snapshot sync
+        }
+      }
+      pushToast(
+        'success',
+        `Saved ${subjectCode} - ${official.name} marks for ${recordsToPersist.length} student${recordsToPersist.length > 1 ? 's' : ''} in Class ${input.className}`
+      );
+      return recordsToPersist.length;
+    },
+    [
+      authUser,
+      isMobileMode,
+      markSystem.gradeScale,
+      pushToast,
+      refreshServerState,
+      results,
+      settings.academicSession,
+      settings.address,
+      settings.eiin,
+      settings.headteacherName,
+      settings.headteacherNameBn,
+      settings.headteacherSignature,
+      settings.schoolLogoUrl,
+      settings.schoolName,
+      settings.schoolNameBn,
+      students,
+    ]
+  );
+
+  const syncMarksheetSnapshot = useCallback(
+    async (record: ExamResultRecord) => {
+      if (isMobileMode || !authUser) return;
+      if (
+        actualRole !== 'headteacher' &&
+        actualRole !== 'admin' &&
+        actualRole !== 'assistant_headteacher' &&
+        actualRole !== 'teacher'
+      ) {
+        return;
+      }
+      const student = students.find((s) => s.id === record.studentId);
+      const assignedCt = resolveAssignedClassTeacher(settings, record.className, staff, users);
+      const peers = results
+        .filter(
+          (r) =>
+            r.examName.trim().toLowerCase() === record.examName.trim().toLowerCase() &&
+            r.className === record.className
+        )
+        .sort((a, b) => b.gpa - a.gpa || b.obtainedTotal - a.obtainedTotal || Number(a.rollNumber) - Number(b.rollNumber));
+      const rankIdx = peers.findIndex((p) => p.id === record.id);
+      try {
+        await setDoc(doc(db, 'marksheetSnapshots', record.id), {
+          examName: record.examName.slice(0, 120),
+          session: (record.session || settings.academicSession || '2026').slice(0, 32),
+          className: record.className.slice(0, 40),
+          studentId: record.studentId.slice(0, 128),
+          studentName: (student?.fullName || record.studentName).slice(0, 120),
+          studentNameBn: (student?.fullNameBn || '').slice(0, 160),
+          fatherName: (student?.fatherName || '').slice(0, 120),
+          fatherNameBn: (student?.fatherNameBn || '').slice(0, 160),
+          motherName: (student?.motherName || '').slice(0, 120),
+          motherNameBn: (student?.motherNameBn || '').slice(0, 160),
+          rollNumber: record.rollNumber.slice(0, 30),
+          section: (student?.section || 'A').slice(0, 20),
+          studentAvatarUrl: (student?.avatarUrl || '').slice(0, 350000),
+          subjects: record.subjects.slice(0, 15),
+          totalMarks: Number(record.totalMarks),
+          obtainedTotal: Number(record.obtainedTotal),
+          gpa: Number(record.gpa),
+          letterGrade: record.letterGrade.slice(0, 10),
+          ...(rankIdx >= 0 ? { meritRank: rankIdx + 1 } : {}),
+          classTotalStudents: peers.length,
+          schoolName: (settings.schoolName || 'Council Collegiate School and College').slice(0, 140),
+          schoolNameBn: (settings.schoolNameBn || '').slice(0, 180),
+          eiin: (settings.eiin || '').slice(0, 32),
+          address: (settings.address || '').slice(0, 240),
+          schoolLogoUrl: resolveSchoolLogoUrl(settings.schoolLogoUrl).slice(0, 350000),
+          headteacherName: (settings.headteacherName || '').slice(0, 120),
+          headteacherNameBn: (settings.headteacherNameBn || '').slice(0, 120),
+          headteacherSignature: (settings.headteacherSignature || '').slice(0, 120000),
+          ...(assignedCt?.name ? { classTeacherName: assignedCt.name.slice(0, 120) } : {}),
+          ...(assignedCt?.nameBn ? { classTeacherNameBn: assignedCt.nameBn.slice(0, 120) } : {}),
+          ...(assignedCt?.signatureDataUrl
+            ? { classTeacherSignature: assignedCt.signatureDataUrl.slice(0, 120000) }
+            : {}),
+          issuedAt: new Date().toISOString(),
+          schoolId: SCHOOL_ID,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking snapshot sync
+      }
+    },
+    [actualRole, authUser, isMobileMode, results, settings, staff, students, users]
+  );
+
+  const collectFee: SchoolContextValue['collectFee'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher is authorized to collect fees.');
+      }
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok: boolean; record: FeeReceiptRecord }>(
+          'collectFee',
+          { ...input }
+        );
+        await refreshServerState();
+        pushToast('success', `Receipt ${res.record.receiptNo} issued (৳${input.amount})`);
+        return res.record;
+      }
+      const id = generateSafeId('fee');
+      const receiptNo = `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`;
+      const collectorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
+      const matchedStudent = students.find((s) => s.id === input.studentId);
+      const payload = {
+        receiptNo,
+        studentId: input.studentId,
+        studentName: input.studentName.slice(0, 120),
+        studentOwnerPhone: (matchedStudent?.normalizedPhone || '').slice(0, 32),
+        className: input.className.slice(0, 40),
+        rollNumber: (input.rollNumber || '').slice(0, 30),
+        feeType: input.feeType.slice(0, 60),
+        month: (input.month || '').slice(0, 32),
+        session: (input.session || settings.academicSession).slice(0, 32),
+        amount: Number(input.amount),
+        paymentMethod: input.paymentMethod,
+        notes: (input.notes || '').slice(0, 240),
+        collectedBy: authUser.uid,
+        collectedByName: collectorName,
+        schoolId: SCHOOL_ID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'fees', id), payload);
+        pushToast('success', `Receipt ${receiptNo} issued (৳${input.amount})`);
+        void pushNotificationDoc(
+          `Fee Collected: ${receiptNo}`,
+          `৳${input.amount} (${input.feeType}) collected from ${input.studentName} (${input.className}).`,
+          'fee'
+        );
+        return { id, ...payload, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as FeeReceiptRecord;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `fees/${id}`);
+      }
+    },
+    [actualRole, authUser, currentProfile?.fullName, fees.length, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings.academicSession, students]
+  );
+
+  const updateFee: SchoolContextValue['updateFee'] = useCallback(
+    async (feeId, patch) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher is authorized to edit fee entries.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('updateFee', { feeId, ...patch });
+        await refreshServerState();
+        pushToast('success', 'Fee entry updated successfully');
+        return;
+      }
+      try {
+        const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (patch.feeType !== undefined) cleanPatch.feeType = patch.feeType.slice(0, 60);
+        if (patch.month !== undefined) cleanPatch.month = patch.month.slice(0, 32);
+        if (patch.amount !== undefined) cleanPatch.amount = Number(patch.amount);
+        if (patch.paymentMethod !== undefined) cleanPatch.paymentMethod = patch.paymentMethod;
+        if (patch.notes !== undefined) cleanPatch.notes = patch.notes.slice(0, 240);
+        await updateDoc(doc(db, 'fees', feeId), cleanPatch);
+        pushToast('success', 'Fee entry updated successfully');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `fees/${feeId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const deleteFee: SchoolContextValue['deleteFee'] = useCallback(
+    async (feeId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher is authorized to delete fee entries.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteFee', { feeId });
+        await refreshServerState();
+        pushToast('success', 'Fee receipt deleted permanently');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'fees', feeId));
+        pushToast('success', 'Fee receipt deleted permanently');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `fees/${feeId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const addStudentExtraDue: SchoolContextValue['addStudentExtraDue'] = useCallback(
+    async (studentId, input) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
+        throw new Error('Only Admin, Headteacher, or Accountant can add student due fees.');
+      }
+      const student = students.find((s) => s.id === studentId);
+      if (!student) throw new Error('Student not found.');
+      const cleanAmt = Math.max(0, Math.min(1000000, Math.round(Number(input.amount) || 0)));
+      if (cleanAmt <= 0) {
+        throw new Error('Please enter a valid due fee amount greater than 0.');
+      }
+      const cleanNote = String(input.note || '').trim().slice(0, 200) || 'Previous / Extra Due';
+      const newItem: StudentExtraDueItem = {
+        id: generateSafeId('due'),
+        amount: cleanAmt,
+        note: cleanNote,
+        educationYear: (input.educationYear || settings.academicSession || '2026').slice(0, 16),
+        addedBy: authUser.uid,
+        addedByName: currentProfile?.fullName || authUser.displayName || 'Admin',
+        addedAt: new Date().toISOString(),
+      };
+      const nextList = [...(student.extraDues || []), newItem].slice(0, 50);
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStudent', {
+          studentId,
+          patch: { extraDues: nextList },
+        });
+        await refreshServerState();
+        pushToast('success', `Due fee ৳${cleanAmt} added to ${student.fullName}`);
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'students', studentId), {
+          extraDues: nextList,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Due fee ৳${cleanAmt} added to ${student.fullName}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+      }
+    },
+    [
+      actualRole,
+      authUser,
+      currentProfile?.fullName,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      settings.academicSession,
+      students,
+    ]
+  );
+
+  const removeStudentExtraDue: SchoolContextValue['removeStudentExtraDue'] = useCallback(
+    async (studentId, dueId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
+        throw new Error('Only Admin, Headteacher, or Accountant can remove due fee entries.');
+      }
+      const student = students.find((s) => s.id === studentId);
+      if (!student) throw new Error('Student not found.');
+      const nextList = (student.extraDues || []).filter((d) => d.id !== dueId);
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStudent', {
+          studentId,
+          patch: { extraDues: nextList },
+        });
+        await refreshServerState();
+        pushToast('success', 'Extra due fee removed');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'students', studentId), {
+          extraDues: nextList,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Extra due fee removed');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState, students]
+  );
+
+  const updateStaffMonthlySalary: SchoolContextValue['updateStaffMonthlySalary'] = useCallback(
+    async (staffId, monthlySalary) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can set teacher monthly salary.');
+      }
+      const cleanSalary = Math.max(0, Math.min(10000000, Math.round(Number(monthlySalary) || 0)));
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStaff', {
+          staffId,
+          patch: { monthlySalary: cleanSalary },
+        });
+        await refreshServerState();
+        pushToast('success', `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`);
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          monthlySalary: cleanSalary,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const recordTeacherSalary: SchoolContextValue['recordTeacherSalary'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can record teacher salaries or advances.');
+      }
+      const member = staff.find((s) => s.id === input.staffId);
+      if (!member) throw new Error('Teacher/Staff member not found.');
+      const cleanAmount = Math.max(0, Math.min(10000000, Math.round(Number(input.amount) || 0)));
+      const cleanAdvAdj =
+        input.type === 'salary_payment'
+          ? Math.max(0, Math.min(10000000, Math.round(Number(input.advanceAdjusted) || 0)))
+          : 0;
+      if (input.type === 'salary_payment' && cleanAmount <= 0 && cleanAdvAdj <= 0) {
+        throw new Error('Please enter a salary payment amount or advance adjustment greater than 0.');
+      }
+      if (input.type !== 'salary_payment' && cleanAmount <= 0) {
+        throw new Error('Please enter an amount greater than 0.');
+      }
+      const successMsg =
+        input.type === 'advance'
+          ? `Salary advance ৳${cleanAmount.toLocaleString()} recorded for ${member.fullName}`
+          : input.type === 'due_entry'
+            ? `Due salary ৳${cleanAmount.toLocaleString()} added for ${member.fullName}`
+            : input.type === 'due_payment'
+              ? `Due payment ৳${cleanAmount.toLocaleString()} recorded for ${member.fullName}`
+              : `Salary entry recorded for ${member.fullName}`;
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok: boolean; record: TeacherSalaryTransaction }>(
+          'recordTeacherSalary',
+          {
+            staffId: input.staffId,
+            type: input.type,
+            salaryMonth: input.salaryMonth,
+            amount: cleanAmount,
+            advanceAdjusted: cleanAdvAdj,
+            paymentMethod: input.paymentMethod,
+            paymentDate: input.paymentDate || getTodayISO(),
+            notes: input.notes || '',
+          }
+        );
+        await refreshServerState();
+        pushToast('success', successMsg);
+        return res.record;
+      }
+      const id = generateSafeId('sal');
+      const matchedUser = users.find(
+        (u) =>
+          (member.normalizedPhone && u.normalizedPhone === member.normalizedPhone) ||
+          (member.ownerId && u.uid === member.ownerId)
+      );
+      const payload = {
+        staffId: member.id,
+        staffName: member.fullName.slice(0, 120),
+        staffNameBn: (member.fullNameBn || '').slice(0, 160),
+        staffDesignation: (member.designation || '').slice(0, 100),
+        staffNormalizedPhone: (member.normalizedPhone || '').slice(0, 32),
+        staffUserId: matchedUser ? matchedUser.uid.slice(0, 128) : '',
+        type: input.type,
+        salaryMonth: input.salaryMonth.slice(0, 10),
+        amount: cleanAmount,
+        advanceAdjusted: cleanAdvAdj,
+        paymentMethod: input.paymentMethod,
+        paymentDate: (input.paymentDate || getTodayISO()).slice(0, 16),
+        notes: (input.notes || '').trim().slice(0, 300),
+        recordedBy: authUser.uid,
+        recordedByName: (currentProfile?.fullName || authUser.displayName || 'Admin').slice(0, 120),
+        schoolId: SCHOOL_ID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'teacherSalaries', id), payload);
+        pushToast('success', successMsg);
+        return {
+          id,
+          ...payload,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as TeacherSalaryTransaction;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `teacherSalaries/${id}`);
+      }
+    },
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState, staff, users]
+  );
+
+  const deleteTeacherSalary: SchoolContextValue['deleteTeacherSalary'] = useCallback(
+    async (salaryId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can delete salary entries.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteTeacherSalary', { salaryId });
+        await refreshServerState();
+        pushToast('success', 'Salary transaction deleted');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'teacherSalaries', salaryId));
+        pushToast('success', 'Salary transaction deleted');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `teacherSalaries/${salaryId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const submitLeave: SchoolContextValue['submitLeave'] = useCallback(
+    async (input) => {
+      if (!authUser) return;
+      if (isMobileMode) {
+        await runSchoolActionApi('submitLeave', { ...input });
+        await refreshServerState();
+        pushToast('success', 'Leave request submitted for approval');
+        return;
+      }
+      const id = generateSafeId('lv');
+      const applicantName = (currentProfile?.fullName || authUser.displayName || 'Staff Member').slice(0, 120);
+      try {
+        await setDoc(doc(db, 'leaves', id), {
+          applicantId: authUser.uid,
+          applicantName,
+          applicantRole: actualRole,
+          leaveMode: input.leaveMode,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          days: Number(input.days),
+          hours: Number(input.hours),
+          reason: input.reason.trim().slice(0, 500),
+          status: 'pending',
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Leave request submitted for approval');
+        void pushNotificationDoc(
+          'New Leave Request',
+          `${applicantName} requested ${input.days} day(s) / ${input.hours} hr(s) leave.`,
+          'leave',
+          'all',
+          'leave',
+          id
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `leaves/${id}`);
+      }
+    },
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+  );
+
+  const approveLeave = useCallback(
+    async (leave: LeaveRecord) => {
+      if (!authUser) return;
+      if (isMobileMode) {
+        await runSchoolActionApi('approveLeave', { leaveId: leave.id });
+        await refreshServerState();
+        pushToast('success', `Leave approved for ${leave.applicantName}`);
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'leaves', leave.id), {
+          status: 'approved',
+          approvedBy: authUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `Leave approved for ${leave.applicantName}`);
+        void pushNotificationDoc(
+          'Leave Approved',
+          `Leave for ${leave.applicantName} (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}) has been approved.`,
+          'leave',
+          leave.applicantId,
+          'leave',
+          leave.id
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `leaves/${leave.id}`);
+      }
+    },
+    [authUser, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+  );
+
+  const rejectAndDeleteLeave = useCallback(
+    async (leave: LeaveRecord) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('rejectAndDeleteLeave', { leaveId: leave.id });
+        await refreshServerState();
+        pushToast('info', `Leave request for ${leave.applicantName} rejected and permanently deleted`);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'leaves', leave.id));
+        if (leave.applicantId && leave.applicantId !== authUser?.uid) {
+          void pushNotificationDoc(
+            'Leave Request Rejected',
+            `Your leave request (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}) was rejected.`,
+            'leave',
+            leave.applicantId,
+            'leave',
+            leave.id
+          );
+        }
+        pushToast('info', `Leave request for ${leave.applicantName} rejected and permanently deleted`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `leaves/${leave.id}`);
+      }
+    },
+    [authUser?.uid, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+  );
+
+  const issueCertificate: SchoolContextValue['issueCertificate'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      const includeResult = Boolean(input.includeResult && String(input.gpa || '').trim());
+      const cleanGpa = includeResult ? String(input.gpa || '').trim().slice(0, 24) : '';
+      const cleanExamName = includeResult ? String(input.examName || '').trim().slice(0, 120) : '';
+      const rawG = String(input.student.gender || '').normalize('NFC').trim().toLowerCase();
+      const studentGender: 'Male' | 'Female' | 'Other' | undefined = !rawG
+        ? undefined
+        : rawG === 'female' ||
+            rawG === 'f' ||
+            rawG === 'girl' ||
+            rawG === 'woman' ||
+            rawG.includes('female') ||
+            rawG.includes('মেয়ে') ||
+            rawG.includes('মেয়ে') ||
+            rawG.includes('ছাত্রী') ||
+            rawG.includes('মহিলা')
+          ? 'Female'
+          : rawG === 'other'
+            ? 'Other'
+            : 'Male';
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok: boolean; record: CertificateRecord }>(
+          'issueCertificate',
+          {
+            certType: input.certType,
+            studentId: input.student.id,
+            studentName: input.student.fullName.slice(0, 120),
+            ...(input.student.fullNameBn
+              ? { studentNameBn: input.student.fullNameBn.slice(0, 140) }
+              : {}),
+            ...(input.student.fatherName
+              ? { fatherName: input.student.fatherName.slice(0, 120) }
+              : {}),
+            ...(input.student.motherName
+              ? { motherName: input.student.motherName.slice(0, 120) }
+              : {}),
+            guardianName: input.student.guardianName.slice(0, 120),
+            ...(studentGender ? { studentGender } : {}),
+            className: input.student.className.slice(0, 40),
+            rollNumber: input.student.rollNumber.slice(0, 30),
+            session: (input.student.session || settings.academicSession).slice(0, 32),
+            issueDate: input.issueDate,
+            includeResult,
+            ...(cleanGpa ? { gpa: cleanGpa } : {}),
+            ...(cleanExamName ? { examName: cleanExamName } : {}),
+            remarks: input.remarks.trim().slice(0, 400),
+          }
+        );
+        await refreshServerState();
+        pushToast('success', `Certificate ${res.record.certificateNo} issued`);
+        return res.record;
+      }
+      const id = generateSafeId('cert');
+      const prefix =
+        input.certType === 'transfer'
+          ? 'TC'
+          : input.certType === 'character'
+            ? 'CC'
+            : input.certType === 'study'
+              ? 'SC'
+              : 'TM';
+      const certificateNo = `CCS-${prefix}-${new Date().getFullYear()}-${String(certificates.length + 101)}`;
+      const payload = {
+        certificateNo,
+        certType: input.certType,
+        studentId: input.student.id,
+        studentName: input.student.fullName.slice(0, 120),
+        ...(input.student.fullNameBn
+          ? { studentNameBn: input.student.fullNameBn.slice(0, 140) }
+          : {}),
+        ...(input.student.fatherName
+          ? { fatherName: input.student.fatherName.slice(0, 120) }
+          : {}),
+        ...(input.student.motherName
+          ? { motherName: input.student.motherName.slice(0, 120) }
+          : {}),
+        guardianName: input.student.guardianName.slice(0, 120),
+        ...(studentGender ? { studentGender } : {}),
+        className: input.student.className.slice(0, 40),
+        rollNumber: input.student.rollNumber.slice(0, 30),
+        session: (input.student.session || settings.academicSession).slice(0, 32),
+        issueDate: input.issueDate,
+        includeResult,
+        ...(cleanGpa ? { gpa: cleanGpa } : {}),
+        ...(cleanExamName ? { examName: cleanExamName } : {}),
+        remarks: input.remarks.trim().slice(0, 400),
+        issuedBy: authUser.uid,
+        schoolId: SCHOOL_ID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'certificates', id), payload);
+        pushToast('success', `Certificate ${certificateNo} issued`);
+        return {
+          id,
+          ...payload,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as CertificateRecord;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `certificates/${id}`);
+      }
+    },
+    [authUser, certificates.length, isMobileMode, pushToast, refreshServerState, settings.academicSession]
+  );
+
+  const markNotificationRead = useCallback(
+    async (id: string) => {
+      if (isMobileMode) {
+        await runSchoolActionApi('markNotificationRead', { id });
+        await refreshServerState();
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'notifications', id), { isRead: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+      }
+    },
+    [isMobileMode, refreshServerState]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (isMobileMode) {
+      await runSchoolActionApi('markAllNotificationsRead', {});
+      await refreshServerState();
+      pushToast('info', 'All notifications marked as read');
+      return;
+    }
+    const unread = notifications.filter((n) => !n.isRead);
+    for (const n of unread) {
+      try {
+        await updateDoc(doc(db, 'notifications', n.id), { isRead: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notifications/${n.id}`);
+      }
+    }
+    pushToast('info', 'All notifications marked as read');
+  }, [isMobileMode, notifications, pushToast, refreshServerState]);
+
+  const submitLateAlarmReason = useCallback(
+    async (notificationId: string, reason: string) => {
+      const cleanReason = reason.trim().slice(0, 500);
+      if (cleanReason.length < 3) {
+        throw new Error('Please write a clear explanation (at least 3 characters).');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('submitLateAlarmReason', {
+          notificationId,
+          reason: cleanReason,
+        });
+        await refreshServerState();
+        pushToast('success', 'Your explanation has been submitted to the Headteacher.');
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const replierName = (currentProfile?.fullName || authUser?.displayName || 'User').slice(0, 120);
+      try {
+        await updateDoc(doc(db, 'notifications', notificationId), {
+          lateReasonReply: cleanReason,
+          lateReasonRepliedAt: nowIso,
+          lateReasonRepliedBy: replierName,
+          isRead: true,
+        });
+        const linkedMgmt = notifications.filter((n) => n.linkedPersonNotifId === notificationId);
+        for (const m of linkedMgmt) {
+          try {
+            await updateDoc(doc(db, 'notifications', m.id), {
+              lateReasonReply: cleanReason,
+              lateReasonRepliedAt: nowIso,
+              lateReasonRepliedBy: replierName,
+            });
+          } catch {
+            // Non-blocking mirror to management alert
+          }
+        }
+        pushToast('success', 'Your explanation has been submitted to the Headteacher.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+      }
+    },
+    [authUser?.displayName, currentProfile?.fullName, isMobileMode, notifications, pushToast, refreshServerState]
+  );
+
+  const exportSchoolBackup = useCallback(() => {
+    return JSON.stringify(
+      {
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        schoolId: SCHOOL_ID,
+        settings,
+        users,
+        students,
+        staff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        teacherSalaries,
+        leaves,
+        certificates,
+        notifications,
+        phoneRegistry,
+      },
+      null,
+      2
+    );
+  }, [
+    admissions,
+    attendance,
+    certificates,
+    examRoutineSheets,
+    examRoutines,
+    examSchedules,
+    fees,
+    leaves,
+    notices,
+    notifications,
+    phoneRegistry,
+    results,
+    settings,
+    staff,
+    students,
+    teacherSalaries,
+    users,
+  ]);
+
+  const restoreSchoolBackup = useCallback(
+    async (jsonString: string, backupUrlOverride?: string) => {
+      const parsed = parseBackupSnapshot(jsonString);
+      suppressAutoSyncUntilRef.current = Date.now() + 5000;
+
+      if (backupUrlOverride && isValidGoogleDriveWebhookUrl(backupUrlOverride)) {
+        setStoredGdriveUrl(backupUrlOverride.trim());
+      } else if (
+        parsed.settings &&
+        typeof parsed.settings.googleDriveBackupUrl === 'string' &&
+        isValidGoogleDriveWebhookUrl(parsed.settings.googleDriveBackupUrl)
+      ) {
+        setStoredGdriveUrl(parsed.settings.googleDriveBackupUrl.trim());
+      }
+
+      saveLocalDbSnapshot(JSON.stringify(parsed));
+
+      // Unauthenticated one-click restore on new phone / reinstall
+      if (!authUser) {
+        await restoreInitialBackupApi({
+          backup: parsed as unknown as Record<string, unknown>,
+          backupUrl: backupUrlOverride,
+        });
+        if (parsed.settings && typeof parsed.settings === 'object') {
+          const restoredSettings: SchoolSettings = {
+            ...DEFAULT_SCHOOL_SETTINGS,
+            ...(parsed.settings as Partial<SchoolSettings>),
+            ...(backupUrlOverride && isValidGoogleDriveWebhookUrl(backupUrlOverride)
+              ? { googleDriveBackupUrl: backupUrlOverride.trim() }
+              : {}),
+          };
+          setSettings(restoredSettings);
+          void persistSchoolSettingsLocally(restoredSettings);
+          if (restoredSettings.schoolLogoUrl) {
+            setCachedSchoolLogo(resolveSchoolLogoUrl(restoredSettings.schoolLogoUrl));
+          }
+        }
+        void persistSchoolSnapshotLocally({
+          settings: (parsed.settings as Partial<SchoolSettings>) || settings,
+          users: Array.isArray(parsed.users) ? (parsed.users as unknown as UserProfile[]) : undefined,
+          students: Array.isArray(parsed.students) ? (parsed.students as unknown as StudentRecord[]) : undefined,
+          staff: Array.isArray(parsed.staff) ? (parsed.staff as unknown as StaffMember[]) : undefined,
+          attendance: Array.isArray(parsed.attendance) ? (parsed.attendance as unknown as AttendanceRecord[]) : undefined,
+          notices: Array.isArray(parsed.notices) ? (parsed.notices as unknown as NoticeRecord[]) : undefined,
+          admissions: Array.isArray(parsed.admissions) ? (parsed.admissions as unknown as AdmissionRecord[]) : undefined,
+          examRoutines: Array.isArray(parsed.examRoutines) ? (parsed.examRoutines as unknown as ExamRoutineRecord[]) : undefined,
+          examRoutineSheets: Array.isArray(parsed.examRoutineSheets)
+            ? (parsed.examRoutineSheets as unknown as MasterExamRoutineRecord[])
+            : undefined,
+          examSchedules: Array.isArray(parsed.examSchedules)
+            ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
+            : undefined,
+          results: Array.isArray(parsed.results) ? (parsed.results as unknown as ExamResultRecord[]) : undefined,
+          fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
+          teacherSalaries: Array.isArray(parsed.teacherSalaries)
+            ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
+            : undefined,
+          leaves: Array.isArray(parsed.leaves) ? (parsed.leaves as unknown as LeaveRecord[]) : undefined,
+          certificates: Array.isArray(parsed.certificates)
+            ? (parsed.certificates as unknown as CertificateRecord[])
+            : undefined,
+          notifications: Array.isArray(parsed.notifications)
+            ? (parsed.notifications as unknown as NotificationRecord[])
+            : undefined,
+        });
+        try {
+          const refreshed = await fetchSession();
+          setNeedsInitialSetup(Boolean(refreshed.needsInitialSetup));
+          setCanInitialRestore(Boolean(refreshed.canInitialRestore));
+        } catch {
+          setNeedsInitialSetup(false);
+          setCanInitialRestore(false);
+        }
+        pushToast(
+          'success',
+          'All school data restored from Google Drive! You can now log in with your account.'
+        );
+        return;
+      }
+
+      if (isMobileMode) {
+        await runSchoolActionApi('restoreSchoolBackup', {
+          backup: parsed,
+          backupUrl: backupUrlOverride,
+        });
+        await refreshServerState();
+        pushToast('success', 'Full school database restored and synced successfully');
+        return;
+      }
+
+      // Firestore mode: restore settings & every collection
+      if (parsed.settings && typeof parsed.settings === 'object') {
+        const nextSettings = {
+          ...(parsed.settings as Partial<SchoolSettings>),
+          ...(backupUrlOverride && isValidGoogleDriveWebhookUrl(backupUrlOverride)
+            ? { googleDriveBackupUrl: backupUrlOverride.trim() }
+            : {}),
+        };
+        await saveSettings(nextSettings);
+      }
+
+      const writeCollection = async (colName: string, items: unknown, prefix: string) => {
+        if (!Array.isArray(items)) return;
+        for (const raw of items.slice(0, 1500)) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const rec = { ...(raw as Record<string, unknown>) };
+          const id = String(rec.id || '').trim() || generateSafeId(prefix);
+          delete rec.id;
+          await setDoc(
+            doc(db, colName, id),
+            {
+              ...rec,
+              schoolId: SCHOOL_ID,
+              ownerId: typeof rec.ownerId === 'string' && rec.ownerId ? rec.ownerId : authUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      };
+
+      await writeCollection('students', parsed.students, 'stu');
+      await writeCollection('staff', parsed.staff, 'stf');
+      await writeCollection('attendance', parsed.attendance, 'att');
+      await writeCollection('notices', parsed.notices, 'notice');
+      await writeCollection('admissions', parsed.admissions, 'adm');
+      await writeCollection('examRoutines', parsed.examRoutines, 'routine');
+      await writeCollection('examRoutineSheets', parsed.examRoutineSheets, 'sheet');
+      await writeCollection('examSchedules', parsed.examSchedules, 'sched');
+      await writeCollection('results', parsed.results, 'res');
+      await writeCollection('fees', parsed.fees, 'fee');
+      await writeCollection('teacherSalaries', parsed.teacherSalaries, 'sal');
+      await writeCollection('leaves', parsed.leaves, 'leave');
+      await writeCollection('certificates', parsed.certificates, 'cert');
+      await writeCollection('notifications', parsed.notifications, 'notif');
+      await writeCollection('phoneRegistry', parsed.phoneRegistry, 'phone');
+
+      pushToast('success', 'Full school database restored and synced to cloud database');
+    },
+    [authUser, isMobileMode, pushToast, refreshServerState, saveSettings, settings]
+  );
+
+  const saveAndTestGoogleDriveSync = useCallback(
+    async (rawUrl: string) => {
+      const cleanUrl = rawUrl.trim();
+      if (!cleanUrl) {
+        setStoredGdriveUrl('');
+        setGdrivePendingSync(false);
+        setCloudSyncStatus('idle');
+        setCloudSyncError('');
+        await saveSettings({ googleDriveBackupUrl: '' });
+        pushToast('info', 'Google Drive Auto-Sync URL cleared');
+        return;
+      }
+      if (!isValidGoogleDriveWebhookUrl(cleanUrl)) {
+        const msg =
+          'Please enter a valid Google Apps Script Web App URL starting with https://script.google.com/';
+        setCloudSyncError(msg);
+        pushToast('error', msg);
+        throw new Error(msg);
+      }
+
+      const nextSettings: SchoolSettings = {
+        ...settings,
+        googleDriveBackupUrl: cleanUrl,
+      };
+      const snapshotJson = JSON.stringify({
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        schoolId: SCHOOL_ID,
+        settings: nextSettings,
+        users,
+        students,
+        staff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        leaves,
+        certificates,
+        notifications,
+        phoneRegistry,
+      });
+
+      const fingerprint = JSON.stringify({
+        version: 2,
+        schoolId: SCHOOL_ID,
+        settings: { ...nextSettings, googleDriveLastSyncAt: undefined, updatedAt: undefined },
+        users,
+        students,
+        staff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        leaves,
+        certificates,
+        notifications,
+        phoneRegistry,
+      });
+
+      saveLocalDbSnapshot(snapshotJson);
+      const syncedAt = await executeGoogleDrivePush(cleanUrl, snapshotJson, fingerprint, {
+        silent: false,
+        isTest: true,
+      });
+
+      suppressAutoSyncUntilRef.current = Date.now() + 4000;
+      setStoredGdriveUrl(cleanUrl);
+      setStoredGdriveLastSyncAt(syncedAt);
+      await saveSettings({
+        googleDriveBackupUrl: cleanUrl,
+        googleDriveLastSyncAt: syncedAt,
+      });
+      pushToast('success', 'Google Drive Auto-Sync saved & tested successfully!');
+    },
+    [
+      admissions,
+      attendance,
+      certificates,
+      examRoutineSheets,
+      examRoutines,
+      examSchedules,
+      executeGoogleDrivePush,
+      fees,
+      leaves,
+      notices,
+      notifications,
+      phoneRegistry,
+      pushToast,
+      results,
+      saveSettings,
+      settings,
+      staff,
+      students,
+      users,
+    ]
+  );
+
+  const syncNowToGoogleDrive = useCallback(async () => {
+    const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+    if (!activeUrl) {
+      pushToast('error', 'Configure a Google Drive Backup Web App URL in Settings > Cloud Backup & Restore first.');
+      return;
+    }
+    const snapshotJson = exportSchoolBackup();
+    saveLocalDbSnapshot(snapshotJson);
+    const syncedAt = await executeGoogleDrivePush(
+      activeUrl,
+      snapshotJson,
+      latestFingerprintRef.current || snapshotJson,
+      { silent: false }
+    );
+    if (syncedAt) {
+      pushToast('success', 'Full school backup saved to Google Drive');
+    }
+  }, [executeGoogleDrivePush, exportSchoolBackup, pushToast, settings.googleDriveBackupUrl]);
+
+  const restoreFromGoogleDrive = useCallback(
+    async (urlOverride?: string) => {
+      const targetUrl = (urlOverride || '').trim() || resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+      if (!isValidGoogleDriveWebhookUrl(targetUrl)) {
+        const msg =
+          'Please enter a valid Google Apps Script Web App URL starting with https://script.google.com/';
+        pushToast('error', msg);
+        throw new Error(msg);
+      }
+      const { rawJson } = await fetchBackupFromGoogleDrive(targetUrl);
+      await restoreSchoolBackup(rawJson, targetUrl);
+      const nowIso = new Date().toISOString();
+      setCloudLastSyncAt(nowIso);
+      setStoredGdriveLastSyncAt(nowIso);
+      setCloudSyncStatus('synced');
+      setCloudSyncError('');
+      setGdrivePendingSync(false);
+    },
+    [pushToast, restoreSchoolBackup, settings.googleDriveBackupUrl]
+  );
+
+  const effectiveSettings = useMemo<SchoolSettings>(
+    () => ({
+      ...settings,
+      googleDriveBackupUrl: resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl),
+      language: uiLanguage,
+    }),
+    [settings, uiLanguage]
+  );
+
+  const schoolLogoUrl = resolveSchoolLogoUrl(effectiveSettings.schoolLogoUrl);
+
+  const value: SchoolContextValue = {
+    authUser,
+    authLoading,
+    authSigningIn,
+    needsInitialSetup,
+    canInitialRestore,
+    currentProfile,
+    effectiveRole,
+    rolePreview,
+    setRolePreview,
+    language: uiLanguage,
+    setLanguage,
+    settings: effectiveSettings,
+    schoolLogoUrl,
+    users,
+    students,
+    linkedStudents,
+    linkedStudent,
+    staff,
+    attendance,
+    notices,
+    admissions,
+    examRoutines,
+    examRoutineSheets,
+    examSchedules,
+    results,
+    fees,
+    teacherSalaries,
+    leaves,
+    certificates,
+    notifications,
+    phoneRegistry,
+    toasts,
+    pushToast,
+    dismissToast,
+    loginWithMobile,
+    registerWithMobile,
+    loginWithGoogle,
+    logout,
+    changePassword,
+    saveSettings,
+    markSystem,
+    saveMarkSystem,
+    saveSubjectMarkRule,
+    saveExamSubjectMarkRule,
+    updateOwnProfile,
+    updateUserAccount,
+    transferHeadteacherRole,
+    rejectAndDeleteUser,
+    addStudent,
+    updateStudent,
+    deleteStudent,
+    promoteStudents,
+    addStaff,
+    updateStaff,
+    deleteStaff,
+    markStudentAttendance,
+    markStaffCheckIn,
+    markStaffCheckOut,
+    markBypassPresent,
+    createNotice,
+    toggleArchiveNotice,
+    deleteNotice,
+    submitAdmission,
+    updateAdmission,
+    approveAdmission,
+    rejectAndDeleteAdmission,
+    syncMarksheetSnapshot,
+    addExamRoutine,
+    deleteExamRoutine,
+    saveExamRoutineSheet,
+    approveExamRoutineSheet,
+    rejectExamRoutineSheet,
+    deleteExamRoutineSheet,
+    saveExamSchedule,
+    approveExamScheduleInitial,
+    approveExamScheduleChange,
+    rejectExamSchedule,
+    saveExamResult,
+    saveSubjectMarksBatch,
+    collectFee,
+    updateFee,
+    deleteFee,
+    addStudentExtraDue,
+    removeStudentExtraDue,
+    updateStaffMonthlySalary,
+    recordTeacherSalary,
+    deleteTeacherSalary,
+    submitLeave,
+    approveLeave,
+    rejectAndDeleteLeave,
+    issueCertificate,
+    markNotificationRead,
+    markAllNotificationsRead,
+    submitLateAlarmReason,
+    exportSchoolBackup,
+    restoreSchoolBackup,
+    cloudSyncStatus,
+    cloudLastSyncAt,
+    cloudSyncError,
+    autoRestoringFromDrive,
+    isOnline,
+    saveAndTestGoogleDriveSync,
+    syncNowToGoogleDrive,
+    restoreFromGoogleDrive,
+    activeEntityProfile,
+    openEntityProfile,
+    closeEntityProfile,
+  };
+
+  return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>;
+};
+
+export function useSchool() {
+  const ctx = useContext(SchoolContext);
+  if (!ctx) {
+    throw new Error('useSchool must be used inside SchoolProvider');
+  }
+  return ctx;
+}

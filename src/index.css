@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --fb-bg: #F0F2F5;
+    --fb-surface: #FFFFFF;
+    --fb-blue: #1877F2;
+    --fb-blue-hover: #166FE5;
+    --fb-blue-soft: #E7F3FF;
+    --fb-text: #050505;
+    --fb-muted: #65676B;
+    --fb-divider: #CED0D4;
+    --fb-hairline: #E4E6EB;
+    --fb-red: #E41E3F;
+  }
+
+  body {
+    font-family: 'DM Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--fb-bg);
+    color: var(--fb-text);
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Official A4 Print Engine (Portrait & Landscape Certificates, Admit Cards, Marksheets, Routines, Receipts) */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  @page landscape-cert {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-a4-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .print-landscape-sheet {
+    page: landscape-cert;
+    width: 281mm !important;
+    max-width: none !important;
+    min-height: 192mm !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .admit-pair-page {
+    page-break-after: always;
+    break-after: page;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 272mm;
+    gap: 8mm;
+  }
+
+  .admit-pair-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .admit-card-box {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    min-height: 128mm;
+  }
+
+  .print-page-break {
+    page-break-before: always;
+    break-before: page;
+  }
+}

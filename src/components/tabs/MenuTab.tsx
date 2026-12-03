@@ -1,0 +1,2755 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Award,
+  Banknote,
+  Building2,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Copy,
+  DatabaseBackup,
+  Download,
+  FileBadge,
+  FileSpreadsheet,
+  Globe,
+  GraduationCap,
+  KeyRound,
+  Languages,
+  LogOut,
+  MapPin,
+  Megaphone,
+  MessageSquareCode,
+  Navigation,
+  QrCode,
+  RefreshCw,
+  Save,
+  Settings,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import {
+  formatSyncTimestampDMYHM,
+  GOOGLE_APPS_SCRIPT_TEMPLATE,
+  isValidGoogleDriveWebhookUrl,
+  resolveEffectiveGdriveUrl,
+} from '../../lib/googleDriveSync';
+import { useSchool } from '../../context/SchoolContext';
+import {
+  fmtDigits,
+  localizeClassName,
+  localizeRole,
+  localizeStatus,
+  tx,
+} from '../../lib/i18n';
+import {
+  canAccessShortcut,
+  getRoleLabel,
+  getUiText,
+  optimizeLogoImageFile,
+  SCHOOL_LOGO_URL,
+} from '../../lib/utils';
+import {
+  CLASS_LIST,
+  type ClassTeacherAssignment,
+  type SubPageId,
+  type UserProfile,
+  type UserRole,
+} from '../../types';
+import { ChangePasswordSection } from '../ChangePasswordSection';
+import { ConfirmModal } from '../ConfirmModal';
+import { FeeStructureEditor } from '../FeeStructureEditor';
+import { MarkSystemEditor } from '../MarkSystemEditor';
+import { OfficialSchoolProfileCard } from '../OfficialSchoolProfileCard';
+
+interface MenuTabProps {
+  onOpenSubPage: (page: SubPageId) => void;
+  openChangePasswordNonce?: number;
+}
+
+type AccordionKey =
+  | 'change_password'
+  | 'roles'
+  | 'class_teachers'
+  | 'gps'
+  | 'academic'
+  | 'mark_system'
+  | 'sms'
+  | 'backup';
+
+export const MenuTab: React.FC<MenuTabProps> = ({
+  onOpenSubPage,
+  openChangePasswordNonce = 0,
+}) => {
+  const {
+    authUser,
+    currentProfile,
+    effectiveRole,
+    rolePreview,
+    setRolePreview,
+    language,
+    setLanguage,
+    settings,
+    users,
+    staff,
+    saveSettings,
+    updateUserAccount,
+    transferHeadteacherRole,
+    rejectAndDeleteUser,
+    exportSchoolBackup,
+    restoreSchoolBackup,
+    cloudSyncStatus,
+    cloudLastSyncAt,
+    cloudSyncError,
+    saveAndTestGoogleDriveSync,
+    syncNowToGoogleDrive,
+    restoreFromGoogleDrive,
+    logout,
+    pushToast,
+  } = useSchool();
+
+  const t = getUiText(language);
+  const [aboutSchoolOpen, setAboutSchoolOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [openAccordion, setOpenAccordion] = useState<AccordionKey | null>(null);
+
+  useEffect(() => {
+    if (openChangePasswordNonce > 0) {
+      setSettingsOpen(true);
+      setOpenAccordion('change_password');
+    }
+  }, [openChangePasswordNonce]);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
+  const [capturingGps, setCapturingGps] = useState(false);
+  const [gdriveUrlInput, setGdriveUrlInput] = useState<string>(
+    () => resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl)
+  );
+  useEffect(() => {
+    const active = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+    if (active) {
+      setGdriveUrlInput((prev) => (prev.trim() ? prev : active));
+    }
+  }, [settings.googleDriveBackupUrl]);
+  const [testingGdrive, setTestingGdrive] = useState(false);
+  const [restoringGdrive, setRestoringGdrive] = useState(false);
+  const [confirmGdriveRestoreOpen, setConfirmGdriveRestoreOpen] = useState(false);
+  const [showAppsScriptCode, setShowAppsScriptCode] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  // Local editable settings state synced from Firestore settings
+  const [gpsForm, setGpsForm] = useState({
+    schoolLat: settings.schoolLat,
+    schoolLng: settings.schoolLng,
+    geofenceRadiusMeters: settings.geofenceRadiusMeters,
+    attendanceStartTime: settings.attendanceStartTime,
+    lateThresholdTime: settings.lateThresholdTime,
+    standardOutTime: settings.standardOutTime,
+    attendanceCutoffTime: settings.attendanceCutoffTime || '10:00',
+    attendanceCutoffEnabled: settings.attendanceCutoffEnabled !== false,
+  });
+
+  const [academicForm, setAcademicForm] = useState({
+    language: language,
+    academicSession: settings.academicSession,
+    schoolName: settings.schoolName,
+    schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+    eiin: settings.eiin,
+    schoolCode: settings.schoolCode || '491957',
+    emisCode: settings.emisCode || '00702040143',
+    isActiveStatus: settings.isActiveStatus !== false,
+    teachingApproved: settings.teachingApproved !== false,
+    division: settings.division || 'Rangpur',
+    divisionBn: settings.divisionBn || 'রংপুর',
+    district: settings.district || 'Thakurgaon',
+    districtBn: settings.districtBn || 'ঠাকুরগাঁও',
+    upazila: settings.upazila || 'Ranishankail',
+    upazilaBn: settings.upazilaBn || 'রানীসংকৈল',
+    cluster: settings.cluster || 'Kadihat',
+    clusterBn: settings.clusterBn || 'কাদিহাট',
+    unionWard: settings.unionWard || 'No. 1 Dharmagarh',
+    unionWardBn: settings.unionWardBn || '১নং ধর্মগড়',
+    schoolType: settings.schoolType || 'Kindergarten',
+    schoolTypeBn: settings.schoolTypeBn || 'কিন্ডারগার্টেন',
+    schoolGrade: settings.schoolGrade || 'Not Applicable',
+    schoolGradeBn: settings.schoolGradeBn || 'প্রযোজ্য নয়',
+    approvedPosts: settings.approvedPosts ?? 8,
+    vacantPosts: settings.vacantPosts ?? 0,
+    reservedPosts: settings.reservedPosts ?? 0,
+    isModelSchool: Boolean(settings.isModelSchool),
+    headteacherName: settings.headteacherName || 'Md. Sohel Rana',
+    headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
+    establishedYear: settings.establishedYear || '2024',
+    address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+    schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
+    defaultMonthlyFee: settings.defaultMonthlyFee,
+    defaultExamFee: settings.defaultExamFee,
+  });
+  const [processingLogo, setProcessingLogo] = useState(false);
+
+  const [smsForm, setSmsForm] = useState({
+    smsProvider: settings.smsProvider,
+    smsSenderId: settings.smsSenderId,
+    smsApiUrl: settings.smsApiUrl,
+    smsAutoAttendance: settings.smsAutoAttendance,
+    smsAutoFees: settings.smsAutoFees,
+    smsAutoNotice: settings.smsAutoNotice,
+  });
+
+  const [rejectUserTarget, setRejectUserTarget] = useState<UserProfile | null>(null);
+  const [selectedTransferTargetId, setSelectedTransferTargetId] = useState<string>('');
+  const [transferConfirmUser, setTransferConfirmUser] = useState<UserProfile | null>(null);
+  const [transferringHeadteacher, setTransferringHeadteacher] = useState(false);
+  const [pendingRestoreJson, setPendingRestoreJson] = useState<string | null>(null);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+
+  const isActualHeadteacher =
+    currentProfile?.role === 'headteacher' && currentProfile?.status === 'approved';
+  const canEditSettings = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const approvedHeadteachers = users.filter(
+    (u) => u.role === 'headteacher' && u.status === 'approved'
+  );
+  const approvedHeadteacherCount = approvedHeadteachers.length;
+  const transferCandidates = users.filter(
+    (u) =>
+      u.status === 'approved' &&
+      u.role !== 'headteacher' &&
+      u.role !== 'student' &&
+      u.uid !== 'core_admin_main'
+  );
+
+  const [classTeachersDraft, setClassTeachersDraft] = useState<
+    Record<string, ClassTeacherAssignment>
+  >(() => ({ ...(settings.classTeachers || {}) }));
+
+  // Build deduplicated list of teachers/leadership available for Class Teacher assignment
+  const classTeacherCandidates = React.useMemo(() => {
+    const list: Array<{
+      key: string;
+      staffId: string;
+      userId: string;
+      name: string;
+      nameBn: string;
+      phone: string;
+      roleType: string;
+      hasSignature: boolean;
+    }> = [];
+    const seenPhones = new Set<string>();
+    const seenIds = new Set<string>();
+
+    for (const m of staff) {
+      if (m.status === 'inactive') continue;
+      if (!['headteacher', 'assistant_headteacher', 'teacher'].includes(m.roleType)) continue;
+      const linkedUsr = users.find(
+        (u) =>
+          (m.normalizedPhone && u.normalizedPhone === m.normalizedPhone) ||
+          (m.ownerId && u.uid === m.ownerId)
+      );
+      const phone = m.normalizedPhone || linkedUsr?.normalizedPhone || '';
+      if (phone) seenPhones.add(phone);
+      seenIds.add(m.id);
+      list.push({
+        key: m.id,
+        staffId: m.id,
+        userId: linkedUsr?.uid || m.ownerId || '',
+        name: m.fullName,
+        nameBn: m.fullNameBn || linkedUsr?.fullNameBn || '',
+        phone,
+        roleType: m.roleType,
+        hasSignature: Boolean(m.signatureDataUrl || linkedUsr?.signatureDataUrl),
+      });
+    }
+
+    for (const u of users) {
+      if (u.status !== 'approved') continue;
+      if (!['headteacher', 'assistant_headteacher', 'teacher'].includes(u.role)) continue;
+      if (u.normalizedPhone && seenPhones.has(u.normalizedPhone)) continue;
+      if (seenIds.has(u.uid)) continue;
+      list.push({
+        key: u.uid,
+        staffId: '',
+        userId: u.uid,
+        name: u.fullName,
+        nameBn: u.fullNameBn || '',
+        phone: u.normalizedPhone || '',
+        roleType: u.role,
+        hasSignature: Boolean(u.signatureDataUrl),
+      });
+    }
+    return list;
+  }, [staff, users]);
+
+  const toggleAccordion = (key: AccordionKey) => {
+    setOpenAccordion((prev) => {
+      const next = prev === key ? null : key;
+      if (next === 'class_teachers') {
+        setClassTeachersDraft({ ...(settings.classTeachers || {}) });
+      }
+      if (next === 'gps') {
+        setGpsForm({
+          schoolLat: settings.schoolLat,
+          schoolLng: settings.schoolLng,
+          geofenceRadiusMeters: settings.geofenceRadiusMeters,
+          attendanceStartTime: settings.attendanceStartTime,
+          lateThresholdTime: settings.lateThresholdTime,
+          standardOutTime: settings.standardOutTime,
+          attendanceCutoffTime: settings.attendanceCutoffTime || '10:00',
+          attendanceCutoffEnabled: settings.attendanceCutoffEnabled !== false,
+        });
+      } else if (next === 'academic') {
+        setAcademicForm({
+          language: language,
+          academicSession: settings.academicSession,
+          schoolName: settings.schoolName,
+          schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+          eiin: settings.eiin,
+          schoolCode: settings.schoolCode || '491957',
+          emisCode: settings.emisCode || '00702040143',
+          isActiveStatus: settings.isActiveStatus !== false,
+          teachingApproved: settings.teachingApproved !== false,
+          division: settings.division || 'Rangpur',
+          divisionBn: settings.divisionBn || 'রংপুর',
+          district: settings.district || 'Thakurgaon',
+          districtBn: settings.districtBn || 'ঠাকুরগাঁও',
+          upazila: settings.upazila || 'Ranishankail',
+          upazilaBn: settings.upazilaBn || 'রানীসংকৈল',
+          cluster: settings.cluster || 'Kadihat',
+          clusterBn: settings.clusterBn || 'কাদিহাট',
+          unionWard: settings.unionWard || 'No. 1 Dharmagarh',
+          unionWardBn: settings.unionWardBn || '১নং ধর্মগড়',
+          schoolType: settings.schoolType || 'Kindergarten',
+          schoolTypeBn: settings.schoolTypeBn || 'কিন্ডারগার্টেন',
+          schoolGrade: settings.schoolGrade || 'Not Applicable',
+          schoolGradeBn: settings.schoolGradeBn || 'প্রযোজ্য নয়',
+          approvedPosts: settings.approvedPosts ?? 8,
+          vacantPosts: settings.vacantPosts ?? 0,
+          reservedPosts: settings.reservedPosts ?? 0,
+          isModelSchool: Boolean(settings.isModelSchool),
+          headteacherName: settings.headteacherName || 'Md. Sohel Rana',
+          headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
+          establishedYear: settings.establishedYear || '2024',
+          address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+          schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
+          defaultMonthlyFee: settings.defaultMonthlyFee,
+          defaultExamFee: settings.defaultExamFee,
+        });
+      } else if (next === 'sms') {
+        setSmsForm({
+          smsProvider: settings.smsProvider,
+          smsSenderId: settings.smsSenderId,
+          smsApiUrl: settings.smsApiUrl,
+          smsAutoAttendance: settings.smsAutoAttendance,
+          smsAutoFees: settings.smsAutoFees,
+          smsAutoNotice: settings.smsAutoNotice,
+        });
+      } else if (next === 'backup') {
+        setGdriveUrlInput(resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl));
+      }
+      return next;
+    });
+  };
+
+  const handleCaptureLiveCampusGps = () => {
+    if (!navigator.geolocation) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Geolocation is not supported in this browser.',
+          'এই ব্রাউজারে লোকেশন সেবা সমর্থিত নয়।'
+        )
+      );
+      return;
+    }
+    setCapturingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsForm((prev) => ({
+          ...prev,
+          schoolLat: Number(pos.coords.latitude.toFixed(6)),
+          schoolLng: Number(pos.coords.longitude.toFixed(6)),
+        }));
+        setCapturingGps(false);
+        pushToast(
+          'success',
+          tx(
+            language,
+            'Live campus GPS coordinates captured. Click Save Permanently to lock.',
+            'বিদ্যালয়ের বর্তমান জিপিএস অবস্থান সংগ্রহ হয়েছে। স্থায়ীভাবে সংরক্ষণ করতে সেভ বাটনে ক্লিক করুন।'
+          )
+        );
+      },
+      () => {
+        setCapturingGps(false);
+        pushToast(
+          'error',
+          tx(
+            language,
+            'Unable to capture live GPS. Please allow location access.',
+            'জিপিএস অবস্থান সংগ্রহ করা যায়নি। অনুগ্রহ করে লোকেশন অনুমতি দিন।'
+          )
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleDownloadBackup = () => {
+    const data = exportSchoolBackup();
+    const blob = new Blob([data], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ccs-school-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast(
+      'success',
+      tx(language, 'Full school database backup downloaded', 'বিদ্যালয়ের সম্পূর্ণ ডাটাবেজ ব্যাকআপ ডাউনলোড হয়েছে')
+    );
+  };
+
+  const handleSelectRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPendingRestoreJson(String(reader.result || ''));
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleUploadOfficialLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProcessingLogo(true);
+    try {
+      const optimized = await optimizeLogoImageFile(file);
+      setAcademicForm((prev) => ({ ...prev, schoolLogoUrl: optimized }));
+      await saveSettings({
+        ...academicForm,
+        schoolLogoUrl: optimized,
+      });
+      pushToast(
+        'success',
+        tx(
+          language,
+          'Official school logo saved permanently across all screens & print documents',
+          'বিদ্যালয়ের অফিসিয়াল লোগো সব পাতা ও প্রিন্ট ডকুমেন্টের জন্য স্থায়ীভাবে সংরক্ষিত হয়েছে'
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to process logo image', 'লোগো ছবি প্রক্রিয়া করা যায়নি')
+      );
+    } finally {
+      setProcessingLogo(false);
+    }
+  };
+
+  const displayName =
+    language === 'bn'
+      ? currentProfile?.fullNameBn || currentProfile?.fullName || authUser?.displayName || 'অতিথি ব্যবহারকারী'
+      : currentProfile?.fullName || authUser?.displayName || 'Guest User';
+
+  // All Core Shortcuts — Strict single-language titles & subtitles, ZERO truncation, strictly role-filtered
+  const allShortcuts: Array<{
+    id: SubPageId;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    colorClass: string;
+  }> = [
+    {
+      id: 'notices',
+      title: tx(language, 'Notice Board', 'নোটিশ বোর্ড'),
+      subtitle: tx(
+        language,
+        'Official School Notices & Announcements',
+        'বিদ্যালয়ের অফিসিয়াল নোটিশ ও ঘোষণা'
+      ),
+      icon: <Megaphone className="w-6 h-6 text-amber-600" />,
+      colorClass: 'bg-amber-50',
+    },
+    {
+      id: 'students',
+      title: tx(language, 'Students', 'শিক্ষার্থী'),
+      subtitle: tx(language, 'Directory & Promotion', 'তালিকা ও শ্রেণি উত্তীর্ণ'),
+      icon: <GraduationCap className="w-6 h-6 text-[#1877F2]" />,
+      colorClass: 'bg-[#E7F3FF]',
+    },
+    {
+      id: 'staff',
+      title: tx(language, 'Teachers & Staff', 'শিক্ষক ও কর্মচারী'),
+      subtitle: tx(language, 'Directory, Subjects & Management', 'তালিকা, বিষয় ও ব্যবস্থাপনা'),
+      icon: <Users className="w-6 h-6 text-emerald-600" />,
+      colorClass: 'bg-emerald-50',
+    },
+    {
+      id: 'admission',
+      title: tx(language, 'Admission', 'ভর্তি'),
+      subtitle: tx(
+        language,
+        'Applications & Head Teacher Approval',
+        'ভর্তি আবেদন ও প্রধান শিক্ষকের অনুমোদন'
+      ),
+      icon: <UserPlus className="w-6 h-6 text-rose-600" />,
+      colorClass: 'bg-rose-50',
+    },
+    {
+      id: 'admit_card',
+      title: tx(language, 'Admit Card', 'প্রবেশপত্র'),
+      subtitle: tx(
+        language,
+        'Admit Card & Routine Print',
+        'প্রবেশপত্র ও রুটিন প্রিন্ট'
+      ),
+      icon: <FileBadge className="w-6 h-6 text-indigo-600" />,
+      colorClass: 'bg-indigo-50',
+    },
+    {
+      id: 'exam_routine',
+      title: tx(language, 'Exam Routine', 'পরীক্ষার রুটিন'),
+      subtitle: tx(language, 'Schedules & Print', 'সময়সূচি ও প্রিন্ট'),
+      icon: <CalendarDays className="w-6 h-6 text-violet-600" />,
+      colorClass: 'bg-violet-50',
+    },
+    {
+      id: 'results',
+      title: tx(language, 'Results & MarkSheet', 'ফলাফল ও নম্বরপত্র'),
+      subtitle: tx(
+        language,
+        'Marks Entry, Tabulation & MarkSheet',
+        'নম্বর এন্ট্রি, ট্যাবুলেশন ও নম্বরপত্র'
+      ),
+      icon: <FileSpreadsheet className="w-6 h-6 text-amber-600" />,
+      colorClass: 'bg-amber-50',
+    },
+    {
+      id: 'fees',
+      title:
+        effectiveRole === 'student'
+          ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
+          : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
+      subtitle:
+        effectiveRole === 'headteacher'
+          ? tx(language, 'Headteacher Collection, Dues & Receipts', 'প্রধান শিক্ষকের ফি সংগ্রহ, বকেয়া ও রসিদ')
+          : effectiveRole === 'admin'
+            ? tx(language, 'Admin Read-Only Fee Reports & Dues', 'অ্যাডমিন শুধু দেখার জন্য ফি রিপোর্ট ও বকেয়া')
+            : effectiveRole === 'student'
+              ? tx(language, 'Paid Receipts & Remaining Due Fees', 'পরিশোধিত রসিদ ও অবশিষ্ট বকেয়া ফি')
+              : tx(language, 'Fee Records & Receipts', 'ফি রেকর্ড ও রসিদ'),
+      icon: <Banknote className="w-6 h-6 text-teal-600" />,
+      colorClass: 'bg-teal-50',
+    },
+    {
+      id: 'teacher_salary',
+      title:
+        effectiveRole === 'admin' || effectiveRole === 'headteacher'
+          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন ব্যবস্থাপনা')
+          : tx(language, 'My Salary', 'আমার বেতন হিসাব'),
+      subtitle:
+        effectiveRole === 'admin' || effectiveRole === 'headteacher'
+          ? tx(language, 'Monthly Salary, Due & Advance', 'মাসিক বেতন, বকেয়া ও অগ্রিম হিসাব')
+          : tx(language, 'Personal Salary, Due & Advance Ledger', 'নিজের মাসিক বেতন, বকেয়া ও অগ্রিম'),
+      icon: <Wallet className="w-6 h-6 text-emerald-600" />,
+      colorClass: 'bg-emerald-50',
+    },
+    {
+      id: 'qr_scanner',
+      title:
+        effectiveRole === 'student'
+          ? tx(language, 'My QR ID Card', 'আমার কিউআর আইডি কার্ড')
+          : tx(language, 'QR Scanner & ID', 'কিউআর স্ক্যানার ও আইডি'),
+      subtitle:
+        effectiveRole === 'student'
+          ? tx(language, 'Personal Student Identity & QR Card', 'ব্যক্তিগত শিক্ষার্থী পরিচয়পত্র ও কিউআর কার্ড')
+          : tx(language, 'QR Generator & Camera/Image Scanner', 'কিউআর জেনারেটর ও ক্যামেরা/ছবি স্ক্যানার'),
+      icon: <QrCode className="w-6 h-6 text-sky-600" />,
+      colorClass: 'bg-sky-50',
+    },
+    {
+      id: 'certificates',
+      title: tx(language, 'Certificates', 'সনদপত্র'),
+      subtitle: tx(language, 'Certificates & Testimonials', 'সনদপত্র ও প্রশংসাপত্র'),
+      icon: <Award className="w-6 h-6 text-orange-600" />,
+      colorClass: 'bg-orange-50',
+    },
+    {
+      id: 'leaves',
+      title: tx(language, 'Leave Management', 'ছুটি ব্যবস্থাপনা'),
+      subtitle: tx(language, 'Leave Requests, Days & Hours Report', 'ছুটির আবেদন, দিন ও ঘণ্টার রিপোর্ট'),
+      icon: <CalendarClock className="w-6 h-6 text-pink-600" />,
+      colorClass: 'bg-pink-50',
+    },
+  ];
+  const shortcuts = allShortcuts.filter((item) => canAccessShortcut(effectiveRole, item.id));
+  const pendingUsersCount = users.filter((u) => u.status === 'pending').length;
+
+  return (
+    <div className="space-y-5 pb-4">
+      {/* 1. "All shortcuts" 2-Column Facebook Menu Grid (NEVER truncated) */}
+      <section className="space-y-2.5">
+        <h3 className="text-sm font-bold text-[#65676B] px-1">{t.allShortcuts}</h3>
+        <div className="grid grid-cols-2 gap-3">
+          {shortcuts.map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => onOpenSubPage(card.id)}
+              className="bg-white rounded-xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] hover:shadow-[0_2px_6px_rgba(0,0,0,0.1)] active:scale-[0.98] transition-all p-3.5 text-left flex flex-col items-start gap-2.5 min-h-[112px]"
+            >
+              <div className={`w-10 h-10 rounded-xl ${card.colorClass} flex items-center justify-center shrink-0`}>
+                {card.icon}
+              </div>
+              <div className="w-full space-y-0.5">
+                <p className="text-sm font-bold text-[#050505] leading-snug break-words">
+                  {card.title}
+                </p>
+                <p className="text-xs text-[#65676B] leading-snug break-words">
+                  {card.subtitle}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 2. Dedicated "About School (প্রতিষ্ঠানের তথ্য)" Section inside Main Menu */}
+      <section className="space-y-2">
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={aboutSchoolOpen}
+            onClick={() => setAboutSchoolOpen((prev) => !prev)}
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#050505]">
+                  {tx(language, 'About School', 'প্রতিষ্ঠানের তথ্য')}
+                </p>
+                <p className="text-xs text-[#65676B] truncate">
+                  {tx(
+                    language,
+                    `Official School Information · Code ${settings.schoolCode || '491957'} · EMIS ${settings.emisCode || '00702040143'}`,
+                    `বিদ্যালয়ের অফিসিয়াল তথ্য · কোড ${fmtDigits(settings.schoolCode || '491957', 'bn')} · ইএমআইএস ${fmtDigits(settings.emisCode || '00702040143', 'bn')}`
+                  )}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
+                aboutSchoolOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {aboutSchoolOpen && (
+            <div className="border-t border-[#E4E6EB]">
+              <OfficialSchoolProfileCard embedded />
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Unified "Settings" Panel inside Main Menu */}
+      <section className="space-y-2">
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                <Settings className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-bold text-[#050505]">
+                    {tx(language, 'Settings', 'সেটিংস')}
+                  </p>
+                  {canEditSettings && pendingUsersCount > 0 && (
+                    <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                      {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#65676B] truncate">
+                  {canEditSettings
+                    ? tx(
+                        language,
+                        'Language, Change Password, School Info, Exam/Mark Settings, GPS, SMS & Cloud Backup',
+                        'ভাষা, পাসওয়ার্ড পরিবর্তন, বিদ্যালয়ের তথ্য, নম্বর সেটিংস, জিপিএস, এসএমএস ও ক্লাউড ব্যাকআপ'
+                      )
+                    : tx(
+                        language,
+                        'App Language, Change Password & Preferences',
+                        'অ্যাপের ভাষা, পাসওয়ার্ড পরিবর্তন ও পছন্দসমূহ'
+                      )}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
+                settingsOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {settingsOpen && (
+            <div className="border-t border-[#E4E6EB] divide-y divide-[#E4E6EB]">
+              {/* App Language Setting (Visible to ALL roles inside Settings) */}
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-[#FAFBFD]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                    <Languages className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#050505]">
+                      {tx(language, 'App Language', 'অ্যাপের ভাষা')}
+                    </p>
+                    <p className="text-[11px] text-[#65676B]">
+                      {tx(
+                        language,
+                        'Switch between English and Bangla',
+                        'বাংলা বা ইংরেজি ভাষা নির্বাচন করুন'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="inline-flex items-center rounded-xl bg-[#F0F2F5] p-1 shrink-0 border border-[#E4E6EB]">
+                  <button
+                    type="button"
+                    onClick={() => setLanguage('en')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      language === 'en'
+                        ? 'bg-[#1877F2] text-white shadow-xs'
+                        : 'text-[#65676B] hover:text-[#050505]'
+                    }`}
+                  >
+                    English
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLanguage('bn')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      language === 'bn'
+                        ? 'bg-[#1877F2] text-white shadow-xs'
+                        : 'text-[#65676B] hover:text-[#050505]'
+                    }`}
+                  >
+                    বাংলা
+                  </button>
+                </div>
+              </div>
+
+              {/* Change Password Section (Visible to EVERY logged-in role inside Settings) */}
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={openAccordion === 'change_password'}
+                  onClick={() => toggleAccordion('change_password')}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-[#050505]">
+                          {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
+                        </span>
+                        {currentProfile?.usingDefaultPassword && (
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                            {tx(language, 'Action Recommended', 'পরিবর্তন করুন')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#65676B] truncate">
+                        {tx(
+                          language,
+                          'Update password or verify via SMS OTP if forgotten',
+                          'পাসওয়ার্ড হালনাগাদ অথবা মনে না থাকলে OTP দিয়ে পরিবর্তন করুন'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronDown
+                    className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
+                      openAccordion === 'change_password' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {openAccordion === 'change_password' && <ChangePasswordSection />}
+              </div>
+
+              {canEditSettings && (
+                <>
+            {/* Accordion 1: Role & Account Control */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('roles')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-[#050505] flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-bold text-[#050505]">
+                    {tx(language, 'Role & Account Control', 'পদ ও অ্যাকাউন্ট নিয়ন্ত্রণ')}
+                  </span>
+                  {pendingUsersCount > 0 && (
+                    <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                      {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                    </span>
+                  )}
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'roles' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'roles' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-4">
+                  {/* Headteacher Role Preview Switcher */}
+                  {isActualHeadteacher && (
+                    <div className="bg-white rounded-xl p-3 border border-[#E4E6EB] space-y-2">
+                      <p className="text-xs font-bold text-[#050505]">
+                        {tx(
+                          language,
+                          'Preview Portal As Role (Headteacher Verification Mode)',
+                          'পদ অনুযায়ী পোর্টাল প্রিভিউ (প্রধান শিক্ষক যাচাইকরণ মোড)'
+                        )}
+                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(
+                          [
+                            'headteacher',
+                            'assistant_headteacher',
+                            'admin',
+                            'teacher',
+                            'staff',
+                            'accountant',
+                            'student',
+                          ] as UserRole[]
+                        ).map(
+                          (r) => {
+                            const active = (rolePreview || 'headteacher') === r;
+                            return (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setRolePreview(r === 'headteacher' ? null : r)}
+                                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                                  active
+                                    ? 'bg-[#1877F2] text-white'
+                                    : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+                                }`}
+                              >
+                                {getRoleLabel(r, language)}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Approved Headteacher Leadership Transfer */}
+                  <div className="bg-white rounded-xl p-3 border border-[#E4E6EB] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className="text-xs font-bold text-[#050505]">
+                          {tx(
+                            language,
+                            'Approved Headteacher Role (Changeable Leadership)',
+                            'অনুমোদিত প্রধান শিক্ষক পদ (দায়িত্ব হস্তান্তরযোগ্য)'
+                          )}
+                        </p>
+                        <p className="text-[11px] text-[#65676B] mt-0.5">
+                          {tx(language, 'Current Headteacher:', 'বর্তমান প্রধান শিক্ষক:')}{' '}
+                          <span className="font-semibold text-[#050505]">
+                            {approvedHeadteachers.length > 0
+                              ? approvedHeadteachers
+                                  .map(
+                                    (ht) =>
+                                      `${
+                                        language === 'bn' ? ht.fullNameBn || ht.fullName : ht.fullName
+                                      } (${fmtDigits(ht.normalizedPhone || ht.phoneNumber || '', language)})`
+                                  )
+                                  .join(', ')
+                              : language === 'bn'
+                                ? settings.headteacherNameBn || settings.headteacherName
+                                : settings.headteacherName}
+                          </span>
+                        </p>
+                      </div>
+                      <span className="text-[10px] font-bold text-[#1877F2] bg-[#E7F3FF] px-2 py-0.5 rounded-full">
+                        {tx(language, 'Min. 1 Active Required', 'ন্যূনতম ১ জন সক্রিয় প্রয়োজন')}
+                      </span>
+                    </div>
+
+                    {transferCandidates.length > 0 && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                        <select
+                          value={selectedTransferTargetId}
+                          onChange={(e) => setSelectedTransferTargetId(e.target.value)}
+                          className="flex-1 h-9 px-2.5 rounded-lg bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
+                        >
+                          <option value="">
+                            {tx(
+                              language,
+                              'Select approved Teacher/Staff to assign Headteacher...',
+                              'প্রধান শিক্ষক নির্ধারণ করতে অনুমোদিত শিক্ষক/কর্মচারী নির্বাচন করুন...'
+                            )}
+                          </option>
+                          {transferCandidates.map((cand) => (
+                            <option key={cand.id} value={cand.id}>
+                              {language === 'bn' ? cand.fullNameBn || cand.fullName : cand.fullName}{' '}
+                              ({getRoleLabel(cand.role, language)} ·{' '}
+                              {fmtDigits(cand.normalizedPhone || cand.phoneNumber || '', language)})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!selectedTransferTargetId || transferringHeadteacher}
+                          onClick={() => {
+                            const found = transferCandidates.find(
+                              (c) => c.id === selectedTransferTargetId
+                            );
+                            if (found) setTransferConfirmUser(found);
+                          }}
+                          className="min-h-[36px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs font-semibold transition-colors shrink-0"
+                        >
+                          {tx(language, 'Transfer Headteacher Role', 'প্রধান শিক্ষক দায়িত্ব হস্তান্তর')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Registered Accounts List (Pending approvals surfaced first) */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'Registered Accounts', 'নিবন্ধিত অ্যাকাউন্টসমূহ')} (
+                      {fmtDigits(users.length, language)})
+                    </p>
+                    {[...users]
+                      .sort((a, b) => {
+                        if (a.status === 'pending' && b.status !== 'pending') return -1;
+                        if (a.status !== 'pending' && b.status === 'pending') return 1;
+                        return 0;
+                      })
+                      .map((u) => {
+                        const isSelf = u.uid === authUser?.uid;
+                        const isProtectedAdmin = Boolean(
+                          u.uid === 'core_admin_main' || (u.isProtected && u.role === 'admin')
+                        );
+                        const isApprovedHeadteacher =
+                          u.role === 'headteacher' && u.status === 'approved';
+                        const isSoleHeadteacher =
+                          isApprovedHeadteacher && approvedHeadteacherCount <= 1;
+                        const uDisplayName =
+                          language === 'bn' ? u.fullNameBn || u.fullName : u.fullName;
+                        return (
+                          <div
+                            key={u.id}
+                            className={`bg-white rounded-xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              u.status === 'pending'
+                                ? 'border-amber-300 bg-amber-50/30'
+                                : 'border-[#E4E6EB]'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-sm font-bold text-[#050505]">{uDisplayName}</p>
+                                {isApprovedHeadteacher && (
+                                  <span className="text-[10px] font-bold text-[#1877F2] bg-[#E7F3FF] border border-[#BFD9FF] px-2 py-0.5 rounded-full">
+                                    {tx(language, 'Approved Headteacher', 'অনুমোদিত প্রধান শিক্ষক')}
+                                  </span>
+                                )}
+                                {isProtectedAdmin && (
+                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                    {tx(language, 'Approved Admin', 'অনুমোদিত অ্যাডমিন')}
+                                  </span>
+                                )}
+                                {u.status === 'pending' && (
+                                  <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                                    {tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#65676B] mt-0.5">
+                                {fmtDigits(
+                                  u.normalizedPhone ||
+                                    u.phoneNumber ||
+                                    tx(language, 'No mobile', 'মোবাইল নম্বর নেই'),
+                                  language
+                                )}
+                                {u.designation ? ` · ${u.designation}` : ''} ·{' '}
+                                {tx(language, 'Status:', 'অবস্থা:')}{' '}
+                                <span
+                                  className={
+                                    u.status === 'approved'
+                                      ? 'font-semibold text-emerald-700'
+                                      : 'font-semibold text-amber-700'
+                                  }
+                                >
+                                  {localizeStatus(u.status, language)}
+                                </span>
+                              </p>
+                              {u.role === 'student' &&
+                                (u.studentClass || u.studentRoll || u.guardianName) && (
+                                  <p className="text-xs text-[#65676B] mt-0.5">
+                                    {u.studentClass
+                                      ? `${tx(language, 'Class:', 'শ্রেণি:')} ${localizeClassName(u.studentClass, language)}`
+                                      : ''}
+                                    {u.studentRoll
+                                      ? ` · ${tx(language, 'Roll:', 'রোল:')} ${fmtDigits(u.studentRoll, language)}`
+                                      : ''}
+                                    {u.guardianName
+                                      ? ` · ${tx(language, 'Guardian:', 'অভিভাবক:')} ${u.guardianName}`
+                                      : ''}
+                                  </p>
+                                )}
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <select
+                                disabled={isProtectedAdmin || isSoleHeadteacher}
+                                title={
+                                  isSoleHeadteacher
+                                    ? tx(
+                                        language,
+                                        'Assign another approved Headteacher before changing this role.',
+                                        'এই পদ পরিবর্তনের আগে অন্য একজন অনুমোদিত প্রধান শিক্ষক নির্ধারণ করুন।'
+                                      )
+                                    : undefined
+                                }
+                                value={u.role}
+                                onChange={async (e) => {
+                                  try {
+                                    await updateUserAccount(u.id, {
+                                      role: e.target.value as UserRole,
+                                      status: 'approved',
+                                    });
+                                  } catch (err) {
+                                    pushToast(
+                                      'error',
+                                      err instanceof Error
+                                        ? err.message
+                                        : tx(language, 'Unable to update role', 'পদ হালনাগাদ করা যায়নি')
+                                    );
+                                  }
+                                }}
+                                className="h-9 px-2.5 rounded-lg bg-[#F0F2F5] text-xs font-semibold text-[#050505] disabled:opacity-60"
+                              >
+                                <option value="headteacher">{localizeRole('headteacher', language)}</option>
+                                <option value="assistant_headteacher">
+                                  {localizeRole('assistant_headteacher', language)}
+                                </option>
+                                <option value="admin">{localizeRole('admin', language)}</option>
+                                <option value="teacher">{localizeRole('teacher', language)}</option>
+                                <option value="staff">{localizeRole('staff', language)}</option>
+                                <option value="accountant">{localizeRole('accountant', language)}</option>
+                                <option value="student">{localizeRole('student', language)}</option>
+                              </select>
+
+                              {u.status === 'pending' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await updateUserAccount(u.id, { status: 'approved' });
+                                    } catch (err) {
+                                      pushToast(
+                                        'error',
+                                        err instanceof Error
+                                          ? err.message
+                                          : tx(
+                                              language,
+                                              'Unable to approve account',
+                                              'অ্যাকাউন্ট অনুমোদন করা যায়নি'
+                                            )
+                                      );
+                                    }
+                                  }}
+                                  className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  {tx(language, 'Approve', 'অনুমোদন')}
+                                </button>
+                              )}
+
+                              {!isSelf && !isProtectedAdmin && !isSoleHeadteacher && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRejectUserTarget(u)}
+                                  className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {tx(language, 'Reject', 'বাতিল')}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 2: Unified Location & Time Settings */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('gps')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-[#1877F2] flex items-center justify-center shrink-0">
+                    <MapPin className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-bold text-[#050505]">
+                    {tx(
+                      language,
+                      'Location & Time Settings',
+                      'লোকেশন ও সময় সেটিংস'
+                    )}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'gps' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'gps' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-3">
+                  {!isActualHeadteacher && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900 font-medium">
+                      {tx(
+                        language,
+                        'GPS coordinates and campus geofence are Headteacher-only. Admin and Headteacher can update the Attendance Cutoff Time below.',
+                        'জিপিএস অবস্থান ও ক্যাম্পাস দূরত্ব শুধু প্রধান শিক্ষক পরিবর্তন করতে পারবেন। অ্যাডমিন ও প্রধান শিক্ষক নিচের হাজিরার শেষ সময় হালনাগাদ করতে পারবেন।'
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={capturingGps || !isActualHeadteacher}
+                    onClick={handleCaptureLiveCampusGps}
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] disabled:opacity-50 text-[#1877F2] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Navigation className="w-4 h-4" />
+                    {capturingGps
+                      ? tx(language, 'Capturing Live Campus GPS...', 'বর্তমান ক্যাম্পাস জিপিএস সংগ্রহ হচ্ছে...')
+                      : tx(language, 'Capture Live Campus GPS Location', 'ক্যাম্পাসের বর্তমান জিপিএস অবস্থান সংগ্রহ করুন')}
+                  </button>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Latitude', 'অক্ষাংশ')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.000001"
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.schoolLat}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({ ...p, schoolLat: Number(e.target.value) }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Longitude', 'দ্রাঘিমাংশ')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.000001"
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.schoolLng}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({ ...p, schoolLng: Number(e.target.value) }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Geofence Radius (m)', 'জিওফেন্স দূরত্ব (মিটার)')}
+                      </label>
+                      <input
+                        type="number"
+                        min={50}
+                        max={50000}
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.geofenceRadiusMeters}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({
+                            ...p,
+                            geofenceRadiusMeters: Number(e.target.value) || 1000,
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Start Time', 'শুরুর সময়')}
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.attendanceStartTime}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({ ...p, attendanceStartTime: e.target.value }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Late Threshold', 'বিলম্বের সীমা')}
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.lateThresholdTime}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({ ...p, lateThresholdTime: e.target.value }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Standard Out-Time', 'নির্ধারিত প্রস্থান সময়')}
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!isActualHeadteacher}
+                        value={gpsForm.standardOutTime}
+                        onChange={(e) =>
+                          setGpsForm((p) => ({ ...p, standardOutTime: e.target.value }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Grouped Attendance Cutoff Time Setting */}
+                  <div className="rounded-xl border border-amber-200 bg-white p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className="text-xs font-extrabold text-[#050505]">
+                          {tx(language, 'Attendance Cutoff Time Setting', 'হাজিরার শেষ সময় সেটিংস')}
+                        </p>
+                        <p className="text-[11px] text-[#65676B]">
+                          {tx(
+                            language,
+                            'Automatically locks the QR Code Scanner after this time. Only Admin or Headteacher can mark Bypass Present with a reason.',
+                            'এই সময়ের পর QR স্ক্যানার স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে। এরপর শুধু অ্যাডমিন বা প্রধান শিক্ষক কারণ উল্লেখ করে বিশেষ উপস্থিতি দিতে পারবেন।'
+                          )}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          gpsForm.attendanceCutoffEnabled
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {gpsForm.attendanceCutoffEnabled
+                          ? tx(language, 'Auto-Lock On', 'স্বয়ংক্রিয় লক চালু')
+                          : tx(language, 'Auto-Lock Off', 'স্বয়ংক্রিয় লক বন্ধ')}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                      <div>
+                        <label className="text-xs font-semibold text-[#65676B]">
+                          {tx(language, 'Attendance Cutoff Time', 'হাজিরার শেষ সময়')}
+                        </label>
+                        <input
+                          type="time"
+                          disabled={!canEditSettings}
+                          value={gpsForm.attendanceCutoffTime}
+                          onChange={(e) =>
+                            setGpsForm((p) => ({ ...p, attendanceCutoffTime: e.target.value }))
+                          }
+                          className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 min-h-[40px] px-3 rounded-xl border border-[#CED0D4] bg-[#F7F8FA] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={!canEditSettings}
+                          checked={gpsForm.attendanceCutoffEnabled}
+                          onChange={(e) =>
+                            setGpsForm((p) => ({
+                              ...p,
+                              attendanceCutoffEnabled: e.target.checked,
+                            }))
+                          }
+                          className="w-4 h-4 accent-[#1877F2]"
+                        />
+                        <span className="text-xs font-semibold text-[#050505]">
+                          {tx(language, 'Auto-lock QR Scanner after cutoff', 'শেষ সময়ের পর QR স্ক্যানার বন্ধ রাখুন')}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSection === 'gps' || !canEditSettings}
+                    onClick={async () => {
+                      setSavingSection('gps');
+                      try {
+                        if (isActualHeadteacher) {
+                          await saveSettings(gpsForm);
+                        } else {
+                          await saveSettings({
+                            attendanceCutoffTime: gpsForm.attendanceCutoffTime,
+                            attendanceCutoffEnabled: gpsForm.attendanceCutoffEnabled,
+                          });
+                        }
+                      } catch (err) {
+                        pushToast(
+                          'error',
+                          err instanceof Error
+                            ? err.message
+                            : tx(language, 'Unable to save Location & Time settings', 'লোকেশন ও সময় সেটিংস সংরক্ষণ করা যায়নি')
+                        );
+                      } finally {
+                        setSavingSection(null);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingSection === 'gps'
+                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                      : isActualHeadteacher
+                        ? tx(
+                            language,
+                            'Save Location & Time Settings Permanently',
+                            'লোকেশন ও সময় সেটিংস স্থায়ীভাবে সংরক্ষণ করুন'
+                          )
+                        : tx(
+                            language,
+                            'Save Attendance Cutoff Time',
+                            'হাজিরার শেষ সময় সংরক্ষণ করুন'
+                          )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 3: School & Academic Settings */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('academic')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-emerald-600 flex items-center justify-center shrink-0">
+                    <Globe className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-bold text-[#050505]">
+                    {tx(
+                      language,
+                      'School, Education Year & Fee Settings',
+                      'বিদ্যালয়, শিক্ষাবর্ষ ও ফি সেটিংস'
+                    )}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'academic' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'academic' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-3">
+                  {/* Official School Logo Permanent Manager */}
+                  <div className="bg-white rounded-xl border border-[#E4E6EB] p-3.5 flex flex-col sm:flex-row sm:items-center gap-3.5">
+                    <div className="w-16 h-16 rounded-full bg-white p-0.5 border-2 border-[#D4A017] overflow-hidden shrink-0 mx-auto sm:mx-0">
+                      <img
+                        src={academicForm.schoolLogoUrl || SCHOOL_LOGO_URL}
+                        alt={tx(language, 'Official School Logo', 'বিদ্যালয়ের অফিসিয়াল লোগো')}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full rounded-full object-contain"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5 text-center sm:text-left">
+                      <p className="text-xs font-bold text-[#050505]">
+                        {tx(
+                          language,
+                          'Official School Logo (Header, Home Tab & All Print Documents)',
+                          'বিদ্যালয়ের অফিসিয়াল লোগো (হেডার, হোম ট্যাব ও সকল প্রিন্ট ডকুমেন্ট)'
+                        )}
+                      </p>
+                      <p className="text-[11px] text-[#65676B] leading-snug">
+                        {tx(
+                          language,
+                          'Saved permanently to cloud settings so it never resets on refresh or updates.',
+                          'ক্লাউড সেটিংসে স্থায়ীভাবে সংরক্ষিত থাকে, তাই রিফ্রেশ বা আপডেটে কখনো মুছে যায় না।'
+                        )}
+                      </p>
+                      <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap pt-1">
+                        <label className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          {processingLogo
+                            ? tx(language, 'Optimizing & Saving...', 'সংরক্ষণ হচ্ছে...')
+                            : tx(language, 'Upload Official Logo', 'অফিসিয়াল লোগো আপলোড')}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            disabled={processingLogo}
+                            onChange={(e) => void handleUploadOfficialLogo(e)}
+                            className="hidden"
+                          />
+                        </label>
+                        {academicForm.schoolLogoUrl !== SCHOOL_LOGO_URL && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setAcademicForm((p) => ({ ...p, schoolLogoUrl: SCHOOL_LOGO_URL }));
+                              await saveSettings({ ...academicForm, schoolLogoUrl: SCHOOL_LOGO_URL });
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-semibold"
+                          >
+                            {tx(language, 'Reset Default Crest', 'ডিফল্ট লোগো ফিরিয়ে আনুন')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Institution Names — Bangla FIRST, English SECOND */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Institution Name in Bangla', 'প্রতিষ্ঠানের নাম (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolNameBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolNameBn: e.target.value }))
+                        }
+                        maxLength={180}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Institution Name in English', 'প্রতিষ্ঠানের নাম (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolName}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolName: e.target.value }))
+                        }
+                        maxLength={140}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'EIIN Number (Code 1)', 'ইআইআইএন নম্বর (কোড ১)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.eiin}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, eiin: e.target.value }))
+                        }
+                        placeholder="108452"
+                        maxLength={32}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'School Code (Code 2)', 'স্কুল কোড (কোড ২)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolCode}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolCode: e.target.value }))
+                        }
+                        placeholder="491957"
+                        maxLength={32}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'EMIS Code', 'ইএমআইএস কোড')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.emisCode}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, emisCode: e.target.value }))
+                        }
+                        placeholder="00702040143"
+                        maxLength={32}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Default Portal Language', 'পোর্টালের ডিফল্ট ভাষা')}
+                      </label>
+                      <select
+                        value={academicForm.language}
+                        onChange={(e) => {
+                          const nextLang = e.target.value as 'en' | 'bn';
+                          setAcademicForm((p) => ({ ...p, language: nextLang }));
+                          setLanguage(nextLang);
+                        }}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-semibold"
+                      >
+                        <option value="en">{tx(language, 'English', 'ইংরেজি')}</option>
+                        <option value="bn">{tx(language, 'Bangla', 'বাংলা')}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Academic Session', 'শিক্ষাবর্ষ')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.academicSession}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, academicSession: e.target.value }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Division in Bangla', 'বিভাগ (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.divisionBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, divisionBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Division in English', 'বিভাগ (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.division}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, division: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'District in Bangla', 'জেলা (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.districtBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, districtBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'District in English', 'জেলা (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.district}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, district: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Upazila/Thana in Bangla', 'উপজেলা/থানা (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.upazilaBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, upazilaBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Upazila/Thana in English', 'উপজেলা/থানা (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.upazila}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, upazila: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Cluster in Bangla', 'ক্লাস্টার (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.clusterBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, clusterBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Cluster in English', 'ক্লাস্টার (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.cluster}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, cluster: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Union/Ward in Bangla', 'ইউনিয়ন/ওয়ার্ড (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.unionWardBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, unionWardBn: e.target.value }))
+                        }
+                        maxLength={100}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Union/Ward in English', 'ইউনিয়ন/ওয়ার্ড (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.unionWard}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, unionWard: e.target.value }))
+                        }
+                        maxLength={100}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'School Type in Bangla', 'বিদ্যালয়ের ধরন (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolTypeBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolTypeBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'School Type in English', 'বিদ্যালয়ের ধরন (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolType}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolType: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'School Grade in Bangla', 'বিদ্যালয়ের গ্রেড (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolGradeBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolGradeBn: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'School Grade in English', 'বিদ্যালয়ের গ্রেড (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.schoolGrade}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, schoolGrade: e.target.value }))
+                        }
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Headteacher Name in Bangla', 'প্রধান শিক্ষকের নাম (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.headteacherNameBn}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, headteacherNameBn: e.target.value }))
+                        }
+                        maxLength={120}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Headteacher Name in English', 'প্রধান শিক্ষকের নাম (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.headteacherName}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, headteacherName: e.target.value }))
+                        }
+                        maxLength={120}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Established Year', 'স্থাপিত সাল')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.establishedYear}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, establishedYear: e.target.value }))
+                        }
+                        placeholder="2024"
+                        maxLength={16}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Campus Address', 'ক্যাম্পাসের ঠিকানা')}
+                      </label>
+                      <input
+                        type="text"
+                        value={academicForm.address}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, address: e.target.value }))
+                        }
+                        placeholder={tx(
+                          language,
+                          'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+                          '১নং ধর্মগড়, রানীসংকৈল, ঠাকুরগাঁও'
+                        )}
+                        maxLength={240}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Sanctioned Posts & Official Status Flags */}
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Approved Posts', 'অনুমোদিত পদ')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={academicForm.approvedPosts}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({
+                            ...p,
+                            approvedPosts: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Vacant Posts', 'শূন্য পদ')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={academicForm.vacantPosts}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({
+                            ...p,
+                            vacantPosts: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Reserved Posts', 'সংরক্ষিত পদ')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={academicForm.reservedPosts}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({
+                            ...p,
+                            reservedPosts: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label className="flex items-center gap-2 rounded-xl bg-white border border-[#CED0D4] px-3 py-2.5 text-xs font-semibold text-[#050505] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={academicForm.isActiveStatus}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, isActiveStatus: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#1877F2]"
+                      />
+                      <span>{tx(language, 'Active', 'সক্রিয়')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 rounded-xl bg-white border border-[#CED0D4] px-3 py-2.5 text-xs font-semibold text-[#050505] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={academicForm.teachingApproved}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, teachingApproved: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#1877F2]"
+                      />
+                      <span>{tx(language, 'Teaching Approved', 'পাঠদান অনুমোদিত')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 rounded-xl bg-white border border-[#CED0D4] px-3 py-2.5 text-xs font-semibold text-[#050505] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={academicForm.isModelSchool}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({ ...p, isModelSchool: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#1877F2]"
+                      />
+                      <span>{tx(language, 'Model School', 'মডেল বিদ্যালয়')}</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Default Monthly Tuition Fee (৳)', 'ডিফল্ট মাসিক বেতন (৳)')}
+                      </label>
+                      <input
+                        type="number"
+                        value={academicForm.defaultMonthlyFee}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({
+                            ...p,
+                            defaultMonthlyFee: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Default Exam Fee (৳)', 'ডিফল্ট পরীক্ষার ফি (৳)')}
+                      </label>
+                      <input
+                        type="number"
+                        value={academicForm.defaultExamFee}
+                        onChange={(e) =>
+                          setAcademicForm((p) => ({
+                            ...p,
+                            defaultExamFee: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSection === 'academic'}
+                    onClick={async () => {
+                      setSavingSection('academic');
+                      try {
+                        setLanguage(academicForm.language);
+                        await saveSettings(academicForm);
+                      } finally {
+                        setSavingSection(null);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingSection === 'academic'
+                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(
+                          language,
+                          'Save Official School Profile & Settings',
+                          'বিদ্যালয়ের প্রোফাইল ও সেটিংস সংরক্ষণ করুন'
+                        )}
+                  </button>
+
+                  {/* Education Year Default Fee Configuration (Class -> Fee Type -> Exam -> Amount) */}
+                  <FeeStructureEditor educationYear={academicForm.academicSession} />
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 3a: Class Teacher Assignment (Headteacher & Admin) */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('class_teachers')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-teal-600 flex items-center justify-center shrink-0">
+                    <GraduationCap className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <span className="text-sm font-bold text-[#050505] block">
+                      {tx(language, 'Class Teacher Assignment', 'শ্রেণি শিক্ষক নির্ধারণ')}
+                    </span>
+                    <span className="text-[11px] text-[#65676B]">
+                      {tx(
+                        language,
+                        'Assign a Class Teacher per class for MarkSheets, Absence Call & 3-Day Late Alerts',
+                        'নম্বরপত্র, অনুপস্থিতি কল ও ৩ দিন বিলম্ব সতর্কতার জন্য প্রতিটি শ্রেণির শ্রেণি শিক্ষক নির্ধারণ করুন'
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'class_teachers' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'class_teachers' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {CLASS_LIST.map((clsName) => {
+                      const currentAssign = classTeachersDraft[clsName];
+                      const selectedKey = currentAssign
+                        ? classTeacherCandidates.find(
+                            (c) =>
+                              (currentAssign.staffId && c.staffId === currentAssign.staffId) ||
+                              (currentAssign.userId && c.userId === currentAssign.userId) ||
+                              (currentAssign.phone && c.phone === currentAssign.phone)
+                          )?.key || ''
+                        : '';
+                      const selectedCand = classTeacherCandidates.find((c) => c.key === selectedKey);
+
+                      return (
+                        <div
+                          key={clsName}
+                          className="bg-white rounded-xl p-3 border border-[#E4E6EB] space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-[#0B3B8C] bg-[#E7F3FF] px-2.5 py-0.5 rounded-lg">
+                              {tx(language, 'Class', 'শ্রেণি')} {localizeClassName(clsName, language)}
+                            </span>
+                            {selectedCand ? (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                  selectedCand.hasSignature
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                }`}
+                              >
+                                {selectedCand.hasSignature
+                                  ? tx(language, 'Signature Ready', 'স্বাক্ষর যুক্ত আছে')
+                                  : tx(language, 'No Signature Yet', 'স্বাক্ষর নেই')}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-[#65676B]">
+                                {tx(language, 'Unassigned', 'নির্ধারিত নয়')}
+                              </span>
+                            )}
+                          </div>
+
+                          <select
+                            value={selectedKey}
+                            onChange={(e) => {
+                              const key = e.target.value;
+                              setClassTeachersDraft((prev) => {
+                                const next = { ...prev };
+                                if (!key) {
+                                  delete next[clsName];
+                                  return next;
+                                }
+                                const cand = classTeacherCandidates.find((c) => c.key === key);
+                                if (cand) {
+                                  next[clsName] = {
+                                    staffId: cand.staffId,
+                                    userId: cand.userId,
+                                    name: cand.name,
+                                    nameBn: cand.nameBn,
+                                    phone: cand.phone,
+                                  };
+                                }
+                                return next;
+                              });
+                            }}
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
+                          >
+                            <option value="">
+                              {tx(language, '-- Select Class Teacher --', '-- শ্রেণি শিক্ষক নির্বাচন করুন --')}
+                            </option>
+                            {classTeacherCandidates.map((cand) => (
+                              <option key={cand.key} value={cand.key}>
+                                {language === 'bn' ? cand.nameBn || cand.name : cand.name} (
+                                {localizeRole(cand.roleType, language)})
+                              </option>
+                            ))}
+                          </select>
+
+                          {currentAssign && (
+                            <p className="text-[11px] text-[#65676B] truncate">
+                              {tx(language, 'Assigned:', 'দায়িত্বপ্রাপ্ত:')}{' '}
+                              <span className="font-semibold text-[#050505]">
+                                {language === 'bn'
+                                  ? currentAssign.nameBn || currentAssign.name
+                                  : currentAssign.name}
+                              </span>
+                              {currentAssign.phone
+                                ? ` · ${fmtDigits(currentAssign.phone, language)}`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSection === 'class_teachers'}
+                    onClick={async () => {
+                      setSavingSection('class_teachers');
+                      try {
+                        await saveSettings({ classTeachers: classTeachersDraft });
+                      } finally {
+                        setSavingSection(null);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingSection === 'class_teachers'
+                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(
+                          language,
+                          'Save Class Teacher Assignments',
+                          'শ্রেণি শিক্ষক নির্ধারণ সংরক্ষণ করুন'
+                        )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 3b: Exam & Results Settings / Mark System Configuration (Headteacher & Admin) */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('mark_system')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-indigo-600 flex items-center justify-center shrink-0">
+                    <Sliders className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-bold text-[#050505]">
+                    {tx(
+                      language,
+                      'Exam & Results Settings / Mark System Configuration',
+                      'পরীক্ষা ও ফলাফল সেটিংস / নম্বর পদ্ধতি নির্ধারণ'
+                    )}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'mark_system' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'mark_system' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA]">
+                  <MarkSystemEditor compact />
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 4: SMS Gateway Settings */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('sms')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-violet-600 flex items-center justify-center shrink-0">
+                    <MessageSquareCode className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-bold text-[#050505]">
+                    {tx(language, 'SMS Gateway Settings', 'এসএমএস গেটওয়ে সেটিংস')}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] transition-transform ${
+                    openAccordion === 'sms' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'sms' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Gateway Provider', 'গেটওয়ে প্রোভাইডার')}
+                      </label>
+                      <input
+                        type="text"
+                        value={smsForm.smsProvider}
+                        onChange={(e) => setSmsForm((p) => ({ ...p, smsProvider: e.target.value }))}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Sender ID', 'সেন্ডার আইডি')}
+                      </label>
+                      <input
+                        type="text"
+                        value={smsForm.smsSenderId}
+                        onChange={(e) => setSmsForm((p) => ({ ...p, smsSenderId: e.target.value }))}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num font-semibold"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'SMS Endpoint URL', 'এসএমএস এন্ডপয়েন্ট লিংক')}
+                    </label>
+                    <input
+                      type="url"
+                      value={smsForm.smsApiUrl}
+                      onChange={(e) => setSmsForm((p) => ({ ...p, smsApiUrl: e.target.value }))}
+                      className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2 text-xs font-semibold text-[#050505]">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={smsForm.smsAutoAttendance}
+                        onChange={(e) =>
+                          setSmsForm((p) => ({ ...p, smsAutoAttendance: e.target.checked }))
+                        }
+                      />
+                      {tx(
+                        language,
+                        'Auto-SMS Guardians on Student Absence',
+                        'শিক্ষার্থী অনুপস্থিত থাকলে অভিভাবককে স্বয়ংক্রিয় এসএমএস পাঠান'
+                      )}
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={smsForm.smsAutoFees}
+                        onChange={(e) =>
+                          setSmsForm((p) => ({ ...p, smsAutoFees: e.target.checked }))
+                        }
+                      />
+                      {tx(
+                        language,
+                        'Auto-SMS Receipt Confirmation on Fee Payment',
+                        'ফি পরিশোধে স্বয়ংক্রিয় রসিদ নিশ্চিতকরণ এসএমএস পাঠান'
+                      )}
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={smsForm.smsAutoNotice}
+                        onChange={(e) =>
+                          setSmsForm((p) => ({ ...p, smsAutoNotice: e.target.checked }))
+                        }
+                      />
+                      {tx(
+                        language,
+                        `Auto-SMS Urgent Notices from Sender ID "${smsForm.smsSenderId}"`,
+                        `"${smsForm.smsSenderId}" সেন্ডার আইডি থেকে জরুরি নোটিশ স্বয়ংক্রিয় এসএমএস পাঠান`
+                      )}
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSection === 'sms'}
+                    onClick={async () => {
+                      setSavingSection('sms');
+                      try {
+                        await saveSettings(smsForm);
+                      } finally {
+                        setSavingSection(null);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingSection === 'sms'
+                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(language, 'Save SMS Gateway Settings', 'এসএমএস গেটওয়ে সেটিংস সংরক্ষণ করুন')}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 5: Backup & Restore + Google Drive Auto-Sync */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleAccordion('backup')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-full bg-[#F0F2F5] text-amber-600 flex items-center justify-center shrink-0">
+                    <DatabaseBackup className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold text-[#050505]">
+                      {tx(language, 'Cloud Backup & Restore', 'ক্লাউড ব্যাকআপ ও পুনরুদ্ধার')}
+                    </span>
+                    <span className="block text-[11px] font-semibold text-[#65676B] truncate">
+                      {cloudSyncStatus === 'synced'
+                        ? tx(
+                            language,
+                            `Drive Synced ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, 'en')})` : ''}`,
+                            `ড্রাইভ সিঙ্ক সম্পন্ন ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, 'bn')})` : ''}`
+                          )
+                        : cloudSyncStatus === 'syncing'
+                          ? tx(language, 'Syncing to Google Drive...', 'গুগল ড্রাইভে সিঙ্ক হচ্ছে...')
+                          : cloudSyncStatus === 'offline'
+                            ? tx(
+                                language,
+                                'Offline - Will Sync Automatically',
+                                'অফলাইন - ইন্টারনেট এলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে'
+                              )
+                            : cloudSyncStatus === 'error'
+                              ? tx(language, 'Sync Error — Click to review', 'সিঙ্ক ত্রুটি — যাচাই করুন')
+                              : tx(
+                                  language,
+                                  'Google Drive Auto-Backup & Automatic Cloud Restore',
+                                  'গুগল ড্রাইভ অটো-ব্যাকআপ ও স্বয়ংক্রিয় পুনরুদ্ধার'
+                                )}
+                    </span>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
+                    openAccordion === 'backup' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {openAccordion === 'backup' && (
+                <div className="px-4 pb-4 pt-2 bg-[#F7F8FA] space-y-3.5">
+                  {/* Live Sync Status Card */}
+                  <div className="rounded-xl bg-white border border-[#E4E6EB] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {cloudSyncStatus === 'offline' ? (
+                          <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
+                        ) : cloudSyncStatus === 'syncing' ? (
+                          <RefreshCw className="w-4 h-4 text-[#1877F2] animate-spin shrink-0" />
+                        ) : cloudSyncStatus === 'synced' ? (
+                          <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Cloud className="w-4 h-4 text-[#65676B] shrink-0" />
+                        )}
+                        <span className="text-xs font-bold text-[#050505]">
+                          {tx(language, 'Google Drive Auto-Sync Status', 'গুগল ড্রাইভ অটো-সিঙ্ক স্ট্যাটাস')}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
+                          cloudSyncStatus === 'synced'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : cloudSyncStatus === 'syncing'
+                              ? 'bg-blue-50 text-[#1877F2] border border-blue-200'
+                              : cloudSyncStatus === 'offline'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : cloudSyncStatus === 'error'
+                                  ? 'bg-rose-50 text-[#E41E3F] border border-rose-200'
+                                  : 'bg-[#F0F2F5] text-[#65676B]'
+                        }`}
+                      >
+                        {cloudSyncStatus === 'synced'
+                          ? tx(
+                              language,
+                              `Drive Synced ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, 'en')})` : ''}`,
+                              `ড্রাইভ সিঙ্ক ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, 'bn')})` : ''}`
+                            )
+                          : cloudSyncStatus === 'syncing'
+                            ? tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')
+                            : cloudSyncStatus === 'offline'
+                              ? tx(
+                                  language,
+                                  'Offline - Will Sync Automatically',
+                                  'অফলাইন - স্বয়ংক্রিয়ভাবে সিঙ্ক হবে'
+                                )
+                              : cloudSyncStatus === 'error'
+                                ? tx(language, 'Sync Error', 'সিঙ্ক ত্রুটি')
+                                : tx(language, 'Not Configured', 'সেটআপ করা হয়নি')}
+                      </span>
+                    </div>
+
+                    {cloudLastSyncAt && (
+                      <p className="text-xs text-[#65676B]">
+                        {tx(language, 'Last Cloud Backup:', 'সর্বশেষ ক্লাউড ব্যাকআপ:')}{' '}
+                        <span className="font-mono-num font-bold text-[#050505]">
+                          {formatSyncTimestampDMYHM(cloudLastSyncAt, language)}
+                        </span>
+                      </p>
+                    )}
+
+                    {cloudSyncError && (
+                      <p className="text-xs font-semibold text-[#E41E3F] bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                        {cloudSyncError}
+                      </p>
+                    )}
+
+                    {/* Google Drive Backup Web App URL Input */}
+                    <div>
+                      <label className="block text-xs font-bold text-[#050505] mb-1">
+                        {tx(
+                          language,
+                          'Google Drive Backup Web App URL',
+                          'গুগল ড্রাইভ ব্যাকআপ ওয়েব অ্যাপ URL'
+                        )}
+                      </label>
+                      <input
+                        type="url"
+                        value={gdriveUrlInput}
+                        onChange={(e) => setGdriveUrlInput(e.target.value)}
+                        placeholder="https://script.google.com/macros/s/.../exec"
+                        className="w-full h-11 px-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                      <p className="text-[11px] text-[#65676B] mt-1 leading-snug">
+                        {tx(
+                          language,
+                          'Automatically backs up every record, photo, document, and signature in the background (1.5s after any change) and auto-restores on a fresh install.',
+                          'প্রতিটি তথ্য, ছবি, ডকুমেন্ট ও স্বাক্ষর পরিবর্তনের সাথে সাথেই স্বয়ংক্রিয়ভাবে গুগল ড্রাইভে ব্যাকআপ হবে এবং নতুন ফোনে ইনস্টল করলেই অটো-রিস্টোর হবে।'
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Save & Test Sync + Backup Now Buttons */}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={testingGdrive}
+                        onClick={async () => {
+                          setTestingGdrive(true);
+                          try {
+                            await saveAndTestGoogleDriveSync(gdriveUrlInput);
+                          } catch (err) {
+                            pushToast(
+                              'error',
+                              err instanceof Error
+                                ? err.message
+                                : tx(
+                                    language,
+                                    'Unable to connect to Google Drive Web App URL',
+                                    'গুগল ড্রাইভ URL-এর সাথে সংযোগ করা যায়নি'
+                                  )
+                            );
+                          } finally {
+                            setTestingGdrive(false);
+                          }
+                        }}
+                        className="flex-1 min-w-[160px] min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Save className="w-4 h-4" />
+                        {testingGdrive
+                          ? tx(language, 'Saving & Testing...', 'সংরক্ষণ ও টেস্ট হচ্ছে...')
+                          : tx(language, 'Save & Test Sync', 'সংরক্ষণ ও টেস্ট সিঙ্ক')}
+                      </button>
+
+                      {isValidGoogleDriveWebhookUrl(
+                        resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl) || gdriveUrlInput
+                      ) && (
+                        <button
+                          type="button"
+                          disabled={cloudSyncStatus === 'syncing' || testingGdrive}
+                          onClick={() => void syncNowToGoogleDrive()}
+                          className="min-h-[42px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] disabled:opacity-60 text-[#1877F2] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                          />
+                          {tx(language, 'Backup Now', 'এখনই ব্যাকআপ করুন')}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* One-Click Cloud Restore from Google Drive */}
+                    <div className="pt-2 border-t border-[#E4E6EB]">
+                      <button
+                        type="button"
+                        disabled={
+                          restoringGdrive ||
+                          !isValidGoogleDriveWebhookUrl(gdriveUrlInput || settings.googleDriveBackupUrl || '')
+                        }
+                        onClick={() => setConfirmGdriveRestoreOpen(true)}
+                        className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-xs transition-colors"
+                      >
+                        <Cloud className="w-4 h-4 shrink-0" />
+                        {restoringGdrive
+                          ? tx(
+                              language,
+                              'Restoring Full Database from Google Drive...',
+                              'গুগল ড্রাইভ থেকে সম্পূর্ণ ডাটা ফিরিয়ে আনা হচ্ছে...'
+                            )
+                          : 'Restore from Google Drive (গুগল ড্রাইভ থেকে ডাটা ফিরিয়ে আনুন)'}
+                      </button>
+                    </div>
+
+                    {/* Collapsible Google Apps Script Helper */}
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAppsScriptCode((p) => !p)}
+                        className="text-[11px] font-bold text-[#1877F2] hover:underline"
+                      >
+                        {showAppsScriptCode
+                          ? tx(language, '▲ Hide Google Apps Script Setup Code', '▲ গুগল অ্যাপস স্ক্রিপ্ট কোড লুকান')
+                          : tx(
+                              language,
+                              '▼ Need a Backup URL? View Google Apps Script Setup Code',
+                              '▼ ব্যাকআপ URL তৈরি করবেন কীভাবে? অ্যাপস স্ক্রিপ্ট কোড দেখুন'
+                            )}
+                      </button>
+                      {showAppsScriptCode && (
+                        <div className="mt-2 rounded-xl bg-[#0F172A] text-slate-100 p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-300">
+                              script.google.com → Deploy → Web app (Access: Anyone)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(GOOGLE_APPS_SCRIPT_TEMPLATE);
+                                setCopiedScript(true);
+                                window.setTimeout(() => setCopiedScript(false), 2000);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] font-bold text-white inline-flex items-center gap-1"
+                            >
+                              {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                              {copiedScript ? tx(language, 'Copied', 'কপি হয়েছে') : tx(language, 'Copy Code', 'কোড কপি')}
+                            </button>
+                          </div>
+                          <pre className="text-[10px] leading-relaxed overflow-x-auto font-mono text-emerald-300 whitespace-pre">
+                            {GOOGLE_APPS_SCRIPT_TEMPLATE}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Manual Local JSON Backup / Restore */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleDownloadBackup}
+                      className="min-h-[44px] px-4 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Download className="w-4 h-4 text-[#1877F2]" />
+                      {tx(language, 'Export JSON Backup', 'ব্যাকআপ ফাইল ডাউনলোড')}
+                    </button>
+                    <label className="min-h-[44px] px-4 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                      <Upload className="w-4 h-4 text-emerald-600" />
+                      {tx(language, 'Restore From JSON', 'ব্যাকআপ ফাইল থেকে পুনরুদ্ধার')}
+                      <input
+                        type="file"
+                        accept="application/json"
+                        onChange={handleSelectRestoreFile}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. Full-Width Log Out Button at bottom of Menu */}
+      {authUser && (
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setLogoutConfirmOpen(true)}
+            className="w-full min-h-[46px] rounded-xl bg-[#E4E6EB] hover:bg-[#D8DADF] text-[#050505] text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            {t.logOut}
+          </button>
+        </div>
+      )}
+
+      {/* Log Out Confirmation Modal */}
+      <ConfirmModal
+        open={logoutConfirmOpen}
+        title={tx(language, 'Log Out', 'লগ আউট')}
+        message={tx(
+          language,
+          'Are you sure you want to log out? Your saved school records will remain safely stored.',
+          'আপনি কি নিশ্চিতভাবে লগ আউট করতে চান? আপনার সংরক্ষিত বিদ্যালয়ের তথ্য নিরাপদে সংরক্ষিত থাকবে।'
+        )}
+        confirmLabel={tx(language, 'Log Out', 'লগ আউট')}
+        destructive={true}
+        onCancel={() => setLogoutConfirmOpen(false)}
+        onConfirm={async () => {
+          setLogoutConfirmOpen(false);
+          await logout();
+        }}
+      />
+
+      {/* Transfer Headteacher Leadership Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(transferConfirmUser)}
+        title={tx(language, 'Transfer Headteacher Role?', 'প্রধান শিক্ষকের দায়িত্ব হস্তান্তর করবেন?')}
+        message={tx(
+          language,
+          `Transfer the approved Headteacher role and all Headteacher permissions (fee collection, approvals, GPS & attendance time control) to "${transferConfirmUser?.fullName}" (${transferConfirmUser?.normalizedPhone || transferConfirmUser?.phoneNumber})? The previous Headteacher account will transition to an approved Teacher account.`,
+          `"${transferConfirmUser?.fullNameBn || transferConfirmUser?.fullName}" (${fmtDigits(transferConfirmUser?.normalizedPhone || transferConfirmUser?.phoneNumber || '', language)})-এর কাছে অনুমোদিত প্রধান শিক্ষকের পদ ও সকল ক্ষমতা (ফি সংগ্রহ, অনুমোদন, জিপিএস ও উপস্থিতি সময় নিয়ন্ত্রণ) হস্তান্তর করবেন? পূর্বের প্রধান শিক্ষকের অ্যাকাউন্ট অনুমোদিত শিক্ষকের পদে রূপান্তরিত হবে।`
+        )}
+        confirmLabel={
+          transferringHeadteacher
+            ? tx(language, 'Transferring...', 'হস্তান্তর হচ্ছে...')
+            : tx(language, 'Transfer Leadership', 'দায়িত্ব হস্তান্তর করুন')
+        }
+        destructive={false}
+        onCancel={() => setTransferConfirmUser(null)}
+        onConfirm={async () => {
+          if (!transferConfirmUser) return;
+          setTransferringHeadteacher(true);
+          try {
+            await transferHeadteacherRole(transferConfirmUser.id);
+            setSelectedTransferTargetId('');
+            setTransferConfirmUser(null);
+          } catch (err) {
+            pushToast(
+              'error',
+              err instanceof Error
+                ? err.message
+                : tx(
+                    language,
+                    'Unable to transfer Headteacher role',
+                    'প্রধান শিক্ষকের দায়িত্ব হস্তান্তর করা যায়নি'
+                  )
+            );
+          } finally {
+            setTransferringHeadteacher(false);
+          }
+        }}
+      />
+
+      {/* Reject & Permanently Delete User Account Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(rejectUserTarget)}
+        title={tx(
+          language,
+          'Reject & Permanently Delete Account?',
+          'অ্যাকাউন্ট বাতিল ও স্থায়ীভাবে মুছে ফেলবেন?'
+        )}
+        message={tx(
+          language,
+          `Are you sure you want to reject "${rejectUserTarget?.fullName}"? This account will be permanently deleted from the system.`,
+          `আপনি কি "${rejectUserTarget?.fullNameBn || rejectUserTarget?.fullName}"-এর অ্যাকাউন্ট বাতিল করতে চান? এই অ্যাকাউন্টটি সিস্টেম থেকে স্থায়ীভাবে মুছে যাবে।`
+        )}
+        confirmLabel={tx(language, 'Reject & Delete Permanently', 'বাতিল ও স্থায়ীভাবে মুছুন')}
+        onCancel={() => setRejectUserTarget(null)}
+        onConfirm={async () => {
+          if (rejectUserTarget) {
+            try {
+              await rejectAndDeleteUser(rejectUserTarget);
+            } catch (err) {
+              pushToast(
+                'error',
+                err instanceof Error
+                  ? err.message
+                  : tx(language, 'Unable to delete account', 'অ্যাকাউন্ট মুছে ফেলা যায়নি')
+              );
+            } finally {
+              setRejectUserTarget(null);
+            }
+          }
+        }}
+      />
+
+      {/* Restore Backup Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(pendingRestoreJson)}
+        title={tx(language, 'Restore School Backup?', 'বিদ্যালয়ের ব্যাকআপ পুনরুদ্ধার করবেন?')}
+        message={tx(
+          language,
+          'This will restore all students, teachers, attendance logs, marksheets, routines, fees, certificates, notices, settings, and documents from the selected JSON backup file.',
+          'এটি নির্বাচিত ব্যাকআপ ফাইল থেকে সকল শিক্ষার্থী, শিক্ষক, উপস্থিতি, মার্কশিট, রুটিন, ফি, সনদ, নোটিশ, সেটিংস ও ডকুমেন্ট পুনরুদ্ধার করবে।'
+        )}
+        confirmLabel={tx(language, 'Restore Now', 'এখনই পুনরুদ্ধার করুন')}
+        destructive={false}
+        onCancel={() => setPendingRestoreJson(null)}
+        onConfirm={async () => {
+          if (pendingRestoreJson) {
+            try {
+              await restoreSchoolBackup(pendingRestoreJson);
+            } catch {
+              pushToast(
+                'error',
+                tx(language, 'Invalid backup JSON file', 'ব্যাকআপ ফাইলটি সঠিক নয়')
+              );
+            }
+            setPendingRestoreJson(null);
+          }
+        }}
+      />
+
+      {/* Restore from Google Drive Confirmation Modal */}
+      <ConfirmModal
+        open={confirmGdriveRestoreOpen}
+        title={tx(
+          language,
+          'Restore from Google Drive?',
+          'গুগল ড্রাইভ থেকে ডাটা ফিরিয়ে আনবেন?'
+        )}
+        message={tx(
+          language,
+          'This will fetch the latest backup from your Google Drive Auto-Backup URL and restore all Students, Teachers, Staff, Attendance logs, Exam Marks, Exam Routines, Fee payments, Certificates, Notices, Settings, and uploaded Photos/Documents.',
+          'এটি আপনার গুগল ড্রাইভ ব্যাকআপ URL থেকে সর্বশেষ সংরক্ষিত সকল শিক্ষার্থী, শিক্ষক, কর্মচারী, উপস্থিতি, মার্কশিট, রুটিন, ফি, সনদ, নোটিশ, সেটিংস ও ছবি/ডকুমেন্ট ফিরিয়ে আনবে।'
+        )}
+        confirmLabel={tx(language, 'Restore from Google Drive', 'গুগল ড্রাইভ থেকে পুনরুদ্ধার করুন')}
+        destructive={false}
+        onCancel={() => setConfirmGdriveRestoreOpen(false)}
+        onConfirm={async () => {
+          setConfirmGdriveRestoreOpen(false);
+          setRestoringGdrive(true);
+          try {
+            await restoreFromGoogleDrive(gdriveUrlInput || settings.googleDriveBackupUrl);
+          } catch (err) {
+            pushToast(
+              'error',
+              err instanceof Error
+                ? err.message
+                : tx(
+                    language,
+                    'Failed to restore backup from Google Drive',
+                    'গুগল ড্রাইভ থেকে ব্যাকআপ পুনরুদ্ধার ব্যর্থ হয়েছে'
+                  )
+            );
+          } finally {
+            setRestoringGdrive(false);
+          }
+        }}
+      />
+    </div>
+  );
+};

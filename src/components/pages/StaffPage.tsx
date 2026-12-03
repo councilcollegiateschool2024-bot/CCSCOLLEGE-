@@ -1,0 +1,1241 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  BookOpen,
+  Calendar,
+  Camera,
+  Download,
+  Eye,
+  FileText,
+  GraduationCap,
+  MapPin,
+  PenTool,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { useSchool } from '../../context/SchoolContext';
+import {
+  createEmptyAddress,
+  formatStructuredAddress,
+  hasAddressData,
+  normalizeStructuredAddress,
+} from '../../lib/bdLocations';
+import { fmtDigits, localizeClassName, localizeRole, tx } from '../../lib/i18n';
+import {
+  collectPersonAcademicCertificates,
+  collectPersonNidDocuments,
+  computePersonAttendanceStats,
+  evaluateTeacherPerformance,
+  findLinkedUserForStaff,
+  getPerformanceTierBadgeClass,
+} from '../../lib/performance';
+import { buildStaffQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrDownload';
+import {
+  formatDateDMYDash,
+  formatDisplayMobile,
+  getRoleLabel,
+  getTodayISO,
+  optimizeProfilePhotoFile,
+  sortPersonnelHeadteacherFirst,
+} from '../../lib/utils';
+import {
+  COUNTRY_CODES,
+  type IdentityDocType,
+  type StaffMember,
+  type StructuredAddress,
+  type UploadedDocumentFile,
+} from '../../types';
+import { AddressFieldsGroup } from '../AddressFieldsGroup';
+import { ConfirmModal } from '../ConfirmModal';
+import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
+import { SignaturePad } from '../SignaturePad';
+
+export const StaffPage: React.FC = () => {
+  const {
+    effectiveRole,
+    language,
+    settings,
+    staff,
+    users,
+    attendance,
+    leaves,
+    results,
+    notices,
+    addStaff,
+    updateStaff,
+    deleteStaff,
+    pushToast,
+    openEntityProfile,
+  } = useSchool();
+
+  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [searchText, setSearchText] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<StaffMember | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
+
+  const [form, setForm] = useState({
+    fullName: '',
+    fullNameBn: '',
+    fatherName: '',
+    fatherNameBn: '',
+    motherName: '',
+    motherNameBn: '',
+    roleType: 'teacher' as StaffMember['roleType'],
+    designation: '',
+    qualification: '',
+    assignedClassesText: '',
+    subjectsText: '',
+    bio: '',
+    avatarUrl: '',
+    signatureDataUrl: '',
+    phoneCode: '+880',
+    phoneNumber: '',
+    email: '',
+    joiningDate: getTodayISO(),
+    monthlySalary: '',
+    presentAddress: createEmptyAddress() as StructuredAddress,
+    permanentAddress: createEmptyAddress() as StructuredAddress,
+    sameAsPresentAddress: false,
+    identityDocType: 'nid' as IdentityDocType,
+    identityDoc: null as UploadedDocumentFile | null,
+    nidDocuments: [] as UploadedDocumentFile[],
+    academicCertificates: [] as UploadedDocumentFile[],
+    trainingCertificates: [] as UploadedDocumentFile[],
+  });
+
+  const canManage = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+
+  // Enrich staff directory records with latest synced user profile fields
+  const enrichedStaff = useMemo(() => {
+    const userByPhone = new Map(
+      users
+        .filter((u) => u.normalizedPhone)
+        .map((u) => [u.normalizedPhone as string, u])
+    );
+
+    const merged: StaffMember[] = staff.map((m) => {
+      const linked = m.normalizedPhone ? userByPhone.get(m.normalizedPhone) : undefined;
+      const syncedRole: StaffMember['roleType'] =
+        linked &&
+        linked.status === 'approved' &&
+        ['headteacher', 'assistant_headteacher', 'admin', 'teacher', 'staff', 'accountant'].includes(
+          linked.role
+        )
+          ? (linked.role as StaffMember['roleType'])
+          : m.roleType;
+      return {
+        ...m,
+        roleType: syncedRole,
+        fullNameBn: m.fullNameBn || linked?.fullNameBn || '',
+        fatherName: m.fatherName || linked?.fatherName || '',
+        fatherNameBn: m.fatherNameBn || linked?.fatherNameBn || '',
+        motherName: m.motherName || linked?.motherName || '',
+        motherNameBn: m.motherNameBn || linked?.motherNameBn || '',
+        avatarUrl: m.avatarUrl || linked?.avatarUrl || '',
+        signatureDataUrl: m.signatureDataUrl || linked?.signatureDataUrl || '',
+        presentAddress: m.presentAddress || linked?.presentAddress,
+        permanentAddress: m.permanentAddress || linked?.permanentAddress,
+        sameAsPresentAddress: m.sameAsPresentAddress ?? linked?.sameAsPresentAddress,
+        identityDocType: m.identityDocType || linked?.identityDocType || 'nid',
+        identityDoc: m.identityDoc || linked?.identityDoc || null,
+        nidDocuments:
+          m.nidDocuments && m.nidDocuments.length > 0
+            ? m.nidDocuments
+            : linked?.nidDocuments || [],
+        academicCertificates:
+          m.academicCertificates && m.academicCertificates.length > 0
+            ? m.academicCertificates
+            : linked?.academicCertificates || [],
+        trainingCertificates:
+          m.trainingCertificates && m.trainingCertificates.length > 0
+            ? m.trainingCertificates
+            : linked?.trainingCertificates || [],
+        qualification: m.qualification || linked?.qualification || '',
+        bio: m.bio || linked?.bio || '',
+        assignedClasses:
+          m.assignedClasses && m.assignedClasses.length > 0
+            ? m.assignedClasses
+            : linked?.assignedClasses || [],
+        subjects:
+          m.subjects && m.subjects.length > 0 ? m.subjects : linked?.subjects || [],
+      };
+    });
+
+    // Ensure approved Headteacher account is always visible
+    for (const u of users) {
+      if (u.status !== 'approved' || u.role !== 'headteacher') continue;
+      const alreadyPresent = merged.some(
+        (m) =>
+          (u.normalizedPhone && m.normalizedPhone === u.normalizedPhone) ||
+          (u.uid === 'core_headteacher_sohel' && m.id === 'stf_headteacher_sohel')
+      );
+      if (!alreadyPresent) {
+        merged.unshift({
+          id: u.uid === 'core_headteacher_sohel' ? 'stf_headteacher_sohel' : `stf_usr_${u.uid}`,
+          fullName: u.fullName,
+          fullNameBn: u.fullNameBn || '',
+          fatherName: u.fatherName || '',
+          fatherNameBn: u.fatherNameBn || '',
+          motherName: u.motherName || '',
+          motherNameBn: u.motherNameBn || '',
+          roleType: 'headteacher',
+          designation: u.designation || 'Headteacher',
+          qualification: u.qualification || '',
+          subjects: u.subjects || [],
+          assignedClasses: u.assignedClasses || [],
+          bio: u.bio || '',
+          avatarUrl: u.avatarUrl || '',
+          signatureDataUrl: u.signatureDataUrl || '',
+          presentAddress: u.presentAddress,
+          permanentAddress: u.permanentAddress,
+          sameAsPresentAddress: u.sameAsPresentAddress,
+          identityDocType: u.identityDocType || 'nid',
+          identityDoc: u.identityDoc || null,
+          nidDocuments: u.nidDocuments || [],
+          academicCertificates: u.academicCertificates || [],
+          trainingCertificates: u.trainingCertificates || [],
+          phoneCode: u.phoneCode || '+880',
+          phoneNumber: u.phoneNumber || '',
+          normalizedPhone: u.normalizedPhone || '',
+          email: u.email && !u.email.endsWith('@ccs.school') ? u.email : '',
+          status: 'active',
+          schoolId: u.schoolId,
+          ownerId: u.uid,
+        });
+      }
+    }
+
+    return sortPersonnelHeadteacherFirst(merged);
+  }, [staff, users]);
+
+  const activeHeadteacherCount = useMemo(
+    () => enrichedStaff.filter((m) => m.roleType === 'headteacher').length,
+    [enrichedStaff]
+  );
+
+  const filtered = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const list = enrichedStaff
+      .filter((m) => {
+        if (roleFilter === 'all') return true;
+        if (roleFilter === 'teacher') {
+          return (
+            m.roleType === 'headteacher' ||
+            m.roleType === 'assistant_headteacher' ||
+            m.roleType === 'teacher'
+          );
+        }
+        return m.roleType === roleFilter;
+      })
+      .filter((m) => {
+        if (!q) return true;
+        return [
+          m.fullName,
+          m.fullNameBn,
+          m.designation,
+          m.qualification,
+          m.roleType,
+          m.bio,
+          m.normalizedPhone,
+          formatDisplayMobile(m.normalizedPhone, m.phoneNumber),
+          ...(m.subjects || []),
+          ...(m.assignedClasses || []),
+        ]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
+    return sortPersonnelHeadteacherFirst(list);
+  }, [enrichedStaff, roleFilter, searchText]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setForm({
+      fullName: '',
+      fullNameBn: '',
+      fatherName: '',
+      fatherNameBn: '',
+      motherName: '',
+      motherNameBn: '',
+      roleType: 'teacher',
+      designation: '',
+      qualification: '',
+      assignedClassesText: '',
+      subjectsText: '',
+      bio: '',
+      avatarUrl: '',
+      signatureDataUrl: '',
+      phoneCode: '+880',
+      phoneNumber: '',
+      email: '',
+      joiningDate: getTodayISO(),
+      monthlySalary: '',
+      presentAddress: createEmptyAddress(),
+      permanentAddress: createEmptyAddress(),
+      sameAsPresentAddress: false,
+      identityDocType: 'nid',
+      identityDoc: null,
+      nidDocuments: [],
+      academicCertificates: [],
+      trainingCertificates: [],
+    });
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      pushToast(
+        'error',
+        tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে একটি সঠিক ছবি নির্বাচন করুন।')
+      );
+      return;
+    }
+    setProcessingPhoto(true);
+    try {
+      const optimized = await optimizeProfilePhotoFile(file);
+      setForm((p) => ({ ...p, avatarUrl: optimized }));
+      pushToast(
+        'info',
+        tx(
+          language,
+          'Profile photo ready. Save member to persist.',
+          'প্রোফাইল ছবি প্রস্তুত। সংরক্ষণের জন্য সদস্য সেভ করুন।'
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to process photo', 'ছবি প্রক্রিয়াকরণ করা যায়নি')
+      );
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
+
+  const handleDownloadQr = async (member: StaffMember) => {
+    setDownloadingQrId(member.id);
+    try {
+      await downloadEntityQrPng(buildStaffQrDownloadEntity(member), settings, language);
+      pushToast('success', 'QR Code downloaded as PNG');
+    } catch {
+      pushToast('error', 'Unable to download QR code');
+    } finally {
+      setDownloadingQrId(null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const subjects = form.subjectsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+    const assignedClasses = form.assignedClassesText
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+    const resolvedPermanent = form.sameAsPresentAddress
+      ? form.presentAddress
+      : form.permanentAddress;
+    const formattedAddress = formatStructuredAddress(form.presentAddress);
+
+    const payloadBase = {
+      fullName: form.fullName,
+      fullNameBn: form.fullNameBn.trim(),
+      fatherName: form.fatherName.trim(),
+      fatherNameBn: form.fatherNameBn.trim(),
+      motherName: form.motherName.trim(),
+      motherNameBn: form.motherNameBn.trim(),
+      roleType: form.roleType,
+      designation: form.designation,
+      qualification: form.qualification,
+      subjects,
+      assignedClasses,
+      bio: form.bio.trim().slice(0, 500),
+      avatarUrl: form.avatarUrl,
+      signatureDataUrl: form.signatureDataUrl,
+      address: formattedAddress,
+      presentAddress: hasAddressData(form.presentAddress) ? form.presentAddress : undefined,
+      permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+      sameAsPresentAddress: form.sameAsPresentAddress,
+      identityDocType: form.identityDocType,
+      identityDoc: form.identityDoc,
+      nidDocuments: form.nidDocuments,
+      academicCertificates: form.academicCertificates,
+      trainingCertificates: form.trainingCertificates,
+      phoneCode: form.phoneCode,
+      phoneNumber: form.phoneNumber,
+      email: form.email,
+      joiningDate: form.joiningDate.trim() || undefined,
+      monthlySalary:
+        Number(form.monthlySalary) > 0 ? Math.round(Number(form.monthlySalary)) : 0,
+    };
+
+    try {
+      if (editingId) {
+        await updateStaff(editingId, payloadBase);
+      } else {
+        await addStaff({ ...payloadBase, status: 'active' });
+      }
+      resetForm();
+      setShowForm(false);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to save staff record', 'শিক্ষক/কর্মচারীর তথ্য সংরক্ষণ করা যায়নি')
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEdit = (m: StaffMember) => {
+    const nextPresent = normalizeStructuredAddress(m.presentAddress);
+    const nextSame = Boolean(m.sameAsPresentAddress);
+    setEditingId(m.id);
+    setForm({
+      fullName: m.fullName,
+      fullNameBn: m.fullNameBn || '',
+      fatherName: m.fatherName || '',
+      fatherNameBn: m.fatherNameBn || '',
+      motherName: m.motherName || '',
+      motherNameBn: m.motherNameBn || '',
+      roleType: m.roleType,
+      designation: m.designation,
+      qualification: m.qualification || '',
+      assignedClassesText: (m.assignedClasses || []).join(', '),
+      subjectsText: (m.subjects || []).join(', '),
+      bio: m.bio || '',
+      avatarUrl: m.avatarUrl || '',
+      signatureDataUrl: m.signatureDataUrl || '',
+      phoneCode: m.phoneCode || '+880',
+      phoneNumber: m.phoneNumber || '',
+      email: m.email || '',
+      joiningDate: m.joiningDate || '',
+      monthlySalary: m.monthlySalary && m.monthlySalary > 0 ? String(m.monthlySalary) : '',
+      presentAddress: nextPresent,
+      permanentAddress: nextSame ? nextPresent : normalizeStructuredAddress(m.permanentAddress),
+      sameAsPresentAddress: nextSame,
+      identityDocType: m.identityDocType || 'nid',
+      identityDoc: m.identityDoc || null,
+      nidDocuments: m.nidDocuments || [],
+      academicCertificates: m.academicCertificates || [],
+      trainingCertificates: m.trainingCertificates || [],
+    });
+    setShowForm(true);
+  };
+
+  return (
+    <div className="space-y-4 pb-6">
+      {/* Search + Role Filter + Add Button */}
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#65676B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder={tx(
+                language,
+                'Search headteacher, teacher, staff, subject, mobile...',
+                'প্রধান শিক্ষক, শিক্ষক, কর্মচারী, বিষয় বা মোবাইল খুঁজুন...'
+              )}
+              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+            />
+          </div>
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setShowForm((p) => !p);
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              {tx(language, 'Add Teacher / Staff', 'শিক্ষক / কর্মচারী যুক্ত করুন')}
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {(
+            ['all', 'teacher', 'headteacher', 'assistant_headteacher', 'staff', 'accountant', 'admin'] as const
+          ).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setRoleFilter(r)}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                roleFilter === r
+                  ? 'bg-[#1877F2] text-white'
+                  : 'bg-[#F0F2F5] text-[#65676B] hover:bg-[#E4E6EB]'
+              }`}
+            >
+              {r === 'all'
+                ? tx(language, 'All Personnel', 'সকল সদস্য')
+                : getRoleLabel(r, language)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Add / Edit Staff Form */}
+      {showForm && canManage && (
+        <form
+          onSubmit={handleSubmit}
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#050505]">
+              {editingId
+                ? tx(language, 'Edit Teacher / Staff Profile', 'শিক্ষক / কর্মচারীর প্রোফাইল সম্পাদনা')
+                : tx(language, 'Add New Teacher, Staff, or Accountant', 'নতুন শিক্ষক, কর্মচারী বা হিসাবরক্ষক যুক্ত করুন')}
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                resetForm();
+              }}
+              className="text-xs font-semibold text-[#65676B]"
+            >
+              {tx(language, 'Cancel', 'বাতিল')}
+            </button>
+          </div>
+
+          {/* Profile Photo Picker */}
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F7F8FA] border border-[#E4E6EB]">
+            {form.avatarUrl ? (
+              <img
+                src={form.avatarUrl}
+                alt={form.fullName || 'Profile'}
+                referrerPolicy="no-referrer"
+                className="w-12 h-12 rounded-full object-cover border border-[#CED0D4] shrink-0"
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center font-bold text-lg shrink-0">
+                {(form.fullName || form.fullNameBn || 'T').charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              <label className="min-h-[34px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
+                {processingPhoto
+                  ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+                  : form.avatarUrl
+                    ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
+                    : tx(language, 'Upload Photo', 'ছবি আপলোড করুন')}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+              </label>
+              {form.avatarUrl && (
+                <button
+                  type="button"
+                  onClick={() => setForm((p) => ({ ...p, avatarUrl: '' }))}
+                  className="text-xs font-semibold text-[#E41E3F] hover:underline"
+                >
+                  {tx(language, 'Remove', 'মুছুন')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Bilingual Name — Bangla FIRST, English immediately below */}
+          <div className="space-y-2.5">
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Full Name (in Bangla)', 'পূর্ণ নাম (বাংলায়)')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, 'Enter full name in Bangla', 'বাংলায় পূর্ণ নাম লিখুন')}
+                value={form.fullNameBn}
+                onChange={(e) => setForm((p) => ({ ...p, fullNameBn: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Full Name (in English) *', 'পূর্ণ নাম (ইংরেজিতে) *')}
+              </label>
+              <input
+                type="text"
+                required
+                placeholder={tx(language, 'Enter full name in English *', 'ইংরেজিতে পূর্ণ নাম লিখুন *')}
+                value={form.fullName}
+                onChange={(e) => setForm((p) => ({ ...p, fullName: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, "Father's Name (in Bangla)", 'পিতার নাম (বাংলায়)')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, "Father's Name in Bangla", 'বাংলায় পিতার নাম')}
+                value={form.fatherNameBn}
+                onChange={(e) => setForm((p) => ({ ...p, fatherNameBn: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, "Father's Name (in English)", 'পিতার নাম (ইংরেজিতে)')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
+                value={form.fatherName}
+                onChange={(e) => setForm((p) => ({ ...p, fatherName: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, "Mother's Name (in Bangla)", 'মাতার নাম (বাংলায়)')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, "Mother's Name in Bangla", 'বাংলায় মাতার নাম')}
+                value={form.motherNameBn}
+                onChange={(e) => setForm((p) => ({ ...p, motherNameBn: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, "Mother's Name (in English)", 'মাতার নাম (ইংরেজিতে)')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
+                value={form.motherName}
+                onChange={(e) => setForm((p) => ({ ...p, motherName: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Role', 'পদবি ধরন')}
+              </label>
+              <select
+                value={form.roleType}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, roleType: e.target.value as StaffMember['roleType'] }))
+                }
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+              >
+                <option value="headteacher">{localizeRole('headteacher', language)}</option>
+                <option value="assistant_headteacher">
+                  {localizeRole('assistant_headteacher', language)}
+                </option>
+                <option value="teacher">{localizeRole('teacher', language)}</option>
+                <option value="staff">{localizeRole('staff', language)}</option>
+                <option value="accountant">{localizeRole('accountant', language)}</option>
+                <option value="admin">{localizeRole('admin', language)}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Designation *', 'পদবি *')}
+              </label>
+              <input
+                type="text"
+                required
+                placeholder={tx(
+                  language,
+                  'e.g. Headteacher / Senior Teacher *',
+                  'যেমন: প্রধান শিক্ষক / সিনিয়র শিক্ষক *'
+                )}
+                value={form.designation}
+                onChange={(e) => setForm((p) => ({ ...p, designation: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Qualification', 'শিক্ষাগত যোগ্যতা')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(language, 'e.g. M.A., M.Ed.', 'যেমন: এম.এ., এম.এড.')}
+                value={form.qualification}
+                onChange={(e) => setForm((p) => ({ ...p, qualification: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণিসমূহ')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(
+                  language,
+                  'Optional, e.g. Play, Nursery, One, Five',
+                  'ঐচ্ছিক, যেমন: প্লে, নার্সারি, প্রথম, পঞ্চম'
+                )}
+                value={form.assignedClassesText}
+                onChange={(e) => setForm((p) => ({ ...p, assignedClassesText: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Subjects', 'পাঠদানের বিষয়সমূহ')}
+              </label>
+              <input
+                type="text"
+                placeholder={tx(
+                  language,
+                  'Optional, e.g. Bangla, English, Mathematics',
+                  'ঐচ্ছিক, যেমন: বাংলা, ইংরেজি, গণিত'
+                )}
+                value={form.subjectsText}
+                onChange={(e) => setForm((p) => ({ ...p, subjectsText: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Short Bio', 'সংক্ষিপ্ত পরিচিতি')}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                placeholder={tx(language, 'Short Bio (optional)', 'সংক্ষিপ্ত পরিচিতি (ঐচ্ছিক)')}
+                value={form.bio}
+                onChange={(e) => setForm((p) => ({ ...p, bio: e.target.value }))}
+                className="w-full p-3 rounded-xl bg-[#F0F2F5] text-sm resize-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Unique Mobile Number *', 'মোবাইল নম্বর *')}
+              </label>
+              <div className="flex gap-2">
+                <select
+                  value={form.phoneCode}
+                  onChange={(e) => setForm((p) => ({ ...p, phoneCode: e.target.value }))}
+                  className="h-10 px-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold shrink-0"
+                >
+                  {COUNTRY_CODES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="tel"
+                  required
+                  placeholder={tx(language, 'Mobile Number *', 'মোবাইল নম্বর *')}
+                  value={form.phoneNumber}
+                  onChange={(e) => setForm((p) => ({ ...p, phoneNumber: e.target.value }))}
+                  className="flex-1 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Email Address', 'ইমেইল ঠিকানা')}
+              </label>
+              <input
+                type="email"
+                placeholder={tx(language, 'Email Address (optional)', 'ইমেইল ঠিকানা (ঐচ্ছিক)')}
+                value={form.email}
+                onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1 flex items-center justify-between gap-2">
+                <span>{tx(language, 'Joining Date (DD-MM-YYYY)', 'যোগদানের তারিখ (দিন-মাস-বছর)')}</span>
+                {form.joiningDate && (
+                  <span className="font-mono-num text-[11px] font-bold text-[#1877F2]">
+                    {formatDateDMYDash(form.joiningDate, language)}
+                  </span>
+                )}
+              </label>
+              <input
+                type="date"
+                value={form.joiningDate}
+                onChange={(e) => setForm((p) => ({ ...p, joiningDate: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                {tx(language, 'Monthly Salary (৳)', 'মাসিক বেতন (৳)')}
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={100}
+                placeholder={tx(language, 'e.g. 15000 (optional)', 'যেমন: ১৫০০০ (ঐচ্ছিক)')}
+                value={form.monthlySalary}
+                onChange={(e) => setForm((p) => ({ ...p, monthlySalary: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+              />
+            </div>
+          </div>
+
+          {/* Cascading Present & Permanent Address */}
+          <AddressFieldsGroup
+            presentAddress={form.presentAddress}
+            permanentAddress={form.permanentAddress}
+            sameAsPresent={form.sameAsPresentAddress}
+            onChangePresent={(next) => setForm((p) => ({ ...p, presentAddress: next }))}
+            onChangePermanent={(next) => setForm((p) => ({ ...p, permanentAddress: next }))}
+            onToggleSameAsPresent={(same) => setForm((p) => ({ ...p, sameAsPresentAddress: same }))}
+            compact
+          />
+
+          {/* Teacher / Staff Digital Signature */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+            <div className="flex items-center gap-2">
+              <PenTool className="w-4 h-4 text-[#1877F2]" />
+              <p className="text-xs font-extrabold text-slate-800">
+                {tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+              </p>
+            </div>
+            <SignaturePad
+              value={form.signatureDataUrl}
+              onChange={(sig) => setForm((p) => ({ ...p, signatureDataUrl: sig }))}
+            />
+          </div>
+
+          {/* NID / Birth Certificate + Academic & Training Certificates */}
+          <DocumentUploadSection
+            mode="staff"
+            identityDocType={form.identityDocType}
+            identityDoc={form.identityDoc}
+            onChangeIdentityDocType={(t) => setForm((p) => ({ ...p, identityDocType: t }))}
+            onChangeIdentityDoc={(doc) => setForm((p) => ({ ...p, identityDoc: doc }))}
+            nidDocuments={form.nidDocuments}
+            onChangeNidDocuments={(docs) => setForm((p) => ({ ...p, nidDocuments: docs }))}
+            academicCertificates={form.academicCertificates}
+            trainingCertificates={form.trainingCertificates}
+            onChangeAcademicCertificates={(docs) =>
+              setForm((p) => ({ ...p, academicCertificates: docs }))
+            }
+            onChangeTrainingCertificates={(docs) =>
+              setForm((p) => ({ ...p, trainingCertificates: docs }))
+            }
+          />
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold"
+          >
+            {busy
+              ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+              : editingId
+                ? tx(language, 'Update Member', 'সদস্য হালনাগাদ করুন')
+                : tx(language, 'Save Member', 'সদস্য সংরক্ষণ করুন')}
+          </button>
+        </form>
+      )}
+
+      {/* Teacher / Headteacher / Staff Cards — Headteacher prominently at top */}
+      <div className="space-y-3">
+        {filtered.length === 0 ? (
+          <div className="bg-white rounded-2xl p-8 text-center text-sm text-[#65676B]">
+            {tx(language, 'No personnel records found.', 'কোনো শিক্ষক বা কর্মচারীর তথ্য পাওয়া যায়নি।')}
+          </div>
+        ) : (
+          filtered.map((m) => {
+            const isHeadteacherCard = m.roleType === 'headteacher';
+            const isSoleHeadteacher = isHeadteacherCard && activeHeadteacherCount <= 1;
+            const displayMobile = formatDisplayMobile(m.normalizedPhone, m.phoneNumber);
+            const hasBio = Boolean(m.bio && m.bio.trim());
+            const addrLine = formatStructuredAddress(m.presentAddress) || m.address || '';
+            const linkedUser = findLinkedUserForStaff(m, users);
+            const classTeacherFor: string[] = [];
+            if (settings.classTeachers) {
+              for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+                if (
+                  (m.id && ct.staffId === m.id) ||
+                  (linkedUser?.uid && ct.userId === linkedUser.uid)
+                ) {
+                  classTeacherFor.push(cls);
+                }
+              }
+            }
+            const combinedClasses = Array.from(
+              new Set([...(m.assignedClasses || []), ...classTeacherFor])
+            );
+            const subjectsList = m.subjects || [];
+            const perf = evaluateTeacherPerformance({
+              staffMember: m,
+              linkedUser,
+              attendance,
+              leaves,
+              results,
+              notices,
+              settings,
+            });
+            const attStats = computePersonAttendanceStats(
+              attendance,
+              leaves,
+              'staff',
+              [m.id, linkedUser?.uid || ''].filter(Boolean)
+            );
+            const nidDocs = collectPersonNidDocuments(m);
+            const academicDocs = collectPersonAcademicCertificates(m);
+            const totalDocs = nidDocs.length + academicDocs.length;
+            const primaryName = m.fullNameBn || m.fullName || '';
+            const secondaryName = m.fullNameBn && m.fullName ? m.fullName : '';
+            const telHref = displayMobile ? `tel:${displayMobile.replace(/[^\d+]/g, '')}` : '';
+
+            return (
+              <div
+                key={m.id}
+                onClick={() =>
+                  openEntityProfile({
+                    kind: 'staff',
+                    staffId: m.id,
+                    userId: linkedUser?.uid,
+                  })
+                }
+                className={`rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-3 cursor-pointer hover:shadow-md transition-shadow ${
+                  isHeadteacherCard
+                    ? 'bg-white border-2 border-[#1877F2]/30'
+                    : 'bg-white border border-transparent hover:border-[#CED0D4]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    {/* 1. Profile Picture */}
+                    <div className="shrink-0">
+                      {m.avatarUrl ? (
+                        <img
+                          src={m.avatarUrl}
+                          alt={primaryName}
+                          referrerPolicy="no-referrer"
+                          className={`w-14 h-14 rounded-2xl object-cover border-2 ${
+                            isHeadteacherCard ? 'border-[#1877F2]' : 'border-[#E4E6EB]'
+                          }`}
+                        />
+                      ) : (
+                        <div
+                          className={`w-14 h-14 rounded-2xl flex items-center justify-center font-extrabold text-xl ${
+                            isHeadteacherCard
+                              ? 'bg-[#1877F2] text-white'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {(primaryName || 'T').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {/* 2. Teacher Name (Bangla first, then English, with performance title in brackets) */}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-base font-extrabold text-[#050505] hover:text-[#1877F2] leading-snug">
+                          {primaryName}
+                        </span>
+                        {perf && (
+                          <span
+                            className={`inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-md ${getPerformanceTierBadgeClass(perf.tier)}`}
+                          >
+                            {perf.bracketTitle}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md font-mono-num ${
+                            attStats.totalDays === 0
+                              ? 'bg-slate-100 text-slate-600'
+                              : attStats.presentPercent >= 80
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : attStats.presentPercent >= 60
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {tx(language, 'Present', 'উপস্থিত')}:{' '}
+                          {fmtDigits(attStats.presentPercent, language)}%
+                        </span>
+                      </div>
+
+                      {secondaryName && (
+                        <p className="text-xs font-semibold text-[#65676B]">{secondaryName}</p>
+                      )}
+
+                      {/* 3. Teacher Type / Designation + Class Teacher */}
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                        <span
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
+                            isHeadteacherCard
+                              ? 'text-white bg-[#1877F2]'
+                              : 'text-[#1877F2] bg-[#E7F3FF]'
+                          }`}
+                        >
+                          {getRoleLabel(m.roleType, language)}
+                        </span>
+                        {m.designation &&
+                          m.designation.toLowerCase() !==
+                            getRoleLabel(m.roleType, language).toLowerCase() && (
+                            <span className="text-[11px] font-semibold text-[#050505] bg-[#F0F2F5] px-2 py-0.5 rounded-md">
+                              {m.designation}
+                            </span>
+                          )}
+                        {classTeacherFor.map((cls) => (
+                          <span
+                            key={cls}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            {tx(
+                              language,
+                              `Class Teacher (${cls})`,
+                              `শ্রেণি শিক্ষক (${localizeClassName(cls, 'bn')})`
+                            )}
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* 6. Mobile Number with direct tel: Call option */}
+                      <div className="flex items-center gap-2.5 flex-wrap pt-1">
+                        {displayMobile ? (
+                          <a
+                            href={telHref}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold font-mono-num text-emerald-800 transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>{displayMobile}</span>
+                            <span className="text-[10px] font-sans font-extrabold uppercase tracking-wide text-emerald-700">
+                              · {tx(language, 'Call', 'কল')}
+                            </span>
+                          </a>
+                        ) : (
+                          <span className="text-xs text-[#65676B]">
+                            {tx(language, 'Mobile: —', 'মোবাইল: —')}
+                          </span>
+                        )}
+
+                        {m.joiningDate && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F0F2F5] text-[11px] font-bold text-[#050505]">
+                            <Calendar className="w-3 h-3 text-[#1877F2] shrink-0" />
+                            <span className="text-[#65676B] font-semibold">
+                              {tx(language, 'Joined:', 'যোগদান:')}
+                            </span>
+                            <span className="font-mono-num">
+                              {formatDateDMYDash(m.joiningDate, language)}
+                            </span>
+                          </span>
+                        )}
+
+                        {canManage && addrLine && (
+                          <span className="text-[11px] text-[#65676B] inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#1877F2] shrink-0" />
+                            <span>{addrLine}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center gap-2 flex-wrap"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openEntityProfile({
+                          kind: 'staff',
+                          staffId: m.id,
+                          userId: linkedUser?.uid,
+                        })
+                      }
+                      className="min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {tx(language, 'Full Profile', 'পূর্ণ প্রোফাইল')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingQrId === m.id}
+                      onClick={() => void handleDownloadQr(m)}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {downloadingQrId === m.id
+                        ? tx(language, 'Downloading...', 'ডাউনলোড হচ্ছে...')
+                        : tx(language, 'Download QR', 'QR ডাউনলোড')}
+                    </button>
+                    {canManage && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleEdit(m)}
+                          className="min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          {tx(language, 'Edit', 'সম্পাদনা')}
+                        </button>
+                        {!isSoleHeadteacher && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(m)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {tx(language, 'Delete', 'মুছুন')}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4 & 5. Structured Teacher Qualification + Assigned Classes & Subjects Taught */}
+                <div className="pt-2.5 border-t border-[#E4E6EB] grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2">
+                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1">
+                      <Award className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                      {tx(language, 'Educational Qualification', 'শিক্ষাগত যোগ্যতা')}
+                    </span>
+                    <p className="font-bold text-[#050505] mt-0.5">
+                      {m.qualification?.trim() || '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2">
+                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1">
+                      <GraduationCap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
+                    </span>
+                    <p className="font-bold text-[#050505] mt-0.5">
+                      {combinedClasses.length > 0
+                        ? combinedClasses.map((c) => localizeClassName(c, language)).join(', ')
+                        : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2">
+                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1">
+                      <BookOpen className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                      {tx(language, 'Subjects Taught', 'পাঠদানের বিষয়সমূহ')}
+                    </span>
+                    <p className="font-bold text-[#050505] mt-0.5">
+                      {subjectsList.length > 0 ? subjectsList.join(', ') : '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {hasBio && (
+                  <p className="text-xs text-[#050505]/85 leading-relaxed pt-1">
+                    {m.bio}
+                  </p>
+                )}
+
+                {/* Admin/Headteacher quick view for Signature & Uploaded Categorized Documents */}
+                {canManage && (m.signatureDataUrl || totalDocs > 0) && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="pt-2 border-t border-[#E4E6EB] flex items-center gap-2 flex-wrap"
+                  >
+                    {m.signatureDataUrl && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                        <PenTool className="w-3 h-3 text-[#1877F2]" />
+                        {tx(language, 'Signature:', 'স্বাক্ষর:')}
+                        <img
+                          src={m.signatureDataUrl}
+                          alt={tx(language, 'Signature', 'স্বাক্ষর')}
+                          className="h-5 max-w-[72px] object-contain"
+                        />
+                      </span>
+                    )}
+                    {nidDocs.map((item) => (
+                      <button
+                        key={item.doc.id}
+                        type="button"
+                        onClick={() => setPreviewDoc(item.doc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-[#1877F2]"
+                      >
+                        <FileText className="w-3 h-3" />
+                        {language === 'bn' ? item.labelBn : item.labelEn}
+                      </button>
+                    ))}
+                    {academicDocs.map((item) => (
+                      <button
+                        key={item.doc.id}
+                        type="button"
+                        onClick={() => setPreviewDoc(item.doc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800"
+                      >
+                        <GraduationCap className="w-3 h-3" />
+                        {language === 'bn' ? item.labelBn : item.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Document Preview Modal */}
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+
+      {/* Permanent Delete Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title={tx(language, 'Permanently Delete Staff Member?', 'সদস্য স্থায়ীভাবে মুছে ফেলবেন?')}
+        message={tx(
+          language,
+          `Are you sure you want to permanently delete ${deleteTarget?.fullName} (${deleteTarget?.designation})? This action removes the record permanently from all devices.`,
+          `আপনি কি নিশ্চিত যে ${deleteTarget?.fullNameBn || deleteTarget?.fullName} (${deleteTarget?.designation})-কে স্থায়ীভাবে মুছে ফেলতে চান? এই তথ্য সকল ডিভাইস থেকে মুছে যাবে।`
+        )}
+        confirmLabel={tx(language, 'Delete Permanently', 'স্থায়ীভাবে মুছুন')}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (deleteTarget) {
+            try {
+              await deleteStaff(deleteTarget);
+            } catch (err) {
+              pushToast(
+                'error',
+                err instanceof Error
+                  ? err.message
+                  : tx(language, 'Unable to delete staff member', 'সদস্য মুছে ফেলা যায়নি')
+              );
+            } finally {
+              setDeleteTarget(null);
+            }
+          }
+        }}
+      />
+    </div>
+  );
+};

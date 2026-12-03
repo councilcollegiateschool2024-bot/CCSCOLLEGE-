@@ -1,0 +1,2222 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Award,
+  Banknote,
+  Bell,
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  Eye,
+  EyeOff,
+  FileBadge,
+  FileSpreadsheet,
+  GraduationCap,
+  KeyRound,
+  LogIn,
+  MapPin,
+  Megaphone,
+  Menu as MenuIcon,
+  Phone,
+  QrCode,
+  RefreshCw,
+  Search,
+  UserCircle,
+  UserPlus,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  formatSyncTimestampDMYHM,
+  isValidGoogleDriveWebhookUrl,
+  resolveEffectiveGdriveUrl,
+} from './lib/googleDriveSync';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { AdmissionPage } from './components/pages/AdmissionPage';
+import { AdmitCardPage } from './components/pages/AdmitCardPage';
+import { CertificatesPage } from './components/pages/CertificatesPage';
+import { ExamRoutinePage } from './components/pages/ExamRoutinePage';
+import { FeesPage } from './components/pages/FeesPage';
+import { LeavesPage } from './components/pages/LeavesPage';
+import { ProfilePage } from './components/pages/ProfilePage';
+import { QrScannerPage } from './components/pages/QrScannerPage';
+import { ResultsPage } from './components/pages/ResultsPage';
+import { StaffPage } from './components/pages/StaffPage';
+import { StudentsPage } from './components/pages/StudentsPage';
+import { TeacherSalaryPage } from './components/pages/TeacherSalaryPage';
+import { AttendanceTab } from './components/tabs/AttendanceTab';
+import { HomeTab } from './components/tabs/HomeTab';
+import { MenuTab } from './components/tabs/MenuTab';
+import { NoticesTab } from './components/tabs/NoticesTab';
+import { NotificationsTab } from './components/tabs/NotificationsTab';
+import { SchoolProvider, useSchool } from './context/SchoolContext';
+import {
+  checkForgotPasswordPhoneApi,
+  resetForgotPasswordApi,
+  sendForgotPasswordOtpApi,
+  verifyForgotPasswordOtpApi,
+} from './lib/authApi';
+import { persistPasswordChangeLocally } from './lib/credentialPersistence';
+import {
+  canAccessShortcut,
+  getLocalizedSchoolName,
+  getRoleLabel,
+  getUiText,
+  isUserAssignedClassTeacherForClass,
+  parseSmartPhoneInput,
+} from './lib/utils';
+import { fmtDigits, localizeClassName, tx } from './lib/i18n';
+import {
+  CLASS_LIST,
+  COUNTRY_CODES,
+  type IdentityDocType,
+  type StructuredAddress,
+  type SubPageId,
+  type TabId,
+  type UploadedDocumentFile,
+} from './types';
+import { createEmptyAddress, hasAddressData } from './lib/bdLocations';
+import { AddressFieldsGroup } from './components/AddressFieldsGroup';
+import { DocumentUploadSection } from './components/DocumentUploadSection';
+import { EntityProfileModal } from './components/EntityProfileModal';
+import { MarksheetVerifyView } from './components/MarksheetVerifyView';
+import { OfficialSchoolProfileCard } from './components/OfficialSchoolProfileCard';
+
+const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
+  profile: 'My Profile',
+  notices: 'Notice Board',
+  students: 'Students',
+  staff: 'Teachers & Staff',
+  admission: 'Admission',
+  admit_card: 'Admit Card',
+  exam_routine: 'Exam Routine',
+  results: 'Results & MarkSheet',
+  fees: 'Fees & Receipts',
+  teacher_salary: 'Teacher Salary & Advance',
+  qr_scanner: 'QR Scanner & ID',
+  certificates: 'Certificates',
+  leaves: 'Leave Management',
+};
+
+const SUBPAGE_TITLES_BN: Record<SubPageId, string> = {
+  profile: 'আমার প্রোফাইল',
+  notices: 'নোটিশ বোর্ড',
+  students: 'শিক্ষার্থী',
+  staff: 'শিক্ষক ও কর্মচারী',
+  admission: 'ভর্তি',
+  admit_card: 'প্রবেশপত্র',
+  exam_routine: 'পরীক্ষার রুটিন',
+  results: 'ফলাফল ও মার্কশিট',
+  fees: 'ফি ও রসিদ',
+  teacher_salary: 'শিক্ষক বেতন ও অগ্রিম',
+  qr_scanner: 'QR স্ক্যানার ও আইডি',
+  certificates: 'সনদপত্র',
+  leaves: 'ছুটি ব্যবস্থাপনা',
+};
+
+const PortalShell: React.FC = () => {
+  const {
+    authUser,
+    authLoading,
+    authSigningIn,
+    needsInitialSetup,
+    canInitialRestore,
+    currentProfile,
+    effectiveRole,
+    rolePreview,
+    setRolePreview,
+    language,
+    setLanguage,
+    settings,
+    schoolLogoUrl,
+    staff,
+    notifications,
+    admissions,
+    leaves,
+    toasts,
+    dismissToast,
+    loginWithMobile,
+    registerWithMobile,
+    cloudSyncStatus,
+    cloudLastSyncAt,
+    cloudSyncError,
+    autoRestoringFromDrive,
+    syncNowToGoogleDrive,
+    restoreFromGoogleDrive,
+  } = useSchool();
+
+  const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [activeSubPage, setActiveSubPage] = useState<SubPageId | null>(null);
+  const [attendanceView, setAttendanceView] = useState<'qr' | 'report'>('qr');
+  const [attendanceViewNonce, setAttendanceViewNonce] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [studentsInitialClass, setStudentsInitialClass] = useState<string | null>(null);
+  const [studentsClassNonce, setStudentsClassNonce] = useState(0);
+  const [openPasswordSettingsNonce, setOpenPasswordSettingsNonce] = useState(0);
+  const [showCloudRestoreBox, setShowCloudRestoreBox] = useState(false);
+  const [cloudRestoreUrlInput, setCloudRestoreUrlInput] = useState<string>(
+    () => resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl)
+  );
+  const [cloudRestoring, setCloudRestoring] = useState(false);
+
+  // Mobile Number & Password Login / Create Account / Forgot Password state (signed-out screen)
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [phoneCode, setPhoneCode] = useState('+880');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [fullNameBn, setFullNameBn] = useState('');
+  const [fatherName, setFatherName] = useState('');
+  const [fatherNameBn, setFatherNameBn] = useState('');
+  const [motherName, setMotherName] = useState('');
+  const [motherNameBn, setMotherNameBn] = useState('');
+  const [registerAccountType, setRegisterAccountType] = useState<'teacher' | 'staff' | 'student'>('teacher');
+  const [designation, setDesignation] = useState('');
+  const [studentClass, setStudentClass] = useState<string>(CLASS_LIST[0]);
+  const [studentRoll, setStudentRoll] = useState('');
+  const [guardianName, setGuardianName] = useState('');
+  const [regPresentAddress, setRegPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
+  const [regPermanentAddress, setRegPermanentAddress] = useState<StructuredAddress>(createEmptyAddress());
+  const [regSameAsPresent, setRegSameAsPresent] = useState(false);
+  const [regIdentityDocType, setRegIdentityDocType] = useState<IdentityDocType>('nid');
+  const [regIdentityDoc, setRegIdentityDoc] = useState<UploadedDocumentFile | null>(null);
+  const [regFatherNidDoc, setRegFatherNidDoc] = useState<UploadedDocumentFile | null>(null);
+  const [regMotherNidDoc, setRegMotherNidDoc] = useState<UploadedDocumentFile | null>(null);
+  const [regNidDocuments, setRegNidDocuments] = useState<UploadedDocumentFile[]>([]);
+  const [regAcademicCerts, setRegAcademicCerts] = useState<UploadedDocumentFile[]>([]);
+  const [regTrainingCerts, setRegTrainingCerts] = useState<UploadedDocumentFile[]>([]);
+  const [showRegAddress, setShowRegAddress] = useState(false);
+  const [showRegDocs, setShowRegDocs] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+
+  // 3-Step SMS OTP Forgot Password state
+  const [forgotStep, setForgotStep] = useState<1 | 2 | 3>(1);
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotResetToken, setForgotResetToken] = useState('');
+  const [forgotVerifiedPhone, setForgotVerifiedPhone] = useState('');
+  const [forgotSenderId, setForgotSenderId] = useState('CCS&C');
+  const [forgotResendTimer, setForgotResendTimer] = useState(0);
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+
+  useEffect(() => {
+    if (forgotResendTimer <= 0) return;
+    const timer = window.setInterval(() => {
+      setForgotResendTimer((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [forgotResendTimer]);
+
+  const openForgotPasswordFlow = () => {
+    setAuthMode('forgot');
+    setForgotStep(1);
+    setForgotOtp('');
+    setForgotResetToken('');
+    setForgotVerifiedPhone('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setForgotResendTimer(0);
+    setAuthError('');
+    setAuthSuccess('');
+  };
+
+  const handleForgotStep1CheckAndSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    setForgotBusy(true);
+    try {
+      const check = await checkForgotPasswordPhoneApi({ phoneCode, phoneNumber });
+      setForgotVerifiedPhone(check.normalizedPhone);
+      setForgotSenderId(check.senderId || 'CCS&C');
+
+      const sent = await sendForgotPasswordOtpApi({ phoneCode, phoneNumber });
+      setForgotStep(2);
+      setForgotResendTimer(sent.resendCooldownSeconds || 60);
+      setAuthSuccess(sent.message);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to send OTP right now.', 'এই মুহূর্তে OTP পাঠানো যায়নি।')
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  const handleForgotResendOtp = async () => {
+    if (forgotResendTimer > 0 || forgotBusy) return;
+    setAuthError('');
+    setAuthSuccess('');
+    setForgotBusy(true);
+    try {
+      const sent = await sendForgotPasswordOtpApi({ phoneCode, phoneNumber });
+      setForgotResendTimer(sent.resendCooldownSeconds || 60);
+      setAuthSuccess(sent.message);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to resend OTP.', 'পুনরায় OTP পাঠানো যায়নি।')
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  const handleForgotStep2VerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    const digits = forgotOtp.replace(/\D/g, '').trim();
+    if (digits.length !== 6) {
+      setAuthError(
+        tx(
+          language,
+          'Please enter the 6-digit numeric OTP sent to your mobile number.',
+          'আপনার মোবাইলে পাঠানো ৬ সংখ্যার OTP লিখুন।'
+        )
+      );
+      return;
+    }
+    setForgotBusy(true);
+    try {
+      const verified = await verifyForgotPasswordOtpApi({
+        phoneCode,
+        phoneNumber,
+        otp: digits,
+      });
+      setForgotResetToken(verified.resetToken);
+      setForgotStep(3);
+      setAuthSuccess(verified.message);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Invalid or expired OTP.', 'ভুল অথবা মেয়াদোত্তীর্ণ OTP।')
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  const handleForgotStep3Reset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    if (forgotNewPassword.length < 6) {
+      setAuthError(
+        tx(
+          language,
+          'New password must be at least 6 characters.',
+          'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+        )
+      );
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setAuthError(
+        tx(
+          language,
+          'New password and confirmation do not match.',
+          'নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।'
+        )
+      );
+      return;
+    }
+    setForgotBusy(true);
+    try {
+      const result = await resetForgotPasswordApi({
+        phoneCode,
+        phoneNumber,
+        resetToken: forgotResetToken,
+        newPassword: forgotNewPassword,
+        confirmNewPassword: forgotConfirmPassword,
+      });
+      await persistPasswordChangeLocally(result.normalizedPhone || forgotVerifiedPhone);
+      setForgotOtp('');
+      setForgotResetToken('');
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
+      setPassword('');
+      setForgotStep(1);
+      setAuthMode('login');
+      setAuthSuccess(result.message);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to reset password.', 'পাসওয়ার্ড পরিবর্তন করা যায়নি।')
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!authUser) {
+      setActiveTab('home');
+      setActiveSubPage(null);
+      setSearchOpen(false);
+    }
+  }, [authUser]);
+
+  const handleSmartPhoneChange = (rawVal: string) => {
+    const parsed = parseSmartPhoneInput(rawVal, phoneCode);
+    setPhoneCode(parsed.phoneCode);
+    setPhoneNumber(parsed.phoneNumber);
+  };
+
+  const handleSmartPhonePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text');
+    const parsed = parseSmartPhoneInput(pasted, phoneCode);
+    setPhoneCode(parsed.phoneCode);
+    setPhoneNumber(parsed.phoneNumber);
+  };
+
+  const handleMobileSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+
+    if (authMode === 'login') {
+      try {
+        await loginWithMobile({ phoneCode, phoneNumber, password });
+        setPassword('');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : tx(language, 'Unable to log in. Please try again.', 'লগইন করা যায়নি। আবার চেষ্টা করুন।')
+        );
+      }
+      return;
+    }
+
+    if (fullName.trim().length < 2) {
+      setAuthError(
+        registerAccountType === 'student'
+          ? tx(language, "Please enter the student's English full name.", 'অনুগ্রহ করে শিক্ষার্থীর ইংরেজি পূর্ণ নাম লিখুন।')
+          : tx(language, 'Please enter your English full name.', 'অনুগ্রহ করে আপনার ইংরেজি পূর্ণ নাম লিখুন।')
+      );
+      return;
+    }
+    if (registerAccountType === 'teacher' && designation.trim().length < 2) {
+      setAuthError(
+        tx(language, 'Please enter your Designation / Subject.', 'অনুগ্রহ করে আপনার পদবি / বিষয় লিখুন।')
+      );
+      return;
+    }
+    if (registerAccountType === 'staff' && designation.trim().length < 2) {
+      setAuthError(
+        tx(language, 'Please enter your Staff Role / Position.', 'অনুগ্রহ করে আপনার কর্মচারীর পদবি লিখুন।')
+      );
+      return;
+    }
+    if (registerAccountType === 'student') {
+      if (!studentClass) {
+        setAuthError(tx(language, "Please select the child's Class.", 'অনুগ্রহ করে শ্রেণি নির্বাচন করুন।'));
+        return;
+      }
+      if (!studentRoll.trim()) {
+        setAuthError(tx(language, "Please enter the child's Roll Number.", 'অনুগ্রহ করে রোল নম্বর লিখুন।'));
+        return;
+      }
+      if (guardianName.trim().length < 2) {
+        setAuthError(tx(language, "Please enter the Guardian's Name.", 'অনুগ্রহ করে অভিভাবকের নাম লিখুন।'));
+        return;
+      }
+    }
+    if (password.length < 6) {
+      setAuthError(tx(language, 'Password must be at least 6 characters.', 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setAuthError(tx(language, 'Passwords do not match.', 'পাসওয়ার্ড মেলেনি।'));
+      return;
+    }
+    try {
+      const resolvedPermanent = regSameAsPresent ? regPresentAddress : regPermanentAddress;
+      const result = await registerWithMobile({
+        fullName: fullName.trim(),
+        fullNameBn: fullNameBn.trim() || undefined,
+        fatherName: fatherName.trim() || undefined,
+        fatherNameBn: fatherNameBn.trim() || undefined,
+        motherName: motherName.trim() || undefined,
+        motherNameBn: motherNameBn.trim() || undefined,
+        phoneCode,
+        phoneNumber,
+        password,
+        role: registerAccountType,
+        designation: registerAccountType !== 'student' ? designation.trim() : undefined,
+        guardianName: registerAccountType === 'student' ? guardianName.trim() : undefined,
+        studentClass: registerAccountType === 'student' ? studentClass : undefined,
+        studentRoll: registerAccountType === 'student' ? studentRoll.trim() : undefined,
+        presentAddress: hasAddressData(regPresentAddress) ? regPresentAddress : undefined,
+        permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+        sameAsPresentAddress: regSameAsPresent,
+        identityDocType: regIdentityDocType,
+        identityDoc: regIdentityDoc,
+        nidDocuments: regNidDocuments,
+        ...(registerAccountType === 'student'
+          ? { fatherNidDoc: regFatherNidDoc, motherNidDoc: regMotherNidDoc }
+          : { academicCertificates: regAcademicCerts, trainingCertificates: regTrainingCerts }),
+      });
+      setPassword('');
+      setConfirmPassword('');
+      setFullName('');
+      setFullNameBn('');
+      setFatherName('');
+      setFatherNameBn('');
+      setMotherName('');
+      setMotherNameBn('');
+      setDesignation('');
+      setStudentRoll('');
+      setGuardianName('');
+      setRegPresentAddress(createEmptyAddress());
+      setRegPermanentAddress(createEmptyAddress());
+      setRegSameAsPresent(false);
+      setRegIdentityDoc(null);
+      setRegFatherNidDoc(null);
+      setRegMotherNidDoc(null);
+      setRegNidDocuments([]);
+      setRegAcademicCerts([]);
+      setRegTrainingCerts([]);
+      setShowRegAddress(false);
+      setShowRegDocs(false);
+      if (result.pendingApproval) {
+        setAuthSuccess(result.message);
+        setAuthMode('login');
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to register. Please try again.', 'নিবন্ধন করা যায়নি। আবার চেষ্টা করুন।')
+      );
+    }
+  };
+
+  const t = getUiText(language);
+  const localizedSchoolTitle = getLocalizedSchoolName(settings);
+
+  const canSeeFees = canAccessShortcut(effectiveRole, 'fees');
+
+  const isAdminOrHeadteacher = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const isLeadership =
+    effectiveRole === 'headteacher' ||
+    effectiveRole === 'admin' ||
+    effectiveRole === 'assistant_headteacher';
+
+  const unreadCount = useMemo(
+    () =>
+      notifications.filter((n) => {
+        if (n.isRead) return false;
+        if (!canSeeFees && n.category === 'fee') return false;
+        if (n.targetUid === 'all' || n.targetUid === authUser?.uid) return true;
+        if (n.targetUid === 'headteacher' && effectiveRole === 'headteacher') return true;
+        if (n.targetUid === 'admin_only' && effectiveRole === 'admin') return true;
+        if (n.targetUid === 'admins' && isLeadership) return true;
+        if (
+          n.alarmType === 'consecutive_late_person' &&
+          n.lateTargetPhone &&
+          currentProfile?.normalizedPhone &&
+          n.lateTargetPhone === currentProfile.normalizedPhone
+        ) {
+          return true;
+        }
+        if (n.targetUid === 'late_managers') {
+          return (
+            isLeadership ||
+            n.assignedClassTeacherUid === authUser?.uid ||
+            isUserAssignedClassTeacherForClass(
+              settings,
+              n.lateTargetClass,
+              authUser?.uid,
+              currentProfile,
+              staff
+            )
+          );
+        }
+        return false;
+      }).length,
+    [
+      authUser?.uid,
+      canSeeFees,
+      currentProfile,
+      effectiveRole,
+      isLeadership,
+      notifications,
+      settings,
+      staff,
+    ]
+  );
+
+  const pendingAdmissionsCount = admissions.filter((a) => a.status === 'pending').length;
+  const pendingLeavesCount = leaves.filter((l) => l.status === 'pending').length;
+
+  useEffect(() => {
+    if (
+      activeSubPage &&
+      activeSubPage !== 'profile' &&
+      !canAccessShortcut(effectiveRole, activeSubPage)
+    ) {
+      setActiveSubPage(null);
+    }
+  }, [activeSubPage, effectiveRole]);
+
+  const handleSelectTab = (tab: TabId) => {
+    setActiveSubPage(null);
+    if (tab === 'qr_scanner' || tab === 'attendance') {
+      if (effectiveRole === 'student') {
+        setAttendanceView('report');
+      } else {
+        setAttendanceView('qr');
+      }
+      setAttendanceViewNonce((n) => n + 1);
+      setActiveTab('attendance');
+    } else {
+      setActiveTab(tab);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenSubPage = (page: SubPageId) => {
+    if (page === 'profile') {
+      setActiveSubPage(null);
+      setActiveTab('profile');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (!canAccessShortcut(effectiveRole, page)) {
+      return;
+    }
+    if (page === 'qr_scanner') {
+      setActiveSubPage(null);
+      setAttendanceView('qr');
+      setAttendanceViewNonce((n) => n + 1);
+      setActiveTab('attendance');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setActiveSubPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Loading state
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#F0F2F5] flex flex-col items-center justify-center p-6 gap-4">
+        <div className="w-20 h-20 rounded-full bg-white p-0.5 shadow-md border-2 border-[#D4A017] overflow-hidden">
+          <img
+            src={schoolLogoUrl}
+            alt={localizedSchoolTitle}
+            referrerPolicy="no-referrer"
+            className="w-full h-full rounded-full object-contain"
+          />
+        </div>
+        <p className="text-sm font-semibold text-[#65676B]">
+          {tx(
+            language,
+            'Loading Council Collegiate School and College...',
+            'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ লোড হচ্ছে...'
+          )}
+        </p>
+      </div>
+    );
+  }
+
+  // Signed-out Mobile Number & Password Login / Register Screen
+  if (!authUser) {
+    return (
+      <div className="min-h-screen bg-[#F0F2F5] flex flex-col items-center justify-center p-4 py-6 gap-4">
+        <div className="w-full max-w-md bg-white rounded-2xl shadow-sm p-6 sm:p-7 space-y-5">
+          {/* Top-right Strict Language Switcher (EN / বাংলা) */}
+          <div className="flex justify-end -mb-2">
+            <div
+              className="inline-flex rounded-lg bg-[#F0F2F5] p-0.5 border border-[#E4E6EB]"
+              role="group"
+              aria-label={tx(language, 'Language Switcher', 'ভাষা পরিবর্তন')}
+            >
+              <button
+                type="button"
+                onClick={() => setLanguage('en')}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
+                  language === 'en'
+                    ? 'bg-[#1877F2] text-white'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => setLanguage('bn')}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
+                  language === 'bn'
+                    ? 'bg-[#1877F2] text-white'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                বাংলা
+              </button>
+            </div>
+          </div>
+
+          {/* Official School Crest & Title */}
+          <div className="text-center space-y-2.5">
+            <div className="w-24 h-24 rounded-full bg-white p-0.5 mx-auto border-2 border-[#D4A017] shadow-sm overflow-hidden">
+              <img
+                src={schoolLogoUrl}
+                alt={localizedSchoolTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full rounded-full object-contain"
+              />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold text-[#050505] leading-snug">
+                {localizedSchoolTitle}
+              </h1>
+              <p className="text-xs font-semibold text-[#1877F2] mt-0.5">
+                {language === 'bn'
+                  ? `স্থাপিত - ${fmtDigits(settings.establishedYear || '2024', 'bn')} · ${settings.unionWardBn || '১নং ধর্মগড়'}, ${settings.upazilaBn || 'রানীসংকৈল'}, ${settings.districtBn || 'ঠাকুরগাঁও'}`
+                  : `ESTD - ${settings.establishedYear || '2024'} · ${settings.address}`}
+              </p>
+            </div>
+          </div>
+
+          {/* Log In / Create Account Mode Switch (hidden during Forgot Password recovery) */}
+          {authMode !== 'forgot' ? (
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F0F2F5]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError('');
+                }}
+                className={`min-h-[38px] rounded-lg text-sm font-bold transition-all ${
+                  authMode === 'login'
+                    ? 'bg-white text-[#1877F2] shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                {tx(language, 'Log In', 'লগইন')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setAuthError('');
+                  setAuthSuccess('');
+                }}
+                className={`min-h-[38px] rounded-lg text-sm font-bold transition-all ${
+                  authMode === 'register'
+                    ? 'bg-white text-[#1877F2] shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                {tx(language, 'Create Account', 'অ্যাকাউন্ট তৈরি')}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#E4E6EB]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError('');
+                  setAuthSuccess('');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1877F2] hover:underline"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {tx(language, 'Back to Log In', 'লগইনে ফিরুন')}
+              </button>
+              <span className="text-xs font-bold text-[#050505]">
+                {language === 'bn'
+                  ? `পাসওয়ার্ড পুনরুদ্ধার · ধাপ ${fmtDigits(forgotStep, 'bn')}/৩`
+                  : `Forgot Password · Step ${forgotStep} of 3`}
+              </span>
+            </div>
+          )}
+
+          {autoRestoringFromDrive && (
+            <div className="rounded-xl bg-blue-50 border border-blue-200 text-[#1877F2] px-3.5 py-2.5 text-xs font-bold flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+              <span>
+                {tx(
+                  language,
+                  'Restoring school database automatically from Google Drive...',
+                  'গুগল ড্রাইভ থেকে বিদ্যালয়ের সম্পূর্ণ ডাটা স্বয়ংক্রিয়ভাবে পুনরুদ্ধার হচ্ছে...'
+                )}
+              </span>
+            </div>
+          )}
+
+          {authSuccess && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2.5 text-xs font-semibold flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              <span>{authSuccess}</span>
+            </div>
+          )}
+
+          {authError && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 text-[#E41E3F] px-3.5 py-2.5 text-xs font-semibold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          {/* 3-Step SMS OTP Forgot Password Flow */}
+          {authMode === 'forgot' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold text-center">
+                {[
+                  { num: 1, label: tx(language, '1. Mobile', '১. মোবাইল') },
+                  { num: 2, label: tx(language, '2. 6-Digit OTP', '২. ৬ সংখ্যার OTP') },
+                  { num: 3, label: tx(language, '3. New Password', '৩. নতুন পাসওয়ার্ড') },
+                ].map((s) => (
+                  <div
+                    key={s.num}
+                    className={`py-1.5 px-2 rounded-lg ${
+                      forgotStep === s.num
+                        ? 'bg-[#1877F2] text-white'
+                        : forgotStep > s.num
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-[#F0F2F5] text-[#65676B]'
+                    }`}
+                  >
+                    {s.label}
+                  </div>
+                ))}
+              </div>
+
+              {forgotStep === 1 && (
+                <form onSubmit={(e) => void handleForgotStep1CheckAndSend(e)} className="space-y-3.5">
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                      <Phone className="w-3.5 h-3.5" />
+                      {tx(language, 'Registered Mobile Number', 'নিবন্ধিত মোবাইল নম্বর')}
+                    </label>
+                    <div className="mt-1 flex items-center gap-2">
+                      <select
+                        value={phoneCode}
+                        onChange={(e) => setPhoneCode(e.target.value)}
+                        aria-label={tx(language, 'Country Code', 'কান্ট্রি কোড')}
+                        className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold text-[#050505] shrink-0"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.code}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="tel"
+                        required
+                        autoComplete="tel"
+                        maxLength={24}
+                        value={phoneNumber}
+                        onChange={(e) => handleSmartPhoneChange(e.target.value)}
+                        onPaste={handleSmartPhonePaste}
+                        placeholder="1712345678"
+                        className="flex-1 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#65676B] mt-1">
+                      {tx(
+                        language,
+                        `We will verify your account and send a 6-digit OTP via SMSGat (Sender ID: "${settings.smsSenderId || 'CCS&C'}").`,
+                        `আপনার অ্যাকাউন্ট যাচাই করে SMSGat-এর মাধ্যমে ৬ সংখ্যার OTP পাঠানো হবে (প্রেরক: "${settings.smsSenderId || 'CCS&C'}")।`
+                      )}
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full min-h-[46px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all"
+                  >
+                    {forgotBusy
+                      ? tx(language, 'Verifying & Sending OTP...', 'যাচাই ও OTP পাঠানো হচ্ছে...')
+                      : tx(language, 'Verify Mobile & Send 6-Digit OTP', 'মোবাইল যাচাই করে OTP পাঠান')}
+                  </button>
+                </form>
+              )}
+
+              {forgotStep === 2 && (
+                <form onSubmit={(e) => void handleForgotStep2VerifyOtp(e)} className="space-y-3.5">
+                  <div className="rounded-xl bg-[#F0F2F5] px-3.5 py-2.5 text-xs text-[#050505]">
+                    {language === 'bn' ? (
+                      <>
+                        <strong className="font-mono-num">{forgotVerifiedPhone}</strong> নম্বরে OTP পাঠানো হয়েছে (প্রেরক: <strong>{forgotSenderId}</strong>)। মেয়াদ ৫ মিনিট।
+                      </>
+                    ) : (
+                      <>
+                        OTP sent to <strong className="font-mono-num">{forgotVerifiedPhone}</strong> via SMSGat (Sender ID: <strong>{forgotSenderId}</strong>). Valid for 5 minutes.
+                      </>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'Enter 6-Digit SMS OTP', '৬ সংখ্যার SMS OTP লিখুন')}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      required
+                      maxLength={6}
+                      value={forgotOtp}
+                      onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder={tx(language, '6-digit OTP', '৬ সংখ্যার OTP')}
+                      className="mt-1 w-full h-12 px-4 rounded-xl bg-[#F0F2F5] text-center text-lg tracking-[0.4em] font-mono-num font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full min-h-[46px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all"
+                  >
+                    {forgotBusy
+                      ? tx(language, 'Verifying OTP...', 'OTP যাচাই হচ্ছে...')
+                      : tx(language, 'Verify 6-Digit OTP', '৬ সংখ্যার OTP যাচাই করুন')}
+                  </button>
+
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotStep(1);
+                        setAuthError('');
+                        setAuthSuccess('');
+                      }}
+                      className="font-semibold text-[#65676B] hover:text-[#050505]"
+                    >
+                      {tx(language, 'Change Mobile Number', 'মোবাইল নম্বর পরিবর্তন')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={forgotResendTimer > 0 || forgotBusy}
+                      onClick={() => void handleForgotResendOtp()}
+                      className="font-bold text-[#1877F2] disabled:text-[#65676B] disabled:cursor-not-allowed hover:underline"
+                    >
+                      {forgotResendTimer > 0
+                        ? tx(
+                            language,
+                            `Resend OTP in ${forgotResendTimer}s`,
+                            `${fmtDigits(forgotResendTimer, 'bn')} সেকেন্ড পর আবার পাঠান`
+                          )
+                        : tx(language, 'Resend 6-Digit OTP', 'আবার OTP পাঠান')}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {forgotStep === 3 && (
+                <form onSubmit={(e) => void handleForgotStep3Reset(e)} className="space-y-3.5">
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      {tx(language, 'New Password', 'নতুন পাসওয়ার্ড')}
+                    </label>
+                    <div className="mt-1 relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="new-password"
+                        maxLength={128}
+                        value={forgotNewPassword}
+                        onChange={(e) => setForgotNewPassword(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'Create new password (min 6 chars)',
+                          'নতুন পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)'
+                        )}
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg hover:bg-[#E4E6EB] flex items-center justify-center text-[#65676B]"
+                        aria-label={
+                          showPassword
+                            ? tx(language, 'Hide password', 'পাসওয়ার্ড লুকান')
+                            : tx(language, 'Show password', 'পাসওয়ার্ড দেখুন')
+                        }
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'Confirm New Password', 'নতুন পাসওয়ার্ড নিশ্চিত করুন')}
+                    </label>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="new-password"
+                      maxLength={128}
+                      value={forgotConfirmPassword}
+                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                      placeholder={tx(language, 'Re-enter new password', 'নতুন পাসওয়ার্ড পুনরায় লিখুন')}
+                      className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full min-h-[46px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all"
+                  >
+                    {forgotBusy
+                      ? tx(language, 'Saving Password...', 'পাসওয়ার্ড সংরক্ষণ হচ্ছে...')
+                      : tx(language, 'Reset & Save Password', 'পাসওয়ার্ড রিসেট ও সংরক্ষণ করুন')}
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={(e) => void handleMobileSubmit(e)} className="space-y-3.5">
+              {authMode === 'register' && (
+                <>
+                  <div>
+                    <label className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'Account Type', 'অ্যাকাউন্টের ধরন')}
+                    </label>
+                    <select
+                      value={registerAccountType}
+                      onChange={(e) => {
+                        setRegisterAccountType(e.target.value as 'teacher' | 'staff' | 'student');
+                        setAuthError('');
+                      }}
+                      className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    >
+                      <option value="teacher">{tx(language, 'Teacher', 'শিক্ষক')}</option>
+                      <option value="staff">{tx(language, 'Staff', 'কর্মচারী')}</option>
+                      <option value="student">{tx(language, 'For my child', 'আমার সন্তানের জন্য')}</option>
+                    </select>
+                  </div>
+
+                  {/* Bilingual Name Block: Bangla Name FIRST, English Name immediately below */}
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {registerAccountType === 'student'
+                          ? tx(language, "Student's Full Name (Bangla)", 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')
+                          : tx(language, 'Full Name (Bangla)', 'পূর্ণ নাম (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={fullNameBn}
+                        onChange={(e) => setFullNameBn(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'Enter full name in Bangla',
+                          'বাংলায় পূর্ণ নাম লিখুন'
+                        )}
+                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {registerAccountType === 'student'
+                          ? tx(language, "Student's Full Name (English) *", 'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) *')
+                          : tx(language, 'Full Name (English) *', 'পূর্ণ নাম (ইংরেজিতে) *')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'Enter full name in English',
+                          'ইংরেজিতে পূর্ণ নাম লিখুন'
+                        )}
+                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                  </div>
+
+                  {registerAccountType === 'teacher' && (
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Designation / Subject *', 'পদবি / বিষয় *')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={100}
+                        value={designation}
+                        onChange={(e) => setDesignation(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'e.g., Assistant Teacher — Mathematics',
+                          'যেমন: সহকারী শিক্ষক — গণিত'
+                        )}
+                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                  )}
+
+                  {registerAccountType === 'staff' && (
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Staff Role / Position *', 'কর্মচারীর পদবি *')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={100}
+                        value={designation}
+                        onChange={(e) => setDesignation(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'e.g., Office Assistant, Computer Operator',
+                          'যেমন: অফিস সহকারী, কম্পিউটার অপারেটর'
+                        )}
+                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                  )}
+
+                  {registerAccountType === 'student' && (
+                    <>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="text-xs font-semibold text-[#65676B]">
+                            {tx(language, 'Class *', 'শ্রেণি *')}
+                          </label>
+                          <select
+                            required
+                            value={studentClass}
+                            onChange={(e) => setStudentClass(e.target.value)}
+                            className="mt-1 w-full h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          >
+                            {CLASS_LIST.map((cls) => (
+                              <option key={cls} value={cls}>
+                                {localizeClassName(cls, language)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-[#65676B]">
+                            {tx(language, 'Roll Number *', 'রোল নম্বর *')}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={30}
+                            value={studentRoll}
+                            onChange={(e) => setStudentRoll(e.target.value)}
+                            placeholder={tx(language, 'e.g., 101', 'যেমন: ১০১')}
+                            className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-[#65676B]">
+                          {tx(language, "Guardian's Name *", 'অভিভাবকের নাম *')}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={guardianName}
+                          onChange={(e) => setGuardianName(e.target.value)}
+                          placeholder={tx(
+                            language,
+                            'Enter parent or guardian full name',
+                            'অভিভাবকের পূর্ণ নাম লিখুন'
+                          )}
+                          className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {/* Parents' Names: Bangla first, English immediately below */}
+                  <div className="space-y-2.5 pt-1">
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, "Father's Name (Bangla)", 'পিতার নাম (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={fatherNameBn}
+                        onChange={(e) => setFatherNameBn(e.target.value)}
+                        placeholder={tx(language, "Enter father's name in Bangla", 'পিতার নাম বাংলায় লিখুন')}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, "Father's Name (English)", 'পিতার নাম (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={fatherName}
+                        onChange={(e) => setFatherName(e.target.value)}
+                        placeholder={tx(language, "Enter father's name in English", 'পিতার নাম ইংরেজিতে লিখুন')}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, "Mother's Name (Bangla)", 'মাতার নাম (বাংলায়)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={motherNameBn}
+                        onChange={(e) => setMotherNameBn(e.target.value)}
+                        placeholder={tx(language, "Enter mother's name in Bangla", 'মাতার নাম বাংলায় লিখুন')}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, "Mother's Name (English)", 'মাতার নাম (ইংরেজিতে)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={motherName}
+                        onChange={(e) => setMotherName(e.target.value)}
+                        placeholder={tx(language, "Enter mother's name in English", 'মাতার নাম ইংরেজিতে লিখুন')}
+                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Collapsible Present & Permanent Address */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowRegAddress((p) => !p)}
+                      className="w-full py-2 px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#1877F2] flex items-center justify-between"
+                    >
+                      <span>{tx(language, 'Present & Permanent Address', 'বর্তমান ও স্থায়ী ঠিকানা')}</span>
+                      <span>
+                        {showRegAddress
+                          ? tx(language, '▲ Hide', '▲ লুকান')
+                          : tx(language, '▼ Fill Address', '▼ ঠিকানা পূরণ করুন')}
+                      </span>
+                    </button>
+                    {showRegAddress && (
+                      <div className="mt-2">
+                        <AddressFieldsGroup
+                          presentAddress={regPresentAddress}
+                          permanentAddress={regPermanentAddress}
+                          sameAsPresent={regSameAsPresent}
+                          onChangePresent={setRegPresentAddress}
+                          onChangePermanent={setRegPermanentAddress}
+                          onToggleSameAsPresent={setRegSameAsPresent}
+                          compact
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Collapsible Identity & Certificate Uploads */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowRegDocs((p) => !p)}
+                      className="w-full py-2 px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#1877F2] flex items-center justify-between"
+                    >
+                      <span>
+                        {registerAccountType === 'student'
+                          ? tx(
+                              language,
+                              'Upload Birth Certificate / NID & Parents NID',
+                              'জন্ম নিবন্ধন / এনআইডি ও পিতামাতার এনআইডি আপলোড'
+                            )
+                          : tx(
+                              language,
+                              'Upload NID & Academic / Training Certificates',
+                              'এনআইডি ও শিক্ষাগত / প্রশিক্ষণ সনদ আপলোড'
+                            )}
+                      </span>
+                      <span>
+                        {showRegDocs
+                          ? tx(language, '▲ Hide', '▲ লুকান')
+                          : tx(language, '▼ Upload Files', '▼ ফাইল আপলোড')}
+                      </span>
+                    </button>
+                    {showRegDocs && (
+                      <div className="mt-2">
+                        <DocumentUploadSection
+                          mode={registerAccountType === 'student' ? 'student' : 'staff'}
+                          identityDocType={regIdentityDocType}
+                          identityDoc={regIdentityDoc}
+                          onChangeIdentityDocType={setRegIdentityDocType}
+                          onChangeIdentityDoc={setRegIdentityDoc}
+                          nidDocuments={regNidDocuments}
+                          onChangeNidDocuments={setRegNidDocuments}
+                          fatherNidDoc={regFatherNidDoc}
+                          motherNidDoc={regMotherNidDoc}
+                          onChangeFatherNidDoc={
+                            registerAccountType === 'student' ? setRegFatherNidDoc : undefined
+                          }
+                          onChangeMotherNidDoc={
+                            registerAccountType === 'student' ? setRegMotherNidDoc : undefined
+                          }
+                          academicCertificates={regAcademicCerts}
+                          trainingCertificates={regTrainingCerts}
+                          onChangeAcademicCertificates={
+                            registerAccountType !== 'student' ? setRegAcademicCerts : undefined
+                          }
+                          onChangeTrainingCertificates={
+                            registerAccountType !== 'student' ? setRegTrainingCerts : undefined
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                  <Phone className="w-3.5 h-3.5" />
+                  {authMode === 'register' && registerAccountType === 'student'
+                    ? tx(language, "Guardian's Mobile Number", 'অভিভাবকের মোবাইল নম্বর')
+                    : tx(language, 'Mobile Number', 'মোবাইল নম্বর')}
+                </label>
+                <div className="mt-1 flex items-center gap-2">
+                  <select
+                    value={phoneCode}
+                    onChange={(e) => setPhoneCode(e.target.value)}
+                    aria-label={tx(language, 'Country Code', 'কান্ট্রি কোড')}
+                    className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold text-[#050505] shrink-0"
+                  >
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="tel"
+                    required
+                    autoComplete="tel"
+                    maxLength={24}
+                    value={phoneNumber}
+                    onChange={(e) => handleSmartPhoneChange(e.target.value)}
+                    onPaste={handleSmartPhonePaste}
+                    placeholder="1712345678"
+                    className="flex-1 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+                <p className="text-[11px] text-[#65676B] mt-1">
+                  {tx(
+                    language,
+                    'Typing or pasting 017..., 17..., or +88017... formats automatically.',
+                    '017..., 17... অথবা +88017... লিখলে বা পেস্ট করলে স্বয়ংক্রিয়ভাবে ফরম্যাট হবে।'
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {tx(language, 'Password', 'পাসওয়ার্ড')}
+                </label>
+                <div className="mt-1 relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      authMode === 'login'
+                        ? tx(language, 'Enter your password', 'আপনার পাসওয়ার্ড লিখুন')
+                        : tx(language, 'Create password (min 6 chars)', 'পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)')
+                    }
+                    className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg hover:bg-[#E4E6EB] flex items-center justify-center text-[#65676B]"
+                    aria-label={
+                      showPassword
+                        ? tx(language, 'Hide password', 'পাসওয়ার্ড লুকান')
+                        : tx(language, 'Show password', 'পাসওয়ার্ড দেখুন')
+                    }
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {authMode === 'login' && (
+                  <div className="mt-1.5 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={openForgotPasswordFlow}
+                      className="text-xs font-bold text-[#1877F2] hover:underline"
+                    >
+                      {tx(language, 'Forgot Password?', 'পাসওয়ার্ড ভুলে গেছেন?')}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {authMode === 'register' && (
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    {tx(language, 'Confirm Password', 'পাসওয়ার্ড নিশ্চিত করুন')}
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    maxLength={128}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder={tx(language, 'Re-enter your password', 'পাসওয়ার্ড পুনরায় লিখুন')}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={authSigningIn}
+                className="w-full min-h-[46px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all"
+              >
+                <LogIn className="w-4 h-4" />
+                {authSigningIn
+                  ? authMode === 'login'
+                    ? tx(language, 'Logging in...', 'লগইন হচ্ছে...')
+                    : tx(language, 'Submitting Registration...', 'নিবন্ধন জমা হচ্ছে...')
+                  : authMode === 'login'
+                    ? tx(language, 'Log In', 'লগইন')
+                    : tx(language, 'Create Account', 'অ্যাকাউন্ট তৈরি করুন')}
+              </button>
+
+              {authMode === 'register' && (
+                <p className="text-[11px] text-center text-[#65676B] leading-snug">
+                  {tx(
+                    language,
+                    'New accounts are sent to the Headteacher / Admin approval queue before activation.',
+                    'নতুন অ্যাকাউন্ট সক্রিয় হওয়ার আগে প্রধান শিক্ষক / অ্যাডমিনের অনুমোদনের জন্য পাঠানো হয়।'
+                  )}
+                </p>
+              )}
+            </form>
+          )}
+
+          {/* One-Click Google Drive Cloud Restore for New Phone / Reinstall / Fresh Setup */}
+          {authMode !== 'forgot' && (
+            <div className="pt-3 border-t border-[#E4E6EB] space-y-2.5">
+              {!showCloudRestoreBox && !canInitialRestore && !needsInitialSetup ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCloudRestoreBox(true);
+                    setAuthError('');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-emerald-700 flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span>Restore from Google Drive (গুগল ড্রাইভ থেকে ডাটা ফিরিয়ে আনুন)</span>
+                </button>
+              ) : (
+                <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                      <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        {tx(
+                          language,
+                          'New Phone or Reinstall? Restore Cloud Backup',
+                          'নতুন ফোন বা রি-ইনস্টল? গুগল ড্রাইভ থেকে ডাটা ফিরিয়ে আনুন'
+                        )}
+                      </span>
+                    </div>
+                    {!canInitialRestore && !needsInitialSetup && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCloudRestoreBox(false)}
+                        className="text-emerald-700 hover:text-emerald-900"
+                        aria-label="Close"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    value={cloudRestoreUrlInput}
+                    onChange={(e) => setCloudRestoreUrlInput(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-emerald-200 text-xs font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={cloudRestoring || !isValidGoogleDriveWebhookUrl(cloudRestoreUrlInput)}
+                    onClick={async () => {
+                      setCloudRestoring(true);
+                      setAuthError('');
+                      setAuthSuccess('');
+                      try {
+                        await restoreFromGoogleDrive(cloudRestoreUrlInput);
+                        setAuthSuccess(
+                          tx(
+                            language,
+                            'All school data restored from Google Drive! Please log in with your mobile number & password.',
+                            'গুগল ড্রাইভ থেকে বিদ্যালয়ের সকল ডাটা সফলভাবে ফিরে এসেছে! এখন আপনার মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন।'
+                          )
+                        );
+                        setShowCloudRestoreBox(false);
+                      } catch (err) {
+                        setAuthError(
+                          err instanceof Error
+                            ? err.message
+                            : tx(
+                                language,
+                                'Unable to restore backup from Google Drive URL.',
+                                'গুগল ড্রাইভ URL থেকে ডাটা পুনরুদ্ধার করা যায়নি।'
+                              )
+                        );
+                      } finally {
+                        setCloudRestoring(false);
+                      }
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    {cloudRestoring
+                      ? tx(language, 'Restoring Data...', 'ডাটা পুনরুদ্ধার হচ্ছে...')
+                      : 'Restore from Google Drive (গুগল ড্রাইভ থেকে ডাটা ফিরিয়ে আনুন)'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Compact Official School Information Card at Bottom of Login Screen */}
+        <OfficialSchoolProfileCard variant="compact" />
+
+        {/* Non-intrusive Toast Feedback Stack (visible on logout redirect too) */}
+        <div
+          className="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+          aria-live="polite"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`rounded-xl shadow-lg px-4 py-3 text-sm font-semibold flex items-start justify-between gap-2.5 text-white ${
+                toast.type === 'error'
+                  ? 'bg-[#E41E3F]'
+                  : toast.type === 'success'
+                    ? 'bg-[#050505]'
+                    : 'bg-[#1877F2]'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-snug">{toast.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissToast(toast.id)}
+                className="text-white/80 hover:text-white shrink-0"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: Array<{ id: TabId; label: string }> = [
+    { id: 'home', label: t.home },
+    { id: 'profile', label: tx(language, 'My Profile', 'আমার প্রোফাইল') },
+    { id: 'attendance', label: t.attendance },
+    { id: 'notifications', label: t.notifications },
+    { id: 'menu', label: t.menu },
+  ];
+
+  const renderTabIcon = (tabId: TabId, active: boolean) => {
+    if (tabId === 'home') {
+      return (
+        <span
+          className={`w-6 h-6 rounded-full bg-white overflow-hidden inline-flex items-center justify-center transition-all ${
+            active
+              ? 'ring-2 ring-[#1877F2] scale-105'
+              : 'ring-1 ring-[#CED0D4] opacity-90'
+          }`}
+        >
+          <img
+            src={schoolLogoUrl}
+            alt="Home"
+            referrerPolicy="no-referrer"
+            className="w-full h-full rounded-full object-contain"
+          />
+        </span>
+      );
+    }
+    if (tabId === 'profile') {
+      if (currentProfile?.avatarUrl) {
+        return (
+          <span
+            className={`w-6 h-6 rounded-full overflow-hidden inline-flex items-center justify-center transition-all ${
+              active
+                ? 'ring-2 ring-[#1877F2] scale-105'
+                : 'ring-1 ring-[#CED0D4] opacity-90'
+            }`}
+          >
+            <img
+              src={currentProfile.avatarUrl}
+              alt={tx(language, 'My Profile', 'আমার প্রোফাইল')}
+              referrerPolicy="no-referrer"
+              className="w-full h-full rounded-full object-cover"
+            />
+          </span>
+        );
+      }
+      return <UserCircle className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />;
+    }
+    if (tabId === 'attendance') {
+      return <CalendarCheck className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />;
+    }
+    if (tabId === 'qr_scanner') {
+      return <QrCode className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />;
+    }
+    if (tabId === 'notifications') {
+      return (
+        <span className="relative inline-flex">
+          <Bell className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />
+          {unreadCount > 0 && (
+            <span className="absolute -top-1.5 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E41E3F] text-white text-[10px] font-bold font-mono-num flex items-center justify-center leading-none">
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
+        </span>
+      );
+    }
+    return <MenuIcon className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />;
+  };
+
+  const renderSubPage = (page: SubPageId) => {
+    switch (page) {
+      case 'profile':
+        return <ProfilePage />;
+      case 'notices':
+        return <NoticesTab />;
+      case 'students':
+        return (
+          <StudentsPage
+            initialClassFilter={studentsInitialClass}
+            initialClassNonce={studentsClassNonce}
+          />
+        );
+      case 'staff':
+        return <StaffPage />;
+      case 'admission':
+        return <AdmissionPage />;
+      case 'admit_card':
+        return <AdmitCardPage />;
+      case 'exam_routine':
+        return <ExamRoutinePage />;
+      case 'results':
+        return <ResultsPage />;
+      case 'fees':
+        return <FeesPage />;
+      case 'teacher_salary':
+        return effectiveRole === 'student' ? null : <TeacherSalaryPage />;
+      case 'qr_scanner':
+        return effectiveRole === 'student' ? null : <QrScannerPage defaultMode="scanner" />;
+      case 'certificates':
+        return <CertificatesPage />;
+      case 'leaves':
+        return <LeavesPage />;
+    }
+  };
+
+  const allDesktopRailItems: Array<{ id: SubPageId; label: string; icon: React.ReactNode }> = [
+    { id: 'notices', label: tx(language, 'Notice Board', 'নোটিশ বোর্ড'), icon: <Megaphone className="w-5 h-5 text-amber-600" /> },
+    { id: 'students', label: tx(language, 'Students', 'শিক্ষার্থী'), icon: <GraduationCap className="w-5 h-5 text-[#1877F2]" /> },
+    { id: 'staff', label: tx(language, 'Teachers & Staff', 'শিক্ষক ও কর্মচারী'), icon: <Users className="w-5 h-5 text-emerald-600" /> },
+    { id: 'admission', label: tx(language, 'Admission', 'ভর্তি'), icon: <UserPlus className="w-5 h-5 text-rose-600" /> },
+    {
+      id: 'admit_card',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Admit Card', 'আমার প্রবেশপত্র')
+          : tx(language, 'Admit Card', 'প্রবেশপত্র'),
+      icon: <FileBadge className="w-5 h-5 text-indigo-600" />,
+    },
+    { id: 'exam_routine', label: tx(language, 'Exam Routine', 'পরীক্ষার রুটিন'), icon: <CalendarDays className="w-5 h-5 text-violet-600" /> },
+    {
+      id: 'results',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Results', 'আমার ফলাফল')
+          : tx(language, 'Results & MarkSheet', 'ফলাফল ও নম্বরপত্র'),
+      icon: <FileSpreadsheet className="w-5 h-5 text-amber-600" />,
+    },
+    {
+      id: 'fees',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
+          : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
+      icon: <Banknote className="w-5 h-5 text-teal-600" />,
+    },
+    {
+      id: 'teacher_salary',
+      label:
+        effectiveRole === 'admin' || effectiveRole === 'headteacher'
+          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন')
+          : tx(language, 'My Salary', 'আমার বেতন'),
+      icon: <Wallet className="w-5 h-5 text-emerald-600" />,
+    },
+    {
+      id: 'qr_scanner',
+      label: tx(language, 'QR Scanner & ID', 'QR স্ক্যানার ও আইডি'),
+      icon: <QrCode className="w-5 h-5 text-sky-600" />,
+    },
+    { id: 'certificates', label: tx(language, 'Certificates', 'সনদপত্র'), icon: <Award className="w-5 h-5 text-orange-600" /> },
+    { id: 'leaves', label: tx(language, 'Leave Management', 'ছুটি ব্যবস্থাপনা'), icon: <CalendarClock className="w-5 h-5 text-pink-600" /> },
+  ];
+  const desktopRailItems = allDesktopRailItems.filter((item) =>
+    canAccessShortcut(effectiveRole, item.id)
+  );
+
+  const getSubPageTitle = (page: SubPageId): string => {
+    if (effectiveRole === 'student') {
+      if (page === 'fees') return tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া');
+      if (page === 'admit_card') return tx(language, 'My Admit Card', 'আমার প্রবেশপত্র');
+      if (page === 'results') return tx(language, 'My Results & MarkSheet', 'আমার ফলাফল ও নম্বরপত্র');
+      if (page === 'profile') return tx(language, 'My Profile (Read-Only)', 'আমার প্রোফাইল (শুধুমাত্র দেখার জন্য)');
+    }
+    return language === 'bn' ? SUBPAGE_TITLES_BN[page] : SUBPAGE_TITLES_EN[page];
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F0F2F5] flex flex-col">
+      {activeSubPage ? (
+        <header className="no-print sticky top-0 z-30 bg-white border-b border-[#E4E6EB] h-14 px-3 sm:px-5 flex items-center gap-3">
+          <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveSubPage(null)}
+                className="w-10 h-10 rounded-full hover:bg-[#F0F2F5] flex items-center justify-center text-[#050505] shrink-0 transition-colors"
+                aria-label={tx(language, 'Back', 'ফিরে যান')}
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <h1 className="text-lg font-bold text-[#050505] leading-none truncate">
+                {getSubPageTitle(activeSubPage)}
+              </h1>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="w-9 h-9 rounded-full bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] flex items-center justify-center text-[#050505] shrink-0 transition-colors border border-[#E4E6EB]"
+                aria-label={tx(language, 'Search', 'অনুসন্ধান')}
+                title={t.searchPlaceholder}
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </header>
+      ) : (
+        <div className="no-print bg-white border-b border-[#E4E6EB] lg:sticky lg:top-0 lg:z-30">
+          <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-4">
+            {/* Left: School Logo + School Name */}
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => handleSelectTab('home')}
+                className="flex items-center gap-2 min-w-0 text-left"
+              >
+                <span className="w-9 h-9 rounded-full bg-white p-[1px] border border-[#D4A017] shadow-xs overflow-hidden inline-flex items-center justify-center shrink-0">
+                  <img
+                    src={schoolLogoUrl}
+                    alt={localizedSchoolTitle}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full rounded-full object-contain"
+                  />
+                </span>
+                <span className="font-display font-extrabold text-[13px] sm:text-[15px] text-[#1877F2] tracking-tight leading-tight truncate">
+                  {localizedSchoolTitle}
+                </span>
+              </button>
+            </div>
+
+            <nav
+              aria-label={tx(language, 'Primary Navigation', 'মূল নেভিগেশন')}
+              className="hidden lg:grid grid-cols-5 h-14 w-full max-w-[560px]"
+            >
+              {tabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleSelectTab(tab.id)}
+                    className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors hover:bg-[#F0F2F5] rounded-lg my-1 ${
+                      active ? 'text-[#1877F2]' : 'text-[#65676B]'
+                    }`}
+                  >
+                    {renderTabIcon(tab.id, active)}
+                    <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
+                      {tab.label}
+                    </span>
+                    {active && (
+                      <span className="absolute -bottom-1 left-2 right-2 h-[3px] rounded-t-full bg-[#1877F2]" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Right: Drive Sync Status Pill + Clean Search Icon */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {Boolean(resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (cloudSyncStatus === 'error' || cloudSyncStatus === 'offline') {
+                      void syncNowToGoogleDrive();
+                    } else {
+                      handleSelectTab('menu');
+                    }
+                  }}
+                  title={
+                    cloudSyncStatus === 'synced'
+                      ? `Drive Synced ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, language)})` : ''}`
+                      : cloudSyncStatus === 'syncing'
+                        ? tx(language, 'Syncing to Google Drive...', 'গুগল ড্রাইভে সিঙ্ক হচ্ছে...')
+                        : cloudSyncStatus === 'offline'
+                          ? tx(
+                              language,
+                              'Offline - Will Sync Automatically',
+                              'অফলাইন - ইন্টারনেট এলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে'
+                            )
+                          : cloudSyncError || tx(language, 'Sync Error — Click to retry', 'সিঙ্ক ত্রুটি — আবার চেষ্টা করুন')
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                    cloudSyncStatus === 'synced'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                      : cloudSyncStatus === 'syncing'
+                        ? 'bg-blue-50 border-blue-200 text-[#1877F2]'
+                        : cloudSyncStatus === 'offline'
+                          ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                          : cloudSyncStatus === 'error'
+                            ? 'bg-rose-50 border-rose-200 text-[#E41E3F] hover:bg-rose-100'
+                            : 'bg-[#F0F2F5] border-[#E4E6EB] text-[#65676B]'
+                  }`}
+                >
+                  {cloudSyncStatus === 'offline' ? (
+                    <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : cloudSyncStatus === 'syncing' ? (
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    {cloudSyncStatus === 'synced'
+                      ? `Drive Synced ✓${cloudLastSyncAt ? ` (${formatSyncTimestampDMYHM(cloudLastSyncAt, language)})` : ''}`
+                      : cloudSyncStatus === 'syncing'
+                        ? tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')
+                        : cloudSyncStatus === 'offline'
+                          ? tx(language, 'Offline - Will Sync Automatically', 'অফলাইন - স্বয়ংক্রিয় সিঙ্ক')
+                          : cloudSyncStatus === 'error'
+                            ? tx(language, 'Sync Retry', 'পুনরায় সিঙ্ক')
+                            : 'Drive Ready'}
+                  </span>
+                  <span className="sm:hidden whitespace-nowrap">
+                    {cloudSyncStatus === 'synced'
+                      ? '✓'
+                      : cloudSyncStatus === 'offline'
+                        ? tx(language, 'Offline', 'অফলাইন')
+                        : cloudSyncStatus === 'error'
+                          ? '!'
+                          : ''}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="w-9 h-9 rounded-full bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] flex items-center justify-center text-[#050505] shrink-0 transition-colors border border-[#E4E6EB]"
+                aria-label={tx(language, 'Search students, teachers, classes', 'শিক্ষার্থী, শিক্ষক ও শ্রেণি খুঁজুন')}
+                title={tx(
+                  language,
+                  'Search Student, Roll, Teacher, Guardian, Mobile, or Class',
+                  'শিক্ষার্থী, রোল, শিক্ষক, অভিভাবক, মোবাইল বা শ্রেণি খুঁজুন'
+                )}
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <nav
+            aria-label={tx(language, 'Mobile Primary Navigation', 'মোবাইল নেভিগেশন')}
+            className="lg:hidden sticky top-0 z-30 bg-white border-t border-[#E4E6EB] grid grid-cols-5 h-14"
+          >
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleSelectTab(tab.id)}
+                  className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] px-0.5 transition-colors ${
+                    active ? 'text-[#1877F2]' : 'text-[#65676B]'
+                  }`}
+                >
+                  {renderTabIcon(tab.id, active)}
+                  <span className="text-[10px] sm:text-[11px] font-semibold leading-none whitespace-nowrap truncate max-w-full">
+                    {tab.label}
+                  </span>
+                  {active && (
+                    <span className="absolute bottom-0 left-1.5 right-1.5 h-[3px] rounded-t-full bg-[#1877F2]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      )}
+
+      {rolePreview && (
+        <div className="no-print bg-[#1877F2] text-white px-4 py-2 text-xs font-semibold flex items-center justify-center gap-3">
+          <span>
+            {tx(language, 'Previewing portal as', 'প্রিভিউ মোড:')}{' '}
+            <strong>{getRoleLabel(rolePreview, language)}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setRolePreview(null)}
+            className="underline font-bold"
+          >
+            {tx(language, 'Return to Headteacher', 'প্রধান শিক্ষক মোডে ফিরুন')}
+          </button>
+        </div>
+      )}
+
+      {currentProfile?.usingDefaultPassword && (
+        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs font-semibold flex items-center justify-center gap-3 flex-wrap text-center">
+          <span>
+            {tx(
+              language,
+              'You are signed in with the initial default password. Set your personal password to secure your account permanently.',
+              'আপনি প্রাথমিক ডিফল্ট পাসওয়ার্ড দিয়ে লগইন করেছেন। আপনার অ্যাকাউন্ট সুরক্ষিত রাখতে ব্যক্তিগত পাসওয়ার্ড সেট করুন।'
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSubPage(null);
+              setActiveTab('menu');
+              setOpenPasswordSettingsNonce((n) => n + 1);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="underline font-bold text-[#1877F2]"
+          >
+            {tx(language, 'Change in Menu → Settings', 'মেনু → সেটিংসে পরিবর্তন করুন')}
+          </button>
+        </div>
+      )}
+
+      {/* ====================================================================
+          MAIN CONTENT WORKSPACE (Mobile-first + Full 1440px Desktop Presence)
+         ==================================================================== */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4">
+        <div
+          className={
+            activeSubPage
+              ? 'max-w-4xl mx-auto'
+              : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start'
+          }
+        >
+          {/* Left Desktop Rail (Facebook-style left sidebar on >= 1024px for primary tabs) */}
+          {!activeSubPage && (
+            <aside className="no-print hidden lg:block lg:col-span-3 sticky top-[72px] space-y-1">
+              <button
+                type="button"
+                onClick={() => handleOpenSubPage('profile')}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-[#E4E6EB]/70 flex items-center gap-3 text-left transition-colors"
+              >
+                {currentProfile?.avatarUrl ? (
+                  <img
+                    src={currentProfile.avatarUrl}
+                    alt={currentProfile.fullName}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-full object-cover border border-[#E4E6EB] shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-[#1877F2] text-white flex items-center justify-center text-sm font-bold shrink-0">
+                    {(currentProfile?.fullName || 'C').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#050505] leading-snug">
+                    {currentProfile?.fullName || authUser.displayName}
+                  </p>
+                  <p className="text-xs text-[#65676B]">
+                    {getRoleLabel(effectiveRole, language)}
+                  </p>
+                </div>
+              </button>
+
+              <div className="pt-1 border-t border-[#CED0D4]/60 space-y-0.5">
+                {desktopRailItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleOpenSubPage(item.id)}
+                    className="w-full px-3 py-2.5 rounded-xl hover:bg-[#E4E6EB]/70 flex items-center gap-3 text-left transition-colors"
+                  >
+                    <span className="shrink-0">{item.icon}</span>
+                    <span className="text-sm font-semibold text-[#050505] leading-snug">
+                      {item.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </aside>
+          )}
+
+          {/* Primary Center Column */}
+          <div className={activeSubPage ? 'w-full' : 'lg:col-span-6 w-full'}>
+            {activeSubPage ? (
+              renderSubPage(activeSubPage)
+            ) : activeTab === 'home' ? (
+              <HomeTab
+                onNavigateTab={handleSelectTab}
+                onOpenSubPage={handleOpenSubPage}
+              />
+            ) : activeTab === 'profile' ? (
+              <ProfilePage />
+            ) : activeTab === 'attendance' || activeTab === 'qr_scanner' ? (
+              <AttendanceTab
+                initialView={
+                  activeTab === 'qr_scanner' && effectiveRole !== 'student' ? 'qr' : attendanceView
+                }
+                viewNonce={attendanceViewNonce}
+              />
+            ) : activeTab === 'notifications' ? (
+              <NotificationsTab
+                onNavigateTab={handleSelectTab}
+                onOpenSubPage={handleOpenSubPage}
+              />
+            ) : (
+              <MenuTab
+                onOpenSubPage={handleOpenSubPage}
+                openChangePasswordNonce={openPasswordSettingsNonce}
+              />
+            )}
+          </div>
+
+          {/* Right Desktop Rail (Institutional Quick Glance on >= 1024px) */}
+          {!activeSubPage && (
+            <aside className="no-print hidden lg:block lg:col-span-3 sticky top-[72px] space-y-3">
+              <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
+                    <img
+                      src={schoolLogoUrl}
+                      alt="CCS Emblem"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full rounded-full object-contain"
+                    />
+                  </span>
+                  <div>
+                    <p className="text-xs font-bold text-[#050505] leading-snug">
+                      {localizedSchoolTitle}
+                    </p>
+                    <p className="text-[11px] text-[#65676B] font-mono-num">
+                      {language === 'bn'
+                        ? `স্থাপিত - ${fmtDigits(settings.establishedYear || '2024', 'bn')} · ${settings.unionWardBn || '১নং ধর্মগড়'}, ${settings.upazilaBn || 'রানীসংকৈল'}`
+                        : `ESTD - ${settings.establishedYear || '2024'} · ${settings.address}`}
+                    </p>
+                  </div>
+                </div>
+                <div className="pt-2 border-t border-[#E4E6EB] space-y-2 text-xs text-[#65676B]">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {tx(language, 'GPS Geofence', 'GPS সীমানা')}
+                    </span>
+                    <span className="font-mono-num font-bold text-[#050505]">
+                      {fmtDigits(settings.geofenceRadiusMeters, language)}
+                      {tx(language, 'm', ' মি.')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>{tx(language, 'School Hours', 'বিদ্যালয় সময়')}</span>
+                    <span className="font-mono-num font-bold text-[#050505]">
+                      {fmtDigits(settings.attendanceStartTime, language)} –{' '}
+                      {fmtDigits(settings.standardOutTime, language)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>{tx(language, 'SMS Sender ID', 'SMS প্রেরক আইডি')}</span>
+                    <span className="font-mono-num font-bold text-[#050505]">
+                      {settings.smsSenderId}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {['headteacher', 'admin'].includes(effectiveRole) &&
+                (pendingAdmissionsCount > 0 || pendingLeavesCount > 0) && (
+                <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-2.5">
+                  <p className="text-xs font-bold text-[#65676B]">
+                    {tx(language, 'Pending Approvals', 'অপেক্ষমাণ অনুমোদন')}
+                  </p>
+                  {pendingAdmissionsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSubPage('admission')}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] flex items-center justify-between text-xs font-bold text-[#050505]"
+                    >
+                      <span>{tx(language, 'Admissions', 'ভর্তি আবেদন')}</span>
+                      <span className="font-mono-num text-[#1877F2]">
+                        {fmtDigits(pendingAdmissionsCount, language)}
+                      </span>
+                    </button>
+                  )}
+                  {pendingLeavesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSubPage('leaves')}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] flex items-center justify-between text-xs font-bold text-[#050505]"
+                    >
+                      <span>{tx(language, 'Leave Requests', 'ছুটির আবেদন')}</span>
+                      <span className="font-mono-num text-amber-700">
+                        {fmtDigits(pendingLeavesCount, language)}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </aside>
+          )}
+        </div>
+      </main>
+
+      {/* Global Search Modal */}
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onOpenClassList={(cls) => {
+          setStudentsInitialClass(cls);
+          setStudentsClassNonce((n) => n + 1);
+          setActiveSubPage('students');
+        }}
+      />
+
+      {/* Non-intrusive Toast Feedback Stack */}
+      <div
+        className="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+        aria-live="polite"
+      >
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={`rounded-xl shadow-lg px-4 py-3 text-sm font-semibold flex items-start justify-between gap-2.5 text-white ${
+              toast.type === 'error'
+                ? 'bg-[#E41E3F]'
+                : toast.type === 'success'
+                  ? 'bg-[#050505]'
+                  : 'bg-[#1877F2]'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="leading-snug">{toast.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => dismissToast(toast.id)}
+              className="text-white/80 hover:text-white shrink-0"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ))}
+      </div>
+      {/* Global Full Profile View Modal for Teachers, Staff & Students */}
+      <EntityProfileModal />
+    </div>
+  );
+};
+
+export default function App() {
+  const [verifyMarksheetParam] = useState<{ active: boolean; id: string }>(() => {
+    if (typeof window === 'undefined') return { active: false, id: '' };
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('verifyMarksheet')) return { active: false, id: '' };
+    return { active: true, id: (params.get('verifyMarksheet') || '').trim() };
+  });
+
+  const standaloneLanguage = useMemo<'en' | 'bn'>(() => {
+    try {
+      const saved = window.localStorage.getItem('ccs_language');
+      return saved === 'bn' ? 'bn' : 'en';
+    } catch {
+      return 'en';
+    }
+  }, []);
+
+  if (verifyMarksheetParam.active) {
+    return (
+      <ErrorBoundary>
+        <MarksheetVerifyView
+          resultId={verifyMarksheetParam.id}
+          language={standaloneLanguage}
+          isStandalone
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  return (
+    <ErrorBoundary>
+      <SchoolProvider>
+        <PortalShell />
+      </SchoolProvider>
+    </ErrorBoundary>
+  );
+}

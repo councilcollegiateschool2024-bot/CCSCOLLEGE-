@@ -1,0 +1,1593 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Award,
+  Banknote,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  Eye,
+  FileText,
+  GraduationCap,
+  IdCard,
+  Mail,
+  MapPin,
+  PenTool,
+  Pencil,
+  Phone,
+  PlusCircle,
+  Receipt,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  User,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useSchool } from '../context/SchoolContext';
+import { formatStructuredAddress } from '../lib/bdLocations';
+import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../lib/i18n';
+import {
+  collectPersonAcademicCertificates,
+  collectPersonNidDocuments,
+  computePersonAttendanceStats,
+  evaluateTeacherPerformance,
+  findLinkedStaffForUser,
+  findLinkedUserForStaff,
+  findLinkedUserForStudent,
+  getPerformanceTierBadgeClass,
+} from '../lib/performance';
+import {
+  calculateTeacherSalaryLedger,
+  formatYYYYMM,
+  getCurrentYYYYMM,
+} from '../lib/salaryUtils';
+import {
+  extractEducationYear,
+  formatDateDMY,
+  formatDateDMYDash,
+  formatDisplayMobile,
+  getTodayISO,
+  isNewAdmissionForEducationYear,
+} from '../lib/utils';
+import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
+import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
+import { StudentFeeLedgerView } from './StudentFeeLedgerView';
+
+export const EntityProfileModal: React.FC = () => {
+  const {
+    activeEntityProfile,
+    closeEntityProfile,
+    language,
+    effectiveRole,
+    currentProfile,
+    linkedStudents,
+    settings,
+    staff,
+    students,
+    users,
+    attendance,
+    leaves,
+    results,
+    notices,
+    fees,
+    teacherSalaries,
+    updateStaff,
+    recordTeacherSalary,
+    pushToast,
+  } = useSchool();
+
+  const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
+  const [editingJoinDate, setEditingJoinDate] = useState(false);
+  const [joinDateDraft, setJoinDateDraft] = useState('');
+  const [savingJoinDate, setSavingJoinDate] = useState(false);
+
+  // Quick inline Teacher Due Salary & Pay Due forms inside Profile Modal
+  const [profileSalaryAction, setProfileSalaryAction] = useState<'none' | 'add_due' | 'pay_due'>('none');
+  const [profDuePeriodType, setProfDuePeriodType] = useState<'month' | 'previous'>('month');
+  const [profDueMonth, setProfDueMonth] = useState<string>(() => getCurrentYYYYMM());
+  const [profDueAmount, setProfDueAmount] = useState('');
+  const [profDueNote, setProfDueNote] = useState('');
+  const [profPayMethod, setProfPayMethod] = useState<TeacherSalaryTransaction['paymentMethod']>('Cash');
+  const [profSalaryBusy, setProfSalaryBusy] = useState(false);
+
+  useEffect(() => {
+    setEditingJoinDate(false);
+    setJoinDateDraft('');
+    setProfileSalaryAction('none');
+    setProfDueAmount('');
+    setProfDueNote('');
+  }, [activeEntityProfile]);
+
+  const resolved = useMemo(() => {
+    if (!activeEntityProfile) return null;
+
+    if (activeEntityProfile.kind === 'student') {
+      const student = students.find((s) => s.id === activeEntityProfile.studentId) || null;
+      if (!student) return null;
+      const linkedUser = findLinkedUserForStudent(student, users);
+      const attStats = computePersonAttendanceStats(
+        attendance,
+        leaves,
+        'student',
+        [student.id, linkedUser?.uid || ''].filter(Boolean)
+      );
+      const studentResults = results
+        .filter((r) => r.studentId === student.id)
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      const nidDocs = collectPersonNidDocuments({
+        nidDocuments: student.nidDocuments?.length
+          ? student.nidDocuments
+          : linkedUser?.nidDocuments,
+        identityDocType: student.identityDocType || linkedUser?.identityDocType,
+        identityDoc: student.identityDoc || linkedUser?.identityDoc,
+        fatherNidDoc: student.fatherNidDoc || linkedUser?.fatherNidDoc,
+        motherNidDoc: student.motherNidDoc || linkedUser?.motherNidDoc,
+      });
+      return {
+        kind: 'student' as const,
+        student,
+        linkedUser,
+        attStats,
+        studentResults,
+        nidDocs,
+      };
+    }
+
+    // Staff / Teacher / User resolution
+    const staffMember =
+      (activeEntityProfile.staffId
+        ? staff.find((m) => m.id === activeEntityProfile.staffId)
+        : null) ||
+      (activeEntityProfile.userId
+        ? (() => {
+            const u = users.find(
+              (x) => x.uid === activeEntityProfile.userId || x.id === activeEntityProfile.userId
+            );
+            return u ? findLinkedStaffForUser(u, staff) : null;
+          })()
+        : null) ||
+      null;
+
+    const linkedUser =
+      (activeEntityProfile.userId
+        ? users.find(
+            (x) => x.uid === activeEntityProfile.userId || x.id === activeEntityProfile.userId
+          )
+        : null) ||
+      (staffMember ? findLinkedUserForStaff(staffMember, users) : null) ||
+      null;
+
+    if (!staffMember && !linkedUser) return null;
+
+    const actorIds = Array.from(
+      new Set([staffMember?.id, linkedUser?.uid, linkedUser?.id].filter(Boolean) as string[])
+    );
+    const attStats = computePersonAttendanceStats(attendance, leaves, 'staff', actorIds);
+    const performance = evaluateTeacherPerformance({
+      staffMember,
+      linkedUser,
+      attendance,
+      leaves,
+      results,
+      notices,
+      settings,
+    });
+
+    const classTeacherFor: string[] = [];
+    if (settings.classTeachers) {
+      for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+        if (
+          (staffMember?.id && ct.staffId === staffMember.id) ||
+          (linkedUser?.uid && ct.userId === linkedUser.uid)
+        ) {
+          classTeacherFor.push(cls);
+        }
+      }
+    }
+
+    const nidDocs = collectPersonNidDocuments({
+      nidDocuments:
+        (staffMember?.nidDocuments?.length ? staffMember.nidDocuments : linkedUser?.nidDocuments) ||
+        [],
+      identityDocType: staffMember?.identityDocType || linkedUser?.identityDocType,
+      identityDoc: staffMember?.identityDoc || linkedUser?.identityDoc,
+      fatherNidDoc: linkedUser?.fatherNidDoc,
+      motherNidDoc: linkedUser?.motherNidDoc,
+    });
+    const academicDocs = collectPersonAcademicCertificates({
+      academicCertificates:
+        (staffMember?.academicCertificates?.length
+          ? staffMember.academicCertificates
+          : linkedUser?.academicCertificates) || [],
+      trainingCertificates:
+        (staffMember?.trainingCertificates?.length
+          ? staffMember.trainingCertificates
+          : linkedUser?.trainingCertificates) || [],
+    });
+
+    return {
+      kind: 'staff' as const,
+      staffMember,
+      linkedUser,
+      attStats,
+      performance,
+      classTeacherFor,
+      nidDocs,
+      academicDocs,
+    };
+  }, [activeEntityProfile, attendance, leaves, notices, results, settings, staff, students, users]);
+
+  if (!activeEntityProfile || !resolved) return null;
+
+  const isAdminOrHt = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const canSeeStudentFees =
+    resolved.kind === 'student' &&
+    (effectiveRole === 'headteacher' ||
+      effectiveRole === 'admin' ||
+      effectiveRole === 'accountant' ||
+      (effectiveRole === 'student' &&
+        linkedStudents.some((ls) => ls.id === resolved.student.id)));
+
+  // Determine whether sensitive documents/signature can be viewed:
+  // Admins/Headteachers see all; Teachers/Staff see own & student docs; Students see own docs.
+  const canSeeDocs = (() => {
+    if (isAdminOrHt) return true;
+    if (resolved.kind === 'student') {
+      if (effectiveRole === 'teacher' || effectiveRole === 'assistant_headteacher' || effectiveRole === 'staff' || effectiveRole === 'accountant') {
+        return true;
+      }
+      return linkedStudents.some((ls) => ls.id === resolved.student.id);
+    }
+    // Staff profile
+    if (effectiveRole === 'assistant_headteacher') return true;
+    const isOwn =
+      Boolean(currentProfile?.uid && resolved.linkedUser?.uid === currentProfile.uid) ||
+      Boolean(
+        currentProfile?.normalizedPhone &&
+          resolved.staffMember?.normalizedPhone === currentProfile.normalizedPhone
+      );
+    return isOwn;
+  })();
+
+  const renderAttendanceSummaryCard = (
+    stats: ReturnType<typeof computePersonAttendanceStats>
+  ) => (
+    <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2">
+          <Calendar className="w-4 h-4 text-[#1877F2]" />
+          <h3 className="text-sm font-extrabold text-[#050505]">
+            {tx(language, 'Attendance Percentage & Summary', 'উপস্থিতির হার ও সারসংক্ষেপ')}
+          </h3>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+              stats.totalDays === 0
+                ? 'bg-slate-100 text-slate-600'
+                : stats.presentPercent >= 80
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : stats.presentPercent >= 60
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+            }`}
+          >
+            {tx(language, 'Present Rate:', 'উপস্থিতির হার:')}{' '}
+            <span className="font-mono-num">{fmtDigits(stats.presentPercent, language)}%</span>
+          </span>
+          {stats.present > 0 && (
+            <span className="px-2.5 py-1 rounded-full bg-blue-50 text-[#1877F2] text-[11px] font-bold">
+              {tx(language, 'Right-Time:', 'সঠিক সময়ে:')}{' '}
+              <span className="font-mono-num">{fmtDigits(stats.punctualityPercent, language)}%</span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Progress Bar */}
+      <div className="space-y-1">
+        <div className="h-2.5 w-full rounded-full bg-[#F0F2F5] overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all ${
+              stats.presentPercent >= 80
+                ? 'bg-emerald-500'
+                : stats.presentPercent >= 60
+                  ? 'bg-amber-500'
+                  : 'bg-[#E41E3F]'
+            }`}
+            style={{ width: `${Math.min(100, Math.max(0, stats.presentPercent))}%` }}
+          />
+        </div>
+        <p className="text-[11px] text-[#65676B]">
+          {stats.totalDays > 0
+            ? tx(
+                language,
+                `${stats.present} present out of ${stats.totalDays} recorded day(s) (${stats.rightTime} Right-Time, ${stats.late} Late).`,
+                `মোট ${fmtDigits(stats.totalDays, 'bn')} কার্যদিবসের মধ্যে ${fmtDigits(stats.present, 'bn')} দিন উপস্থিত (${fmtDigits(stats.rightTime, 'bn')} দিন সঠিক সময়ে, ${fmtDigits(stats.late, 'bn')} দিন বিলম্বে)।`
+              )
+            : tx(
+                language,
+                'No attendance records logged yet.',
+                'এখনো কোনো উপস্থিতি রেকর্ড সংরক্ষিত হয়নি।'
+              )}
+        </p>
+      </div>
+
+      {/* 5 Stat Tiles */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5 text-center">
+          <p className="text-lg font-extrabold font-mono-num text-emerald-700">
+            {fmtDigits(stats.present, language)}
+          </p>
+          <p className="text-[11px] font-bold text-emerald-800">
+            {tx(language, 'Total Present', 'মোট উপস্থিত')}
+          </p>
+        </div>
+        <div className="rounded-xl bg-blue-50 border border-blue-200 p-2.5 text-center">
+          <p className="text-lg font-extrabold font-mono-num text-[#1877F2]">
+            {fmtDigits(stats.rightTime, language)}
+          </p>
+          <p className="text-[11px] font-bold text-blue-800">
+            {tx(language, 'Right-Time', 'সঠিক সময়')}
+          </p>
+        </div>
+        <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-center">
+          <p className="text-lg font-extrabold font-mono-num text-amber-700">
+            {fmtDigits(stats.late, language)}
+          </p>
+          <p className="text-[11px] font-bold text-amber-800">
+            {tx(language, 'Late', 'বিলম্ব')}
+          </p>
+        </div>
+        <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-center">
+          <p className="text-lg font-extrabold font-mono-num text-[#E41E3F]">
+            {fmtDigits(stats.absent, language)}
+          </p>
+          <p className="text-[11px] font-bold text-rose-800">
+            {tx(language, 'Absent', 'অনুপস্থিত')}
+          </p>
+        </div>
+        <div className="rounded-xl bg-purple-50 border border-purple-200 p-2.5 text-center col-span-2 sm:col-span-1">
+          <p className="text-lg font-extrabold font-mono-num text-purple-700">
+            {fmtDigits(stats.leave, language)}
+          </p>
+          <p className="text-[11px] font-bold text-purple-800">
+            {tx(language, 'Leave', 'ছুটি')}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ==================== STAFF / TEACHER FULL PROFILE ====================
+  if (resolved.kind === 'staff') {
+    const m = resolved.staffMember;
+    const u = resolved.linkedUser;
+    const fullNameBn = m?.fullNameBn || u?.fullNameBn || '';
+    const fullNameEn = m?.fullName || u?.fullName || '';
+    const fatherBn = m?.fatherNameBn || u?.fatherNameBn || '';
+    const fatherEn = m?.fatherName || u?.fatherName || '';
+    const motherBn = m?.motherNameBn || u?.motherNameBn || '';
+    const motherEn = m?.motherName || u?.motherName || '';
+    const avatarUrl = m?.avatarUrl || u?.avatarUrl || '';
+    const signatureDataUrl = m?.signatureDataUrl || u?.signatureDataUrl || '';
+    const roleType = m?.roleType || u?.role || 'staff';
+    const designation = m?.designation || u?.designation || localizeRole(roleType, language);
+    const qualification = m?.qualification || u?.qualification || '';
+    const bio = m?.bio || u?.bio || '';
+    const subjects = m?.subjects?.length ? m.subjects : u?.subjects || [];
+    const assignedClasses = m?.assignedClasses?.length
+      ? m.assignedClasses
+      : u?.assignedClasses || [];
+    const phoneDisplay = formatDisplayMobile(
+      m?.normalizedPhone || u?.normalizedPhone,
+      m?.phoneNumber || u?.phoneNumber
+    );
+    const telHref = phoneDisplay ? `tel:${phoneDisplay.replace(/[^\d+]/g, '')}` : '';
+    const email = m?.email || u?.email || '';
+    const joiningDate = m?.joiningDate || '';
+    const status = m?.status || u?.status || 'active';
+    const presentAddr =
+      formatStructuredAddress(m?.presentAddress || u?.presentAddress) || m?.address || '';
+    const permanentAddr = (m?.sameAsPresentAddress ?? u?.sameAsPresentAddress)
+      ? presentAddr
+      : formatStructuredAddress(m?.permanentAddress || u?.permanentAddress) || '';
+    const perf = resolved.performance;
+
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto"
+        onClick={closeEntityProfile}
+      >
+        <div
+          className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl my-auto"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Sticky Top Bar */}
+          <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <User className="w-5 h-5 text-[#1877F2] shrink-0" />
+              <h2 className="text-sm sm:text-base font-extrabold text-[#050505] truncate">
+                {tx(language, 'Full Teacher & Staff Profile', 'শিক্ষক ও কর্মচারীর পূর্ণ প্রোফাইল')}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={closeEntityProfile}
+              className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
+            >
+              <X className="w-4 h-4" />
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
+          </div>
+
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
+            {/* Hero Identity Header — Bangla Name FIRST, then English Name + Automated Performance Title */}
+            <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={fullNameBn || fullNameEn}
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
+                />
+              ) : (
+                <div className="w-20 h-20 rounded-2xl bg-[#1877F2] text-white flex items-center justify-center text-3xl font-extrabold shrink-0">
+                  {(fullNameBn || fullNameEn || 'T').charAt(0).toUpperCase()}
+                </div>
+              )}
+
+              <div className="flex-1 min-w-0 space-y-1.5">
+                {/* Bangla Name FIRST */}
+                {fullNameBn && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg sm:text-xl font-extrabold text-[#050505] leading-snug">
+                      {fullNameBn}
+                    </h3>
+                    {perf && (
+                      <span
+                        className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full ${getPerformanceTierBadgeClass(perf.tier)}`}
+                      >
+                        {perf.bracketTitle}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* English Name SECOND */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p
+                    className={
+                      fullNameBn
+                        ? 'text-sm font-bold text-[#65676B]'
+                        : 'text-lg sm:text-xl font-extrabold text-[#050505]'
+                    }
+                  >
+                    {fullNameEn}
+                  </p>
+                  {!fullNameBn && perf && (
+                    <span
+                      className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full ${getPerformanceTierBadgeClass(perf.tier)}`}
+                    >
+                      {perf.bracketTitle}
+                    </span>
+                  )}
+                </div>
+
+                {/* Role, Designation, Class Teacher & Status Badges */}
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#1877F2] text-white text-[11px] font-bold">
+                    {localizeRole(roleType, language)}
+                  </span>
+                  {designation &&
+                    designation.toLowerCase() !== localizeRole(roleType, language).toLowerCase() && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold">
+                        {designation}
+                      </span>
+                    )}
+                  {resolved.classTeacherFor.map((cls) => (
+                    <span
+                      key={cls}
+                      className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      {tx(
+                        language,
+                        `Class Teacher: ${cls}`,
+                        `শ্রেণি শিক্ষক: ${localizeClassName(cls, 'bn')}`
+                      )}
+                    </span>
+                  ))}
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold">
+                    {localizeStatus(status, language)}
+                  </span>
+                </div>
+
+                {/* Contact & Meta */}
+                <div className="flex items-center gap-3 flex-wrap pt-1 text-xs text-[#65676B]">
+                  {phoneDisplay && (
+                    <a
+                      href={telHref}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold font-mono-num"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      {phoneDisplay} · {tx(language, 'Call', 'কল')}
+                    </a>
+                  )}
+                  {email && !email.endsWith('@ccs.school') && (
+                    <span className="inline-flex items-center gap-1">
+                      <Mail className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {email}
+                    </span>
+                  )}
+                  <div className="inline-flex items-center gap-1.5 flex-wrap">
+                    <Clock className="w-3.5 h-3.5 text-[#1877F2]" />
+                    <span>{tx(language, 'Joining Date:', 'যোগদানের তারিখ:')}</span>
+                    {!editingJoinDate ? (
+                      <>
+                        <span className="font-mono-num font-bold text-[#050505]">
+                          {joiningDate
+                            ? formatDateDMYDash(joiningDate, language)
+                            : tx(language, 'Not set', 'নির্ধারিত নয়')}
+                        </span>
+                        {isAdminOrHt && m && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJoinDateDraft(joiningDate || '');
+                              setEditingJoinDate(true);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            {joiningDate
+                              ? tx(language, 'Edit', 'সম্পাদনা')
+                              : tx(language, 'Add', 'যুক্ত করুন')}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 flex-wrap">
+                        <input
+                          type="date"
+                          value={joinDateDraft}
+                          onChange={(e) => setJoinDateDraft(e.target.value)}
+                          className="h-7 px-2 rounded-lg bg-[#F0F2F5] border border-[#CED0D4] text-xs font-mono-num text-[#050505]"
+                        />
+                        {joinDateDraft && (
+                          <span className="text-[11px] font-mono-num font-bold text-[#1877F2]">
+                            ({formatDateDMYDash(joinDateDraft, language)})
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={savingJoinDate || !m}
+                          onClick={async () => {
+                            if (!m) return;
+                            setSavingJoinDate(true);
+                            try {
+                              await updateStaff(m.id, { joiningDate: joinDateDraft.trim() });
+                              setEditingJoinDate(false);
+                            } catch (err) {
+                              pushToast(
+                                'error',
+                                err instanceof Error
+                                  ? err.message
+                                  : tx(
+                                      language,
+                                      'Unable to update joining date',
+                                      'যোগদানের তারিখ হালনাগাদ করা যায়নি'
+                                    )
+                              );
+                            } finally {
+                              setSavingJoinDate(false);
+                            }
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Save className="w-3 h-3" />
+                          {savingJoinDate
+                            ? tx(language, 'Saving...', 'সংরক্ষণ...')
+                            : tx(language, 'Save', 'সংরক্ষণ')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingJoinDate(false)}
+                          className="h-7 px-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-[11px] font-semibold"
+                        >
+                          {tx(language, 'Cancel', 'বাতিল')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {(m?.id || u?.uid) && (
+                    <span className="text-[11px] font-mono-num text-[#65676B]">
+                      ID: {m?.id || u?.uid}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Organized Core Teacher Profile Summary (Qualification, Assigned Classes, Subjects Taught) */}
+            <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] flex items-center gap-1 font-semibold">
+                  <Award className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                  {tx(language, 'Educational Qualification', 'শিক্ষাগত যোগ্যতা')}
+                </span>
+                <p className="font-bold text-[#050505] mt-1">
+                  {qualification || '—'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] flex items-center gap-1 font-semibold">
+                  <GraduationCap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
+                </span>
+                <p className="font-bold text-[#050505] mt-1">
+                  {(() => {
+                    const mergedCls = Array.from(
+                      new Set([...assignedClasses, ...resolved.classTeacherFor])
+                    );
+                    return mergedCls.length > 0
+                      ? mergedCls.map((c) => localizeClassName(c, language)).join(', ')
+                      : '—';
+                  })()}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] flex items-center gap-1 font-semibold">
+                  <BookOpen className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                  {tx(language, 'Subjects Taught', 'পাঠদানের বিষয়সমূহ')}
+                </span>
+                <p className="font-bold text-[#050505] mt-1">
+                  {subjects.length > 0 ? subjects.join(', ') : '—'}
+                </p>
+              </div>
+            </div>
+
+            {/* Attendance Percentage & Summary */}
+            {renderAttendanceSummaryCard(resolved.attStats)}
+
+            {/* Teacher Salary, Due & Advance Summary (Visible strictly to Admin/Headteacher or the Staff Member themselves) */}
+            {(() => {
+              const isOwnStaffProfile =
+                Boolean(currentProfile?.uid && u?.uid === currentProfile.uid) ||
+                Boolean(
+                  currentProfile?.normalizedPhone &&
+                    m?.normalizedPhone &&
+                    m.normalizedPhone === currentProfile.normalizedPhone
+                );
+              if (!m || (!isAdminOrHt && !isOwnStaffProfile)) return null;
+              const sal = calculateTeacherSalaryLedger(m, teacherSalaries, getCurrentYYYYMM());
+              return (
+                <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+                      <Banknote className="w-4 h-4 text-emerald-600" />
+                      {tx(language, 'Monthly Salary, Due & Advance Summary', 'মাসিক বেতন, বকেয়া ও অগ্রিম সারসংক্ষেপ')}
+                    </h3>
+                    <span className="text-[11px] font-bold text-[#65676B] font-mono-num">
+                      {tx(language, 'Current Month:', 'চলতি মাস:')} {fmtDigits(sal.targetMonth, language)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5">
+                      <p className="text-[11px] text-[#65676B]">
+                        {tx(language, 'Monthly Salary', 'মাসিক বেতন')}
+                      </p>
+                      <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
+                        ৳{fmtDigits(sal.monthlySalary.toLocaleString('en-US'), language)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
+                      <p className="text-[11px] text-emerald-800">
+                        {tx(language, 'Paid (This Month)', 'পরিশোধ (এই মাস)')}
+                      </p>
+                      <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                        ৳{fmtDigits(sal.monthTotalSettled.toLocaleString('en-US'), language)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5">
+                      <p className="text-[11px] text-rose-800">
+                        {tx(language, 'Total Salary Due', 'মোট বকেয়া বেতন')}
+                      </p>
+                      <p className="text-sm font-extrabold font-mono-num text-[#E41E3F] mt-0.5">
+                        ৳{fmtDigits(sal.cumulativeDue.toLocaleString('en-US'), language)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
+                      <p className="text-[11px] text-amber-800">
+                        {tx(language, 'Advance Balance', 'অগ্রিম ব্যালেন্স')}
+                      </p>
+                      <p className="text-sm font-extrabold font-mono-num text-amber-700 mt-0.5">
+                        ৳{fmtDigits(sal.outstandingAdvance.toLocaleString('en-US'), language)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {isAdminOrHt && (
+                    <div className="pt-2 border-t border-[#E4E6EB] space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (profileSalaryAction === 'add_due') {
+                              setProfileSalaryAction('none');
+                            } else {
+                              setProfDueAmount('');
+                              setProfDueNote('');
+                              setProfDuePeriodType('month');
+                              setProfDueMonth(getCurrentYYYYMM());
+                              setProfileSalaryAction('add_due');
+                            }
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          {tx(language, '+ Add Due Salary', '+ বকেয়া বেতন যোগ করুন')}
+                        </button>
+                        {sal.cumulativeDue > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (profileSalaryAction === 'pay_due') {
+                                setProfileSalaryAction('none');
+                              } else {
+                                setProfDueAmount(String(sal.cumulativeDue));
+                                setProfDueNote('');
+                                setProfileSalaryAction('pay_due');
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            {tx(language, 'Pay Due', 'বকেয়া পরিশোধ')} (৳
+                            {fmtDigits(sal.cumulativeDue.toLocaleString('en-US'), language)})
+                          </button>
+                        )}
+                      </div>
+
+                      {profileSalaryAction === 'add_due' && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const amt = Math.max(0, Math.round(Number(profDueAmount) || 0));
+                            if (amt <= 0) {
+                              pushToast('error', tx(language, 'Enter a valid due amount.', 'সঠিক বকেয়া পরিমাণ লিখুন।'));
+                              return;
+                            }
+                            setProfSalaryBusy(true);
+                            try {
+                              await recordTeacherSalary({
+                                staffId: m.id,
+                                type: 'due_entry',
+                                salaryMonth: profDuePeriodType === 'previous' ? 'previous' : profDueMonth,
+                                amount: amt,
+                                advanceAdjusted: 0,
+                                paymentMethod: 'Cash',
+                                paymentDate: getTodayISO(),
+                                notes:
+                                  profDueNote.trim() ||
+                                  (profDuePeriodType === 'previous'
+                                    ? tx(language, 'Previous balance unpaid salary', 'পূর্ববর্তী বকেয়া বেতন')
+                                    : `${formatYYYYMM(profDueMonth, language)} unpaid due`),
+                              });
+                              setProfileSalaryAction('none');
+                              setProfDueAmount('');
+                              setProfDueNote('');
+                            } catch (err) {
+                              pushToast(
+                                'error',
+                                err instanceof Error
+                                  ? err.message
+                                  : tx(language, 'Unable to add due salary', 'বকেয়া বেতন যোগ করা যায়নি')
+                              );
+                            } finally {
+                              setProfSalaryBusy(false);
+                            }
+                          }}
+                          className="rounded-xl bg-rose-50/70 border border-rose-200 p-3 space-y-2"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <select
+                              value={profDuePeriodType}
+                              onChange={(e) => setProfDuePeriodType(e.target.value as 'month' | 'previous')}
+                              className="h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs font-bold"
+                            >
+                              <option value="month">{tx(language, 'Specific Month', 'নির্দিষ্ট মাস')}</option>
+                              <option value="previous">{tx(language, 'Previous Balance', 'পূর্ববর্তী বকেয়া')}</option>
+                            </select>
+                            {profDuePeriodType === 'month' && (
+                              <input
+                                type="month"
+                                value={profDueMonth}
+                                onChange={(e) => setProfDueMonth(e.target.value || getCurrentYYYYMM())}
+                                className="h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs font-bold"
+                              />
+                            )}
+                            <input
+                              type="number"
+                              required
+                              min={1}
+                              max={10000000}
+                              value={profDueAmount}
+                              onChange={(e) => setProfDueAmount(e.target.value)}
+                              placeholder={tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
+                              className="h-9 px-2.5 rounded-lg border border-rose-300 bg-white text-xs font-bold font-mono-num text-[#E41E3F]"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            required
+                            maxLength={280}
+                            value={profDueNote}
+                            onChange={(e) => setProfDueNote(e.target.value)}
+                            placeholder={tx(language, 'Reason / Note *', 'কারণ / বিবরণ *')}
+                            className="w-full h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={profSalaryBusy}
+                              className="h-8 px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              {profSalaryBusy
+                                ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                                : tx(language, 'Save Due', 'বকেয়া সংরক্ষণ')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProfileSalaryAction('none')}
+                              className="h-8 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-xs font-semibold text-[#65676B]"
+                            >
+                              {tx(language, 'Cancel', 'বাতিল')}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {profileSalaryAction === 'pay_due' && sal.cumulativeDue > 0 && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const amt = Math.max(0, Math.round(Number(profDueAmount) || 0));
+                            if (amt <= 0 || amt > sal.cumulativeDue) {
+                              pushToast(
+                                'error',
+                                tx(language, 'Enter a valid amount up to Total Due.', 'মোট বকেয়ার মধ্যে সঠিক পরিমাণ লিখুন।')
+                              );
+                              return;
+                            }
+                            setProfSalaryBusy(true);
+                            try {
+                              await recordTeacherSalary({
+                                staffId: m.id,
+                                type: 'due_payment',
+                                salaryMonth: getCurrentYYYYMM(),
+                                amount: amt,
+                                advanceAdjusted: 0,
+                                paymentMethod: profPayMethod,
+                                paymentDate: getTodayISO(),
+                                notes:
+                                  profDueNote.trim() ||
+                                  tx(language, 'Due salary paid', 'বকেয়া বেতন পরিশোধ'),
+                              });
+                              setProfileSalaryAction('none');
+                              setProfDueAmount('');
+                              setProfDueNote('');
+                            } catch (err) {
+                              pushToast(
+                                'error',
+                                err instanceof Error
+                                  ? err.message
+                                  : tx(language, 'Unable to record due payment', 'বকেয়া পরিশোধ সংরক্ষণ করা যায়নি')
+                              );
+                            } finally {
+                              setProfSalaryBusy(false);
+                            }
+                          }}
+                          className="rounded-xl bg-emerald-50/75 border border-emerald-200 p-3 space-y-2"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="number"
+                              required
+                              min={1}
+                              max={sal.cumulativeDue}
+                              value={profDueAmount}
+                              onChange={(e) => setProfDueAmount(e.target.value)}
+                              placeholder={tx(language, 'Pay Due Amount (৳)', 'পরিশোধের পরিমাণ (৳)')}
+                              className="h-9 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold font-mono-num text-emerald-800"
+                            />
+                            <select
+                              value={profPayMethod}
+                              onChange={(e) =>
+                                setProfPayMethod(e.target.value as TeacherSalaryTransaction['paymentMethod'])
+                              }
+                              className="h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs font-bold"
+                            >
+                              <option value="Cash">Cash</option>
+                              <option value="bKash">bKash</option>
+                              <option value="Nagad">Nagad</option>
+                              <option value="Bank">Bank</option>
+                            </select>
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={280}
+                            value={profDueNote}
+                            onChange={(e) => setProfDueNote(e.target.value)}
+                            placeholder={tx(language, 'Receipt Note (optional)', 'রসিদ নোট (ঐচ্ছিক)')}
+                            className="w-full h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={profSalaryBusy}
+                              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {profSalaryBusy
+                                ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                                : tx(language, 'Confirm Pay Due', 'পরিশোধ নিশ্চিত করুন')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProfileSalaryAction('none')}
+                              className="h-8 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-xs font-semibold text-[#65676B]"
+                            >
+                              {tx(language, 'Cancel', 'বাতিল')}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Automated Teacher Performance Evaluation Breakdown */}
+            {perf && (
+              <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#1877F2]" />
+                    <h3 className="text-sm font-extrabold text-[#050505]">
+                      {tx(
+                        language,
+                        'Automated Teacher Performance & App Activity',
+                        'স্বয়ংক্রিয় শিক্ষক মূল্যায়ন ও অ্যাপ কার্যক্রম'
+                      )}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${getPerformanceTierBadgeClass(perf.tier)}`}
+                    >
+                      {perf.bracketTitle}
+                      {language === 'bn' ? ` · ${perf.titleBn}` : ''}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-[#F0F2F5] text-xs font-extrabold font-mono-num text-[#050505]">
+                      {fmtDigits(perf.score, language)} / {fmtDigits(100, language)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-xl bg-[#F7F8FA] p-2.5 border border-[#E4E6EB]">
+                    <p className="text-[11px] text-[#65676B]">
+                      {tx(language, 'Attendance & Punctuality', 'উপস্থিতি ও সময়নিষ্ঠা')}
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
+                      {fmtDigits(perf.attendanceScore, language)} / {fmtDigits(55, language)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F7F8FA] p-2.5 border border-[#E4E6EB]">
+                    <p className="text-[11px] text-[#65676B]">
+                      {tx(language, 'Student Attendance Days', 'শিক্ষার্থী হাজিরা দিবস')}
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-[#1877F2] mt-0.5">
+                      {fmtDigits(perf.workMetrics.studentAttendanceDays, language)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F7F8FA] p-2.5 border border-[#E4E6EB]">
+                    <p className="text-[11px] text-[#65676B]">
+                      {tx(language, 'Exam Mark Entries', 'নম্বর এন্ট্রি')}
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                      {fmtDigits(perf.workMetrics.markEntriesCount, language)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F7F8FA] p-2.5 border border-[#E4E6EB]">
+                    <p className="text-[11px] text-[#65676B]">
+                      {tx(language, 'Notices / Profile', 'নোটিশ / প্রোফাইল')}
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
+                      {fmtDigits(perf.workMetrics.noticesPublished, language)} ·{' '}
+                      {fmtDigits(perf.workMetrics.profileCompletenessPercent, language)}%
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Personal, Academic & Full Address Details */}
+            <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+              <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, 'Personal, Academic & Address Details', 'ব্যক্তিগত, শিক্ষাগত ও ঠিকানার তথ্য')}
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                {(fatherBn || fatherEn) && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3">
+                    <span className="text-[#65676B] block">
+                      {tx(language, "Father's Name", 'পিতার নাম')}
+                    </span>
+                    {fatherBn && <p className="font-bold text-[#050505]">{fatherBn}</p>}
+                    {fatherEn && <p className="text-[#65676B] font-semibold">{fatherEn}</p>}
+                  </div>
+                )}
+                {(motherBn || motherEn) && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3">
+                    <span className="text-[#65676B] block">
+                      {tx(language, "Mother's Name", 'মাতার নাম')}
+                    </span>
+                    {motherBn && <p className="font-bold text-[#050505]">{motherBn}</p>}
+                    {motherEn && <p className="text-[#65676B] font-semibold">{motherEn}</p>}
+                  </div>
+                )}
+                {qualification && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3">
+                    <span className="text-[#65676B] block">
+                      {tx(language, 'Qualification', 'শিক্ষাগত যোগ্যতা')}
+                    </span>
+                    <p className="font-bold text-[#050505] flex items-center gap-1 mt-0.5">
+                      <Award className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {qualification}
+                    </p>
+                  </div>
+                )}
+                {assignedClasses.length > 0 && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3">
+                    <span className="text-[#65676B] block">
+                      {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
+                    </span>
+                    <p className="font-bold text-[#050505] mt-0.5">
+                      {assignedClasses.map((c) => localizeClassName(c, language)).join(' · ')}
+                    </p>
+                  </div>
+                )}
+                {subjects.length > 0 && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                    <span className="text-[#65676B] block">
+                      {tx(language, 'Subjects', 'পাঠদানের বিষয়সমূহ')}
+                    </span>
+                    <p className="font-bold text-[#050505] flex items-center gap-1.5 mt-0.5">
+                      <BookOpen className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                      {subjects.join(' · ')}
+                    </p>
+                  </div>
+                )}
+                {bio && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                    <span className="text-[#65676B] block">
+                      {tx(language, 'Short Bio', 'সংক্ষিপ্ত পরিচিতি')}
+                    </span>
+                    <p className="text-[#050505] mt-0.5 leading-relaxed">{bio}</p>
+                  </div>
+                )}
+                <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                  <span className="text-[#65676B] flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Present Address', 'বর্তমান ঠিকানা')}
+                  </span>
+                  <p className="font-bold text-[#050505] mt-0.5">
+                    {presentAddr || tx(language, 'Not provided', 'প্রদান করা হয়নি')}
+                  </p>
+                </div>
+                {permanentAddr && (
+                  <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                    <span className="text-[#65676B] flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                      {tx(language, 'Permanent Address', 'স্থায়ী ঠিকানা')}
+                    </span>
+                    <p className="font-bold text-[#050505] mt-0.5">{permanentAddr}</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Uploaded Documents & Digital Signature */}
+            {canSeeDocs && (
+              <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-4">
+                <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-[#1877F2]" />
+                  {tx(language, 'Uploaded Documents & Signature', 'আপলোডকৃত কাগজপত্র ও স্বাক্ষর')}
+                </h3>
+
+                {/* Academic & Training Certificates */}
+                <div className="space-y-2">
+                  <p className="text-xs font-extrabold text-emerald-800 flex items-center gap-1.5">
+                    <GraduationCap className="w-4 h-4" />
+                    {tx(language, 'Academic & Training Certificates', 'শিক্ষাগত ও প্রশিক্ষণ সনদ')} (
+                    {fmtDigits(resolved.academicDocs.length, language)})
+                  </p>
+                  {resolved.academicDocs.length === 0 ? (
+                    <p className="text-xs text-[#65676B] bg-[#F7F8FA] rounded-xl p-3">
+                      {tx(language, 'No academic or training certificates uploaded yet.', 'কোনো শিক্ষাগত বা প্রশিক্ষণ সনদ আপলোড করা হয়নি।')}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {resolved.academicDocs.map((item) => (
+                        <div
+                          key={item.doc.id}
+                          className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 flex items-center justify-between gap-2 flex-wrap"
+                        >
+                          <div className="min-w-0">
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-[10px] font-extrabold text-emerald-800">
+                              {language === 'bn' ? `${item.labelBn} (${item.labelEn})` : item.labelEn}
+                            </span>
+                            <p className="text-xs font-bold text-[#050505] truncate mt-0.5">
+                              {item.doc.name}
+                            </p>
+                            <p className="text-[10px] text-[#65676B]">
+                              {formatFileSize(item.doc.sizeBytes, language)}
+                              {item.doc.uploadedAt
+                                ? ` · ${formatDateDMY(item.doc.uploadedAt, language)}`
+                                : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDoc(item.doc)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              {tx(language, 'View', 'দেখুন')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => triggerDocumentDownload(item.doc)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {tx(language, 'Download', 'ডাউনলোড')}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* NID or Birth Certificate */}
+                <div className="space-y-2">
+                  <p className="text-xs font-extrabold text-[#1877F2] flex items-center gap-1.5">
+                    <IdCard className="w-4 h-4" />
+                    {tx(language, 'NID or Birth Certificate', 'এনআইডি বা জন্ম নিবন্ধন')} (
+                    {fmtDigits(resolved.nidDocs.length, language)})
+                  </p>
+                  {resolved.nidDocs.length === 0 ? (
+                    <p className="text-xs text-[#65676B] bg-[#F7F8FA] rounded-xl p-3">
+                      {tx(language, 'No NID documents uploaded yet.', 'কোনো এনআইডি আপলোড করা হয়নি।')}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {resolved.nidDocs.map((item) => (
+                        <div
+                          key={item.doc.id}
+                          className="rounded-xl border border-blue-200 bg-blue-50/40 p-2.5 flex items-center justify-between gap-2 flex-wrap"
+                        >
+                          <div className="min-w-0">
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[10px] font-extrabold text-[#1877F2]">
+                              {language === 'bn' ? `${item.labelBn} (${item.labelEn})` : item.labelEn}
+                            </span>
+                            <p className="text-xs font-bold text-[#050505] truncate mt-0.5">
+                              {item.doc.name}
+                            </p>
+                            <p className="text-[10px] text-[#65676B]">
+                              {formatFileSize(item.doc.sizeBytes, language)}
+                              {item.doc.uploadedAt
+                                ? ` · ${formatDateDMY(item.doc.uploadedAt, language)}`
+                                : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDoc(item.doc)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              {tx(language, 'View', 'দেখুন')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => triggerDocumentDownload(item.doc)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {tx(language, 'Download', 'ডাউনলোড')}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Digital Signature */}
+                {signatureDataUrl && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#E4E6EB]">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                        <PenTool className="w-3.5 h-3.5 text-[#1877F2]" />
+                        {tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+                      </p>
+                      <a
+                        href={signatureDataUrl}
+                        download={`${(fullNameEn || 'signature').replace(/\s+/g, '_')}_signature.png`}
+                        className="text-[11px] font-bold text-[#1877F2] hover:underline inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3 h-3" />
+                        {tx(language, 'Download PNG', 'PNG ডাউনলোড')}
+                      </a>
+                    </div>
+                    <div className="rounded-xl bg-white border border-slate-200 p-3 inline-block">
+                      <img
+                        src={signatureDataUrl}
+                        alt={tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+                        className="h-14 max-w-[220px] object-contain"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      </div>
+    );
+  }
+
+  // ==================== STUDENT FULL PROFILE ====================
+  const s = resolved.student;
+  const presentAddr = formatStructuredAddress(s.presentAddress) || s.address || '';
+  const permanentAddr = s.sameAsPresentAddress
+    ? presentAddr
+    : formatStructuredAddress(s.permanentAddress) || '';
+  const phoneDisplay = formatDisplayMobile(s.normalizedPhone, s.phoneNumber);
+  const telHref = phoneDisplay ? `tel:${phoneDisplay.replace(/[^\d+]/g, '')}` : '';
+  const isNewAdm = isNewAdmissionForEducationYear(s, settings.academicSession);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      onClick={closeEntityProfile}
+    >
+      <div
+        className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Top Bar */}
+        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <GraduationCap className="w-5 h-5 text-[#1877F2] shrink-0" />
+            <h2 className="text-sm sm:text-base font-extrabold text-[#050505] truncate">
+              {tx(language, 'Full Student Profile', 'শিক্ষার্থীর পূর্ণ প্রোফাইল')}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={closeEntityProfile}
+            className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
+          >
+            <X className="w-4 h-4" />
+            {tx(language, 'Close', 'বন্ধ করুন')}
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
+          {/* Student Hero Header — Bangla Name FIRST, then English Name */}
+          <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
+            {s.avatarUrl ? (
+              <img
+                src={s.avatarUrl}
+                alt={s.fullNameBn || s.fullName}
+                referrerPolicy="no-referrer"
+                className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
+              />
+            ) : (
+              <div className="w-20 h-20 rounded-2xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center text-3xl font-extrabold shrink-0">
+                {(s.fullNameBn || s.fullName || 'S').charAt(0).toUpperCase()}
+              </div>
+            )}
+
+            <div className="flex-1 min-w-0 space-y-1.5">
+              {s.fullNameBn && (
+                <h3 className="text-lg sm:text-xl font-extrabold text-[#050505] leading-snug">
+                  {s.fullNameBn}
+                </h3>
+              )}
+              <p
+                className={
+                  s.fullNameBn
+                    ? 'text-sm font-bold text-[#65676B]'
+                    : 'text-lg sm:text-xl font-extrabold text-[#050505]'
+                }
+              >
+                {s.fullName}
+              </p>
+
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#1877F2] text-white text-[11px] font-bold">
+                  {localizeClassName(s.className, language)} · {tx(language, 'Sec', 'শাখা')}{' '}
+                  {s.section || 'A'}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold font-mono-num">
+                  {tx(language, 'Roll', 'রোল')}: {fmtDigits(s.rollNumber, language)}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold font-mono-num">
+                  {tx(language, 'Session', 'শিক্ষাবর্ষ')}:{' '}
+                  {fmtDigits(s.session || settings.academicSession, language)}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                    isNewAdm ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {isNewAdm
+                    ? tx(
+                        language,
+                        `New Admission (${extractEducationYear(settings.academicSession)})`,
+                        `নতুন ভর্তি (${fmtDigits(extractEducationYear(settings.academicSession), 'bn')})`
+                      )
+                    : localizeStatus(s.status, language)}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3 flex-wrap pt-1 text-xs text-[#65676B]">
+                {phoneDisplay && (
+                  <a
+                    href={telHref}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold font-mono-num"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    {phoneDisplay}
+                  </a>
+                )}
+                {s.dateOfBirth && (
+                  <span>
+                    {tx(language, 'DOB:', 'জন্ম তারিখ:')}{' '}
+                    <span className="font-mono-num font-bold text-[#050505]">
+                      {formatDateDMY(s.dateOfBirth, language)}
+                    </span>
+                  </span>
+                )}
+                {s.bloodGroup && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 font-bold">
+                    {tx(language, 'Blood:', 'রক্ত:')}{' '}
+                    {s.bloodGroup}
+                  </span>
+                )}
+                {s.gender && <span>{s.gender}</span>}
+              </div>
+            </div>
+          </div>
+
+          {/* Attendance Percentage & Summary */}
+          {renderAttendanceSummaryCard(resolved.attStats)}
+
+          {/* Parents & Full Address Details */}
+          <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+            <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#1877F2]" />
+              {tx(language, 'Parents, Guardian & Address Details', 'পিতা-মাতা, অভিভাবক ও ঠিকানা')}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] block">
+                  {tx(language, "Father's Name", 'পিতার নাম')}
+                </span>
+                {s.fatherNameBn && <p className="font-bold text-[#050505]">{s.fatherNameBn}</p>}
+                <p className={s.fatherNameBn ? 'text-[#65676B] font-semibold' : 'font-bold text-[#050505]'}>
+                  {s.fatherName || (!s.fatherNameBn ? '—' : '')}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] block">
+                  {tx(language, "Mother's Name", 'মাতার নাম')}
+                </span>
+                {s.motherNameBn && <p className="font-bold text-[#050505]">{s.motherNameBn}</p>}
+                <p className={s.motherNameBn ? 'text-[#65676B] font-semibold' : 'font-bold text-[#050505]'}>
+                  {s.motherName || (!s.motherNameBn ? '—' : '')}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] block">
+                  {tx(language, 'Guardian Name', 'অভিভাবকের নাম')}
+                </span>
+                <p className="font-bold text-[#050505]">{s.guardianName || '—'}</p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3">
+                <span className="text-[#65676B] block">
+                  {tx(language, 'Student ID', 'শিক্ষার্থী আইডি')}
+                </span>
+                <p className="font-bold font-mono-num text-[#050505]">{s.id}</p>
+              </div>
+              <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                <span className="text-[#65676B] flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
+                  {tx(language, 'Present Address', 'বর্তমান ঠিকানা')}
+                </span>
+                <p className="font-bold text-[#050505] mt-0.5">
+                  {presentAddr || tx(language, 'Not provided', 'প্রদান করা হয়নি')}
+                </p>
+              </div>
+              {permanentAddr && (
+                <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
+                  <span className="text-[#65676B] flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                    {tx(language, 'Permanent Address', 'স্থায়ী ঠিকানা')}
+                  </span>
+                  <p className="font-bold text-[#050505] mt-0.5">{permanentAddr}</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Student Exam Results */}
+          <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+            <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              {tx(language, 'Exam Results History', 'পরীক্ষার ফলাফলের বিবরণ')} (
+              {fmtDigits(resolved.studentResults.length, language)})
+            </h3>
+            {resolved.studentResults.length === 0 ? (
+              <p className="text-xs text-[#65676B] bg-[#F7F8FA] rounded-xl p-3">
+                {tx(language, 'No exam results published for this student yet.', 'এই শিক্ষার্থীর কোনো পরীক্ষার ফলাফল এখনো প্রকাশিত হয়নি।')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-[#E4E6EB]">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#F7F8FA] text-[#65676B] border-b border-[#E4E6EB]">
+                    <tr>
+                      <th className="px-3 py-2 font-bold">{tx(language, 'Exam', 'পরীক্ষা')}</th>
+                      <th className="px-3 py-2 font-bold">{tx(language, 'Session', 'শিক্ষাবর্ষ')}</th>
+                      <th className="px-3 py-2 font-bold text-right">{tx(language, 'Marks', 'নম্বর')}</th>
+                      <th className="px-3 py-2 font-bold text-center">{tx(language, 'GPA', 'জিপিএ')}</th>
+                      <th className="px-3 py-2 font-bold text-center">{tx(language, 'Grade', 'গ্রেড')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E6EB]">
+                    {resolved.studentResults.map((r) => (
+                      <tr key={r.id}>
+                        <td className="px-3 py-2 font-bold text-[#050505]">
+                          {r.examName}
+                        </td>
+                        <td className="px-3 py-2 font-mono-num text-[#65676B]">
+                          {fmtDigits(r.session || settings.academicSession, language)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-[#050505]">
+                          {fmtDigits(r.obtainedTotal, language)} / {fmtDigits(r.totalMarks, language)}
+                        </td>
+                        <td className="px-3 py-2 text-center font-mono-num font-bold text-[#1877F2]">
+                          {fmtDigits(Number(r.gpa || 0).toFixed(2), language)}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
+                              r.letterGrade === 'F'
+                                ? 'bg-rose-50 text-rose-700'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {r.letterGrade}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Student Fee Ledger (Strictly Role-Restricted: Headteacher, Admin, Accountant & Student Self) */}
+          {canSeeStudentFees && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 px-1">
+                <Wallet className="w-4 h-4 text-[#1877F2]" />
+                <h3 className="text-sm font-extrabold text-[#050505]">
+                  {tx(language, 'Yearly Fee Ledger & Payments', 'বার্ষিক ফি ও পরিশোধের হিসাব')}
+                </h3>
+              </div>
+              <StudentFeeLedgerView
+                student={s}
+                allFees={fees}
+                canEditCustomFee={isAdminOrHt}
+                canManageExtraDue={
+                  isAdminOrHt || effectiveRole === 'accountant'
+                }
+                canCollectFee={false}
+              />
+            </div>
+          )}
+
+          {/* Student Uploaded Birth Certificate & Parents NID */}
+          {canSeeDocs && (
+            <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
+              <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+                <IdCard className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, 'Birth Certificate & Parents NID', 'জন্ম নিবন্ধন ও পিতা-মাতার এনআইডি')} (
+                {fmtDigits(resolved.nidDocs.length, language)})
+              </h3>
+              {resolved.nidDocs.length === 0 ? (
+                <p className="text-xs text-[#65676B] bg-[#F7F8FA] rounded-xl p-3">
+                  {tx(language, 'No documents uploaded on file yet.', 'এখনো কোনো কাগজপত্র সংযুক্ত করা হয়নি।')}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {resolved.nidDocs.map((item) => (
+                    <div
+                      key={item.doc.id}
+                      className="rounded-xl border border-blue-200 bg-blue-50/40 p-2.5 flex items-center justify-between gap-2 flex-wrap"
+                    >
+                      <div className="min-w-0">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[10px] font-extrabold text-[#1877F2]">
+                          {language === 'bn' ? `${item.labelBn} (${item.labelEn})` : item.labelEn}
+                        </span>
+                        <p className="text-xs font-bold text-[#050505] truncate mt-0.5">
+                          {item.doc.name}
+                        </p>
+                        <p className="text-[10px] text-[#65676B]">
+                          {formatFileSize(item.doc.sizeBytes, language)}
+                          {item.doc.uploadedAt
+                            ? ` · ${formatDateDMY(item.doc.uploadedAt, language)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(item.doc)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          {tx(language, 'View', 'দেখুন')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerDocumentDownload(item.doc)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {tx(language, 'Download', 'ডাউনলোড')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+    </div>
+  );
+};

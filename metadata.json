@@ -1,0 +1,6 @@
+{
+  "name": "CCS School Management",
+  "description": "Council Collegiate School and College management portal with Facebook-style navigation, 1000m GPS attendance, notices, admissions, exams, marksheets, receipts, QR ID, certificates, and leave analytics.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

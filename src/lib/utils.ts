@@ -1,0 +1,2086 @@
+import type { Timestamp } from 'firebase/firestore';
+import {
+  CALENDAR_MONTHS,
+  CLASS_LIST,
+  COUNTRY_CODES,
+  DEFAULT_GRADE_SCALE,
+  EXAM_FEE_OPTIONS,
+  OFFICIAL_EXAMINATIONS,
+  OFFICIAL_SUBJECTS,
+  createDefaultMarkSystem,
+  type ClassFeeStructure,
+  type ClassSubjectMarkRule,
+  type ExamFeeKey,
+  type ExamSubjectMarkOverride,
+  type FeeReceiptRecord,
+  type FeeStructureByYear,
+  type GradeBandRule,
+  type MarkSystemConfig,
+  type OfficialSubjectDef,
+  type SchoolSettings,
+  type StudentRecord,
+  type SubjectMark,
+  type UserProfile,
+  type UserRole,
+} from '../types';
+
+export const SCHOOL_LOGO_URL = '/src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg';
+export const LEGACY_DEFAULT_SCHOOL_LOGO_URLS = [
+  '/src/assets/images/ccs_official_crest_2024_1795963897214.jpg',
+];
+export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v3';
+export const SCHOOL_ID = 'ccs_main';
+export const BOOTSTRAPPED_HEADTEACHER_EMAIL = 'councilcollegiateschool2024@gmail.com';
+
+export function resolveSchoolLogoUrl(raw?: string | null): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return SCHOOL_LOGO_URL;
+  if (LEGACY_DEFAULT_SCHOOL_LOGO_URLS.includes(trimmed)) return SCHOOL_LOGO_URL;
+  return trimmed;
+}
+
+export function getCachedSchoolLogo(): string {
+  try {
+    const cached = window.localStorage.getItem(SCHOOL_LOGO_CACHE_KEY);
+    if (cached && cached.length > 0 && cached.length <= 350000) {
+      return resolveSchoolLogoUrl(cached);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+  return SCHOOL_LOGO_URL;
+}
+
+export function setCachedSchoolLogo(url: string): void {
+  try {
+    const resolved = resolveSchoolLogoUrl(url);
+    if (resolved && resolved.length <= 350000) {
+      window.localStorage.setItem(SCHOOL_LOGO_CACHE_KEY, resolved);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function optimizeLogoImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file'));
+      img.onload = () => {
+        const size = 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, size, size);
+        // Center-fit image cleanly inside square frame without cropping emblem rim
+        const scale = Math.min(size / img.width, size / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const dx = (size - drawW) / 2;
+        const dy = (size - drawH) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+
+        // Try crisp WebP/PNG/JPEG within 320KB Firestore-safe ceiling
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > 320000) {
+          dataUrl = canvas.toDataURL('image/webp', 0.92);
+        }
+        if (dataUrl.length > 320000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        }
+        if (dataUrl.length > 345000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function optimizeProfilePhotoFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file'));
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, size, size);
+        // Center-crop portrait cleanly into square avatar
+        const scale = Math.max(size / img.width, size / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const dx = (size - drawW) / 2;
+        const dy = (size - drawH) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+
+        let dataUrl = canvas.toDataURL('image/webp', 0.86);
+        if (dataUrl.length > 140000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        }
+        if (dataUrl.length > 150000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function formatDisplayMobile(normalizedPhone?: string, phoneNumber?: string): string {
+  const norm = (normalizedPhone || '').trim();
+  if (norm.startsWith('+880') && norm.length >= 13) {
+    return `0${norm.slice(4)}`;
+  }
+  if (norm) return norm;
+  const local = (phoneNumber || '').trim();
+  if (!local) return '';
+  return local.startsWith('0') || local.startsWith('+') ? local : `0${local}`;
+}
+
+export function sortPersonnelHeadteacherFirst<
+  T extends { roleType?: string; role?: string; fullName?: string }
+>(list: T[]): T[] {
+  const rank = (item: T): number => {
+    const r = (item.roleType || item.role || '').toLowerCase();
+    if (r === 'headteacher') return 0;
+    if (r === 'assistant_headteacher') return 1;
+    if (r === 'teacher') return 2;
+    if (r === 'admin') return 3;
+    if (r === 'accountant') return 4;
+    return 5;
+  };
+  return [...list].sort((a, b) => {
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return (a.fullName || '').localeCompare(b.fullName || '');
+  });
+}
+
+export function sanitizeTelHref(phone: string | undefined | null): string | null {
+  if (!phone) return null;
+  const cleaned = String(phone).trim().replace(/[^\d+]/g, '');
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length < 6 || digits.length > 18) return null;
+  const normalized = cleaned.startsWith('+') ? `+${digits}` : digits;
+  return `tel:${normalized}`;
+}
+
+export interface ResolvedClassTeacherInfo {
+  staffId: string;
+  userId?: string;
+  name: string;
+  nameBn?: string;
+  phone?: string;
+  signatureDataUrl?: string;
+}
+
+export function resolveAssignedClassTeacher(
+  settings: Pick<SchoolSettings, 'classTeachers'> | undefined,
+  className: string | undefined,
+  staffList: Array<{
+    id: string;
+    ownerId?: string;
+    fullName: string;
+    fullNameBn?: string;
+    normalizedPhone?: string;
+    phoneNumber?: string;
+    signatureDataUrl?: string;
+  }> = [],
+  usersList: Array<{
+    id?: string;
+    uid: string;
+    fullName: string;
+    fullNameBn?: string;
+    normalizedPhone?: string;
+    signatureDataUrl?: string;
+  }> = []
+): ResolvedClassTeacherInfo | null {
+  if (!className || !settings?.classTeachers) return null;
+  const assigned = settings.classTeachers[className];
+  if (!assigned || (!assigned.staffId && !assigned.name)) return null;
+
+  const matchedStaff = staffList.find(
+    (m) =>
+      (assigned.staffId && m.id === assigned.staffId) ||
+      (assigned.userId && (m.id === assigned.userId || m.ownerId === assigned.userId)) ||
+      (assigned.phone && m.normalizedPhone && m.normalizedPhone === assigned.phone)
+  );
+
+  const matchedUser = usersList.find(
+    (u) =>
+      (assigned.userId && (u.uid === assigned.userId || u.id === assigned.userId)) ||
+      (matchedStaff?.normalizedPhone &&
+        u.normalizedPhone &&
+        u.normalizedPhone === matchedStaff.normalizedPhone) ||
+      (assigned.phone && u.normalizedPhone && u.normalizedPhone === assigned.phone)
+  );
+
+  return {
+    staffId: matchedStaff?.id || assigned.staffId,
+    userId: matchedUser?.uid || assigned.userId,
+    name: matchedStaff?.fullName || matchedUser?.fullName || assigned.name,
+    nameBn: matchedStaff?.fullNameBn || matchedUser?.fullNameBn || assigned.nameBn,
+    phone: matchedStaff?.normalizedPhone || matchedUser?.normalizedPhone || assigned.phone,
+    signatureDataUrl: matchedStaff?.signatureDataUrl || matchedUser?.signatureDataUrl || '',
+  };
+}
+
+export function isUserAssignedClassTeacherForClass(
+  settings: Pick<SchoolSettings, 'classTeachers'> | undefined,
+  className: string | undefined,
+  authUserUid: string | undefined,
+  currentProfile: { uid?: string; id?: string; normalizedPhone?: string } | null | undefined,
+  staffList: Array<{
+    id: string;
+    ownerId?: string;
+    normalizedPhone?: string;
+  }> = []
+): boolean {
+  if (!className || !settings?.classTeachers) return false;
+  const assigned = settings.classTeachers[className];
+  if (!assigned) return false;
+
+  const myIds = new Set<string>();
+  if (authUserUid) myIds.add(authUserUid);
+  if (currentProfile?.uid) myIds.add(currentProfile.uid);
+  if (currentProfile?.id) myIds.add(currentProfile.id);
+
+  const myPhone = (currentProfile?.normalizedPhone || '').trim();
+  if (myPhone) {
+    for (const s of staffList) {
+      if (s.normalizedPhone && s.normalizedPhone === myPhone) {
+        myIds.add(s.id);
+      }
+    }
+  }
+  for (const s of staffList) {
+    if (authUserUid && (s.ownerId === authUserUid || s.id === authUserUid)) {
+      myIds.add(s.id);
+    }
+  }
+
+  if (assigned.userId && myIds.has(assigned.userId)) return true;
+  if (assigned.staffId && myIds.has(assigned.staffId)) return true;
+  if (myPhone && assigned.phone && assigned.phone === myPhone) return true;
+  return false;
+}
+
+export function generateSafeId(prefix: string): string {
+  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '');
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${cleanPrefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function normalizePhone(phoneCode: string, phoneNumber: string): string {
+  const rawInput = (phoneNumber || '').trim();
+  if (!rawInput) return '';
+
+  const cleanCode = (phoneCode || '+880').replace(/[^\d+]/g, '');
+  const codeDigits = cleanCode.replace(/\D/g, '') || '880';
+  const codePart = `+${codeDigits}`;
+
+  // If user typed an explicit international prefix starting with '+'
+  if (rawInput.startsWith('+')) {
+    const allDigits = rawInput.replace(/\D/g, '');
+    if (!allDigits) return '';
+    // Handle Bangladesh +880017... -> +88017...
+    if (allDigits.startsWith('8800') && allDigits.length >= 14) {
+      return `+880${allDigits.slice(4)}`;
+    }
+    return `+${allDigits}`;
+  }
+
+  let digitsOnly = rawInput.replace(/\D/g, '');
+  if (!digitsOnly) return '';
+
+  // Handle 00880... international dialing prefix
+  if (digitsOnly.startsWith('00') && digitsOnly.length > 10) {
+    digitsOnly = digitsOnly.slice(2);
+  }
+
+  // If user typed country code digits directly (e.g. 88017... or 880017...)
+  if (digitsOnly.startsWith(codeDigits) && digitsOnly.length >= codeDigits.length + 8) {
+    const subscriber = digitsOnly.slice(codeDigits.length).replace(/^0+/, '');
+    if (!subscriber) return '';
+    return `${codePart}${subscriber}`;
+  }
+
+  // Strip leading trunk zeros (e.g. 017... -> 17...)
+  const subscriber = digitsOnly.replace(/^0+/, '');
+  if (!subscriber) return '';
+  return `${codePart}${subscriber}`;
+}
+
+const SORTED_COUNTRY_CODES = [...COUNTRY_CODES].sort(
+  (a, b) => b.code.length - a.code.length
+);
+
+/**
+ * Smart mobile input parser for typing & pasting:
+ * - Auto-detects & selects country code from pasted +880..., 00880..., +91..., etc.
+ * - Strips spaces, hyphens, parentheses, redundant country code prefixes, and leading trunk zero (017... -> 17...)
+ */
+export function parseSmartPhoneInput(
+  rawValue: string,
+  currentCode: string
+): { phoneCode: string; phoneNumber: string } {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed) {
+    return { phoneCode: currentCode, phoneNumber: '' };
+  }
+
+  // Keep only a leading '+' (if present) and digits
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) {
+    return { phoneCode: currentCode, phoneNumber: hasPlus ? '+' : '' };
+  }
+
+  // 1. Explicit '+<countryCode>...' paste or entry
+  if (hasPlus) {
+    for (const entry of SORTED_COUNTRY_CODES) {
+      const codeDigits = entry.code.replace(/\D/g, '');
+      if (digits.startsWith(codeDigits) && digits.length > codeDigits.length) {
+        const local = digits.slice(codeDigits.length).replace(/^0+/, '');
+        return { phoneCode: entry.code, phoneNumber: local.slice(0, 15) };
+      }
+    }
+    return { phoneCode: currentCode, phoneNumber: `+${digits.slice(0, 16)}` };
+  }
+
+  // 2. International '00<countryCode>...' paste or entry
+  if (digits.startsWith('00') && digits.length > 5) {
+    const without00 = digits.slice(2);
+    for (const entry of SORTED_COUNTRY_CODES) {
+      const codeDigits = entry.code.replace(/\D/g, '');
+      if (without00.startsWith(codeDigits) && without00.length > codeDigits.length) {
+        const local = without00.slice(codeDigits.length).replace(/^0+/, '');
+        return { phoneCode: entry.code, phoneNumber: local.slice(0, 15) };
+      }
+    }
+  }
+
+  // 3. Selected country code digits pasted directly (e.g. 8801712345678 or 88001712345678)
+  const currentCodeDigits = (currentCode || '+880').replace(/\D/g, '') || '880';
+  if (
+    digits.startsWith(currentCodeDigits) &&
+    digits.length >= currentCodeDigits.length + 8
+  ) {
+    const local = digits.slice(currentCodeDigits.length).replace(/^0+/, '');
+    return { phoneCode: currentCode, phoneNumber: local.slice(0, 15) };
+  }
+
+  // 4. Local trunk zero auto-strip once subscriber digits follow (e.g. 017... -> 17...)
+  if (digits.startsWith('0') && digits.length >= 2 && digits[1] !== '0') {
+    return { phoneCode: currentCode, phoneNumber: digits.replace(/^0+/, '').slice(0, 15) };
+  }
+
+  return { phoneCode: currentCode, phoneNumber: digits.slice(0, 15) };
+}
+
+export function phoneToRegistryId(normalizedPhone: string): string {
+  const digits = normalizedPhone.replace(/\D/g, '');
+  return `p_${digits}`;
+}
+
+export function haversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000; // Earth radius in meters
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
+export function parseTimeToMinutes(hhmm: string): number {
+  const [h, m] = (hhmm || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
+  return h * 60 + m;
+}
+
+export function formatMinutesToDuration(mins: number): string {
+  if (!mins || mins <= 0) return '0h 0m';
+  const h = Math.floor(mins / 60);
+  const m = Math.round(mins % 60);
+  return `${h}h ${m}m`;
+}
+
+export function formatHoursMinutes(totalMinutes: number, lang: 'en' | 'bn' = 'en'): string {
+  const safe = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (lang === 'bn') {
+    return `${toBanglaDigits(hrs)} ঘণ্টা ${toBanglaDigits(mins)} মিনিট`;
+  }
+  const hLabel = hrs === 1 ? 'hr' : 'hrs';
+  const mLabel = mins === 1 ? 'min' : 'mins';
+  return `${hrs} ${hLabel} ${mins} ${mLabel}`;
+}
+
+export function formatDaysHoursMinutes(
+  totalMinutes: number,
+  minutesPerSchoolDay = 360,
+  lang: 'en' | 'bn' = 'en'
+): string {
+  const safePerDay = Math.max(60, Math.round(minutesPerSchoolDay || 360));
+  const safeTotal = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  const days = Math.floor(safeTotal / safePerDay);
+  const remAfterDays = safeTotal % safePerDay;
+  const hours = Math.floor(remAfterDays / 60);
+  const mins = remAfterDays % 60;
+
+  if (lang === 'bn') {
+    return `${toBanglaDigits(days)} দিন, ${toBanglaDigits(hours)} ঘণ্টা, ${toBanglaDigits(mins)} মিনিট`;
+  }
+  const dLabel = days === 1 ? 'Day' : 'Days';
+  const hLabel = hours === 1 ? 'Hour' : 'Hours';
+  const mLabel = mins === 1 ? 'Minute' : 'Minutes';
+  return `${days} ${dLabel}, ${hours} ${hLabel}, ${mins} ${mLabel}`;
+}
+
+export function calculateWorkAndOvertime(
+  inTime: string,
+  outTime: string,
+  _standardOutTime?: string,
+  _overtimeEnabled?: boolean
+): { workMinutes: number; overtimeMinutes: number } {
+  const inMin = parseTimeToMinutes(inTime);
+  const outMin = parseTimeToMinutes(outTime);
+  const workMinutes = Math.max(0, outMin - inMin);
+  return { workMinutes, overtimeMinutes: 0 };
+}
+
+export function getTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getCurrentHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+export function resolveOfficialSubject(
+  subjectNameOrCode?: string,
+  explicitCode?: string
+): OfficialSubjectDef {
+  const codeTrim = String(explicitCode || '').trim();
+  const rawTrim = String(subjectNameOrCode || '').trim();
+  if (codeTrim) {
+    const byExplicitCode = OFFICIAL_SUBJECTS.find((s) => s.code === codeTrim);
+    if (byExplicitCode) return byExplicitCode;
+  }
+  if (rawTrim) {
+    const codePrefixMatch = rawTrim.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
+    if (codePrefixMatch) {
+      const matchedByCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefixMatch[1]);
+      if (matchedByCode) return matchedByCode;
+    }
+    const lower = rawTrim.toLowerCase();
+    const exact = OFFICIAL_SUBJECTS.find(
+      (s) => s.code === rawTrim || s.name.toLowerCase() === lower
+    );
+    if (exact) return exact;
+    if (lower.includes('bangla') && !lower.includes('global')) return OFFICIAL_SUBJECTS[0];
+    if (lower.includes('english')) return OFFICIAL_SUBJECTS[1];
+    if (lower.includes('math')) return OFFICIAL_SUBJECTS[2];
+    if (lower.includes('science')) return OFFICIAL_SUBJECTS[3];
+    if (lower.includes('global') || lower.includes('bgs')) return OFFICIAL_SUBJECTS[4];
+    if (lower.includes('islam') || lower.includes('moral')) return OFFICIAL_SUBJECTS[5];
+    if (lower.includes('hindu')) return OFFICIAL_SUBJECTS[6];
+    if (lower.includes('general') || lower === 'gk') return OFFICIAL_SUBJECTS[7];
+    if (lower.includes('arabic')) return OFFICIAL_SUBJECTS[8];
+    if (lower.includes('draw') || lower.includes('art')) return OFFICIAL_SUBJECTS[9];
+    if (lower.includes('comp') || lower.includes('ict')) return OFFICIAL_SUBJECTS[10];
+  }
+  return {
+    code: codeTrim || OFFICIAL_SUBJECTS[0].code,
+    name: rawTrim || OFFICIAL_SUBJECTS[0].name,
+  };
+}
+
+export function formatSubjectLabel(subject: string, subjectCode?: string): string {
+  const trimmed = String(subject || '').trim();
+  if (/^\d{2,4}\s*[-–—]\s*/.test(trimmed)) return trimmed;
+  const resolved = resolveOfficialSubject(trimmed, subjectCode);
+  const displayCode = String(subjectCode || resolved.code || '').trim();
+  const displayName = trimmed
+    ? trimmed.replace(/^\d{2,4}\s*[-–—:]\s*/, '').trim() || resolved.name
+    : resolved.name;
+  return displayCode ? `${displayCode} - ${displayName}` : displayName;
+}
+
+export function normalizeMarkSystemConfig(input?: Partial<MarkSystemConfig> | null): MarkSystemConfig {
+  const fallback = createDefaultMarkSystem();
+  if (!input || typeof input !== 'object') return fallback;
+
+  const rawScale = Array.isArray(input.gradeScale) && input.gradeScale.length >= 2
+    ? input.gradeScale
+    : fallback.gradeScale;
+  const gradeScale: GradeBandRule[] = rawScale
+    .map((band) => ({
+      grade: String(band?.grade || 'F').trim().slice(0, 6) || 'F',
+      minPercent: Math.max(0, Math.min(100, Number(band?.minPercent) || 0)),
+      gpa: Math.max(0, Math.min(5, Number(band?.gpa) || 0)),
+    }))
+    .sort((a, b) => b.minPercent - a.minPercent);
+
+  const classes: Record<string, ClassSubjectMarkRule[]> = {};
+  const sourceClasses =
+    input.classes && typeof input.classes === 'object' ? input.classes : {};
+
+  for (const cls of CLASS_LIST) {
+    const fallbackRules = fallback.classes[cls] || [];
+    const savedList = Array.isArray(sourceClasses[cls]) ? sourceClasses[cls] : null;
+    if (!savedList || savedList.length === 0) {
+      classes[cls] = fallbackRules.map((r) => ({ ...r }));
+      continue;
+    }
+    classes[cls] = OFFICIAL_SUBJECTS.map((official) => {
+      const found = savedList.find(
+        (item) =>
+          item &&
+          (String(item.name || '').toLowerCase() === official.name.toLowerCase() ||
+            String(item.code || '') === official.code)
+      );
+      const def = fallbackRules.find((r) => r.name === official.name) || {
+        code: official.code,
+        name: official.name,
+        enabled: true,
+        fullMarks: 100,
+        passMarks: 33,
+        writtenMarks: 100,
+        oralMarks: 0,
+        practicalMarks: 0,
+        isReligion: official.isReligion,
+      };
+      if (!found) return { ...def };
+      const fullMarks = Math.max(1, Math.min(500, Number(found.fullMarks) || def.fullMarks));
+      const passMarks = Math.max(
+        0,
+        Math.min(fullMarks, found.passMarks !== undefined ? Number(found.passMarks) : def.passMarks)
+      );
+      const writtenMarks = Math.max(
+        0,
+        Math.min(fullMarks, found.writtenMarks !== undefined ? Number(found.writtenMarks) : fullMarks)
+      );
+      const oralMarks = Math.max(
+        0,
+        Math.min(fullMarks, found.oralMarks !== undefined ? Number(found.oralMarks) : 0)
+      );
+      const practicalMarks = Math.max(
+        0,
+        Math.min(fullMarks, found.practicalMarks !== undefined ? Number(found.practicalMarks) : 0)
+      );
+      return {
+        code: String(found.code || official.code).trim().slice(0, 12) || official.code,
+        name: official.name,
+        enabled: Boolean(found.enabled),
+        fullMarks,
+        passMarks,
+        writtenMarks,
+        oralMarks,
+        practicalMarks,
+        ...(official.isReligion ? { isReligion: true } : {}),
+      };
+    });
+  }
+
+  const examOverrides: Record<string, ExamSubjectMarkOverride> = {};
+  if (input.examOverrides && typeof input.examOverrides === 'object') {
+    const entries = Object.entries(input.examOverrides).slice(0, 400);
+    for (const [rawKey, rawVal] of entries) {
+      const cleanKey = String(rawKey || '').trim().slice(0, 180);
+      if (!cleanKey || !rawVal || typeof rawVal !== 'object') continue;
+      const fullMarks = Math.max(1, Math.min(500, Math.round(Number(rawVal.fullMarks) || 100)));
+      const passMarks = Math.max(
+        0,
+        Math.min(fullMarks, Math.round(Number(rawVal.passMarks ?? Math.round((fullMarks * 33) / 100))))
+      );
+      const writtenMarks =
+        rawVal.writtenMarks !== undefined
+          ? Math.max(0, Math.min(fullMarks, Math.round(Number(rawVal.writtenMarks) || 0)))
+          : undefined;
+      const oralMarks =
+        rawVal.oralMarks !== undefined
+          ? Math.max(0, Math.min(fullMarks, Math.round(Number(rawVal.oralMarks) || 0)))
+          : undefined;
+      const practicalMarks =
+        rawVal.practicalMarks !== undefined
+          ? Math.max(0, Math.min(fullMarks, Math.round(Number(rawVal.practicalMarks) || 0)))
+          : undefined;
+      examOverrides[cleanKey] = {
+        fullMarks,
+        passMarks,
+        ...(writtenMarks !== undefined ? { writtenMarks } : {}),
+        ...(oralMarks !== undefined ? { oralMarks } : {}),
+        ...(practicalMarks !== undefined ? { practicalMarks } : {}),
+        ...(rawVal.updatedAt ? { updatedAt: String(rawVal.updatedAt) } : {}),
+        ...(rawVal.updatedBy ? { updatedBy: String(rawVal.updatedBy) } : {}),
+      };
+    }
+  }
+
+  return {
+    version: Number(input.version) || 1,
+    ...(input.updatedAt ? { updatedAt: String(input.updatedAt) } : {}),
+    ...(input.updatedBy ? { updatedBy: String(input.updatedBy) } : {}),
+    gradeScale,
+    classes,
+    ...(Object.keys(examOverrides).length > 0 ? { examOverrides } : {}),
+  };
+}
+
+export function extractEducationYear(academicSession?: string): string {
+  const match = String(academicSession || '').match(/\b(20\d{2})\b/);
+  return match ? match[1] : String(new Date().getFullYear());
+}
+
+export function buildExaminationOptions(
+  educationYear: string,
+  lang: 'en' | 'bn' = 'en'
+): Array<{ key: string; value: string; label: string }> {
+  const year = extractEducationYear(educationYear);
+  const yearDisplay = lang === 'bn' ? toBanglaDigits(year) : year;
+  return OFFICIAL_EXAMINATIONS.map((exam) => ({
+    key: exam.key,
+    value: `${exam.nameEn} ${year}`,
+    label: lang === 'bn' ? `${exam.nameBn} ${yearDisplay}` : `${exam.nameEn} ${year}`,
+  }));
+}
+
+export function buildMainExaminationOptions(
+  educationYear: string,
+  lang: 'en' | 'bn' = 'en'
+): Array<{ key: string; value: string; label: string }> {
+  return buildExaminationOptions(educationYear, lang).filter((ex) => ex.key !== 'tutorial');
+}
+
+export function formatTutorialExamName(educationYear: string, examDate: string): string {
+  const year = extractEducationYear(educationYear);
+  const cleanDate = String(examDate || '').trim();
+  return cleanDate ? `Tutorial Examination ${year} (${cleanDate})` : `Tutorial Examination ${year}`;
+}
+
+export function isTutorialExamName(examName: string): boolean {
+  return String(examName || '').trim().toLowerCase().startsWith('tutorial examination');
+}
+
+export function extractTutorialExamDate(examName: string): string {
+  const isoMatch = String(examName || '').match(/\((\d{4}-\d{2}-\d{2})\)/);
+  if (isoMatch) return isoMatch[1];
+  const dmyMatch = String(examName || '').match(/\((\d{2})\/(\d{2})\/(\d{4})\)/);
+  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+  return '';
+}
+
+/**
+ * Formats any date input (YYYY-MM-DD, ISO timestamp, Date, Firestore Timestamp, or DD/MM/YYYY)
+ * strictly into DD/MM/YYYY format (with localized Bengali digits when lang === 'bn').
+ */
+export function formatDateDMY(
+  input?: string | Date | Timestamp | null,
+  lang: 'en' | 'bn' = 'en',
+  emptyFallback = '—'
+): string {
+  if (input === null || input === undefined || input === '') return emptyFallback;
+  let formatted = '';
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return emptyFallback;
+
+    // Already DD/MM/YYYY or DD-MM-YYYY
+    const dmyExact = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmyExact) {
+      const dd = dmyExact[1].padStart(2, '0');
+      const mm = dmyExact[2].padStart(2, '0');
+      formatted = `${dd}/${mm}/${dmyExact[3]}`;
+    } else {
+      // ISO YYYY-MM-DD or YYYY-MM-DDTHH:mm...
+      const isoPrefix = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (isoPrefix) {
+        formatted = `${isoPrefix[3]}/${isoPrefix[2]}/${isoPrefix[1]}`;
+      } else {
+        const parsed = new Date(trimmed);
+        if (!Number.isNaN(parsed.getTime())) {
+          const dd = String(parsed.getDate()).padStart(2, '0');
+          const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+          const yyyy = String(parsed.getFullYear());
+          formatted = `${dd}/${mm}/${yyyy}`;
+        } else {
+          formatted = trimmed;
+        }
+      }
+    }
+  } else if (input instanceof Date) {
+    if (Number.isNaN(input.getTime())) return emptyFallback;
+    const dd = String(input.getDate()).padStart(2, '0');
+    const mm = String(input.getMonth() + 1).padStart(2, '0');
+    const yyyy = String(input.getFullYear());
+    formatted = `${dd}/${mm}/${yyyy}`;
+  } else if (typeof input === 'object' && 'toDate' in input && typeof input.toDate === 'function') {
+    const d = input.toDate();
+    if (Number.isNaN(d.getTime())) return emptyFallback;
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = String(d.getFullYear());
+    formatted = `${dd}/${mm}/${yyyy}`;
+  } else {
+    return emptyFallback;
+  }
+
+  return lang === 'bn' ? toBanglaDigits(formatted) : formatted;
+}
+
+/**
+ * Replaces every embedded ISO YYYY-MM-DD date inside freeform text (notifications, exam titles,
+ * late stamps, schedules) with strict DD/MM/YYYY format.
+ */
+export function formatDatesInTextDMY(text: string, lang: 'en' | 'bn' = 'en'): string {
+  if (!text) return '';
+  const replaced = String(text).replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_m, y, mo, d) => {
+    const dmy = `${d}/${mo}/${y}`;
+    return lang === 'bn' ? toBanglaDigits(dmy) : dmy;
+  });
+  return lang === 'bn' ? replaced : replaced;
+}
+
+/**
+ * Formats YYYY-MM month keys as MM/YYYY (localized digits for BN).
+ */
+export function formatMonthYearMY(ym?: string | null, lang: 'en' | 'bn' = 'en'): string {
+  const trimmed = String(ym || '').trim();
+  if (!trimmed) return '—';
+  const m = trimmed.match(/^(\d{4})-(\d{2})$/);
+  const out = m ? `${m[2]}/${m[1]}` : trimmed;
+  return lang === 'bn' ? toBanglaDigits(out) : out;
+}
+
+export function localizeExamName(examName: string, lang: 'en' | 'bn' = 'en'): string {
+  const raw = String(examName || '').trim();
+  if (!raw) return '';
+  const formattedRaw = formatDatesInTextDMY(raw, 'en');
+  if (lang !== 'bn') return formattedRaw;
+  for (const exam of OFFICIAL_EXAMINATIONS) {
+    if (formattedRaw.toLowerCase().startsWith(exam.nameEn.toLowerCase())) {
+      const rest = formattedRaw.slice(exam.nameEn.length).trim();
+      return rest ? `${exam.nameBn} ${toBanglaDigits(rest)}` : exam.nameBn;
+    }
+  }
+  return toBanglaDigits(formattedRaw);
+}
+
+export function makeExamSubjectKey(
+  examName: string,
+  className: string,
+  subjectName: string
+): string {
+  return `${examName.trim().toLowerCase()}::${className.trim()}::${subjectName.trim().toLowerCase()}`;
+}
+
+export function resolveExamSubjectRule(
+  markSystem: MarkSystemConfig,
+  examName: string,
+  className: string,
+  subjectName: string
+): ClassSubjectMarkRule & { hasExamOverride: boolean } {
+  const classRules = markSystem.classes[className] || [];
+  const official = resolveOfficialSubject(subjectName);
+  const baseRule: ClassSubjectMarkRule = classRules.find(
+    (r) => r.name.toLowerCase() === official.name.toLowerCase() || r.code === official.code
+  ) || {
+    code: official.code,
+    name: official.name,
+    enabled: true,
+    fullMarks: 100,
+    passMarks: 33,
+    writtenMarks: 100,
+    oralMarks: 0,
+    practicalMarks: 0,
+    isReligion: official.isReligion,
+  };
+
+  if (!examName.trim()) {
+    return { ...baseRule, hasExamOverride: false };
+  }
+
+  const key = makeExamSubjectKey(examName, className, baseRule.name);
+  const override = markSystem.examOverrides?.[key];
+  if (!override) {
+    return { ...baseRule, hasExamOverride: false };
+  }
+
+  const fullMarks = Math.max(1, Math.min(500, Number(override.fullMarks) || baseRule.fullMarks));
+  const passMarks = Math.max(
+    0,
+    Math.min(fullMarks, override.passMarks !== undefined ? Number(override.passMarks) : baseRule.passMarks)
+  );
+
+  // Use explicit override breakdown if valid and sums to fullMarks; otherwise match base breakdown when fullMarks unchanged, or single-total writtenMarks = fullMarks
+  const hasExplicitBreakdown =
+    override.writtenMarks !== undefined ||
+    override.oralMarks !== undefined ||
+    override.practicalMarks !== undefined;
+  let writtenMarks = fullMarks;
+  let oralMarks = 0;
+  let practicalMarks = 0;
+
+  if (hasExplicitBreakdown) {
+    const w = Math.max(0, Number(override.writtenMarks ?? 0));
+    const o = Math.max(0, Number(override.oralMarks ?? 0));
+    const p = Math.max(0, Number(override.practicalMarks ?? 0));
+    if (w + o + p === fullMarks) {
+      writtenMarks = w;
+      oralMarks = o;
+      practicalMarks = p;
+    }
+  } else if (fullMarks === baseRule.fullMarks) {
+    writtenMarks = baseRule.writtenMarks;
+    oralMarks = baseRule.oralMarks;
+    practicalMarks = baseRule.practicalMarks;
+  } else if (baseRule.writtenMarks === 0 && baseRule.oralMarks === 0 && baseRule.practicalMarks > 0) {
+    writtenMarks = 0;
+    oralMarks = 0;
+    practicalMarks = fullMarks;
+  }
+
+  return {
+    ...baseRule,
+    fullMarks,
+    passMarks,
+    writtenMarks,
+    oralMarks,
+    practicalMarks,
+    hasExamOverride: true,
+  };
+}
+
+export function scoreToGrade(
+  obtained: number,
+  full: number,
+  passMarks?: number,
+  gradeScale?: GradeBandRule[]
+): { grade: string; gpa: number } {
+  const safeFull = full > 0 ? full : 100;
+  const safeObtained = Math.max(0, Number(obtained) || 0);
+  if (passMarks !== undefined && passMarks > 0 && safeObtained < passMarks) {
+    return { grade: 'F', gpa: 0.0 };
+  }
+  const pct = (safeObtained / safeFull) * 100;
+  const scale =
+    Array.isArray(gradeScale) && gradeScale.length > 0
+      ? [...gradeScale].sort((a, b) => b.minPercent - a.minPercent)
+      : DEFAULT_GRADE_SCALE;
+  for (const band of scale) {
+    if (pct >= band.minPercent) {
+      return { grade: band.grade, gpa: Number(band.gpa) };
+    }
+  }
+  return { grade: 'F', gpa: 0.0 };
+}
+
+export function calculateOverallResult(
+  subjects: SubjectMark[],
+  gradeScale?: GradeBandRule[]
+): {
+  totalMarks: number;
+  obtainedTotal: number;
+  gpa: number;
+  letterGrade: string;
+} {
+  if (!subjects.length) {
+    return { totalMarks: 100, obtainedTotal: 0, gpa: 0, letterGrade: 'F' };
+  }
+  const totalMarks = subjects.reduce((s, x) => s + (Number(x.fullMarks) || 0), 0);
+  const obtainedTotal = subjects.reduce((s, x) => s + (Number(x.obtainedMarks) || 0), 0);
+  const hasFail = subjects.some(
+    (s) =>
+      s.grade === 'F' ||
+      s.gpa === 0 ||
+      (s.passMarks !== undefined && s.passMarks > 0 && Number(s.obtainedMarks) < Number(s.passMarks))
+  );
+  if (hasFail) {
+    return { totalMarks, obtainedTotal, gpa: 0, letterGrade: 'F' };
+  }
+  const avgGpa = Number(
+    (subjects.reduce((s, x) => s + (Number(x.gpa) || 0), 0) / subjects.length).toFixed(2)
+  );
+  const scale =
+    Array.isArray(gradeScale) && gradeScale.length > 0
+      ? [...gradeScale].filter((b) => b.grade !== 'F').sort((a, b) => b.gpa - a.gpa)
+      : DEFAULT_GRADE_SCALE.filter((b) => b.grade !== 'F');
+  let letterGrade = scale[scale.length - 1]?.grade || 'D';
+  for (const band of scale) {
+    if (avgGpa >= band.gpa) {
+      letterGrade = band.grade;
+      break;
+    }
+  }
+  return { totalMarks, obtainedTotal, gpa: avgGpa, letterGrade };
+}
+
+export function formatTimestamp(ts?: Timestamp | string, lang: 'en' | 'bn' = 'en'): string {
+  if (!ts) return lang === 'bn' ? 'এইমাত্র' : 'Just now';
+  let date: Date;
+  if (typeof ts === 'string') {
+    date = new Date(ts);
+  } else if (typeof ts === 'object' && 'toDate' in ts && typeof ts.toDate === 'function') {
+    date = ts.toDate();
+  } else {
+    return lang === 'bn' ? 'এইমাত্র' : 'Just now';
+  }
+  if (Number.isNaN(date.getTime())) return lang === 'bn' ? 'এইমাত্র' : 'Just now';
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 60) return lang === 'bn' ? 'এইমাত্র' : 'Just now';
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return lang === 'bn' ? `${toBanglaDigits(mins)} মিনিট আগে` : `${mins}m ago`;
+  }
+  if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600);
+    return lang === 'bn' ? `${toBanglaDigits(hrs)} ঘণ্টা আগে` : `${hrs}h ago`;
+  }
+  if (diffSec < 604800) {
+    const days = Math.floor(diffSec / 86400);
+    return lang === 'bn' ? `${toBanglaDigits(days)} দিন আগে` : `${days}d ago`;
+  }
+  return formatDateDMY(date, lang);
+}
+
+export function getRoleLabel(role: UserRole, lang: 'en' | 'bn' = 'en'): string {
+  const en: Record<UserRole, string> = {
+    headteacher: 'Headteacher',
+    assistant_headteacher: 'Assistant Headteacher',
+    admin: 'Admin',
+    teacher: 'Teacher',
+    staff: 'Staff',
+    accountant: 'Accountant',
+    student: 'Student',
+  };
+  const bn: Record<UserRole, string> = {
+    headteacher: 'প্রধান শিক্ষক',
+    assistant_headteacher: 'সহকারী প্রধান শিক্ষক',
+    admin: 'অ্যাডমিন',
+    teacher: 'শিক্ষক',
+    staff: 'কর্মচারী',
+    accountant: 'হিসাবরক্ষক',
+    student: 'শিক্ষার্থী',
+  };
+  return lang === 'bn' ? bn[role] || en[role] : en[role];
+}
+
+export function formatDateDMYDash(
+  input?: string | Date | Timestamp | null,
+  lang: 'en' | 'bn' = 'en',
+  emptyFallback = '—'
+): string {
+  const slashFmt = formatDateDMY(input, lang, emptyFallback);
+  if (!slashFmt || slashFmt === emptyFallback) return emptyFallback;
+  return slashFmt.replace(/\//g, '-');
+}
+
+export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
+  const matrix: Record<UserRole, string[]> = {
+    headteacher: [
+      'notices',
+      'students',
+      'staff',
+      'admission',
+      'admit_card',
+      'exam_routine',
+      'results',
+      'fees',
+      'teacher_salary',
+      'qr_scanner',
+      'certificates',
+      'leaves',
+    ],
+    assistant_headteacher: [
+      'notices',
+      'students',
+      'staff',
+      'admission',
+      'admit_card',
+      'exam_routine',
+      'results',
+      'teacher_salary',
+      'qr_scanner',
+      'certificates',
+      'leaves',
+    ],
+    admin: [
+      'notices',
+      'students',
+      'staff',
+      'admission',
+      'admit_card',
+      'exam_routine',
+      'results',
+      'fees',
+      'teacher_salary',
+      'qr_scanner',
+      'certificates',
+      'leaves',
+    ],
+    teacher: [
+      'notices',
+      'students',
+      'staff',
+      'admission',
+      'admit_card',
+      'exam_routine',
+      'results',
+      'teacher_salary',
+      'qr_scanner',
+      'leaves',
+    ],
+    staff: ['notices', 'students', 'admit_card', 'exam_routine', 'teacher_salary', 'qr_scanner', 'leaves'],
+    accountant: ['notices', 'students', 'fees', 'teacher_salary', 'qr_scanner', 'leaves'],
+    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'fees'],
+  };
+  return (matrix[role] || []).includes(shortcutId);
+}
+
+export function getUiText(lang: 'en' | 'bn') {
+  if (lang === 'bn') {
+    return {
+      schoolShort: 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+      home: 'হোম',
+      attendance: 'উপস্থিতি',
+      qrScanner: 'কিউআর স্ক্যানার',
+      notices: 'নোটিশ',
+      notifications: 'বিজ্ঞপ্তি',
+      menu: 'মেনু',
+      searchPlaceholder: 'শিক্ষার্থী, শিক্ষক, রোল, অভিভাবক বা মোবাইল খুঁজুন...',
+      allShortcuts: 'সব শর্টকাট',
+      settingsPrivacy: 'সেটিংস ও প্রাইভেসি',
+      seeProfile: 'আপনার প্রোফাইল দেখুন',
+      logOut: 'লগ আউট',
+      logInRegister: 'লগ ইন / রেজিস্টার',
+      totalStudents: 'মোট শিক্ষার্থী',
+      totalTeachers: 'মোট শিক্ষক',
+      presentToday: 'আজ উপস্থিত',
+      pendingApprovals: 'অপেক্ষমাণ অনুমোদন',
+      recentNotices: 'সাম্প্রতিক স্কুল নোটিশ ও কার্যক্রম',
+      takeAttendance: 'উপস্থিতি নিন',
+      postNotice: 'নোটিশ প্রকাশ',
+      collectFee: 'ফি সংগ্রহ',
+      admitCard: 'প্রবেশপত্র',
+    };
+  }
+  return {
+    schoolShort: 'Council Collegiate School & College',
+    home: 'Home',
+    attendance: 'Attendance',
+    qrScanner: 'QR Scanner',
+    notices: 'Notices',
+    notifications: 'Notifications',
+    menu: 'Menu',
+    searchPlaceholder: 'Search students, teachers, roll, guardian, or mobile...',
+    allShortcuts: 'All shortcuts',
+    settingsPrivacy: 'Settings & Privacy',
+    seeProfile: 'See your profile',
+    logOut: 'Log Out',
+    logInRegister: 'Log In / Register',
+    totalStudents: 'Total Students',
+    totalTeachers: 'Total Teachers',
+    presentToday: 'Present Today',
+    pendingApprovals: 'Pending Approvals',
+    recentNotices: 'Recent School Notices & Activity',
+    takeAttendance: 'Take Attendance',
+    postNotice: 'Post Notice',
+    collectFee: 'Collect Fee',
+    admitCard: 'Admit Card',
+  };
+}
+
+export interface StudentFeeBreakdownItem {
+  id: string;
+  label: string;
+  labelBn?: string;
+  detail: string;
+  payable: number;
+  paid: number;
+  due: number;
+  status: 'paid' | 'partial' | 'due';
+}
+
+export interface MonthFeeRow {
+  monthIndex: number; // 1..12
+  monthNameEn: string;
+  monthNameBn: string;
+  payable: number;
+  paid: number;
+  due: number;
+  status: 'paid' | 'partial' | 'unpaid';
+  period: 'past' | 'current' | 'upcoming';
+}
+
+export interface StudentDueLineItem {
+  id: string;
+  category: 'month' | 'exam' | 'admission' | 'session' | 'others' | 'extra_due';
+  labelEn: string;
+  labelBn: string;
+  payable: number;
+  paid: number;
+  due: number;
+}
+
+export interface StudentExtraDueRow {
+  id: string;
+  note: string;
+  educationYear: string;
+  amount: number;
+  paid: number;
+  due: number;
+  status: 'paid' | 'partial' | 'due';
+  addedByName?: string;
+  addedAt: string;
+}
+
+export interface PresentMonthFeeStatus {
+  monthIndex: number;
+  year: string;
+  monthNameEn: string;
+  monthNameBn: string;
+  payable: number;
+  paid: number;
+  due: number;
+  status: 'paid' | 'partial' | 'unpaid';
+  isCurrentYear: boolean;
+}
+
+export interface StudentFeeSummary {
+  educationYear: string;
+  monthlyRate: number;
+  classDefaultMonthlyFee: number;
+  applicableMonthlyFee: number;
+  hasCustomMonthlyFee: boolean;
+  classDefaultAdmissionFee: number;
+  hasCustomAdmissionFee: boolean;
+  isNewAdmission: boolean;
+  includeAdmissionFee: boolean;
+  admissionFeeApplied: number;
+  examRate: number;
+  elapsedMonths: number;
+  classFeeStructure: ClassFeeStructure;
+  yearlyTotal: number;
+  totalPayable: number;
+  totalPaid: number;
+  totalDue: number;
+  remainingYearlyBalance: number;
+  previousDuesTotal: number;
+  previousDueItems: StudentDueLineItem[];
+  extraDuesTotal: number;
+  extraDuesPaid: number;
+  extraDuesDue: number;
+  extraDueRows: StudentExtraDueRow[];
+  presentMonth: PresentMonthFeeStatus;
+  monthlyLedger: MonthFeeRow[];
+  examFeeRows: Array<{
+    key: ExamFeeKey;
+    labelEn: string;
+    labelBn: string;
+    payable: number;
+    paid: number;
+    due: number;
+    status: 'paid' | 'partial' | 'due';
+  }>;
+  otherFeeRows: Array<{
+    id: 'admission' | 'session' | 'others';
+    labelEn: string;
+    labelBn: string;
+    payable: number;
+    paid: number;
+    due: number;
+    status: 'paid' | 'partial' | 'due';
+  }>;
+  receiptCount: number;
+  items: StudentFeeBreakdownItem[];
+}
+
+function clampFeeAmount(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return Math.max(0, Math.round(fallback));
+  return Math.max(0, Math.min(1000000, Math.round(n)));
+}
+
+export function createDefaultClassFeeStructure(
+  fallbackSettings?: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee'>
+): ClassFeeStructure {
+  return {
+    monthlyFee: clampFeeAmount(fallbackSettings?.defaultMonthlyFee, 0),
+    admissionFee: 0,
+    examFees: {
+      first_terminal: 0,
+      second_terminal: 0,
+      pre_test: 0,
+      annual: clampFeeAmount(fallbackSettings?.defaultExamFee, 0),
+    },
+    sessionFee: 0,
+    othersFee: 0,
+  };
+}
+
+export function normalizeFeeStructure(
+  input?: unknown,
+  fallbackSettings?: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee'>
+): FeeStructureByYear {
+  const result: FeeStructureByYear = {};
+  if (!input || typeof input !== 'object') return result;
+
+  const yearEntries = Object.entries(input as Record<string, unknown>).slice(0, 12);
+  for (const [rawYear, rawClasses] of yearEntries) {
+    const year = extractEducationYear(rawYear);
+    if (!year || !rawClasses || typeof rawClasses !== 'object') continue;
+    const yearMap: Record<string, ClassFeeStructure> = {};
+    for (const cls of CLASS_LIST) {
+      const rawClassObj = (rawClasses as Record<string, unknown>)[cls];
+      if (!rawClassObj || typeof rawClassObj !== 'object') continue;
+      const obj = rawClassObj as Record<string, unknown>;
+      const rawExam = (obj.examFees && typeof obj.examFees === 'object' ? obj.examFees : {}) as Record<
+        string,
+        unknown
+      >;
+      yearMap[cls] = {
+        monthlyFee: clampFeeAmount(obj.monthlyFee, fallbackSettings?.defaultMonthlyFee ?? 0),
+        admissionFee: clampFeeAmount(obj.admissionFee, 0),
+        examFees: {
+          first_terminal: clampFeeAmount(rawExam.first_terminal, 0),
+          second_terminal: clampFeeAmount(rawExam.second_terminal, 0),
+          pre_test: clampFeeAmount(rawExam.pre_test, 0),
+          annual: clampFeeAmount(rawExam.annual, 0),
+        },
+        sessionFee: clampFeeAmount(obj.sessionFee, 0),
+        othersFee: clampFeeAmount(obj.othersFee, 0),
+      };
+    }
+    if (Object.keys(yearMap).length > 0) {
+      result[year] = yearMap;
+    }
+  }
+  return result;
+}
+
+export function resolveClassFeeStructure(
+  settings: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'>,
+  educationYear: string,
+  className: string
+): ClassFeeStructure {
+  const year = extractEducationYear(educationYear || settings.academicSession);
+  const normalized = normalizeFeeStructure(settings.feeStructure, settings);
+  const saved = normalized[year]?.[className];
+  if (saved) return saved;
+  return createDefaultClassFeeStructure(settings);
+}
+
+export function getEducationYearOptions(
+  activeSession?: string,
+  feeStructure?: FeeStructureByYear
+): string[] {
+  const active = Number(extractEducationYear(activeSession)) || new Date().getFullYear();
+  const years = new Set<string>([
+    String(active - 1),
+    String(active),
+    String(active + 1),
+    String(active + 2),
+  ]);
+  if (feeStructure && typeof feeStructure === 'object') {
+    for (const key of Object.keys(feeStructure)) {
+      const y = extractEducationYear(key);
+      if (y) years.add(y);
+    }
+  }
+  return Array.from(years).sort((a, b) => Number(a) - Number(b));
+}
+
+export function getApplicableMonthlyFee(
+  student: Pick<StudentRecord, 'className' | 'customMonthlyFee'>,
+  settings: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'>,
+  educationYear?: string
+): { classDefault: number; applicable: number; hasCustom: boolean } {
+  const year = extractEducationYear(educationYear || settings.academicSession);
+  const clsFee = resolveClassFeeStructure(settings, year, student.className);
+  const classDefault = clsFee.monthlyFee;
+  const rawCustom = student.customMonthlyFee;
+  const hasCustom =
+    rawCustom !== undefined &&
+    rawCustom !== null &&
+    String(rawCustom).trim() !== '' &&
+    Number.isFinite(Number(rawCustom)) &&
+    Number(rawCustom) >= 0;
+  const applicable = hasCustom ? clampFeeAmount(rawCustom, classDefault) : classDefault;
+  return { classDefault, applicable, hasCustom };
+}
+
+export function getApplicableAdmissionFee(
+  student: Pick<StudentRecord, 'className' | 'dafEnabled' | 'customAdmissionFee'>,
+  settings: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'>,
+  educationYear?: string
+): { classDefault: number; applicable: number; hasCustom: boolean } {
+  const year = extractEducationYear(educationYear || settings.academicSession);
+  const clsFee = resolveClassFeeStructure(settings, year, student.className);
+  const classDefault = clsFee.admissionFee;
+  const rawCustom = student.customAdmissionFee;
+  const hasCustom =
+    (student.dafEnabled === undefined || student.dafEnabled === true) &&
+    rawCustom !== undefined &&
+    rawCustom !== null &&
+    String(rawCustom).trim() !== '' &&
+    Number.isFinite(Number(rawCustom)) &&
+    Number(rawCustom) >= 0;
+  const applicable = hasCustom ? clampFeeAmount(rawCustom, classDefault) : classDefault;
+  return { classDefault, applicable, hasCustom };
+}
+
+export function isNewAdmissionForEducationYear(
+  student: Pick<
+    StudentRecord,
+    'status' | 'session' | 'admissionType' | 'admissionYear' | 'includeAdmissionFee'
+  >,
+  educationYear: string
+): boolean {
+  // Promoted and alumni students are NEVER charged Admission Fee
+  if (student.status === 'promoted' || student.status === 'alumni') return false;
+  // Must be explicitly marked as New Admission (or legacy includeAdmissionFee === true)
+  const isMarkedNew =
+    student.admissionType === 'new_admission' ||
+    (student.admissionType === undefined && student.includeAdmissionFee === true);
+  if (!isMarkedNew) return false;
+  const targetYear = extractEducationYear(educationYear);
+  const studentAdmYear = extractEducationYear(
+    student.admissionYear || student.session || targetYear
+  );
+  return studentAdmYear === targetYear;
+}
+
+export function getClassYearlyFeeTotal(
+  clsFee: ClassFeeStructure,
+  monthlyFeeOverride?: number | null,
+  includeAdmission = false
+): number {
+  const monthly =
+    monthlyFeeOverride !== undefined &&
+    monthlyFeeOverride !== null &&
+    Number.isFinite(Number(monthlyFeeOverride)) &&
+    Number(monthlyFeeOverride) >= 0
+      ? clampFeeAmount(monthlyFeeOverride)
+      : clsFee.monthlyFee;
+  return (
+    monthly * 12 +
+    clsFee.examFees.first_terminal +
+    clsFee.examFees.second_terminal +
+    clsFee.examFees.pre_test +
+    clsFee.examFees.annual +
+    clsFee.sessionFee +
+    clsFee.othersFee +
+    (includeAdmission ? clsFee.admissionFee : 0)
+  );
+}
+
+function parseMonthIndexFromLabel(monthStr?: string): number | null {
+  const raw = String(monthStr || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  for (const m of CALENDAR_MONTHS) {
+    if (
+      lower.includes(m.en.toLowerCase()) ||
+      raw.includes(m.bn) ||
+      new RegExp(`\\b${m.shortEn.toLowerCase()}\\b`).test(lower)
+    ) {
+      return m.index;
+    }
+  }
+  const isoMatch = raw.match(/\b20\d{2}-(\d{2})\b/);
+  if (isoMatch) {
+    const idx = parseInt(isoMatch[1], 10);
+    if (idx >= 1 && idx <= 12) return idx;
+  }
+  return null;
+}
+
+function matchesEducationYearForReceipt(
+  receipt: FeeReceiptRecord,
+  educationYear: string,
+  activeYear: string
+): boolean {
+  if (receipt.session && /\b20\d{2}\b/.test(receipt.session)) {
+    return extractEducationYear(receipt.session) === educationYear;
+  }
+  if (receipt.month && /\b20\d{2}\b/.test(receipt.month)) {
+    return extractEducationYear(receipt.month) === educationYear;
+  }
+  if (receipt.createdAt) {
+    let dt: Date | null = null;
+    if (typeof receipt.createdAt === 'string') {
+      dt = new Date(receipt.createdAt);
+    } else if (typeof receipt.createdAt === 'object' && 'toDate' in receipt.createdAt && typeof receipt.createdAt.toDate === 'function') {
+      dt = receipt.createdAt.toDate();
+    }
+    if (dt && !Number.isNaN(dt.getTime())) {
+      return String(dt.getFullYear()) === educationYear;
+    }
+  }
+  return educationYear === activeYear;
+}
+
+export function findLinkedStudentsForProfile(
+  profile: Pick<UserProfile, 'normalizedPhone' | 'phoneCode' | 'phoneNumber' | 'studentClass' | 'studentRoll' | 'fullName'> | null,
+  students: StudentRecord[]
+): StudentRecord[] {
+  if (!profile || students.length === 0) return [];
+  const profilePhone =
+    profile.normalizedPhone ||
+    normalizePhone(profile.phoneCode || '+880', profile.phoneNumber || '');
+
+  if (profilePhone) {
+    const byPhone = students.filter((s) => s.normalizedPhone === profilePhone);
+    if (byPhone.length > 0) return byPhone;
+  }
+
+  if (profile.studentClass && profile.studentRoll) {
+    const byClassRoll = students.filter(
+      (s) =>
+        s.className.toLowerCase() === profile.studentClass?.toLowerCase() &&
+        String(s.rollNumber).trim().toLowerCase() === String(profile.studentRoll).trim().toLowerCase()
+    );
+    if (byClassRoll.length > 0) return byClassRoll;
+  }
+
+  if (profile.fullName) {
+    const byName = students.filter(
+      (s) => s.fullName.trim().toLowerCase() === profile.fullName.trim().toLowerCase()
+    );
+    if (byName.length > 0) return byName;
+  }
+
+  return [];
+}
+
+export function calculateStudentFeeSummary(
+  student: Pick<
+    StudentRecord,
+    | 'id'
+    | 'className'
+    | 'session'
+    | 'status'
+    | 'admissionType'
+    | 'admissionYear'
+    | 'dafEnabled'
+    | 'customAdmissionFee'
+    | 'dmfEnabled'
+    | 'customMonthlyFee'
+    | 'includeAdmissionFee'
+    | 'extraDues'
+  >,
+  allFees: FeeReceiptRecord[],
+  settings: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'>,
+  targetYear?: string
+): StudentFeeSummary {
+  const activeYear = extractEducationYear(settings.academicSession);
+  const educationYear = extractEducationYear(targetYear || student.session || settings.academicSession);
+  const eduYearNum = Number(educationYear) || new Date().getFullYear();
+
+  const now = new Date();
+  const currentCalYear = now.getFullYear();
+  const currentCalMonth = Math.max(1, Math.min(12, now.getMonth() + 1));
+
+  const isPastYear = eduYearNum < currentCalYear;
+  const isCurrentYear = eduYearNum === currentCalYear;
+  const elapsedMonths = isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0;
+  const presentMonthIndex = isCurrentYear ? currentCalMonth : isPastYear ? 12 : 1;
+
+  const classFeeStructure = resolveClassFeeStructure(settings, educationYear, student.className);
+  const { classDefault, applicable: applicableMonthlyFee, hasCustom: hasCustomMonthlyFee } =
+    getApplicableMonthlyFee(student, settings, educationYear);
+
+  const studentReceipts = allFees.filter(
+    (f) => f.studentId === student.id && matchesEducationYearForReceipt(f, educationYear, activeYear)
+  );
+
+  // Month-by-month paid buckets (1..12)
+  const monthPaidMap: Record<number, number> = {};
+  for (let m = 1; m <= 12; m++) monthPaidMap[m] = 0;
+  let unallocatedMonthlyPool = 0;
+
+  // Exam paid buckets
+  const examPaidMap: Record<ExamFeeKey, number> = {
+    first_terminal: 0,
+    second_terminal: 0,
+    pre_test: 0,
+    annual: 0,
+  };
+  let unallocatedExamPool = 0;
+
+  let paidAdmission = 0;
+  let paidSession = 0;
+  let paidOthers = 0;
+  let paidExtraDuesPool = 0;
+  let totalPaid = 0;
+
+  for (const r of studentReceipts) {
+    const amt = Math.max(0, Number(r.amount) || 0);
+    if (amt <= 0) continue;
+    totalPaid += amt;
+    const kind = (r.feeType || '').toLowerCase();
+
+    if (
+      kind.includes('previous / extra due') ||
+      kind.includes('extra due') ||
+      kind.includes('previous due') ||
+      kind.includes('বকেয়া')
+    ) {
+      paidExtraDuesPool += amt;
+    } else if (kind.includes('monthly') || kind.includes('tuition') || kind.includes('মাসিক')) {
+      const explicitMonth = parseMonthIndexFromLabel(r.month);
+      if (explicitMonth !== null) {
+        const cap = applicableMonthlyFee > 0 ? Math.max(0, applicableMonthlyFee - monthPaidMap[explicitMonth]) : amt;
+        const direct = applicableMonthlyFee > 0 ? Math.min(amt, cap) : amt;
+        monthPaidMap[explicitMonth] += direct;
+        const overflow = amt - direct;
+        if (overflow > 0) unallocatedMonthlyPool += overflow;
+      } else {
+        unallocatedMonthlyPool += amt;
+      }
+    } else if (kind.includes('first terminal') || kind.includes('1st terminal') || kind.includes('প্রথম সাময়িক')) {
+      examPaidMap.first_terminal += amt;
+    } else if (kind.includes('second terminal') || kind.includes('2nd terminal') || kind.includes('দ্বিতীয় সাময়িক')) {
+      examPaidMap.second_terminal += amt;
+    } else if (
+      kind.includes('pre-annual') ||
+      kind.includes('pre annual') ||
+      kind.includes('pre-test') ||
+      kind.includes('pre test') ||
+      kind.includes('প্রাক')
+    ) {
+      examPaidMap.pre_test += amt;
+    } else if (kind.includes('annual') || kind.includes('final') || kind.includes('বার্ষিক')) {
+      examPaidMap.annual += amt;
+    } else if (kind.includes('exam') || kind.includes('পরীক্ষা')) {
+      unallocatedExamPool += amt;
+    } else if (kind.includes('admission') || kind.includes('ভর্তি')) {
+      paidAdmission += amt;
+    } else if (kind.includes('session') || kind.includes('সেশন')) {
+      paidSession += amt;
+    } else {
+      paidOthers += amt;
+    }
+  }
+
+  // Distribute unallocated monthly tuition FIFO across Month 1..12
+  if (unallocatedMonthlyPool > 0) {
+    for (let m = 1; m <= 12 && unallocatedMonthlyPool > 0; m++) {
+      const remainingNeed = Math.max(0, applicableMonthlyFee - monthPaidMap[m]);
+      if (remainingNeed > 0) {
+        const take = Math.min(unallocatedMonthlyPool, remainingNeed);
+        monthPaidMap[m] += take;
+        unallocatedMonthlyPool -= take;
+      }
+    }
+    // Any remaining advance beyond 12 months stays counted in totalPaid and current month
+    if (unallocatedMonthlyPool > 0) {
+      monthPaidMap[presentMonthIndex] += unallocatedMonthlyPool;
+      unallocatedMonthlyPool = 0;
+    }
+  }
+
+  // Distribute generic exam payments FIFO across configured exam fees
+  if (unallocatedExamPool > 0) {
+    for (const ex of EXAM_FEE_OPTIONS) {
+      if (unallocatedExamPool <= 0) break;
+      const target = classFeeStructure.examFees[ex.key];
+      const need = Math.max(0, target - examPaidMap[ex.key]);
+      if (need > 0) {
+        const take = Math.min(unallocatedExamPool, need);
+        examPaidMap[ex.key] += take;
+        unallocatedExamPool -= take;
+      }
+    }
+    if (unallocatedExamPool > 0) {
+      examPaidMap.annual += unallocatedExamPool;
+      unallocatedExamPool = 0;
+    }
+  }
+
+  // Admission Fee applies to students enrolled in this Education Year (or with explicit DAF set)
+  const {
+    classDefault: classDefaultAdmissionFee,
+    applicable: applicableAdmissionFee,
+    hasCustom: hasCustomAdmissionFee,
+  } = getApplicableAdmissionFee(student, settings, educationYear);
+  const isNewAdmission = isNewAdmissionForEducationYear(student, educationYear);
+  const includeAdmissionFee = isNewAdmission;
+  const admissionFeeApplied = isNewAdmission ? applicableAdmissionFee : 0;
+
+  // Build 12-month ledger
+  const monthlyLedger: MonthFeeRow[] = CALENDAR_MONTHS.map((m) => {
+    const payable = applicableMonthlyFee;
+    const paid = Math.min(payable > 0 ? payable : monthPaidMap[m.index], monthPaidMap[m.index]);
+    const due = Math.max(0, payable - paid);
+    const period: MonthFeeRow['period'] = isPastYear
+      ? 'past'
+      : isCurrentYear
+        ? m.index < currentCalMonth
+          ? 'past'
+          : m.index === currentCalMonth
+            ? 'current'
+            : 'upcoming'
+        : 'upcoming';
+    const status: MonthFeeRow['status'] =
+      payable === 0 || due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+    return {
+      monthIndex: m.index,
+      monthNameEn: m.en,
+      monthNameBn: m.bn,
+      payable,
+      paid,
+      due,
+      status,
+      period,
+    };
+  });
+
+  // Present month breakdown
+  const currentMonthDef = CALENDAR_MONTHS[presentMonthIndex - 1] || CALENDAR_MONTHS[0];
+  const presentRow = monthlyLedger[presentMonthIndex - 1] || monthlyLedger[0];
+  const presentMonth: PresentMonthFeeStatus = {
+    monthIndex: currentMonthDef.index,
+    year: educationYear,
+    monthNameEn: currentMonthDef.en,
+    monthNameBn: currentMonthDef.bn,
+    payable: presentRow.payable,
+    paid: presentRow.paid,
+    due: presentRow.due,
+    status: presentRow.status,
+    isCurrentYear,
+  };
+
+  // Exam fee rows
+  const examFeeRows = EXAM_FEE_OPTIONS.map((ex) => {
+    const configured = classFeeStructure.examFees[ex.key];
+    const paid = examPaidMap[ex.key];
+    const payable = Math.max(configured, paid);
+    const due = Math.max(0, configured - paid);
+    const status: 'paid' | 'partial' | 'due' =
+      configured === 0 && paid === 0 ? 'paid' : due === 0 ? 'paid' : paid > 0 ? 'partial' : 'due';
+    return {
+      key: ex.key,
+      labelEn: ex.nameEn,
+      labelBn: ex.nameBn,
+      payable,
+      paid,
+      due,
+      status,
+    };
+  });
+
+  // Other fee rows (Admission ONLY for New Admission, Session, Others)
+  const admissionPayable = isNewAdmission ? Math.max(admissionFeeApplied, paidAdmission) : 0;
+  const admissionDue = isNewAdmission ? Math.max(0, admissionFeeApplied - paidAdmission) : 0;
+  const sessionPayable = Math.max(classFeeStructure.sessionFee, paidSession);
+  const sessionDue = Math.max(0, classFeeStructure.sessionFee - paidSession);
+  const othersPayable = Math.max(classFeeStructure.othersFee, paidOthers);
+  const othersDue = Math.max(0, classFeeStructure.othersFee - paidOthers);
+
+  const otherFeeRows: StudentFeeSummary['otherFeeRows'] = [
+    ...(isNewAdmission
+      ? [
+          {
+            id: 'admission' as const,
+            labelEn: hasCustomAdmissionFee ? 'Admission Fee (DAF Discounted)' : 'Admission Fee',
+            labelBn: hasCustomAdmissionFee ? 'ভর্তি ফি (DAF ডিসকাউন্ট)' : 'ভর্তি ফি',
+            payable: admissionPayable,
+            paid: paidAdmission,
+            due: admissionDue,
+            status: (admissionDue === 0 ? 'paid' : paidAdmission > 0 ? 'partial' : 'due') as 'paid' | 'partial' | 'due',
+          },
+        ]
+      : []),
+    ...(sessionPayable > 0
+      ? [
+          {
+            id: 'session' as const,
+            labelEn: 'Session Fee',
+            labelBn: 'সেশন ফি',
+            payable: sessionPayable,
+            paid: paidSession,
+            due: sessionDue,
+            status: (sessionDue === 0 ? 'paid' : paidSession > 0 ? 'partial' : 'due') as 'paid' | 'partial' | 'due',
+          },
+        ]
+      : []),
+    ...(othersPayable > 0
+      ? [
+          {
+            id: 'others' as const,
+            labelEn: 'Others Fee',
+            labelBn: 'অন্যান্য ফি',
+            payable: othersPayable,
+            paid: paidOthers,
+            due: othersDue,
+            status: (othersDue === 0 ? 'paid' : paidOthers > 0 ? 'partial' : 'due') as 'paid' | 'partial' | 'due',
+          },
+        ]
+      : []),
+  ];
+
+  // Build Previous Dues list (unpaid past months + unpaid arrived exam/admission/session/others fees)
+  const previousDueItems: StudentDueLineItem[] = [];
+  for (const row of monthlyLedger) {
+    if (row.period === 'past' && row.due > 0) {
+      previousDueItems.push({
+        id: `month-${row.monthIndex}`,
+        category: 'month',
+        labelEn: `${row.monthNameEn} ${educationYear} Monthly Fee`,
+        labelBn: `${row.monthNameBn} ${toBanglaDigits(educationYear)} মাসিক বেতন`,
+        payable: row.payable,
+        paid: row.paid,
+        due: row.due,
+      });
+    }
+  }
+
+  if (includeAdmissionFee && admissionDue > 0 && (isPastYear || isCurrentYear)) {
+    previousDueItems.push({
+      id: 'admission',
+      category: 'admission',
+      labelEn: hasCustomAdmissionFee ? 'Admission Fee (DAF)' : 'Admission Fee',
+      labelBn: hasCustomAdmissionFee ? 'ভর্তি ফি (DAF)' : 'ভর্তি ফি',
+      payable: admissionFeeApplied,
+      paid: paidAdmission,
+      due: admissionDue,
+    });
+  }
+  if (sessionDue > 0 && (isPastYear || isCurrentYear)) {
+    previousDueItems.push({
+      id: 'session',
+      category: 'session',
+      labelEn: 'Session Fee',
+      labelBn: 'সেশন ফি',
+      payable: classFeeStructure.sessionFee,
+      paid: paidSession,
+      due: sessionDue,
+    });
+  }
+  for (const ex of EXAM_FEE_OPTIONS) {
+    const exRow = examFeeRows.find((r) => r.key === ex.key);
+    if (!exRow || exRow.due <= 0) continue;
+    const isDueBySchedule = isPastYear || (isCurrentYear && currentCalMonth >= ex.dueMonth);
+    if (isDueBySchedule) {
+      previousDueItems.push({
+        id: `exam-${ex.key}`,
+        category: 'exam',
+        labelEn: `${ex.nameEn} Fee`,
+        labelBn: `${ex.nameBn} ফি`,
+        payable: classFeeStructure.examFees[ex.key],
+        paid: exRow.paid,
+        due: exRow.due,
+      });
+    }
+  }
+  if (othersDue > 0 && (isPastYear || isCurrentYear)) {
+    previousDueItems.push({
+      id: 'others',
+      category: 'others',
+      labelEn: 'Others Fee',
+      labelBn: 'অন্যান্য ফি',
+      payable: classFeeStructure.othersFee,
+      paid: paidOthers,
+      due: othersDue,
+    });
+  }
+
+  // Manual Previous / Extra Due Fee items added by Admin / Headteacher / Accountant
+  const matchingExtraDues = (Array.isArray(student.extraDues) ? student.extraDues : []).filter((d) => {
+    if (!d || typeof d !== 'object') return false;
+    const amt = Math.max(0, Math.round(Number(d.amount) || 0));
+    if (amt <= 0) return false;
+    if (!d.educationYear) return true;
+    return extractEducationYear(d.educationYear) === educationYear;
+  });
+
+  let remainingExtraPaidPool = paidExtraDuesPool;
+  const extraDueRows: StudentExtraDueRow[] = matchingExtraDues.map((d) => {
+    const amount = Math.max(0, Math.round(Number(d.amount) || 0));
+    const paid = Math.min(amount, remainingExtraPaidPool);
+    remainingExtraPaidPool = Math.max(0, remainingExtraPaidPool - paid);
+    const due = Math.max(0, amount - paid);
+    const status: StudentExtraDueRow['status'] = due === 0 ? 'paid' : paid > 0 ? 'partial' : 'due';
+    return {
+      id: d.id,
+      note: String(d.note || 'Previous / Extra Due').trim(),
+      educationYear: extractEducationYear(d.educationYear || educationYear),
+      amount,
+      paid,
+      due,
+      status,
+      addedByName: d.addedByName,
+      addedAt: d.addedAt || '',
+    };
+  });
+
+  const extraDuesTotal = extraDueRows.reduce((s, r) => s + r.amount, 0);
+  const extraDuesPaid = extraDueRows.reduce((s, r) => s + r.paid, 0);
+  const extraDuesDue = extraDueRows.reduce((s, r) => s + r.due, 0);
+
+  for (const exDue of extraDueRows) {
+    if (exDue.due > 0) {
+      previousDueItems.push({
+        id: `extra-due-${exDue.id}`,
+        category: 'extra_due',
+        labelEn: `Previous / Extra Due: ${exDue.note}`,
+        labelBn: `পূর্ববর্তী / বকেয়া ফি: ${exDue.note}`,
+        payable: exDue.amount,
+        paid: exDue.paid,
+        due: exDue.due,
+      });
+    }
+  }
+
+  const previousDuesTotal = previousDueItems.reduce((sum, item) => sum + item.due, 0);
+
+  // Full Education Year Total:
+  // New Admission: Admission Fee + (12 × Monthly) + 4 Exam Fees + Session + Others + Extra Dues
+  // Existing / Regular / Promoted: (12 × Monthly) + 4 Exam Fees + Session + Others + Extra Dues
+  const yearlyTotal =
+    admissionFeeApplied +
+    12 * applicableMonthlyFee +
+    classFeeStructure.examFees.first_terminal +
+    classFeeStructure.examFees.second_terminal +
+    classFeeStructure.examFees.pre_test +
+    classFeeStructure.examFees.annual +
+    classFeeStructure.sessionFee +
+    classFeeStructure.othersFee +
+    extraDuesTotal;
+
+  const remainingYearlyBalance = Math.max(0, yearlyTotal - totalPaid);
+  const totalDue = previousDuesTotal + (isCurrentYear ? presentMonth.due : 0);
+  const totalExamConfigured =
+    classFeeStructure.examFees.first_terminal +
+    classFeeStructure.examFees.second_terminal +
+    classFeeStructure.examFees.pre_test +
+    classFeeStructure.examFees.annual;
+
+  // Backward-compatible summary items list
+  const paidMonthlyTotal = monthlyLedger.reduce((s, m) => s + m.paid, 0);
+  const monthlyYearlyPayable = 12 * applicableMonthlyFee;
+  const monthlyYearlyDue = Math.max(0, monthlyYearlyPayable - paidMonthlyTotal);
+  const totalExamPaid = examFeeRows.reduce((s, e) => s + e.paid, 0);
+  const totalExamDue = examFeeRows.reduce((s, e) => s + e.due, 0);
+
+  const items: StudentFeeBreakdownItem[] = [
+    {
+      id: 'tuition',
+      label: 'Monthly Fee (12 Months)',
+      labelBn: 'মাসিক বেতন (১২ মাস)',
+      detail: `12 × ৳${applicableMonthlyFee.toLocaleString()} (${educationYear})`,
+      payable: monthlyYearlyPayable,
+      paid: paidMonthlyTotal,
+      due: monthlyYearlyDue,
+      status: monthlyYearlyDue === 0 ? 'paid' : paidMonthlyTotal > 0 ? 'partial' : 'due',
+    },
+    ...(totalExamConfigured > 0 || totalExamPaid > 0
+      ? [
+          {
+            id: 'exam',
+            label: 'Examination Fees (4 Exams)',
+            labelBn: 'পরীক্ষার ফি (৪টি পরীক্ষা)',
+            detail: `Education Year ${educationYear}`,
+            payable: Math.max(totalExamConfigured, totalExamPaid),
+            paid: totalExamPaid,
+            due: totalExamDue,
+            status: (totalExamDue === 0 ? 'paid' : totalExamPaid > 0 ? 'partial' : 'due') as
+              | 'paid'
+              | 'partial'
+              | 'due',
+          },
+        ]
+      : []),
+    ...otherFeeRows.map((o) => ({
+      id: o.id,
+      label: o.labelEn,
+      labelBn: o.labelBn,
+      detail: `Education Year ${educationYear}`,
+      payable: o.payable,
+      paid: o.paid,
+      due: o.due,
+      status: o.status,
+    })),
+    ...(extraDuesTotal > 0 || paidExtraDuesPool > 0
+      ? [
+          {
+            id: 'extra_due',
+            label: 'Previous / Extra Due Fee',
+            labelBn: 'পূর্ববর্তী / বকেয়া ফি',
+            detail: `${extraDueRows.length} item(s)`,
+            payable: Math.max(extraDuesTotal, paidExtraDuesPool),
+            paid: extraDuesPaid,
+            due: extraDuesDue,
+            status: (extraDuesDue === 0 ? 'paid' : extraDuesPaid > 0 ? 'partial' : 'due') as
+              | 'paid'
+              | 'partial'
+              | 'due',
+          },
+        ]
+      : []),
+  ];
+
+  return {
+    educationYear,
+    monthlyRate: applicableMonthlyFee,
+    classDefaultMonthlyFee: classDefault,
+    applicableMonthlyFee,
+    hasCustomMonthlyFee,
+    classDefaultAdmissionFee,
+    hasCustomAdmissionFee,
+    isNewAdmission,
+    includeAdmissionFee,
+    admissionFeeApplied,
+    examRate: totalExamConfigured || Math.max(0, Number(settings.defaultExamFee) || 0),
+    elapsedMonths,
+    classFeeStructure,
+    yearlyTotal,
+    totalPayable: yearlyTotal,
+    totalPaid,
+    totalDue,
+    remainingYearlyBalance,
+    previousDuesTotal,
+    previousDueItems,
+    extraDuesTotal,
+    extraDuesPaid,
+    extraDuesDue,
+    extraDueRows,
+    presentMonth,
+    monthlyLedger,
+    examFeeRows,
+    otherFeeRows,
+    receiptCount: studentReceipts.length,
+    items,
+  };
+}
+
+/**
+ * Strictly sort student roll numbers numerically in ascending order (1, 2, 3, 10, 11...).
+ */
+export function compareRollAsc(aRoll?: string | number | null, bRoll?: string | number | null): number {
+  const aStr = String(aRoll ?? '').trim();
+  const bStr = String(bRoll ?? '').trim();
+  const aMatch = aStr.match(/\d+/);
+  const bMatch = bStr.match(/\d+/);
+  const aNum = aMatch ? parseInt(aMatch[0], 10) : Number.NaN;
+  const bNum = bMatch ? parseInt(bMatch[0], 10) : Number.NaN;
+  if (!Number.isNaN(aNum) && !Number.isNaN(bNum) && aNum !== bNum) {
+    return aNum - bNum;
+  }
+  return aStr.localeCompare(bStr, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+const BANGLA_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function toBanglaDigits(value: string | number | undefined | null): string {
+  const str = String(value ?? '');
+  return str.replace(/\d/g, (d) => BANGLA_DIGITS[Number(d)] ?? d);
+}
+
+export function getLocalizedSchoolName(settings: Pick<SchoolSettings, 'language' | 'schoolName' | 'schoolNameBn'>): string {
+  return settings.language === 'bn'
+    ? settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
+    : settings.schoolName || 'Council Collegiate School and College';
+}
+
+export function getLocalizedHeadteacherName(
+  settings: Pick<SchoolSettings, 'language' | 'headteacherName' | 'headteacherNameBn'>
+): string {
+  return settings.language === 'bn'
+    ? settings.headteacherNameBn || 'মোঃ সোহেল রানা'
+    : settings.headteacherName || 'Md. Sohel Rana';
+}
+
+export function getOfficialPrintableMeta(settings: SchoolSettings): {
+  primaryName: string;
+  secondaryName: string;
+  locationLine: string;
+  codesLine: string;
+} {
+  const isBn = settings.language === 'bn';
+  const schoolCode = settings.schoolCode || '491957';
+  const emisCode = settings.emisCode || '00702040143';
+  const estd = settings.establishedYear || '2024';
+
+  const union = isBn
+    ? settings.unionWardBn || '১নং ধর্মগড়'
+    : settings.unionWard || 'No. 1 Dharmagarh';
+  const upazila = isBn
+    ? settings.upazilaBn || 'রানীসংকৈল'
+    : settings.upazila || 'Ranishankail';
+  const district = isBn
+    ? settings.districtBn || 'ঠাকুরগাঁও'
+    : settings.district || 'Thakurgaon';
+  const division = isBn
+    ? settings.divisionBn || 'রংপুর'
+    : settings.division || 'Rangpur';
+
+  const locationLine = isBn
+    ? `${union}, ${upazila}, ${district}, ${division} · স্থাপিত: ${toBanglaDigits(estd)}`
+    : `${union}, ${upazila}, ${district}, ${division} · ESTD: ${estd}`;
+
+  const codesLine = isBn
+    ? `স্কুল কোড: ${toBanglaDigits(schoolCode)} · ইএমআইএস কোড: ${toBanglaDigits(emisCode)}`
+    : `School Code: ${schoolCode} · EMIS Code: ${emisCode}`;
+
+  return {
+    primaryName: isBn
+      ? settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
+      : settings.schoolName || 'Council Collegiate School and College',
+    secondaryName: isBn
+      ? settings.schoolName || 'Council Collegiate School and College'
+      : settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+    locationLine,
+    codesLine,
+  };
+}
+
+
+
