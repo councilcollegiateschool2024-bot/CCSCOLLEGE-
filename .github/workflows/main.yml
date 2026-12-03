@@ -37,7 +37,12 @@ jobs:
           {
             "appId": "com.ccscollege.app",
             "appName": "Council Collegiate School",
-            "webDir": "dist"
+            "webDir": "dist",
+            "plugins": {
+              "CapacitorHttp": {
+                "enabled": true
+              }
+            }
           }
           EOF
           if [ ! -d "android" ]; then
