@@ -735,3 +735,42 @@ export async function restoreInitialBackupApi(payload: {
     };
     writeLocalStore(merged);
     return {
+      ok: true,
+      counts: {
+        students: merged.students.length,
+        staff: merged.staff.length,
+        attendance: merged.attendance.length,
+        results: merged.results.length,
+        fees: merged.fees.length,
+        notices: merged.notices.length,
+        certificates: merged.certificates.length,
+      },
+    };
+  }
+}
+
+export async function autoRestoreFromDriveApi(url?: string): Promise<{
+  ok: boolean;
+  restored: boolean;
+  syncedAt?: string;
+  counts?: {
+    students: number;
+    staff: number;
+    attendance: number;
+    results: number;
+    fees: number;
+    notices: number;
+    certificates: number;
+  };
+}> {
+  try {
+    const data = await apiJson<{ ok: boolean; restored: boolean }>('/api/gdrive/auto-restore', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    });
+    if (typeof data?.restored === 'boolean') return data;
+    throw new Error('NO_BACKEND_SERVER');
+  } catch {
+    return { ok: true, restored: false };
+  }
+}
