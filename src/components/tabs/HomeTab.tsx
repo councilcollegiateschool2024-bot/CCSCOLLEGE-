@@ -366,22 +366,22 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           )}
         </div>
 
-        {/* Student Quick Actions Strip */}
+        {/* Student Quick Actions Grid (100% mobile-fit, zero horizontal cutoff) */}
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {studentQuickActions.map((action) => (
               <button
                 key={action.id}
                 type="button"
                 onClick={action.onClick}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 shrink-0"
+                className="w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 text-left"
               >
                 <span
                   className={`w-7 h-7 rounded-full ${action.iconBg} flex items-center justify-center shrink-0`}
                 >
                   {action.icon}
                 </span>
-                <span className="text-sm font-semibold text-[#050505] whitespace-nowrap">
+                <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate">
                   {action.label}
                 </span>
               </button>
@@ -660,23 +660,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   ].filter((a) => a.visible);
 
   return (
-    <div className="space-y-4">
-      {/* Horizontal Quick Action Strip */}
+    <div className="space-y-4 w-full max-w-full overflow-x-hidden">
+      {/* Responsive Quick Actions Grid (100% mobile-fit, zero horizontal cutoff) */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {quickActions.map((action) => (
             <button
               key={action.id}
               type="button"
               onClick={action.onClick}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 shrink-0"
+              className="w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 text-left"
             >
               <span
                 className={`w-7 h-7 rounded-full ${action.iconBg} flex items-center justify-center shrink-0`}
               >
                 {action.icon}
               </span>
-              <span className="text-sm font-semibold text-[#050505] whitespace-nowrap">
+              <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate">
                 {action.label}
               </span>
             </button>
@@ -689,13 +689,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
         <button
           type="button"
           onClick={() => onOpenSubPage('students')}
-          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left hover:bg-[#FAFBFD] transition-colors"
+          className="min-w-0 bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 sm:p-4 text-left hover:bg-[#FAFBFD] transition-colors"
         >
-          <div className="flex items-center justify-between">
-            <span className="w-9 h-9 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="w-9 h-9 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
               <GraduationCap className="w-5 h-5" />
             </span>
-            <span className="text-xs text-[#65676B]">
+            <span className="text-[11px] sm:text-xs text-[#65676B] truncate">
               {tx(language, 'Session', 'শিক্ষাবর্ষ')}{' '}
               {fmtDigits(settings.academicSession, language)}
             </span>
@@ -703,7 +703,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           <p className="text-2xl sm:text-3xl font-extrabold text-[#050505] font-mono-num mt-3">
             {fmtDigits(students.length, language)}
           </p>
-          <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
+          <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5 truncate">
             {t.totalStudents}
           </p>
         </button>
@@ -714,20 +714,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
             ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole) &&
               onOpenSubPage('staff')
           }
-          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left hover:bg-[#FAFBFD] transition-colors"
+          className="min-w-0 bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 sm:p-4 text-left hover:bg-[#FAFBFD] transition-colors"
         >
-          <div className="flex items-center justify-between">
-            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
               <Users className="w-5 h-5" />
             </span>
-            <span className="text-xs text-[#65676B]">
+            <span className="text-[11px] sm:text-xs text-[#65676B] truncate">
               {fmtDigits(staff.length, language)} {tx(language, 'total staff', 'মোট সদস্য')}
             </span>
           </div>
           <p className="text-2xl sm:text-3xl font-extrabold text-[#050505] font-mono-num mt-3">
             {fmtDigits(teacherCount, language)}
           </p>
-          <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
+          <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5 truncate">
             {t.totalTeachers}
           </p>
         </button>

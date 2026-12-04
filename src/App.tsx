@@ -180,7 +180,6 @@ const PortalShell: React.FC = () => {
   const [registerAccountType, setRegisterAccountType] = useState<'teacher' | 'staff' | 'student'>('teacher');
   const [designation, setDesignation] = useState('');
   const [studentClass, setStudentClass] = useState<string>(CLASS_LIST[0]);
-  const [studentRoll, setStudentRoll] = useState('');
   const [guardianName, setGuardianName] = useState('');
   const [regPresentAddress, setRegPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
   const [regPermanentAddress, setRegPermanentAddress] = useState<StructuredAddress>(createEmptyAddress());
@@ -430,10 +429,6 @@ const PortalShell: React.FC = () => {
         setAuthError(tx(language, "Please select the child's Class.", 'অনুগ্রহ করে শ্রেণি নির্বাচন করুন।'));
         return;
       }
-      if (!studentRoll.trim()) {
-        setAuthError(tx(language, "Please enter the child's Roll Number.", 'অনুগ্রহ করে রোল নম্বর লিখুন।'));
-        return;
-      }
       if (guardianName.trim().length < 2) {
         setAuthError(tx(language, "Please enter the Guardian's Name.", 'অনুগ্রহ করে অভিভাবকের নাম লিখুন।'));
         return;
@@ -463,7 +458,6 @@ const PortalShell: React.FC = () => {
         designation: registerAccountType !== 'student' ? designation.trim() : undefined,
         guardianName: registerAccountType === 'student' ? guardianName.trim() : undefined,
         studentClass: registerAccountType === 'student' ? studentClass : undefined,
-        studentRoll: registerAccountType === 'student' ? studentRoll.trim() : undefined,
         presentAddress: hasAddressData(regPresentAddress) ? regPresentAddress : undefined,
         permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
         sameAsPresentAddress: regSameAsPresent,
@@ -483,7 +477,6 @@ const PortalShell: React.FC = () => {
       setMotherName('');
       setMotherNameBn('');
       setDesignation('');
-      setStudentRoll('');
       setGuardianName('');
       setRegPresentAddress(createEmptyAddress());
       setRegPermanentAddress(createEmptyAddress());
@@ -618,7 +611,7 @@ const PortalShell: React.FC = () => {
   // Loading state
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#F0F2F5] flex flex-col items-center justify-center p-6 gap-4">
+      <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F0F2F5] flex flex-col items-center justify-center p-6 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
         <div className="w-20 h-20 rounded-full bg-white p-0.5 shadow-md border-2 border-[#D4A017] overflow-hidden">
           <img
             src={schoolLogoUrl}
@@ -641,8 +634,8 @@ const PortalShell: React.FC = () => {
   // Signed-out Mobile Number & Password Login / Register Screen
   if (!authUser) {
     return (
-      <div className="min-h-screen bg-[#F0F2F5] flex flex-col items-center justify-center p-4 py-6 gap-4">
-        <div className="w-full max-w-md bg-white rounded-2xl shadow-sm p-6 sm:p-7 space-y-5">
+      <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F0F2F5] flex flex-col items-center justify-center px-4 pb-6 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
+        <div className="w-full max-w-md bg-white rounded-2xl shadow-sm p-5 sm:p-7 space-y-5">
           {/* Top-right Strict Language Switcher (EN / বাংলা) */}
           <div className="flex justify-end -mb-2">
             <div
@@ -1101,38 +1094,22 @@ const PortalShell: React.FC = () => {
 
                   {registerAccountType === 'student' && (
                     <>
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="text-xs font-semibold text-[#65676B]">
-                            {tx(language, 'Class *', 'শ্রেণি *')}
-                          </label>
-                          <select
-                            required
-                            value={studentClass}
-                            onChange={(e) => setStudentClass(e.target.value)}
-                            className="mt-1 w-full h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                          >
-                            {CLASS_LIST.map((cls) => (
-                              <option key={cls} value={cls}>
-                                {localizeClassName(cls, language)}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="text-xs font-semibold text-[#65676B]">
-                            {tx(language, 'Roll Number *', 'রোল নম্বর *')}
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            maxLength={30}
-                            value={studentRoll}
-                            onChange={(e) => setStudentRoll(e.target.value)}
-                            placeholder={tx(language, 'e.g., 101', 'যেমন: ১০১')}
-                            className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                          />
-                        </div>
+                      <div>
+                        <label className="text-xs font-semibold text-[#65676B]">
+                          {tx(language, 'Class *', 'শ্রেণি *')}
+                        </label>
+                        <select
+                          required
+                          value={studentClass}
+                          onChange={(e) => setStudentClass(e.target.value)}
+                          className="mt-1 w-full h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                        >
+                          {CLASS_LIST.map((cls) => (
+                            <option key={cls} value={cls}>
+                              {localizeClassName(cls, language)}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div>
                         <label className="text-xs font-semibold text-[#65676B]">
@@ -1725,10 +1702,10 @@ const PortalShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F0F2F5] flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F0F2F5] flex flex-col">
       {activeSubPage ? (
-        <header className="no-print sticky top-0 z-30 bg-white border-b border-[#E4E6EB] h-14 px-3 sm:px-5 flex items-center gap-3">
-          <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-2.5">
+        <header className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)] px-3 sm:px-5">
+          <div className="max-w-7xl w-full mx-auto h-14 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1738,7 +1715,7 @@ const PortalShell: React.FC = () => {
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
-              <h1 className="text-lg font-bold text-[#050505] leading-none truncate">
+              <h1 className="text-base sm:text-lg font-bold text-[#050505] leading-none truncate">
                 {getSubPageTitle(activeSubPage)}
               </h1>
             </div>
@@ -1756,7 +1733,7 @@ const PortalShell: React.FC = () => {
           </div>
         </header>
       ) : (
-        <div className="no-print bg-white border-b border-[#E4E6EB] lg:sticky lg:top-0 lg:z-30">
+        <div className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
           <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-4">
             {/* Left: School Logo + School Name */}
             <div className="flex items-center gap-2 min-w-0">
@@ -1890,7 +1867,7 @@ const PortalShell: React.FC = () => {
 
           <nav
             aria-label={tx(language, 'Mobile Primary Navigation', 'মোবাইল নেভিগেশন')}
-            className="lg:hidden sticky top-0 z-30 bg-white border-t border-[#E4E6EB] grid grid-cols-5 h-14"
+            className="lg:hidden bg-white border-t border-[#E4E6EB] grid grid-cols-5 h-14 w-full max-w-full"
           >
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -1960,12 +1937,12 @@ const PortalShell: React.FC = () => {
       {/* ====================================================================
           MAIN CONTENT WORKSPACE (Mobile-first + Full 1440px Desktop Presence)
          ==================================================================== */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4 overflow-x-hidden">
         <div
           className={
             activeSubPage
-              ? 'max-w-4xl mx-auto'
-              : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start'
+              ? 'max-w-4xl mx-auto w-full min-w-0'
+              : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start w-full min-w-0'
           }
         >
           {/* Left Desktop Rail (Facebook-style left sidebar on >= 1024px for primary tabs) */}
@@ -2017,7 +1994,7 @@ const PortalShell: React.FC = () => {
           )}
 
           {/* Primary Center Column */}
-          <div className={activeSubPage ? 'w-full' : 'lg:col-span-6 w-full'}>
+          <div className={activeSubPage ? 'w-full min-w-0' : 'lg:col-span-6 w-full min-w-0'}>
             {activeSubPage ? (
               renderSubPage(activeSubPage)
             ) : activeTab === 'home' ? (

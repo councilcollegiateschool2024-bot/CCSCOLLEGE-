@@ -14,6 +14,14 @@
     --fb-red: #E41E3F;
   }
 
+  html,
+  body,
+  #root {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
   body {
     font-family: 'DM Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--fb-bg);

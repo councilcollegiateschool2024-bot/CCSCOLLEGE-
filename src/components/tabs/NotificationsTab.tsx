@@ -64,7 +64,10 @@ import {
   type UploadedDocumentFile,
   type UserProfile,
 } from '../../types';
-import { AdmissionOverrideModal } from '../AdmissionOverrideModal';
+import {
+  AdmissionApprovalModal,
+  type AdmissionApprovalPayload,
+} from '../AdmissionApprovalModal';
 import { DocumentPreviewModal } from '../DocumentUploadSection';
 
 interface NotificationsTabProps {
@@ -83,6 +86,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     language,
     settings,
     markSystem,
+    students,
     staff,
     notifications,
     admissions,
@@ -164,8 +168,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     return map;
   }, [markSystem]);
 
-  // Override safeguard modal when Admin/Headteacher tries to approve with unresolved red-marked errors
-  const [overrideAdmission, setOverrideAdmission] = useState<AdmissionRecord | null>(null);
+  // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
+  const [approveAdmissionTarget, setApproveAdmissionTarget] = useState<AdmissionRecord | null>(null);
 
   const relevant = useMemo(
     () =>
@@ -465,20 +469,15 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
 
   const handleApproveLinked = async () => {
     if (!linkedDetails || !canReviewActions) return;
-    if (
-      linkedDetails.kind === 'admission' &&
-      hasUnresolvedAdmissionMismatches(linkedDetails.record)
-    ) {
-      // Block immediate approval — require mandatory Override Reason or resolving errors first
-      setOverrideAdmission(linkedDetails.record);
+    if (linkedDetails.kind === 'admission') {
+      // Always open Headteacher approval modal to assign Roll Number, Section & Academic Session
+      setApproveAdmissionTarget(linkedDetails.record);
       return;
     }
 
     setActionBusy(true);
     try {
-      if (linkedDetails.kind === 'admission') {
-        await approveAdmission(linkedDetails.record);
-      } else if (linkedDetails.kind === 'leave') {
+      if (linkedDetails.kind === 'leave') {
         await approveLeave(linkedDetails.record);
       } else if (linkedDetails.kind === 'user') {
         await updateUserAccount(linkedDetails.record.id, { status: 'approved' });
@@ -529,12 +528,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     }
   };
 
-  const handleConfirmOverrideApprove = async (overrideReason: string) => {
-    if (!overrideAdmission) return;
+  const handleConfirmAdmissionApprove = async (payload: AdmissionApprovalPayload) => {
+    if (!approveAdmissionTarget) return;
     setActionBusy(true);
     try {
-      await approveAdmission(overrideAdmission, { overrideReason });
-      setOverrideAdmission(null);
+      await approveAdmission(approveAdmissionTarget, payload);
+      setApproveAdmissionTarget(null);
       setEditingAdmission(false);
       setConfirmReject(false);
     } catch (err) {
@@ -2495,19 +2494,21 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         </div>
       )}
 
-      {/* Mandatory Override Reason Modal for Admission Mismatches */}
-      {overrideAdmission && (
-        <AdmissionOverrideModal
-          admission={overrideAdmission}
+      {/* Headteacher / Admin Approval Modal — Assign Roll Number, Section & Academic Session */}
+      {approveAdmissionTarget && (
+        <AdmissionApprovalModal
+          admission={approveAdmissionTarget}
+          students={students}
+          defaultSession={settings.academicSession}
           language={language}
           busy={actionBusy}
-          onCancel={() => setOverrideAdmission(null)}
+          onCancel={() => setApproveAdmissionTarget(null)}
           onFixFirst={() => {
-            const target = overrideAdmission;
-            setOverrideAdmission(null);
+            const target = approveAdmissionTarget;
+            setApproveAdmissionTarget(null);
             startEditingAdmission(target);
           }}
-          onConfirmOverride={handleConfirmOverrideApprove}
+          onConfirmApprove={handleConfirmAdmissionApprove}
         />
       )}
 

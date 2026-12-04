@@ -408,7 +408,12 @@ interface SchoolContextValue {
   ) => Promise<void>;
   approveAdmission: (
     admission: AdmissionRecord,
-    options?: { overrideReason?: string }
+    options?: {
+      rollNumber?: string;
+      section?: string;
+      session?: string;
+      overrideReason?: string;
+    }
   ) => Promise<void>;
   rejectAndDeleteAdmission: (admission: AdmissionRecord) => Promise<void>;
   syncMarksheetSnapshot: (result: ExamResultRecord) => Promise<void>;
@@ -3678,15 +3683,47 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           'Please resolve the red-marked verification errors first or provide a mandatory Override Reason.'
         );
       }
+
+      const classStudents = students.filter(
+        (s) => s.status !== 'alumni' && s.className === admission.appliedClass
+      );
+      const assignedSection = (options?.section || 'A').trim().slice(0, 20) || 'A';
+      const assignedSession =
+        (options?.session || settings.academicSession || '2026').trim().slice(0, 32) ||
+        settings.academicSession;
+      const assignedRoll =
+        (options?.rollNumber || '').trim().slice(0, 30) || String(classStudents.length + 1);
+
       if (isMobileMode) {
         await runSchoolActionApi('approveAdmission', {
           admissionId: admission.id,
+          rollNumber: assignedRoll,
+          section: assignedSection,
+          session: assignedSession,
           ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
         });
         await refreshServerState();
-        pushToast('success', `${admission.applicantName} approved and enrolled`);
+        pushToast(
+          'success',
+          `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
+        );
         return;
       }
+
+      const duplicate = students.find(
+        (s) =>
+          s.status !== 'alumni' &&
+          s.className === admission.appliedClass &&
+          (s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
+          (!s.session || s.session.trim().toLowerCase() === assignedSession.toLowerCase()) &&
+          String(s.rollNumber || '').trim().toLowerCase() === assignedRoll.toLowerCase()
+      );
+      if (duplicate) {
+        throw new Error(
+          `Roll ${assignedRoll} is already assigned to ${duplicate.fullName} in Class ${admission.appliedClass} (Section ${assignedSection}, Session ${assignedSession}).`
+        );
+      }
+
       try {
         const approverName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
         const nowIso = new Date().toISOString();
@@ -3702,8 +3739,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : {}),
           updatedAt: serverTimestamp(),
         });
-        const classStudents = students.filter((s) => s.className === admission.appliedClass);
-        const nextRoll = String(classStudents.length + 101);
         const stuId = generateSafeId('stu');
         await setDoc(doc(db, 'students', stuId), {
           fullName: admission.applicantName.slice(0, 120),
@@ -3713,9 +3748,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           motherName: (admission.motherName || '').slice(0, 120),
           motherNameBn: (admission.motherNameBn || '').slice(0, 120),
           className: admission.appliedClass.slice(0, 40),
-          section: 'A',
-          rollNumber: nextRoll,
-          session: settings.academicSession,
+          section: assignedSection,
+          rollNumber: assignedRoll,
+          session: assignedSession,
           guardianName: admission.guardianName.slice(0, 120),
           phoneCode: admission.phoneCode || '+880',
           phoneNumber: admission.phoneNumber || '',
@@ -3734,7 +3769,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           gender: admission.gender || 'Male',
           status: 'active',
           admissionType: admission.admissionType === 'regular' ? 'regular' : 'new_admission',
-          admissionYear: (admission.admissionYear || settings.academicSession).slice(0, 16),
+          admissionYear: assignedSession.slice(0, 16),
           includeAdmissionFee: admission.admissionType !== 'regular',
           ...(admission.dafEnabled ? { dafEnabled: true } : {}),
           ...(admission.dafEnabled && admission.customAdmissionFee !== undefined && admission.customAdmissionFee !== null
@@ -3744,18 +3779,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(admission.dmfEnabled && admission.customMonthlyFee !== undefined && admission.customMonthlyFee !== null
             ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customMonthlyFee) || 0))) }
             : {}),
-          qrCodeValue: `CCS|STUDENT|${stuId}|${admission.applicantName}|${admission.appliedClass}|${nextRoll}`.slice(0, 120),
+          qrCodeValue: `CCS|STUDENT|${stuId}|${admission.applicantName}|${admission.appliedClass}|${assignedRoll}`.slice(0, 120),
           schoolId: SCHOOL_ID,
           ownerId: authUser.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `${admission.applicantName} approved and enrolled (Roll ${nextRoll})`);
+        pushToast(
+          'success',
+          `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
+        );
         void pushNotificationDoc(
           'Admission Approved',
           cleanOverrideReason
-            ? `${admission.applicantName} admitted to Class ${admission.appliedClass} (Roll ${nextRoll}) with Override Reason: ${cleanOverrideReason}`
-            : `${admission.applicantName} has been admitted to Class ${admission.appliedClass} (Roll ${nextRoll}).`,
+            ? `${admission.applicantName} admitted to Class ${admission.appliedClass} (Roll ${assignedRoll}, Section ${assignedSection}, Session ${assignedSession}) with Override Reason: ${cleanOverrideReason}`
+            : `${admission.applicantName} has been admitted to Class ${admission.appliedClass} (Roll ${assignedRoll}, Section ${assignedSection}, Session ${assignedSession}).`,
           'admission',
           admission.submittedBy || 'admins',
           'admission',

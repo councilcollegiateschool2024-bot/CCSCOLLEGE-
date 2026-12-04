@@ -2911,10 +2911,6 @@ function buildApiRouter(): express.Router {
         res.status(400).json({ error: "Please select a valid Class (Play, Nursery, One, Two, Three, Four, or Five)." });
         return;
       }
-      if (!studentRoll) {
-        res.status(400).json({ error: "Please enter the child's Roll Number." });
-        return;
-      }
       if (guardianName.length < 2) {
         res.status(400).json({ error: "Please enter the Guardian's Name." });
         return;
@@ -3048,7 +3044,7 @@ function buildApiRouter(): express.Router {
 
     const notifMessage =
       assignedRole === 'student'
-        ? `${guardianName} registered for child ${fullName} (${studentClass}, Roll ${studentRoll}, ${normalizedPhone}) and awaits Headteacher/Admin approval.`
+        ? `${guardianName} registered for child ${fullName} (${studentClass}${studentRoll ? `, Roll ${studentRoll}` : ''}, ${normalizedPhone}) and awaits Headteacher/Admin approval.`
         : `${fullName} (${designationInput}, ${normalizedPhone}) registered as ${assignedRole === 'teacher' ? 'Teacher' : 'Staff'} and awaits Headteacher/Admin approval.`;
 
     pushNotificationInDb(
@@ -6008,6 +6004,33 @@ function buildApiRouter(): express.Router {
             return;
           }
 
+          const classCount = dbState.students.filter(
+            (s) => s.status !== 'alumni' && s.className === adm.appliedClass
+          ).length;
+          const assignedSection = String(payload.section || 'A').trim().slice(0, 20) || 'A';
+          const assignedSession =
+            String(payload.session || dbState.settings.academicSession || '2026')
+              .trim()
+              .slice(0, 32) || String(dbState.settings.academicSession || '2026');
+          const assignedRoll =
+            String(payload.rollNumber || '').trim().slice(0, 30) || String(classCount + 1);
+
+          const duplicateRoll = dbState.students.find(
+            (s) =>
+              s.status !== 'alumni' &&
+              s.className === adm.appliedClass &&
+              String(s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
+              (!s.session ||
+                String(s.session).trim().toLowerCase() === assignedSession.toLowerCase()) &&
+              String(s.rollNumber || '').trim().toLowerCase() === assignedRoll.toLowerCase()
+          );
+          if (duplicateRoll) {
+            res.status(400).json({
+              error: `Roll ${assignedRoll} is already assigned to ${duplicateRoll.fullName} in Class ${adm.appliedClass} (Section ${assignedSection}, Session ${assignedSession}).`,
+            });
+            return;
+          }
+
           adm.status = 'approved';
           adm.reviewedBy = user.uid;
           if (overrideReason.length >= 3) {
@@ -6017,9 +6040,8 @@ function buildApiRouter(): express.Router {
           }
           adm.updatedAt = nowIso;
 
-          const classCount = dbState.students.filter((s) => s.className === adm.appliedClass).length;
           const stuId = generateId('stu');
-          const roll = String(classCount + 101);
+          const roll = assignedRoll;
           dbState.students.push({
             id: stuId,
             fullName: adm.applicantName,
@@ -6029,9 +6051,9 @@ function buildApiRouter(): express.Router {
             ...(adm.motherName ? { motherName: adm.motherName } : {}),
             ...(adm.motherNameBn ? { motherNameBn: adm.motherNameBn } : {}),
             className: adm.appliedClass,
-            section: 'A',
+            section: assignedSection,
             rollNumber: roll,
-            session: String(dbState.settings.academicSession || '2026'),
+            session: assignedSession,
             guardianName: adm.guardianName,
             phoneCode: adm.phoneCode || '+880',
             phoneNumber: adm.phoneNumber || '',
@@ -6049,11 +6071,7 @@ function buildApiRouter(): express.Router {
             gender: adm.gender || '',
             status: 'active',
             admissionType: adm.admissionType === 'regular' ? 'regular' : 'new_admission',
-            admissionYear: String(
-              adm.admissionYear || dbState.settings.academicSession || '2026'
-            )
-              .trim()
-              .slice(0, 16),
+            admissionYear: assignedSession.slice(0, 16),
             includeAdmissionFee: adm.admissionType !== 'regular',
             ...(adm.dafEnabled ? { dafEnabled: true } : {}),
             ...(adm.dafEnabled && adm.customAdmissionFee !== undefined && adm.customAdmissionFee !== null
@@ -6074,8 +6092,8 @@ function buildApiRouter(): express.Router {
           pushNotificationInDb(
             'Admission Approved',
             overrideReason
-              ? `${adm.applicantName} approved for Class ${adm.appliedClass} (Roll ${roll}) with Override Reason: ${overrideReason}`
-              : `${adm.applicantName} has been approved and enrolled in Class ${adm.appliedClass} (Roll ${roll}).`,
+              ? `${adm.applicantName} approved for Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}) with Override Reason: ${overrideReason}`
+              : `${adm.applicantName} has been approved and enrolled in Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}).`,
             'admission',
             user.uid,
             String(adm.submittedBy || 'admins'),

@@ -20,7 +20,7 @@ import {
   hasAddressData,
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
-import { extractEducationYear, formatTimestamp, resolveClassFeeStructure } from '../../lib/utils';
+import { formatTimestamp } from '../../lib/utils';
 import {
   CLASS_LIST,
   COUNTRY_CODES,
@@ -31,7 +31,10 @@ import {
   type UploadedDocumentFile,
 } from '../../types';
 import { AddressFieldsGroup } from '../AddressFieldsGroup';
-import { AdmissionOverrideModal } from '../AdmissionOverrideModal';
+import {
+  AdmissionApprovalModal,
+  type AdmissionApprovalPayload,
+} from '../AdmissionApprovalModal';
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 
@@ -51,6 +54,7 @@ export const AdmissionPage: React.FC = () => {
     effectiveRole,
     language,
     settings,
+    students,
     admissions,
     submitAdmission,
     updateAdmission,
@@ -58,8 +62,6 @@ export const AdmissionPage: React.FC = () => {
     rejectAndDeleteAdmission,
     pushToast,
   } = useSchool();
-
-  const activeEduYear = extractEducationYear(settings.academicSession);
 
   const [form, setForm] = useState({
     applicantName: '',
@@ -69,11 +71,6 @@ export const AdmissionPage: React.FC = () => {
     motherName: '',
     motherNameBn: '',
     appliedClass: CLASS_LIST[0] as string,
-    admissionYear: activeEduYear,
-    dafEnabled: false,
-    customAdmissionFee: '',
-    dmfEnabled: false,
-    customMonthlyFee: '',
     guardianName: '',
     phoneCode: '+880',
     phoneNumber: '',
@@ -118,9 +115,9 @@ export const AdmissionPage: React.FC = () => {
   });
   const [savingReview, setSavingReview] = useState(false);
 
-  // Override safeguard modal when Admin/Headteacher tries to approve with unresolved red-marked errors
-  const [overrideTarget, setOverrideTarget] = useState<AdmissionRecord | null>(null);
-  const [overrideBusy, setOverrideBusy] = useState(false);
+  // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
+  const [approveTarget, setApproveTarget] = useState<AdmissionRecord | null>(null);
+  const [approveBusy, setApproveBusy] = useState(false);
 
   const canReviewAdmissions = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const visibleAdmissions =
@@ -188,29 +185,16 @@ export const AdmissionPage: React.FC = () => {
     }
   };
 
-  const handleRequestApprove = async (adm: AdmissionRecord) => {
-    if (hasUnresolvedMismatches(adm)) {
-      setOverrideTarget(adm);
-      return;
-    }
-    try {
-      await approveAdmission(adm);
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Unable to approve admission', 'ভর্তি অনুমোদন করা যায়নি')
-      );
-    }
+  const handleRequestApprove = (adm: AdmissionRecord) => {
+    setApproveTarget(adm);
   };
 
-  const handleConfirmOverrideApprove = async (overrideReason: string) => {
-    if (!overrideTarget) return;
-    setOverrideBusy(true);
+  const handleConfirmApprove = async (payload: AdmissionApprovalPayload) => {
+    if (!approveTarget) return;
+    setApproveBusy(true);
     try {
-      await approveAdmission(overrideTarget, { overrideReason });
-      setOverrideTarget(null);
+      await approveAdmission(approveTarget, payload);
+      setApproveTarget(null);
     } catch (err) {
       pushToast(
         'error',
@@ -219,7 +203,7 @@ export const AdmissionPage: React.FC = () => {
           : tx(language, 'Unable to approve admission', 'ভর্তি অনুমোদন করা যায়নি')
       );
     } finally {
-      setOverrideBusy(false);
+      setApproveBusy(false);
     }
   };
 
@@ -276,15 +260,6 @@ export const AdmissionPage: React.FC = () => {
 
       const submittedName = form.applicantNameBn.trim() || form.applicantName.trim();
 
-      const parsedDaf =
-        form.dafEnabled && form.customAdmissionFee.trim() !== ''
-          ? Math.max(0, Math.min(1000000, Math.round(Number(form.customAdmissionFee) || 0)))
-          : null;
-      const parsedDmf =
-        form.dmfEnabled && form.customMonthlyFee.trim() !== ''
-          ? Math.max(0, Math.min(1000000, Math.round(Number(form.customMonthlyFee) || 0)))
-          : null;
-
       await submitAdmission({
         applicantName: form.applicantName,
         applicantNameBn: form.applicantNameBn,
@@ -294,11 +269,6 @@ export const AdmissionPage: React.FC = () => {
         motherNameBn: form.motherNameBn,
         appliedClass: form.appliedClass,
         admissionType: 'new_admission',
-        admissionYear: extractEducationYear(form.admissionYear || activeEduYear),
-        dafEnabled: form.dafEnabled && parsedDaf !== null,
-        customAdmissionFee: form.dafEnabled ? parsedDaf : null,
-        dmfEnabled: form.dmfEnabled && parsedDmf !== null,
-        customMonthlyFee: form.dmfEnabled ? parsedDmf : null,
         guardianName: form.guardianName.trim() || form.fatherName.trim(),
         phoneCode: form.phoneCode,
         phoneNumber: form.phoneNumber,
@@ -336,11 +306,6 @@ export const AdmissionPage: React.FC = () => {
         motherName: '',
         motherNameBn: '',
         appliedClass: CLASS_LIST[0] as string,
-        admissionYear: activeEduYear,
-        dafEnabled: false,
-        customAdmissionFee: '',
-        dmfEnabled: false,
-        customMonthlyFee: '',
         guardianName: '',
         phoneCode: '+880',
         phoneNumber: '',
@@ -377,11 +342,11 @@ export const AdmissionPage: React.FC = () => {
     reviewMismatches.find((m) => m.field === fieldKey);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-6 w-full max-w-full overflow-x-hidden">
       {/* Admission Application Form */}
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
+        className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4"
       >
         <div className="flex items-center gap-2">
           <UserPlus className="w-5 h-5 text-rose-600" />
@@ -518,7 +483,7 @@ export const AdmissionPage: React.FC = () => {
             <label className="block text-xs font-semibold text-[#65676B] mb-1">
               {tx(language, 'Guardian Unique Mobile *', 'অভিভাবকের মোবাইল নম্বর *')}
             </label>
-            <div className="flex gap-2">
+            <div className="flex gap-2 min-w-0">
               <select
                 value={form.phoneCode}
                 onChange={(e) => setForm((p) => ({ ...p, phoneCode: e.target.value }))}
@@ -536,7 +501,7 @@ export const AdmissionPage: React.FC = () => {
                 placeholder={tx(language, 'Mobile number *', 'মোবাইল নম্বর *')}
                 value={form.phoneNumber}
                 onChange={(e) => setForm((p) => ({ ...p, phoneNumber: e.target.value }))}
-                className="flex-1 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
               />
             </div>
           </div>
@@ -577,206 +542,6 @@ export const AdmissionPage: React.FC = () => {
             </select>
           </div>
         </div>
-
-        {/* Direct Class Fee Structure with DAF & DMF Discount Checkboxes */}
-        {(() => {
-          const clsFee = resolveClassFeeStructure(settings, activeEduYear, form.appliedClass);
-          const totalExamFee =
-            clsFee.examFees.first_terminal +
-            clsFee.examFees.second_terminal +
-            clsFee.examFees.pre_test +
-            clsFee.examFees.annual;
-          const activeAdmissionFee =
-            form.dafEnabled && form.customAdmissionFee.trim() !== ''
-              ? Math.max(0, Math.round(Number(form.customAdmissionFee) || 0))
-              : clsFee.admissionFee;
-          const activeMonthlyFee =
-            form.dmfEnabled && form.customMonthlyFee.trim() !== ''
-              ? Math.max(0, Math.round(Number(form.customMonthlyFee) || 0))
-              : clsFee.monthlyFee;
-          const yearlyMonthlyTotal = 12 * activeMonthlyFee;
-          const estimatedYearlyTotal =
-            activeAdmissionFee +
-            yearlyMonthlyTotal +
-            clsFee.sessionFee +
-            totalExamFee +
-            clsFee.othersFee;
-          const fmtTk = (v: number) => `৳${fmtDigits(v.toLocaleString(), language)}`;
-
-          return (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <h3 className="text-xs font-extrabold text-[#050505]">
-                    {tx(
-                      language,
-                      `Class ${form.appliedClass} Fee Structure (${activeEduYear})`,
-                      `শ্রেণি ${localizeClassName(form.appliedClass, 'bn')}-এর ফি কাঠামো (${fmtDigits(activeEduYear, 'bn')})`
-                    )}
-                  </h3>
-                  <p className="text-[11px] text-[#65676B]">
-                    {tx(
-                      language,
-                      'Default class fees are applied automatically. Check DAF or DMF below to set discounted fees for this student.',
-                      'শ্রেণির নির্ধারিত ফি স্বয়ংক্রিয়ভাবে প্রযোজ্য হবে। ছাড় দিতে নিচে DAF বা DMF টিক দিন।'
-                    )}
-                  </p>
-                </div>
-                <span className="text-xs font-extrabold font-mono-num text-[#1877F2]">
-                  {tx(language, 'Yearly Total:', 'বার্ষিক মোট:')} {fmtTk(estimatedYearlyTotal)}
-                </span>
-              </div>
-
-              {/* 4 Direct Fee Fields */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="rounded-xl bg-white border border-slate-200 p-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wide text-[#65676B]">
-                    {tx(language, 'Admission Fee', 'ভর্তি ফি')}
-                  </span>
-                  <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
-                    {fmtTk(activeAdmissionFee)}
-                  </p>
-                  {form.dafEnabled && form.customAdmissionFee.trim() !== '' && (
-                    <span className="text-[10px] font-semibold text-emerald-700">
-                      DAF ({tx(language, 'Default', 'ডিফল্ট')} {fmtTk(clsFee.admissionFee)})
-                    </span>
-                  )}
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200 p-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wide text-[#65676B]">
-                    {tx(language, 'Monthly Fee', 'মাসিক বেতন')}
-                  </span>
-                  <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
-                    {fmtTk(activeMonthlyFee)}
-                  </p>
-                  <span className="text-[10px] text-[#65676B] font-mono-num">
-                    {tx(
-                      language,
-                      `12 × ${fmtTk(activeMonthlyFee)} = ${fmtTk(yearlyMonthlyTotal)}`,
-                      `১২ × ${fmtTk(activeMonthlyFee)} = ${fmtTk(yearlyMonthlyTotal)}`
-                    )}
-                  </span>
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200 p-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wide text-[#65676B]">
-                    {tx(language, 'Session Fee', 'সেশন ফি')}
-                  </span>
-                  <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
-                    {fmtTk(clsFee.sessionFee)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200 p-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wide text-[#65676B]">
-                    {tx(language, 'Exam Fee (Total)', 'পরীক্ষার ফি (মোট)')}
-                  </span>
-                  <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
-                    {fmtTk(totalExamFee)}
-                  </p>
-                </div>
-              </div>
-
-              {/* DAF & DMF Discount Checkboxes */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={form.dafEnabled}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          dafEnabled: e.target.checked,
-                          customAdmissionFee: e.target.checked
-                            ? p.customAdmissionFee || String(clsFee.admissionFee)
-                            : '',
-                        }))
-                      }
-                      className="w-4 h-4 rounded accent-[#1877F2]"
-                    />
-                    <span className="text-xs font-extrabold text-[#050505]">
-                      DAF — {tx(language, 'Discount Admission Fee', 'ছাড়কৃত ভর্তি ফি')}
-                    </span>
-                  </label>
-                  {form.dafEnabled && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#65676B] mb-1">
-                        {tx(
-                          language,
-                          'Discounted Admission Fee (৳)',
-                          'ছাড়কৃত ভর্তি ফি-এর পরিমাণ (৳)'
-                        )}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        required
-                        placeholder={String(clsFee.admissionFee)}
-                        value={form.customAdmissionFee}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, customAdmissionFee: e.target.value }))
-                        }
-                        className="w-full h-10 px-3 rounded-lg bg-[#F0F2F5] border border-slate-300 text-sm font-bold font-mono-num text-[#050505]"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={form.dmfEnabled}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          dmfEnabled: e.target.checked,
-                          customMonthlyFee: e.target.checked
-                            ? p.customMonthlyFee || String(clsFee.monthlyFee)
-                            : '',
-                        }))
-                      }
-                      className="w-4 h-4 rounded accent-[#1877F2]"
-                    />
-                    <span className="text-xs font-extrabold text-[#050505]">
-                      DMF — {tx(language, 'Discount Monthly Fee', 'ছাড়কৃত মাসিক বেতন')}
-                    </span>
-                  </label>
-                  {form.dmfEnabled && (
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-[#65676B]">
-                        {tx(
-                          language,
-                          'Discounted Monthly Fee (৳) — Applied to all 12 months',
-                          'ছাড়কৃত মাসিক বেতন (৳) — ১২ মাসের জন্য প্রযোজ্য'
-                        )}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        required
-                        placeholder={String(clsFee.monthlyFee)}
-                        value={form.customMonthlyFee}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, customMonthlyFee: e.target.value }))
-                        }
-                        className="w-full h-10 px-3 rounded-lg bg-[#F0F2F5] border border-slate-300 text-sm font-bold font-mono-num text-[#050505]"
-                      />
-                      <p className="text-[11px] font-bold text-emerald-700 font-mono-num">
-                        {tx(
-                          language,
-                          `Yearly Tuition: 12 × ${fmtTk(activeMonthlyFee)} = ${fmtTk(yearlyMonthlyTotal)}`,
-                          `বার্ষিক বেতন: ১২ × ${fmtTk(activeMonthlyFee)} = ${fmtTk(yearlyMonthlyTotal)}`
-                        )}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
 
         {/* Cascading Present & Permanent Address */}
         <AddressFieldsGroup
@@ -1101,7 +866,7 @@ export const AdmissionPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleRequestApprove(adm)}
+                        onClick={() => handleRequestApprove(adm)}
                         className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
                       >
                         <CheckCircle2 className="w-4 h-4" />
@@ -1528,19 +1293,21 @@ export const AdmissionPage: React.FC = () => {
         </div>
       )}
 
-      {/* Mandatory Override Reason Modal when approving without resolving red-marked errors */}
-      {overrideTarget && (
-        <AdmissionOverrideModal
-          admission={overrideTarget}
+      {/* Headteacher / Admin Approval Modal — Assign Roll Number, Section & Academic Session */}
+      {approveTarget && (
+        <AdmissionApprovalModal
+          admission={approveTarget}
+          students={students}
+          defaultSession={settings.academicSession}
           language={language}
-          busy={overrideBusy}
-          onCancel={() => setOverrideTarget(null)}
+          busy={approveBusy}
+          onCancel={() => setApproveTarget(null)}
           onFixFirst={() => {
-            const target = overrideTarget;
-            setOverrideTarget(null);
+            const target = approveTarget;
+            setApproveTarget(null);
             openReviewModal(target);
           }}
-          onConfirmOverride={handleConfirmOverrideApprove}
+          onConfirmApprove={handleConfirmApprove}
         />
       )}
 
