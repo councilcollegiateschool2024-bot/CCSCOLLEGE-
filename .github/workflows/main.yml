@@ -27,27 +27,70 @@ jobs:
       - name: Install dependencies and build web app
         run: |
           npm install --legacy-peer-deps
-          npm run build
+          npm run build -- --base=./
 
       - name: Setup Android Capacitor and Build APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          rm -f capacitor.config.ts
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.ccscollege.app",
-            "appName": "Council Collegiate School",
-            "webDir": "dist",
-            "plugins": {
-              "CapacitorHttp": {
-                "enabled": true
+          rm -f capacitor.config.json
+          if [ ! -f "android/gradlew" ]; then
+            if [ -f "android/app/src/main/java/com/ccscollege/app/MainActivity.kt" ]; then
+              cp android/app/src/main/java/com/ccscollege/app/MainActivity.kt /tmp/MainActivity.kt
+            fi
+            rm -rf android
+            npx cap add android
+            if [ -f "/tmp/MainActivity.kt" ]; then
+              rm -f android/app/src/main/java/com/ccscollege/app/MainActivity.java
+              mkdir -p android/app/src/main/java/com/ccscollege/app
+              cp /tmp/MainActivity.kt android/app/src/main/java/com/ccscollege/app/MainActivity.kt
+            fi
+          fi
+          # Ensure Kotlin Android plugin & JVM target alignment so MainActivity.kt compiles cleanly
+          node -e '
+            const fs = require("fs");
+            const rootGradle = "android/build.gradle";
+            let rg = fs.readFileSync(rootGradle, "utf8");
+            if (!rg.includes("kotlin-gradle-plugin")) {
+              rg = rg.replace(
+                /(com\.android\.tools\.build:gradle[^\n]*\n)/,
+                "$1        classpath \"org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21\"\n"
+              );
+              fs.writeFileSync(rootGradle, rg);
+            }
+            const appGradle = "android/app/build.gradle";
+            let ag = fs.readFileSync(appGradle, "utf8");
+            if (!ag.includes("kotlin-android") && !ag.includes("org.jetbrains.kotlin.android")) {
+              if (ag.includes("apply plugin: \x27com.android.application\x27")) {
+                ag = ag.replace(
+                  "apply plugin: \x27com.android.application\x27",
+                  "apply plugin: \x27com.android.application\x27\napply plugin: \x27kotlin-android\x27"
+                );
+              } else if (ag.includes("id \x27com.android.application\x27")) {
+                ag = ag.replace(
+                  "id \x27com.android.application\x27",
+                  "id \x27com.android.application\x27\n    id \x27org.jetbrains.kotlin.android\x27"
+                );
               }
             }
-          }
-          EOF
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+            if (!ag.includes("kotlinOptions")) {
+              const jvmMatch = ag.match(/VERSION_(\d+)/);
+              const target = jvmMatch ? jvmMatch[1] : "21";
+              ag = ag.replace(
+                /(android\s*\{)/,
+                `$1\n    kotlinOptions {\n        jvmTarget = "${target}"\n    }\n`
+              );
+            }
+            fs.writeFileSync(appGradle, ag);
+            const manifest = "android/app/src/main/AndroidManifest.xml";
+            let mf = fs.readFileSync(manifest, "utf8");
+            if (!mf.includes("ACCESS_NETWORK_STATE")) {
+              mf = mf.replace(
+                /(android\.permission\.INTERNET[^\n]*\n)/,
+                "$1    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n"
+              );
+              fs.writeFileSync(manifest, mf);
+            }
+          '
           npx cap sync android
           cd android
           chmod +x gradlew

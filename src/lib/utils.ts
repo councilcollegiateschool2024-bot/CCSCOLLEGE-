@@ -24,8 +24,14 @@ import {
   type UserRole,
 } from '../types';
 
-export const SCHOOL_LOGO_URL = '/src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg';
+const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
+  ? import.meta.env.BASE_URL || '/'
+  : `${import.meta.env.BASE_URL}/`;
+const DEFAULT_CREST_REL = 'src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg';
+
+export const SCHOOL_LOGO_URL = `${BASE_URL}${DEFAULT_CREST_REL}`;
 export const LEGACY_DEFAULT_SCHOOL_LOGO_URLS = [
+  '/src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg',
   '/src/assets/images/ccs_official_crest_2024_1795963897214.jpg',
 ];
 export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v3';
