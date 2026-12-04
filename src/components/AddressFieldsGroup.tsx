@@ -17,6 +17,8 @@ interface AddressBlockProps {
   onChange: (next: StructuredAddress) => void;
   disabled?: boolean;
   compact?: boolean;
+  twoColInner?: boolean;
+  headerAction?: React.ReactNode;
 }
 
 const SingleAddressSelector: React.FC<AddressBlockProps> = ({
@@ -26,6 +28,8 @@ const SingleAddressSelector: React.FC<AddressBlockProps> = ({
   onChange,
   disabled = false,
   compact = false,
+  twoColInner = false,
+  headerAction,
 }) => {
   const addr = normalizeStructuredAddress(value);
   const districts = getDistrictsForDivision(addr.division);
@@ -41,16 +45,23 @@ const SingleAddressSelector: React.FC<AddressBlockProps> = ({
 
   return (
     <div
-      className={`rounded-xl border ${
+      className={`rounded-xl border h-full flex flex-col ${
         disabled ? 'border-slate-200 bg-slate-50/70 opacity-85' : 'border-slate-200 bg-slate-50/60'
       } ${compact ? 'p-3' : 'p-3.5'}`}
     >
-      <div className="flex items-center gap-2 mb-2.5">
-        <MapPin className="w-4 h-4 text-[#1877F2] shrink-0" />
-        <p className="text-xs font-extrabold text-slate-800">{title}</p>
+      <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+        <div className="flex items-center gap-2">
+          <MapPin className="w-4 h-4 text-[#1877F2] shrink-0" />
+          <p className="text-xs font-extrabold text-slate-800">{title}</p>
+        </div>
+        {headerAction}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+      <div
+        className={`grid grid-cols-1 ${
+          twoColInner ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'
+        } gap-2.5`}
+      >
         {/* Division Dropdown */}
         <div>
           <label className="block text-[11px] font-bold text-slate-600 mb-1">
@@ -147,7 +158,7 @@ const SingleAddressSelector: React.FC<AddressBlockProps> = ({
         </div>
 
         {/* Village / Area Manual Text Input */}
-        <div className="sm:col-span-2 lg:col-span-2">
+        <div className={twoColInner ? 'sm:col-span-2' : 'sm:col-span-2 lg:col-span-2'}>
           <label className="block text-[11px] font-bold text-slate-600 mb-1">
             {tx(lang, 'Village / Area', 'গ্রাম / মহল্লা')}
           </label>
@@ -178,6 +189,7 @@ interface AddressFieldsGroupProps {
   onChangePermanent: (next: StructuredAddress) => void;
   onToggleSameAsPresent: (same: boolean) => void;
   compact?: boolean;
+  sideBySide?: boolean;
 }
 
 export const AddressFieldsGroup: React.FC<AddressFieldsGroupProps> = ({
@@ -188,6 +200,7 @@ export const AddressFieldsGroup: React.FC<AddressFieldsGroupProps> = ({
   onChangePermanent,
   onToggleSameAsPresent,
   compact = false,
+  sideBySide = false,
 }) => {
   const { language } = useSchool();
 
@@ -204,6 +217,46 @@ export const AddressFieldsGroup: React.FC<AddressFieldsGroupProps> = ({
       onChangePermanent({ ...normalizeStructuredAddress(presentAddress) });
     }
   };
+
+  if (sideBySide) {
+    return (
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
+          <SingleAddressSelector
+            title={tx(language, 'Present Address (বর্তমান ঠিকানা)', 'বর্তমান ঠিকানা (Present Address)')}
+            lang={language}
+            value={presentAddress}
+            onChange={handlePresentChange}
+            compact={compact}
+            twoColInner
+          />
+
+          <SingleAddressSelector
+            title={tx(language, 'Permanent Address (স্থায়ী ঠিকানা)', 'স্থায়ী ঠিকানা (Permanent Address)')}
+            lang={language}
+            value={sameAsPresent ? presentAddress : permanentAddress}
+            onChange={onChangePermanent}
+            disabled={sameAsPresent}
+            compact={compact}
+            twoColInner
+            headerAction={
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={sameAsPresent}
+                  onChange={(e) => handleSameToggle(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-blue-300 text-[#1877F2] focus:ring-blue-500"
+                />
+                <span className="text-[11px] font-bold text-blue-900">
+                  {tx(language, 'Same as Present', 'বর্তমান ঠিকানার মতোই')}
+                </span>
+              </label>
+            }
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

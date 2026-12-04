@@ -1523,6 +1523,8 @@ export const EntityProfileModal: React.FC = () => {
                 student={s}
                 allFees={fees}
                 canEditCustomFee={isAdminOrHt}
+                defaultExpandDiscountEditor={effectiveRole === 'headteacher'}
+                showSixSummaryCards={true}
                 canManageExtraDue={
                   isAdminOrHt || effectiveRole === 'accountant'
                 }

@@ -66,10 +66,12 @@ import { persistPasswordChangeLocally } from './lib/credentialPersistence';
 import {
   canAccessShortcut,
   getLocalizedSchoolName,
+  getOfficialPrintableMeta,
   getRoleLabel,
   getUiText,
   isUserAssignedClassTeacherForClass,
   parseSmartPhoneInput,
+  stripRangpurFromAddress,
 } from './lib/utils';
 import { fmtDigits, localizeClassName, tx } from './lib/i18n';
 import {
@@ -687,10 +689,11 @@ const PortalShell: React.FC = () => {
               <h1 className="text-xl font-extrabold text-[#050505] leading-snug">
                 {localizedSchoolTitle}
               </h1>
-              <p className="text-xs font-semibold text-[#1877F2] mt-0.5">
-                {language === 'bn'
-                  ? `স্থাপিত - ${fmtDigits(settings.establishedYear || '2024', 'bn')} · ${settings.unionWardBn || '১নং ধর্মগড়'}, ${settings.upazilaBn || 'রানীসংকৈল'}, ${settings.districtBn || 'ঠাকুরগাঁও'}`
-                  : `ESTD - ${settings.establishedYear || '2024'} · ${settings.address}`}
+              <p className="text-xs font-medium text-[#1877F2] mt-1 leading-snug">
+                {getOfficialPrintableMeta(settings).locationLine}
+              </p>
+              <p className="text-[11px] font-medium text-[#475569] font-mono-num mt-0.5 leading-snug">
+                {getOfficialPrintableMeta(settings).codesLine}
               </p>
             </div>
           </div>
@@ -813,11 +816,11 @@ const PortalShell: React.FC = () => {
                         value={phoneCode}
                         onChange={(e) => setPhoneCode(e.target.value)}
                         aria-label={tx(language, 'Country Code', 'কান্ট্রি কোড')}
-                        className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold text-[#050505] shrink-0"
+                        className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold font-mono-num text-[#050505] shrink-0"
                       >
                         {COUNTRY_CODES.map((c) => (
                           <option key={c.code} value={c.code}>
-                            {c.code}
+                            {c.label}
                           </option>
                         ))}
                       </select>
@@ -1293,11 +1296,11 @@ const PortalShell: React.FC = () => {
                     value={phoneCode}
                     onChange={(e) => setPhoneCode(e.target.value)}
                     aria-label={tx(language, 'Country Code', 'কান্ট্রি কোড')}
-                    className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold text-[#050505] shrink-0"
+                    className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold font-mono-num text-[#050505] shrink-0"
                   >
                     {COUNTRY_CODES.map((c) => (
                       <option key={c.code} value={c.code}>
-                        {c.code}
+                        {c.label}
                       </option>
                     ))}
                   </select>
@@ -1678,7 +1681,7 @@ const PortalShell: React.FC = () => {
       id: 'fees',
       label:
         effectiveRole === 'student'
-          ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
+          ? tx(language, 'My Fee', 'আমার ফি')
           : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
       icon: <Banknote className="w-5 h-5 text-teal-600" />,
     },
@@ -1704,7 +1707,7 @@ const PortalShell: React.FC = () => {
 
   const getSubPageTitle = (page: SubPageId): string => {
     if (effectiveRole === 'student') {
-      if (page === 'fees') return tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া');
+      if (page === 'fees') return tx(language, 'My Fee', 'আমার ফি');
       if (page === 'admit_card') return tx(language, 'My Admit Card', 'আমার প্রবেশপত্র');
       if (page === 'results') return tx(language, 'My Results & MarkSheet', 'আমার ফলাফল ও নম্বরপত্র');
       if (page === 'profile') return tx(language, 'My Profile (Read-Only)', 'আমার প্রোফাইল (শুধুমাত্র দেখার জন্য)');
@@ -1745,9 +1748,9 @@ const PortalShell: React.FC = () => {
         </header>
       ) : (
         <div className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
-          <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-4">
-            {/* Left: School Logo + School Name */}
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="max-w-7xl mx-auto px-3 sm:px-5 min-h-[58px] py-1.5 flex items-center justify-between gap-2 sm:gap-4">
+            {/* Left: School Logo + School Name + ESTD-2024 & School Codes */}
+            <div className="flex items-center gap-2 min-w-0 flex-1 lg:flex-initial">
               <button
                 type="button"
                 onClick={() => handleSelectTab('home')}
@@ -1761,9 +1764,14 @@ const PortalShell: React.FC = () => {
                     className="w-full h-full rounded-full object-contain"
                   />
                 </span>
-                <span className="font-display font-extrabold text-[13px] sm:text-[15px] text-[#1877F2] tracking-tight leading-tight truncate">
-                  {localizedSchoolTitle}
-                </span>
+                <div className="min-w-0">
+                  <span className="block font-display font-extrabold text-[13px] sm:text-[15px] text-[#1877F2] tracking-tight leading-tight truncate">
+                    {localizedSchoolTitle}
+                  </span>
+                  <span className="block text-[11px] font-medium text-[#475569] font-mono-num leading-tight truncate mt-0.5">
+                    {getOfficialPrintableMeta(settings).compactHeaderMetaLine}
+                  </span>
+                </div>
               </button>
             </div>
 
@@ -2050,14 +2058,20 @@ const PortalShell: React.FC = () => {
                       className="w-full h-full rounded-full object-contain"
                     />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-xs font-bold text-[#050505] leading-snug">
                       {localizedSchoolTitle}
                     </p>
-                    <p className="text-[11px] text-[#65676B] font-mono-num">
+                    <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
                       {language === 'bn'
-                        ? `স্থাপিত - ${fmtDigits(settings.establishedYear || '2024', 'bn')} · ${settings.unionWardBn || '১নং ধর্মগড়'}, ${settings.upazilaBn || 'রানীসংকৈল'}`
-                        : `ESTD - ${settings.establishedYear || '2024'} · ${settings.address}`}
+                        ? getOfficialPrintableMeta(settings).locationLine
+                        : `${getOfficialPrintableMeta(settings).estdLabel} · ${
+                            stripRangpurFromAddress(settings.address) ||
+                            getOfficialPrintableMeta(settings).addressLine
+                          }`}
+                    </p>
+                    <p className="text-[11px] font-medium text-[#65676B] font-mono-num leading-snug mt-0.5">
+                      {getOfficialPrintableMeta(settings).codesLine}
                     </p>
                   </div>
                 </div>

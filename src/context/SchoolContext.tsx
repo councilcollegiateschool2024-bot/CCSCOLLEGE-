@@ -32,6 +32,8 @@ import {
   findLinkedStudentsForProfile,
   formatDateDMY,
   generateSafeId,
+  getApplicableAdmissionFee,
+  getApplicableMonthlyFee,
   getCachedSchoolLogo,
   getCurrentHHMM,
   getTodayISO,
@@ -51,6 +53,12 @@ import {
   buildConsecutiveLatePersonNotice,
   detectThreeDayConsecutiveLate,
 } from '../lib/lateAlarm';
+import {
+  computeNextCertificateRefNumber,
+  findExistingCertificateForStudent,
+  getCertificateFixedIssueDateISO,
+  normalizeEducationalYear,
+} from '../lib/documentExport';
 import {
   getExplicitDeletedIdsSync,
   getIndexedDbExplicitDeletedIds,
@@ -164,8 +172,8 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   emisCode: '00702040143',
   isActiveStatus: true,
   teachingApproved: true,
-  division: 'Rangpur',
-  divisionBn: 'রংপুর',
+  division: '',
+  divisionBn: '',
   district: 'Thakurgaon',
   districtBn: 'ঠাকুরগাঁও',
   upazila: 'Ranishankail',
@@ -359,11 +367,21 @@ interface SchoolContextValue {
     fatherNameBn?: string;
     motherName?: string;
     motherNameBn?: string;
+    birthCertificateNo?: string;
+    fatherNidNo?: string;
+    motherNidNo?: string;
+    studentPhotoUrl?: string;
     appliedClass: string;
     guardianName: string;
+    guardianType?: AdmissionRecord['guardianType'];
+    guardianRelation?: string;
+    guardianPhoneCode?: string;
+    guardianPhoneNumber?: string;
     phoneCode: string;
     phoneNumber: string;
     previousSchool?: string;
+    previousClass?: string;
+    previousRoll?: string;
     dateOfBirth?: string;
     gender?: string;
     address?: string;
@@ -375,6 +393,9 @@ interface SchoolContextValue {
     fatherNidDoc?: AdmissionRecord['fatherNidDoc'];
     motherNidDoc?: AdmissionRecord['motherNidDoc'];
     nidDocuments?: AdmissionRecord['nidDocuments'];
+    admissionFeeAmount?: number;
+    admissionFeePaidAmount?: number;
+    admissionFeeStatus?: AdmissionRecord['admissionFeeStatus'];
     dafEnabled?: boolean;
     customAdmissionFee?: number | null;
     dmfEnabled?: boolean;
@@ -385,7 +406,7 @@ interface SchoolContextValue {
     verificationMismatches?: AdmissionRecord['verificationMismatches'];
     verificationSummary?: string;
     verificationCheckedAt?: string;
-  }) => Promise<void>;
+  }) => Promise<AdmissionRecord | void>;
   updateAdmission: (
     admissionId: string,
     patch: Partial<
@@ -397,11 +418,23 @@ interface SchoolContextValue {
         | 'fatherNameBn'
         | 'motherName'
         | 'motherNameBn'
+        | 'birthCertificateNo'
+        | 'fatherNidNo'
+        | 'motherNidNo'
         | 'appliedClass'
         | 'guardianName'
+        | 'guardianType'
+        | 'guardianRelation'
+        | 'guardianPhoneCode'
+        | 'guardianPhoneNumber'
         | 'dateOfBirth'
         | 'gender'
         | 'previousSchool'
+        | 'previousClass'
+        | 'previousRoll'
+        | 'admissionFeeAmount'
+        | 'admissionFeePaidAmount'
+        | 'admissionFeeStatus'
         | 'address'
       >
     > & { markResolved?: boolean }
@@ -413,6 +446,9 @@ interface SchoolContextValue {
       section?: string;
       session?: string;
       overrideReason?: string;
+      admissionFeeAmount?: number;
+      admissionFeePaidAmount?: number;
+      admissionFeeStatus?: AdmissionRecord['admissionFeeStatus'];
     }
   ) => Promise<void>;
   rejectAndDeleteAdmission: (admission: AdmissionRecord) => Promise<void>;
@@ -488,6 +524,8 @@ interface SchoolContextValue {
     month?: string;
     session?: string;
     amount: number;
+    discountApplied?: number;
+    discountNote?: string;
     paymentMethod: FeeReceiptRecord['paymentMethod'];
     notes?: string;
   }) => Promise<FeeReceiptRecord>;
@@ -532,7 +570,8 @@ interface SchoolContextValue {
   issueCertificate: (input: {
     certType: CertificateRecord['certType'];
     student: StudentRecord;
-    issueDate: string;
+    educationalYear?: string;
+    issueDate?: string;
     remarks: string;
     includeResult?: boolean;
     gpa?: string;
@@ -2735,6 +2774,31 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                         : Math.max(0, Math.min(1000000, Math.round(Number(patch.customMonthlyFee) || 0))),
                   }
                 : {}),
+              ...('monthlyDiscountType' in patch
+                ? {
+                    monthlyDiscountType:
+                      patch.monthlyDiscountType === 'fixed' || patch.monthlyDiscountType === 'percent'
+                        ? patch.monthlyDiscountType
+                        : 'none',
+                  }
+                : {}),
+              ...('monthlyDiscountValue' in patch
+                ? {
+                    monthlyDiscountValue:
+                      patch.monthlyDiscountValue === null || patch.monthlyDiscountValue === undefined
+                        ? null
+                        : Math.max(
+                            0,
+                            Math.min(
+                              patch.monthlyDiscountType === 'percent' ? 100 : 1000000,
+                              Math.round(Number(patch.monthlyDiscountValue) * 100) / 100 || 0
+                            )
+                          ),
+                  }
+                : {}),
+              ...('monthlyDiscountNote' in patch
+                ? { monthlyDiscountNote: String(patch.monthlyDiscountNote || '').trim().slice(0, 200) }
+                : {}),
             }
           : {}),
         ...('extraDues' in patch &&
@@ -3485,8 +3549,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) return;
       const norm = normalizePhone(input.phoneCode, input.phoneNumber);
       if (!norm || norm.length < 6) {
-        throw new Error('Please enter a valid guardian mobile number.');
+        throw new Error('Please enter a valid parents mobile number.');
       }
+      const guardianNorm =
+        input.guardianPhoneNumber && input.guardianPhoneNumber.trim()
+          ? normalizePhone(input.guardianPhoneCode || '+880', input.guardianPhoneNumber)
+          : '';
+      const cleanFeeAmount =
+        input.admissionFeeAmount !== undefined &&
+        input.admissionFeeAmount !== null &&
+        Number.isFinite(Number(input.admissionFeeAmount))
+          ? Math.max(0, Math.min(1000000, Math.round(Number(input.admissionFeeAmount))))
+          : undefined;
+      const cleanFeeStatus: AdmissionRecord['admissionFeeStatus'] =
+        input.admissionFeeStatus === 'paid' ||
+        input.admissionFeeStatus === 'partial' ||
+        input.admissionFeeStatus === 'unpaid'
+          ? input.admissionFeeStatus
+          : 'unpaid';
+      const cleanFeePaid =
+        cleanFeeStatus === 'paid'
+          ? cleanFeeAmount ?? 0
+          : cleanFeeStatus === 'partial'
+            ? Math.max(
+                0,
+                Math.min(
+                  cleanFeeAmount ?? 1000000,
+                  Math.round(Number(input.admissionFeePaidAmount || 0))
+                )
+              )
+            : 0;
+      const isPlayClass = input.appliedClass.trim().toLowerCase() === 'play';
       const mismatches = Array.isArray(input.verificationMismatches)
         ? input.verificationMismatches.slice(0, 25)
         : [];
@@ -3494,8 +3587,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         input.verificationStatus || (mismatches.length > 0 ? 'mismatch' : 'unverified');
       const checkedAt = input.verificationCheckedAt || new Date().toISOString();
       if (isMobileMode) {
-        await runSchoolActionApi('submitAdmission', {
+        const res = await runSchoolActionApi('submitAdmission', {
           ...input,
+          guardianNormalizedPhone: guardianNorm,
+          previousSchool: isPlayClass ? '' : (input.previousSchool || '').trim(),
+          previousClass: isPlayClass ? '' : (input.previousClass || '').trim(),
+          previousRoll: isPlayClass ? '' : (input.previousRoll || '').trim(),
+          ...(cleanFeeAmount !== undefined ? { admissionFeeAmount: cleanFeeAmount } : {}),
+          admissionFeeStatus: cleanFeeStatus,
+          admissionFeePaidAmount: cleanFeePaid,
           verificationStatus,
           verificationMismatches: mismatches,
           verificationSummary: input.verificationSummary || '',
@@ -3508,52 +3608,73 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? 'Admission submitted with document verification alert for Admin & Headteacher review'
             : 'Admission application submitted for Head Teacher approval'
         );
-        return;
+        return (res as { record?: AdmissionRecord } | undefined)?.record;
       }
       await checkDuplicatePhone(norm);
       const id = generateSafeId('adm');
+      const nowIso = new Date().toISOString();
+      const createdRecord: AdmissionRecord = {
+        id,
+        applicantName: input.applicantName.trim().slice(0, 120),
+        applicantNameBn: (input.applicantNameBn || '').trim().slice(0, 120),
+        fatherName: (input.fatherName || '').trim().slice(0, 120),
+        fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
+        motherName: (input.motherName || '').trim().slice(0, 120),
+        motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
+        birthCertificateNo: (input.birthCertificateNo || '').trim().slice(0, 40),
+        fatherNidNo: (input.fatherNidNo || '').trim().slice(0, 40),
+        motherNidNo: (input.motherNidNo || '').trim().slice(0, 40),
+        ...(input.studentPhotoUrl ? { studentPhotoUrl: input.studentPhotoUrl } : {}),
+        appliedClass: input.appliedClass.slice(0, 40),
+        guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
+        guardianType: input.guardianType || '',
+        guardianRelation: (input.guardianRelation || '').trim().slice(0, 60),
+        guardianPhoneCode: (input.guardianPhoneCode || '+880').slice(0, 10),
+        guardianPhoneNumber: (input.guardianPhoneNumber || '').trim().slice(0, 24),
+        guardianNormalizedPhone: guardianNorm,
+        phoneCode: input.phoneCode.slice(0, 10),
+        phoneNumber: input.phoneNumber.slice(0, 24),
+        normalizedPhone: norm,
+        previousSchool: isPlayClass ? '' : (input.previousSchool || '').trim().slice(0, 160),
+        previousClass: isPlayClass ? '' : (input.previousClass || '').trim().slice(0, 40),
+        previousRoll: isPlayClass ? '' : (input.previousRoll || '').trim().slice(0, 30),
+        dateOfBirth: (input.dateOfBirth || '').slice(0, 24),
+        gender: (input.gender || 'Male').slice(0, 20),
+        address: (input.address || '').trim().slice(0, 240),
+        ...(input.presentAddress ? { presentAddress: input.presentAddress } : {}),
+        ...(input.permanentAddress ? { permanentAddress: input.permanentAddress } : {}),
+        sameAsPresentAddress: Boolean(input.sameAsPresentAddress),
+        identityDocType: input.identityDocType || 'birth_certificate',
+        ...(input.identityDoc !== undefined ? { identityDoc: input.identityDoc } : {}),
+        ...(input.fatherNidDoc !== undefined ? { fatherNidDoc: input.fatherNidDoc } : {}),
+        ...(input.motherNidDoc !== undefined ? { motherNidDoc: input.motherNidDoc } : {}),
+        ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
+        admissionType: 'new_admission',
+        admissionYear: (input.admissionYear || settings.academicSession).slice(0, 16),
+        ...(cleanFeeAmount !== undefined ? { admissionFeeAmount: cleanFeeAmount } : {}),
+        admissionFeeStatus: cleanFeeStatus,
+        admissionFeePaidAmount: cleanFeePaid,
+        dafEnabled: Boolean(input.dafEnabled),
+        ...(input.dafEnabled && input.customAdmissionFee !== undefined && input.customAdmissionFee !== null
+          ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customAdmissionFee) || 0))) }
+          : {}),
+        dmfEnabled: Boolean(input.dmfEnabled),
+        ...(input.dmfEnabled && input.customMonthlyFee !== undefined && input.customMonthlyFee !== null
+          ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customMonthlyFee) || 0))) }
+          : {}),
+        verificationStatus,
+        verificationMismatches: mismatches,
+        ...(input.verificationSummary ? { verificationSummary: input.verificationSummary.slice(0, 500) } : {}),
+        verificationCheckedAt: checkedAt,
+        status: 'pending',
+        submittedBy: authUser.uid,
+        schoolId: SCHOOL_ID,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
       try {
         await setDoc(doc(db, 'admissions', id), {
-          applicantName: input.applicantName.trim().slice(0, 120),
-          applicantNameBn: (input.applicantNameBn || '').trim().slice(0, 120),
-          fatherName: (input.fatherName || '').trim().slice(0, 120),
-          fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
-          motherName: (input.motherName || '').trim().slice(0, 120),
-          motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
-          appliedClass: input.appliedClass.slice(0, 40),
-          guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
-          phoneCode: input.phoneCode.slice(0, 10),
-          phoneNumber: input.phoneNumber.slice(0, 24),
-          normalizedPhone: norm,
-          previousSchool: (input.previousSchool || '').trim().slice(0, 160),
-          dateOfBirth: (input.dateOfBirth || '').slice(0, 24),
-          gender: (input.gender || 'Male').slice(0, 20),
-          address: (input.address || '').trim().slice(0, 240),
-          ...(input.presentAddress ? { presentAddress: input.presentAddress } : {}),
-          ...(input.permanentAddress ? { permanentAddress: input.permanentAddress } : {}),
-          sameAsPresentAddress: Boolean(input.sameAsPresentAddress),
-          identityDocType: input.identityDocType || 'birth_certificate',
-          ...(input.identityDoc !== undefined ? { identityDoc: input.identityDoc } : {}),
-          ...(input.fatherNidDoc !== undefined ? { fatherNidDoc: input.fatherNidDoc } : {}),
-          ...(input.motherNidDoc !== undefined ? { motherNidDoc: input.motherNidDoc } : {}),
-          ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
-          admissionType: 'new_admission',
-          admissionYear: (input.admissionYear || settings.academicSession).slice(0, 16),
-          dafEnabled: Boolean(input.dafEnabled),
-          ...(input.dafEnabled && input.customAdmissionFee !== undefined && input.customAdmissionFee !== null
-            ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customAdmissionFee) || 0))) }
-            : {}),
-          dmfEnabled: Boolean(input.dmfEnabled),
-          ...(input.dmfEnabled && input.customMonthlyFee !== undefined && input.customMonthlyFee !== null
-            ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(input.customMonthlyFee) || 0))) }
-            : {}),
-          verificationStatus,
-          verificationMismatches: mismatches,
-          ...(input.verificationSummary ? { verificationSummary: input.verificationSummary.slice(0, 500) } : {}),
-          verificationCheckedAt: checkedAt,
-          status: 'pending',
-          submittedBy: authUser.uid,
-          schoolId: SCHOOL_ID,
+          ...createdRecord,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -3587,6 +3708,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             id
           );
         }
+        return createdRecord;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `admissions/${id}`);
       }
@@ -3632,8 +3754,33 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.motherNameBn !== undefined) {
         updatePayload.motherNameBn = patch.motherNameBn.trim().slice(0, 160);
       }
+      if (patch.birthCertificateNo !== undefined) {
+        updatePayload.birthCertificateNo = patch.birthCertificateNo.trim().slice(0, 40);
+      }
+      if (patch.fatherNidNo !== undefined) {
+        updatePayload.fatherNidNo = patch.fatherNidNo.trim().slice(0, 40);
+      }
+      if (patch.motherNidNo !== undefined) {
+        updatePayload.motherNidNo = patch.motherNidNo.trim().slice(0, 40);
+      }
       if (patch.guardianName !== undefined && patch.guardianName.trim()) {
         updatePayload.guardianName = patch.guardianName.trim().slice(0, 120);
+      }
+      if (patch.guardianType !== undefined) {
+        updatePayload.guardianType = patch.guardianType;
+      }
+      if (patch.guardianRelation !== undefined) {
+        updatePayload.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
+      }
+      if (patch.guardianPhoneCode !== undefined) {
+        updatePayload.guardianPhoneCode = patch.guardianPhoneCode.trim().slice(0, 10);
+      }
+      if (patch.guardianPhoneNumber !== undefined) {
+        const gNum = patch.guardianPhoneNumber.trim().slice(0, 24);
+        updatePayload.guardianPhoneNumber = gNum;
+        updatePayload.guardianNormalizedPhone = gNum
+          ? normalizePhone(patch.guardianPhoneCode || existing?.guardianPhoneCode || '+880', gNum)
+          : '';
       }
       if (patch.appliedClass !== undefined) {
         updatePayload.appliedClass = patch.appliedClass.trim().slice(0, 40);
@@ -3646,6 +3793,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (patch.previousSchool !== undefined) {
         updatePayload.previousSchool = patch.previousSchool.trim().slice(0, 160);
+      }
+      if (patch.previousClass !== undefined) {
+        updatePayload.previousClass = patch.previousClass.trim().slice(0, 40);
+      }
+      if (patch.previousRoll !== undefined) {
+        updatePayload.previousRoll = patch.previousRoll.trim().slice(0, 30);
+      }
+      if (patch.admissionFeeAmount !== undefined && Number.isFinite(Number(patch.admissionFeeAmount))) {
+        updatePayload.admissionFeeAmount = Math.max(0, Math.min(1000000, Math.round(Number(patch.admissionFeeAmount))));
+      }
+      if (patch.admissionFeeStatus !== undefined) {
+        updatePayload.admissionFeeStatus = patch.admissionFeeStatus;
+      }
+      if (patch.admissionFeePaidAmount !== undefined && Number.isFinite(Number(patch.admissionFeePaidAmount))) {
+        updatePayload.admissionFeePaidAmount = Math.max(0, Math.min(1000000, Math.round(Number(patch.admissionFeePaidAmount))));
       }
       if (patch.address !== undefined) {
         updatePayload.address = patch.address.trim().slice(0, 320);
@@ -3698,12 +3860,42 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const assignedRoll =
         (options?.rollNumber || '').trim().slice(0, 30) || String(classStudents.length + 1);
 
+      const finalFeeAmount =
+        options?.admissionFeeAmount !== undefined && Number.isFinite(Number(options.admissionFeeAmount))
+          ? Math.max(0, Math.min(1000000, Math.round(Number(options.admissionFeeAmount))))
+          : admission.admissionFeeAmount !== undefined && Number.isFinite(Number(admission.admissionFeeAmount))
+            ? Math.max(0, Math.min(1000000, Math.round(Number(admission.admissionFeeAmount))))
+            : undefined;
+      const finalFeeStatus: AdmissionRecord['admissionFeeStatus'] =
+        options?.admissionFeeStatus || admission.admissionFeeStatus || 'unpaid';
+      const finalFeePaid =
+        finalFeeStatus === 'paid'
+          ? finalFeeAmount ?? 0
+          : finalFeeStatus === 'partial'
+            ? Math.max(
+                0,
+                Math.min(
+                  finalFeeAmount ?? 1000000,
+                  Math.round(
+                    Number(
+                      options?.admissionFeePaidAmount !== undefined
+                        ? options.admissionFeePaidAmount
+                        : admission.admissionFeePaidAmount || 0
+                    )
+                  )
+                )
+              )
+            : 0;
+
       if (isMobileMode) {
         await runSchoolActionApi('approveAdmission', {
           admissionId: admission.id,
           rollNumber: assignedRoll,
           section: assignedSection,
           session: assignedSession,
+          ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          admissionFeeStatus: finalFeeStatus,
+          admissionFeePaidAmount: finalFeePaid,
           ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
         });
         await refreshServerState();
@@ -3734,6 +3926,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         await updateDoc(doc(db, 'admissions', admission.id), {
           status: 'approved',
           reviewedBy: authUser.uid,
+          ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          admissionFeeStatus: finalFeeStatus,
+          admissionFeePaidAmount: finalFeePaid,
           ...(cleanOverrideReason
             ? {
                 approvalOverrideReason: cleanOverrideReason,
@@ -3751,14 +3946,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fatherNameBn: (admission.fatherNameBn || '').slice(0, 120),
           motherName: (admission.motherName || '').slice(0, 120),
           motherNameBn: (admission.motherNameBn || '').slice(0, 120),
+          ...(admission.birthCertificateNo ? { birthCertificateNo: admission.birthCertificateNo } : {}),
+          ...(admission.fatherNidNo ? { fatherNidNo: admission.fatherNidNo } : {}),
+          ...(admission.motherNidNo ? { motherNidNo: admission.motherNidNo } : {}),
+          ...(admission.studentPhotoUrl ? { avatarUrl: admission.studentPhotoUrl } : {}),
           className: admission.appliedClass.slice(0, 40),
           section: assignedSection,
           rollNumber: assignedRoll,
           session: assignedSession,
           guardianName: admission.guardianName.slice(0, 120),
+          ...(admission.guardianType ? { guardianType: admission.guardianType } : {}),
+          ...(admission.guardianRelation ? { guardianRelation: admission.guardianRelation } : {}),
+          ...(admission.guardianPhoneCode ? { guardianPhoneCode: admission.guardianPhoneCode } : {}),
+          ...(admission.guardianPhoneNumber ? { guardianPhoneNumber: admission.guardianPhoneNumber } : {}),
+          ...(admission.guardianNormalizedPhone ? { guardianNormalizedPhone: admission.guardianNormalizedPhone } : {}),
           phoneCode: admission.phoneCode || '+880',
           phoneNumber: admission.phoneNumber || '',
           normalizedPhone: admission.normalizedPhone,
+          ...(admission.previousSchool ? { previousSchool: admission.previousSchool } : {}),
+          ...(admission.previousClass ? { previousClass: admission.previousClass } : {}),
+          ...(admission.previousRoll ? { previousRoll: admission.previousRoll } : {}),
           address: admission.address || '',
           ...(admission.presentAddress ? { presentAddress: admission.presentAddress } : {}),
           ...(admission.permanentAddress ? { permanentAddress: admission.permanentAddress } : {}),
@@ -3775,10 +3982,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           admissionType: admission.admissionType === 'regular' ? 'regular' : 'new_admission',
           admissionYear: assignedSession.slice(0, 16),
           includeAdmissionFee: admission.admissionType !== 'regular',
-          ...(admission.dafEnabled ? { dafEnabled: true } : {}),
-          ...(admission.dafEnabled && admission.customAdmissionFee !== undefined && admission.customAdmissionFee !== null
-            ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customAdmissionFee) || 0))) }
-            : {}),
+          ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          admissionFeeStatus: finalFeeStatus,
+          admissionFeePaidAmount: finalFeePaid,
+          ...(finalFeeAmount !== undefined && finalFeeAmount > 0
+            ? { dafEnabled: true, customAdmissionFee: finalFeeAmount }
+            : admission.dafEnabled
+              ? {
+                  dafEnabled: true,
+                  ...(admission.customAdmissionFee !== undefined && admission.customAdmissionFee !== null
+                    ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customAdmissionFee) || 0))) }
+                    : {}),
+                }
+              : {}),
           ...(admission.dmfEnabled ? { dmfEnabled: true } : {}),
           ...(admission.dmfEnabled && admission.customMonthlyFee !== undefined && admission.customMonthlyFee !== null
             ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(admission.customMonthlyFee) || 0))) }
@@ -3789,6 +4005,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        // Auto-sync Admission Fee payment into student's Fee Ledger when Paid or Partial
+        if (finalFeePaid > 0) {
+          const feeId = generateSafeId('fee');
+          const receiptNo = `CCS-${Date.now().toString().slice(-6)}`;
+          await setDoc(doc(db, 'fees', feeId), {
+            receiptNo,
+            studentId: stuId,
+            studentName: admission.applicantName.slice(0, 120),
+            studentOwnerPhone: admission.normalizedPhone,
+            className: admission.appliedClass.slice(0, 40),
+            rollNumber: assignedRoll,
+            feeType: 'Admission Fee',
+            month: '',
+            session: assignedSession,
+            amount: finalFeePaid,
+            paymentMethod: 'Cash',
+            notes:
+              finalFeeStatus === 'partial'
+                ? `Partial Admission Fee collected at enrollment (Total: ৳${finalFeeAmount ?? finalFeePaid})`
+                : 'Admission Fee collected at enrollment',
+            collectedBy: authUser.uid,
+            collectedByName: approverName,
+            schoolId: SCHOOL_ID,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
         pushToast(
           'success',
           `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
@@ -4856,10 +5101,49 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (actualRole !== 'headteacher') {
         throw new Error('Only the Headteacher is authorized to collect fees.');
       }
+      const matchedStudent = students.find((s) => s.id === input.studentId);
+      const feeSession = (input.session || settings.academicSession).slice(0, 32);
+      const kindLower = (input.feeType || '').toLowerCase();
+      let resolvedDiscountApplied =
+        input.discountApplied !== undefined && Number.isFinite(Number(input.discountApplied))
+          ? Math.max(0, Math.min(1000000, Math.round(Number(input.discountApplied))))
+          : 0;
+      let resolvedDiscountNote = (input.discountNote || '').trim().slice(0, 160);
+
+      if (resolvedDiscountApplied === 0 && matchedStudent) {
+        if (kindLower.includes('monthly') || kindLower.includes('tuition') || kindLower.includes('মাসিক')) {
+          const monthlyInfo = getApplicableMonthlyFee(matchedStudent, settings, feeSession);
+          if (monthlyInfo.discountAmount > 0) {
+            resolvedDiscountApplied = monthlyInfo.discountAmount;
+            if (!resolvedDiscountNote) {
+              resolvedDiscountNote = (
+                monthlyInfo.discountNote ||
+                (monthlyInfo.discountType === 'percent'
+                  ? `${monthlyInfo.discountValue}% Monthly Discount`
+                  : `৳${monthlyInfo.discountAmount} Monthly Discount`)
+              ).slice(0, 160);
+            }
+          }
+        } else if (kindLower.includes('admission') || kindLower.includes('ভর্তি')) {
+          const admInfo = getApplicableAdmissionFee(matchedStudent, settings, feeSession);
+          const admDiscount = Math.max(0, admInfo.classDefault - admInfo.applicable);
+          if (admInfo.hasCustom && admDiscount > 0) {
+            resolvedDiscountApplied = admDiscount;
+            if (!resolvedDiscountNote) {
+              resolvedDiscountNote = 'Admission Fee Discount (DAF)';
+            }
+          }
+        }
+      }
+
       if (isMobileMode) {
         const res = await runSchoolActionApi<{ ok: boolean; record: FeeReceiptRecord }>(
           'collectFee',
-          { ...input }
+          {
+            ...input,
+            discountApplied: resolvedDiscountApplied,
+            discountNote: resolvedDiscountNote,
+          }
         );
         await refreshServerState();
         pushToast('success', `Receipt ${res.record.receiptNo} issued (৳${input.amount})`);
@@ -4868,7 +5152,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const id = generateSafeId('fee');
       const receiptNo = `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`;
       const collectorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
-      const matchedStudent = students.find((s) => s.id === input.studentId);
       const payload = {
         receiptNo,
         studentId: input.studentId,
@@ -4878,8 +5161,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         rollNumber: (input.rollNumber || '').slice(0, 30),
         feeType: input.feeType.slice(0, 60),
         month: (input.month || '').slice(0, 32),
-        session: (input.session || settings.academicSession).slice(0, 32),
+        session: feeSession,
         amount: Number(input.amount),
+        ...(resolvedDiscountApplied > 0 ? { discountApplied: resolvedDiscountApplied } : {}),
+        ...(resolvedDiscountNote ? { discountNote: resolvedDiscountNote } : {}),
         paymentMethod: input.paymentMethod,
         notes: (input.notes || '').slice(0, 240),
         collectedBy: authUser.uid,
@@ -4901,7 +5186,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.CREATE, `fees/${id}`);
       }
     },
-    [actualRole, authUser, currentProfile?.fullName, fees.length, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings.academicSession, students]
+    [actualRole, authUser, currentProfile?.fullName, fees.length, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings, students]
   );
 
   const updateFee: SchoolContextValue['updateFee'] = useCallback(
@@ -5283,9 +5568,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const issueCertificate: SchoolContextValue['issueCertificate'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
+      const eduYear = normalizeEducationalYear(
+        input.educationalYear || input.student.session || settings.academicSession,
+        input.issueDate
+      );
+      const fixedIssueDate = getCertificateFixedIssueDateISO(eduYear);
       const includeResult = Boolean(input.includeResult && String(input.gpa || '').trim());
       const cleanGpa = includeResult ? String(input.gpa || '').trim().slice(0, 24) : '';
       const cleanExamName = includeResult ? String(input.examName || '').trim().slice(0, 120) : '';
+      const rawRemarks = input.remarks.trim().slice(0, 400);
+      const cleanRemarks = /[\u0980-\u09FF]/.test(rawRemarks) ? '' : rawRemarks;
       const rawG = String(input.student.gender || '').normalize('NFC').trim().toLowerCase();
       const studentGender: 'Male' | 'Female' | 'Other' | undefined = !rawG
         ? undefined
@@ -5303,71 +5595,89 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? 'Other'
             : 'Male';
       if (isMobileMode) {
-        const res = await runSchoolActionApi<{ ok: boolean; record: CertificateRecord }>(
-          'issueCertificate',
-          {
-            certType: input.certType,
-            studentId: input.student.id,
-            studentName: input.student.fullName.slice(0, 120),
-            ...(input.student.fullNameBn
-              ? { studentNameBn: input.student.fullNameBn.slice(0, 140) }
-              : {}),
-            ...(input.student.fatherName
-              ? { fatherName: input.student.fatherName.slice(0, 120) }
-              : {}),
-            ...(input.student.motherName
-              ? { motherName: input.student.motherName.slice(0, 120) }
-              : {}),
-            guardianName: input.student.guardianName.slice(0, 120),
-            ...(studentGender ? { studentGender } : {}),
-            className: input.student.className.slice(0, 40),
-            rollNumber: input.student.rollNumber.slice(0, 30),
-            session: (input.student.session || settings.academicSession).slice(0, 32),
-            issueDate: input.issueDate,
-            includeResult,
-            ...(cleanGpa ? { gpa: cleanGpa } : {}),
-            ...(cleanExamName ? { examName: cleanExamName } : {}),
-            remarks: input.remarks.trim().slice(0, 400),
-          }
-        );
+        const res = await runSchoolActionApi<{
+          ok: boolean;
+          record: CertificateRecord;
+          alreadyExists?: boolean;
+        }>('issueCertificate', {
+          certType: input.certType,
+          studentId: input.student.id,
+          studentName: input.student.fullName.trim().slice(0, 120),
+          ...(input.student.fullNameBn
+            ? { studentNameBn: input.student.fullNameBn.slice(0, 140) }
+            : {}),
+          ...(input.student.fatherName
+            ? { fatherName: input.student.fatherName.trim().slice(0, 120) }
+            : {}),
+          ...(input.student.motherName
+            ? { motherName: input.student.motherName.trim().slice(0, 120) }
+            : {}),
+          guardianName: input.student.guardianName.trim().slice(0, 120),
+          ...(studentGender ? { studentGender } : {}),
+          className: input.student.className.slice(0, 40),
+          rollNumber: input.student.rollNumber.slice(0, 30),
+          session: eduYear,
+          issueDate: fixedIssueDate,
+          includeResult,
+          ...(cleanGpa ? { gpa: cleanGpa } : {}),
+          ...(cleanExamName ? { examName: cleanExamName } : {}),
+          remarks: cleanRemarks,
+        });
         await refreshServerState();
-        pushToast('success', `Certificate ${res.record.certificateNo} issued`);
+        if (res.alreadyExists) {
+          pushToast(
+            'info',
+            `Existing certificate retrieved (Ref: ${res.record.certificateNo}) — original reference number preserved`
+          );
+        } else {
+          pushToast('success', `Certificate Ref: ${res.record.certificateNo} issued`);
+        }
         return res.record;
       }
+
+      // Firestore / Local mode: enforce strict duplicate prevention by
+      // Student English Name + Father's Name + Mother's Name + Educational Year
+      const existing = findExistingCertificateForStudent(certificates, {
+        studentName: input.student.fullName,
+        fatherName: input.student.fatherName,
+        guardianName: input.student.guardianName,
+        motherName: input.student.motherName,
+        educationalYear: eduYear,
+      });
+      if (existing) {
+        pushToast(
+          'info',
+          `Existing certificate retrieved (Ref: ${existing.certificateNo}) — original reference number preserved`
+        );
+        return existing;
+      }
+
       const id = generateSafeId('cert');
-      const prefix =
-        input.certType === 'transfer'
-          ? 'TC'
-          : input.certType === 'character'
-            ? 'CC'
-            : input.certType === 'study'
-              ? 'SC'
-              : 'TM';
-      const certificateNo = `CCS-${prefix}-${new Date().getFullYear()}-${String(certificates.length + 101)}`;
+      const certificateNo = computeNextCertificateRefNumber(certificates, eduYear);
       const payload = {
         certificateNo,
         certType: input.certType,
         studentId: input.student.id,
-        studentName: input.student.fullName.slice(0, 120),
+        studentName: input.student.fullName.trim().slice(0, 120),
         ...(input.student.fullNameBn
           ? { studentNameBn: input.student.fullNameBn.slice(0, 140) }
           : {}),
         ...(input.student.fatherName
-          ? { fatherName: input.student.fatherName.slice(0, 120) }
+          ? { fatherName: input.student.fatherName.trim().slice(0, 120) }
           : {}),
         ...(input.student.motherName
-          ? { motherName: input.student.motherName.slice(0, 120) }
+          ? { motherName: input.student.motherName.trim().slice(0, 120) }
           : {}),
-        guardianName: input.student.guardianName.slice(0, 120),
+        guardianName: input.student.guardianName.trim().slice(0, 120),
         ...(studentGender ? { studentGender } : {}),
         className: input.student.className.slice(0, 40),
         rollNumber: input.student.rollNumber.slice(0, 30),
-        session: (input.student.session || settings.academicSession).slice(0, 32),
-        issueDate: input.issueDate,
+        session: eduYear,
+        issueDate: fixedIssueDate,
         includeResult,
         ...(cleanGpa ? { gpa: cleanGpa } : {}),
         ...(cleanExamName ? { examName: cleanExamName } : {}),
-        remarks: input.remarks.trim().slice(0, 400),
+        remarks: cleanRemarks,
         issuedBy: authUser.uid,
         schoolId: SCHOOL_ID,
         createdAt: serverTimestamp(),
@@ -5375,7 +5685,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       try {
         await setDoc(doc(db, 'certificates', id), payload);
-        pushToast('success', `Certificate ${certificateNo} issued`);
+        pushToast('success', `Certificate Ref: ${certificateNo} issued`);
         return {
           id,
           ...payload,
@@ -5386,7 +5696,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.CREATE, `certificates/${id}`);
       }
     },
-    [authUser, certificates.length, isMobileMode, pushToast, refreshServerState, settings.academicSession]
+    [authUser, certificates, isMobileMode, pushToast, refreshServerState, settings.academicSession]
   );
 
   const markNotificationRead = useCallback(

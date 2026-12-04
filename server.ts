@@ -904,8 +904,8 @@ function createInitialSeedState(): SchoolDbState {
       emisCode: '00702040143',
       isActiveStatus: true,
       teachingApproved: true,
-      division: 'Rangpur',
-      divisionBn: 'রংপুর',
+      division: '',
+      divisionBn: '',
       district: 'Thakurgaon',
       districtBn: 'ঠাকুরগাঁও',
       upazila: 'Ranishankail',
@@ -1717,8 +1717,8 @@ function migrateLegacyClasses(state: SchoolDbState): boolean {
     emisCode: '00702040143',
     isActiveStatus: true,
     teachingApproved: true,
-    division: 'Rangpur',
-    divisionBn: 'রংপুর',
+    division: '',
+    divisionBn: '',
     district: 'Thakurgaon',
     districtBn: 'ঠাকুরগাঁও',
     upazila: 'Ranishankail',
@@ -5153,11 +5153,44 @@ function buildApiRouter(): express.Router {
                   : null;
               }
             }
+            if ('monthlyDiscountType' in patch) {
+              cleanStuPatch.monthlyDiscountType =
+                patch.monthlyDiscountType === 'fixed' || patch.monthlyDiscountType === 'percent'
+                  ? patch.monthlyDiscountType
+                  : 'none';
+            }
+            if ('monthlyDiscountValue' in patch) {
+              if (
+                patch.monthlyDiscountValue === null ||
+                patch.monthlyDiscountValue === '' ||
+                patch.monthlyDiscountValue === undefined
+              ) {
+                cleanStuPatch.monthlyDiscountValue = null;
+              } else {
+                const parsedDisc = Number(patch.monthlyDiscountValue);
+                const maxBound =
+                  cleanStuPatch.monthlyDiscountType === 'percent' ||
+                  patch.monthlyDiscountType === 'percent'
+                    ? 100
+                    : 1000000;
+                cleanStuPatch.monthlyDiscountValue = Number.isFinite(parsedDisc)
+                  ? Math.max(0, Math.min(maxBound, Math.round(parsedDisc * 100) / 100))
+                  : null;
+              }
+            }
+            if ('monthlyDiscountNote' in patch) {
+              cleanStuPatch.monthlyDiscountNote = String(patch.monthlyDiscountNote || '')
+                .trim()
+                .slice(0, 200);
+            }
           } else {
             delete cleanStuPatch.dafEnabled;
             delete cleanStuPatch.customAdmissionFee;
             delete cleanStuPatch.dmfEnabled;
             delete cleanStuPatch.customMonthlyFee;
+            delete cleanStuPatch.monthlyDiscountType;
+            delete cleanStuPatch.monthlyDiscountValue;
+            delete cleanStuPatch.monthlyDiscountNote;
           }
 
           // Extra Due Fee items: Admin, Headteacher, or Accountant only
@@ -5818,6 +5851,47 @@ function buildApiRouter(): express.Router {
             res.status(400).json({ error: 'Please select a valid class (Play, Nursery, One, Two, Three, Four, or Five).' });
             return;
           }
+          const isPlayClass = requestedClass.toLowerCase() === 'play';
+          const guardianTypeRaw = String(payload.guardianType || '').trim().toLowerCase();
+          const guardianType =
+            guardianTypeRaw === 'father' || guardianTypeRaw === 'mother' || guardianTypeRaw === 'other'
+              ? guardianTypeRaw
+              : '';
+          const guardianPhoneCode = String(payload.guardianPhoneCode || '+880').slice(0, 10);
+          const guardianPhoneNumber = String(payload.guardianPhoneNumber || '').trim().slice(0, 24);
+          const guardianNormalizedPhone = guardianPhoneNumber
+            ? normalizePhoneServer(guardianPhoneCode, guardianPhoneNumber)
+            : '';
+          const rawFeeAmt =
+            payload.admissionFeeAmount !== undefined &&
+            payload.admissionFeeAmount !== null &&
+            String(payload.admissionFeeAmount).trim() !== '' &&
+            Number.isFinite(Number(payload.admissionFeeAmount))
+              ? Math.max(0, Math.min(1000000, Math.round(Number(payload.admissionFeeAmount))))
+              : undefined;
+          const feeStatusRaw = String(payload.admissionFeeStatus || '').trim().toLowerCase();
+          const admissionFeeStatus =
+            feeStatusRaw === 'paid' || feeStatusRaw === 'partial' || feeStatusRaw === 'unpaid'
+              ? feeStatusRaw
+              : 'unpaid';
+          const admissionFeePaidAmount =
+            admissionFeeStatus === 'paid'
+              ? rawFeeAmt ?? 0
+              : admissionFeeStatus === 'partial'
+                ? Math.max(
+                    0,
+                    Math.min(
+                      rawFeeAmt ?? 1000000,
+                      Math.round(Number(payload.admissionFeePaidAmount || 0))
+                    )
+                  )
+                : 0;
+          const studentPhotoUrl =
+            typeof payload.studentPhotoUrl === 'string' &&
+            payload.studentPhotoUrl.startsWith('data:image/') &&
+            payload.studentPhotoUrl.length <= 2_500_000
+              ? payload.studentPhotoUrl
+              : '';
           const id = generateId('adm');
           const admPresent = sanitizeAddressServer(payload.presentAddress);
           const admSameAddr = Boolean(payload.sameAsPresentAddress);
@@ -5840,14 +5914,25 @@ function buildApiRouter(): express.Router {
             fatherNameBn: String(payload.fatherNameBn || '').trim().slice(0, 120),
             motherName: String(payload.motherName || '').trim().slice(0, 120),
             motherNameBn: String(payload.motherNameBn || '').trim().slice(0, 120),
+            birthCertificateNo: String(payload.birthCertificateNo || '').trim().slice(0, 40),
+            fatherNidNo: String(payload.fatherNidNo || '').trim().slice(0, 40),
+            motherNidNo: String(payload.motherNidNo || '').trim().slice(0, 40),
+            ...(studentPhotoUrl ? { studentPhotoUrl } : {}),
             appliedClass: requestedClass,
             guardianName:
               String(payload.guardianName || '').trim().slice(0, 120) ||
               String(payload.fatherName || '').trim().slice(0, 120),
+            guardianType,
+            guardianRelation: String(payload.guardianRelation || '').trim().slice(0, 60),
+            guardianPhoneCode,
+            guardianPhoneNumber,
+            guardianNormalizedPhone,
             phoneCode: String(payload.phoneCode || '+880').slice(0, 10),
             phoneNumber: String(payload.phoneNumber || '').trim().slice(0, 24),
             normalizedPhone: norm,
-            previousSchool: String(payload.previousSchool || '').trim().slice(0, 160),
+            previousSchool: isPlayClass ? '' : String(payload.previousSchool || '').trim().slice(0, 160),
+            previousClass: isPlayClass ? '' : String(payload.previousClass || '').trim().slice(0, 40),
+            previousRoll: isPlayClass ? '' : String(payload.previousRoll || '').trim().slice(0, 30),
             dateOfBirth: String(payload.dateOfBirth || '').trim().slice(0, 24),
             gender: String(payload.gender || '').trim().slice(0, 20),
             address: String(payload.address || '').trim().slice(0, 240) || formatAddressServer(admPresent),
@@ -5865,6 +5950,9 @@ function buildApiRouter(): express.Router {
             )
               .trim()
               .slice(0, 16),
+            ...(rawFeeAmt !== undefined ? { admissionFeeAmount: rawFeeAmt } : {}),
+            admissionFeeStatus,
+            admissionFeePaidAmount,
             dafEnabled: Boolean(payload.dafEnabled),
             ...(payload.dafEnabled &&
             payload.customAdmissionFee !== undefined &&
@@ -5949,9 +6037,25 @@ function buildApiRouter(): express.Router {
           if (patch.fatherNameBn !== undefined) adm.fatherNameBn = String(patch.fatherNameBn || '').trim().slice(0, 160);
           if (patch.motherName !== undefined) adm.motherName = String(patch.motherName || '').trim().slice(0, 120);
           if (patch.motherNameBn !== undefined) adm.motherNameBn = String(patch.motherNameBn || '').trim().slice(0, 160);
+          if (patch.birthCertificateNo !== undefined) adm.birthCertificateNo = String(patch.birthCertificateNo || '').trim().slice(0, 40);
+          if (patch.fatherNidNo !== undefined) adm.fatherNidNo = String(patch.fatherNidNo || '').trim().slice(0, 40);
+          if (patch.motherNidNo !== undefined) adm.motherNidNo = String(patch.motherNidNo || '').trim().slice(0, 40);
           if (patch.guardianName !== undefined) {
             const v = String(patch.guardianName || '').trim().slice(0, 120);
             if (v) adm.guardianName = v;
+          }
+          if (patch.guardianType !== undefined) {
+            const gt = String(patch.guardianType || '').trim().toLowerCase();
+            adm.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+          }
+          if (patch.guardianRelation !== undefined) adm.guardianRelation = String(patch.guardianRelation || '').trim().slice(0, 60);
+          if (patch.guardianPhoneCode !== undefined) adm.guardianPhoneCode = String(patch.guardianPhoneCode || '+880').trim().slice(0, 10);
+          if (patch.guardianPhoneNumber !== undefined) {
+            const gNum = String(patch.guardianPhoneNumber || '').trim().slice(0, 24);
+            adm.guardianPhoneNumber = gNum;
+            adm.guardianNormalizedPhone = gNum
+              ? normalizePhoneServer(String(adm.guardianPhoneCode || '+880'), gNum)
+              : '';
           }
           if (patch.appliedClass !== undefined) {
             const cls = String(patch.appliedClass || '').trim().slice(0, 40);
@@ -5960,6 +6064,18 @@ function buildApiRouter(): express.Router {
           if (patch.dateOfBirth !== undefined) adm.dateOfBirth = String(patch.dateOfBirth || '').trim().slice(0, 24);
           if (patch.gender !== undefined) adm.gender = String(patch.gender || '').trim().slice(0, 20);
           if (patch.previousSchool !== undefined) adm.previousSchool = String(patch.previousSchool || '').trim().slice(0, 160);
+          if (patch.previousClass !== undefined) adm.previousClass = String(patch.previousClass || '').trim().slice(0, 40);
+          if (patch.previousRoll !== undefined) adm.previousRoll = String(patch.previousRoll || '').trim().slice(0, 30);
+          if (patch.admissionFeeAmount !== undefined && Number.isFinite(Number(patch.admissionFeeAmount))) {
+            adm.admissionFeeAmount = Math.max(0, Math.min(1000000, Math.round(Number(patch.admissionFeeAmount))));
+          }
+          if (patch.admissionFeeStatus !== undefined) {
+            const st = String(patch.admissionFeeStatus || '').trim().toLowerCase();
+            if (st === 'paid' || st === 'unpaid' || st === 'partial') adm.admissionFeeStatus = st;
+          }
+          if (patch.admissionFeePaidAmount !== undefined && Number.isFinite(Number(patch.admissionFeePaidAmount))) {
+            adm.admissionFeePaidAmount = Math.max(0, Math.min(1000000, Math.round(Number(patch.admissionFeePaidAmount))));
+          }
           if (patch.address !== undefined) adm.address = String(patch.address || '').trim().slice(0, 320);
 
           if (patch.markResolved === true) {
@@ -6031,8 +6147,46 @@ function buildApiRouter(): express.Router {
             return;
           }
 
+          const finalFeeAmount =
+            payload.admissionFeeAmount !== undefined &&
+            payload.admissionFeeAmount !== null &&
+            String(payload.admissionFeeAmount).trim() !== '' &&
+            Number.isFinite(Number(payload.admissionFeeAmount))
+              ? Math.max(0, Math.min(1000000, Math.round(Number(payload.admissionFeeAmount))))
+              : adm.admissionFeeAmount !== undefined && Number.isFinite(Number(adm.admissionFeeAmount))
+                ? Math.max(0, Math.min(1000000, Math.round(Number(adm.admissionFeeAmount))))
+                : undefined;
+          const finalFeeStatusRaw = String(payload.admissionFeeStatus || adm.admissionFeeStatus || 'unpaid')
+            .trim()
+            .toLowerCase();
+          const finalFeeStatus =
+            finalFeeStatusRaw === 'paid' || finalFeeStatusRaw === 'partial' || finalFeeStatusRaw === 'unpaid'
+              ? finalFeeStatusRaw
+              : 'unpaid';
+          const finalFeePaid =
+            finalFeeStatus === 'paid'
+              ? finalFeeAmount ?? 0
+              : finalFeeStatus === 'partial'
+                ? Math.max(
+                    0,
+                    Math.min(
+                      finalFeeAmount ?? 1000000,
+                      Math.round(
+                        Number(
+                          payload.admissionFeePaidAmount !== undefined
+                            ? payload.admissionFeePaidAmount
+                            : adm.admissionFeePaidAmount || 0
+                        )
+                      )
+                    )
+                  )
+                : 0;
+
           adm.status = 'approved';
           adm.reviewedBy = user.uid;
+          if (finalFeeAmount !== undefined) adm.admissionFeeAmount = finalFeeAmount;
+          adm.admissionFeeStatus = finalFeeStatus;
+          adm.admissionFeePaidAmount = finalFeePaid;
           if (overrideReason.length >= 3) {
             adm.approvalOverrideReason = overrideReason;
             adm.approvalOverrideBy = user.fullName.slice(0, 120);
@@ -6050,14 +6204,26 @@ function buildApiRouter(): express.Router {
             ...(adm.fatherNameBn ? { fatherNameBn: adm.fatherNameBn } : {}),
             ...(adm.motherName ? { motherName: adm.motherName } : {}),
             ...(adm.motherNameBn ? { motherNameBn: adm.motherNameBn } : {}),
+            ...(adm.birthCertificateNo ? { birthCertificateNo: adm.birthCertificateNo } : {}),
+            ...(adm.fatherNidNo ? { fatherNidNo: adm.fatherNidNo } : {}),
+            ...(adm.motherNidNo ? { motherNidNo: adm.motherNidNo } : {}),
+            ...(adm.studentPhotoUrl ? { avatarUrl: adm.studentPhotoUrl } : {}),
             className: adm.appliedClass,
             section: assignedSection,
             rollNumber: roll,
             session: assignedSession,
             guardianName: adm.guardianName,
+            ...(adm.guardianType ? { guardianType: adm.guardianType } : {}),
+            ...(adm.guardianRelation ? { guardianRelation: adm.guardianRelation } : {}),
+            ...(adm.guardianPhoneCode ? { guardianPhoneCode: adm.guardianPhoneCode } : {}),
+            ...(adm.guardianPhoneNumber ? { guardianPhoneNumber: adm.guardianPhoneNumber } : {}),
+            ...(adm.guardianNormalizedPhone ? { guardianNormalizedPhone: adm.guardianNormalizedPhone } : {}),
             phoneCode: adm.phoneCode || '+880',
             phoneNumber: adm.phoneNumber || '',
             normalizedPhone: adm.normalizedPhone,
+            ...(adm.previousSchool ? { previousSchool: adm.previousSchool } : {}),
+            ...(adm.previousClass ? { previousClass: adm.previousClass } : {}),
+            ...(adm.previousRoll ? { previousRoll: adm.previousRoll } : {}),
             address: adm.address || '',
             ...(adm.presentAddress ? { presentAddress: adm.presentAddress } : {}),
             ...(adm.permanentAddress ? { permanentAddress: adm.permanentAddress } : {}),
@@ -6073,10 +6239,19 @@ function buildApiRouter(): express.Router {
             admissionType: adm.admissionType === 'regular' ? 'regular' : 'new_admission',
             admissionYear: assignedSession.slice(0, 16),
             includeAdmissionFee: adm.admissionType !== 'regular',
-            ...(adm.dafEnabled ? { dafEnabled: true } : {}),
-            ...(adm.dafEnabled && adm.customAdmissionFee !== undefined && adm.customAdmissionFee !== null
-              ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(adm.customAdmissionFee) || 0))) }
-              : {}),
+            ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+            admissionFeeStatus: finalFeeStatus,
+            admissionFeePaidAmount: finalFeePaid,
+            ...(finalFeeAmount !== undefined && finalFeeAmount > 0
+              ? { dafEnabled: true, customAdmissionFee: finalFeeAmount }
+              : adm.dafEnabled
+                ? {
+                    dafEnabled: true,
+                    ...(adm.customAdmissionFee !== undefined && adm.customAdmissionFee !== null
+                      ? { customAdmissionFee: Math.max(0, Math.min(1000000, Math.round(Number(adm.customAdmissionFee) || 0))) }
+                      : {}),
+                  }
+                : {}),
             ...(adm.dmfEnabled ? { dmfEnabled: true } : {}),
             ...(adm.dmfEnabled && adm.customMonthlyFee !== undefined && adm.customMonthlyFee !== null
               ? { customMonthlyFee: Math.max(0, Math.min(1000000, Math.round(Number(adm.customMonthlyFee) || 0))) }
@@ -6089,6 +6264,36 @@ function buildApiRouter(): express.Router {
           });
           registerPhoneInDb(String(adm.normalizedPhone || ''), 'student', stuId, user.uid);
           ensureDirectoryLoginAccounts(dbState);
+
+          // Auto-sync Admission Fee payment into Student Fee Ledger when Paid or Partial
+          if (finalFeePaid > 0) {
+            const feeId = generateId('fee');
+            const receiptNo = `CCS-${Date.now().toString().slice(-6)}`;
+            dbState.fees.unshift({
+              id: feeId,
+              receiptNo,
+              studentId: stuId,
+              studentName: String(adm.applicantName || '').slice(0, 120),
+              studentOwnerPhone: String(adm.normalizedPhone || '').slice(0, 32),
+              className: String(adm.appliedClass || '').slice(0, 40),
+              rollNumber: roll,
+              feeType: 'Admission Fee',
+              month: '',
+              session: assignedSession,
+              amount: finalFeePaid,
+              paymentMethod: 'Cash',
+              notes:
+                finalFeeStatus === 'partial'
+                  ? `Partial Admission Fee collected at enrollment (Total: ৳${finalFeeAmount ?? finalFeePaid})`
+                  : 'Admission Fee collected at enrollment',
+              collectedBy: user.uid,
+              collectedByName: user.fullName,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+
           pushNotificationInDb(
             'Admission Approved',
             overrideReason
@@ -7095,6 +7300,17 @@ function buildApiRouter(): express.Router {
             month: String(payload.month || '').slice(0, 32),
             session: String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32),
             amount,
+            ...(Number(payload.discountApplied) > 0
+              ? {
+                  discountApplied: Math.max(
+                    0,
+                    Math.min(1000000, Math.round(Number(payload.discountApplied)))
+                  ),
+                }
+              : {}),
+            ...(payload.discountNote
+              ? { discountNote: String(payload.discountNote).trim().slice(0, 160) }
+              : {}),
             paymentMethod: ['Cash', 'bKash', 'Nagad', 'Bank'].includes(String(payload.paymentMethod))
               ? String(payload.paymentMethod)
               : 'Cash',
@@ -7298,20 +7514,76 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Admin or Headteacher required to issue certificates.' });
             return;
           }
-          const id = generateId('cert');
+          const normKey = (v: unknown) =>
+            String(v || '')
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ');
+          const extractEduYear = (sessionVal: unknown, fallbackVal?: unknown): string => {
+            const m1 = String(sessionVal || '').match(/\b(19|20)\d{2}\b/g);
+            if (m1 && m1.length > 0) return m1[m1.length - 1];
+            const m2 = String(fallbackVal || '').match(/\b(19|20)\d{2}\b/g);
+            if (m2 && m2.length > 0) return m2[m2.length - 1];
+            return String(new Date().getFullYear());
+          };
+
           const rawType = String(payload.certType || 'testimonial');
           const certType = ['transfer', 'character', 'testimonial', 'study'].includes(rawType)
             ? rawType
             : 'testimonial';
-          const prefix =
-            certType === 'transfer'
-              ? 'TC'
-              : certType === 'character'
-                ? 'CC'
-                : certType === 'study'
-                  ? 'SC'
-                  : 'TM';
-          const certNo = `CCS-${prefix}-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
+          const studentNameClean = String(payload.studentName || '').trim().slice(0, 120);
+          const fatherNameClean = String(payload.fatherName || '').trim().slice(0, 120);
+          const motherNameClean = String(payload.motherName || '').trim().slice(0, 120);
+          const guardianNameClean = String(payload.guardianName || '').trim().slice(0, 120);
+          const eduYear = extractEduYear(
+            payload.session || dbState.settings.academicSession,
+            payload.issueDate
+          );
+          const eduYearNum = Number.parseInt(eduYear, 10) || new Date().getFullYear();
+          const fixedIssueDate = `${eduYearNum + 1}-01-02`;
+
+          // Duplicate prevention: Student's English Name + Father's Name + Mother's Name + Educational Year
+          const targetStudentKey = normKey(studentNameClean);
+          const targetFatherKey = normKey(fatherNameClean || guardianNameClean);
+          const targetMotherKey = normKey(motherNameClean);
+          const matchingCerts = dbState.certificates.filter((existing) => {
+            const refYearMatch = String(existing.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
+            const exYear = extractEduYear(
+              existing.session || (refYearMatch ? refYearMatch[1] : ''),
+              existing.issueDate
+            );
+            return (
+              exYear === eduYear &&
+              normKey(existing.studentName) === targetStudentKey &&
+              normKey(existing.fatherName || existing.guardianName) === targetFatherKey &&
+              normKey(existing.motherName) === targetMotherKey
+            );
+          });
+
+          if (matchingCerts.length > 0) {
+            // Preserve the original certificate record and its permanent reference number unchanged
+            const existingRecord =
+              matchingCerts.find((c) => /^CCSC-\d{4}-\d+$/i.test(String(c.certificateNo || ''))) ||
+              matchingCerts[matchingCerts.length - 1];
+            res.json({ ok: true, record: existingRecord, alreadyExists: true });
+            return;
+          }
+
+          // Compute next 3-digit zero-padded sequential serial for this Educational Year: CCSC-<Year>-001
+          let maxSerial = 0;
+          const refPattern = new RegExp(`^CCSC-${eduYear}-(\\d+)$`, 'i');
+          for (const existing of dbState.certificates) {
+            const match = String(existing.certificateNo || '').trim().match(refPattern);
+            if (match) {
+              const num = Number.parseInt(match[1], 10);
+              if (Number.isFinite(num) && num > maxSerial) {
+                maxSerial = num;
+              }
+            }
+          }
+          const certNo = `CCSC-${eduYear}-${String(maxSerial + 1).padStart(3, '0')}`;
+
+          const id = generateId('cert');
           const rawGender = String(payload.studentGender || '').normalize('NFC').trim().toLowerCase();
           const studentGender = !rawGender
             ? undefined
@@ -7329,27 +7601,29 @@ function buildApiRouter(): express.Router {
                 ? 'Other'
                 : 'Male';
           const includeResult = Boolean(payload.includeResult);
+          const rawRemarks = String(payload.remarks || '').trim().slice(0, 400);
+          const cleanRemarks = /[\u0980-\u09FF]/.test(rawRemarks) ? '' : rawRemarks;
           const rec = {
             id,
             certificateNo: certNo,
             certType,
             studentId: String(payload.studentId || '').slice(0, 128),
-            studentName: String(payload.studentName || '').slice(0, 120),
+            studentName: studentNameClean,
             ...(payload.studentNameBn ? { studentNameBn: String(payload.studentNameBn).slice(0, 140) } : {}),
-            ...(payload.fatherName ? { fatherName: String(payload.fatherName).slice(0, 120) } : {}),
-            ...(payload.motherName ? { motherName: String(payload.motherName).slice(0, 120) } : {}),
-            guardianName: String(payload.guardianName || '').slice(0, 120),
+            ...(fatherNameClean ? { fatherName: fatherNameClean } : {}),
+            ...(motherNameClean ? { motherName: motherNameClean } : {}),
+            guardianName: guardianNameClean,
             ...(studentGender ? { studentGender } : {}),
             className: String(payload.className || '').slice(0, 40),
             rollNumber: String(payload.rollNumber || '').slice(0, 30),
-            session: String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32),
-            issueDate: String(payload.issueDate || getTodayISO()).slice(0, 24),
+            session: eduYear,
+            issueDate: fixedIssueDate,
             includeResult,
             ...(includeResult && payload.gpa ? { gpa: String(payload.gpa).trim().slice(0, 24) } : {}),
             ...(includeResult && payload.examName
               ? { examName: String(payload.examName).trim().slice(0, 120) }
               : {}),
-            remarks: String(payload.remarks || '').slice(0, 400),
+            remarks: cleanRemarks,
             issuedBy: user.uid,
             schoolId: SCHOOL_ID,
             createdAt: nowIso,
@@ -7357,7 +7631,7 @@ function buildApiRouter(): express.Router {
           };
           dbState.certificates.unshift(rec);
           saveDb();
-          res.json({ ok: true, record: rec });
+          res.json({ ok: true, record: rec, alreadyExists: false });
           return;
         }
 

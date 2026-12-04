@@ -303,7 +303,8 @@ service cloud.firestore {
           'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
           'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
           'bloodGroup', 'dateOfBirth', 'gender', 'status', 'admissionType', 'admissionYear',
-          'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee', 'includeAdmissionFee',
+          'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee',
+          'monthlyDiscountType', 'monthlyDiscountValue', 'monthlyDiscountNote', 'includeAdmissionFee',
           'extraDues', 'qrCodeValue', 'schoolId', 'ownerId',
           'createdAt', 'updatedAt'
         ])
@@ -345,6 +346,9 @@ service cloud.firestore {
         && (!('customAdmissionFee' in data) || data.customAdmissionFee == null || (data.customAdmissionFee is number && data.customAdmissionFee >= 0 && data.customAdmissionFee <= 1000000))
         && isValidOptionalBool(data, 'dmfEnabled')
         && (!('customMonthlyFee' in data) || data.customMonthlyFee == null || (data.customMonthlyFee is number && data.customMonthlyFee >= 0 && data.customMonthlyFee <= 1000000))
+        && (!('monthlyDiscountType' in data) || (data.monthlyDiscountType is string && data.monthlyDiscountType in ['none', 'fixed', 'percent']))
+        && (!('monthlyDiscountValue' in data) || data.monthlyDiscountValue == null || (data.monthlyDiscountValue is number && data.monthlyDiscountValue >= 0 && data.monthlyDiscountValue <= 1000000))
+        && isValidOptionalString(data, 'monthlyDiscountNote', 200)
         && isValidOptionalBool(data, 'includeAdmissionFee')
         && (!('extraDues' in data) || (data.extraDues is list && data.extraDues.size() <= 50 && (data.extraDues.size() == 0 || data.extraDues[0] is map)))
         && isValidOptionalString(data, 'qrCodeValue', 120);
@@ -641,7 +645,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'receiptNo', 'studentId', 'studentName', 'studentOwnerPhone', 'className', 'rollNumber', 'feeType',
-          'month', 'session', 'amount', 'paymentMethod', 'notes', 'collectedBy',
+          'month', 'session', 'amount', 'discountApplied', 'discountNote', 'paymentMethod', 'notes', 'collectedBy',
           'collectedByName', 'schoolId', 'createdAt', 'updatedAt'
         ])
         && data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 40
@@ -650,6 +654,8 @@ service cloud.firestore {
         && data.className is string && data.className.size() >= 1 && data.className.size() <= 40
         && data.feeType is string && data.feeType.size() >= 1 && data.feeType.size() <= 60
         && data.amount is number && data.amount > 0 && data.amount <= 1000000
+        && (!('discountApplied' in data) || (data.discountApplied is number && data.discountApplied >= 0 && data.discountApplied <= 1000000))
+        && isValidOptionalString(data, 'discountNote', 160)
         && data.paymentMethod in ['Cash', 'bKash', 'Nagad', 'Bank']
         && data.collectedBy is string && data.collectedBy.size() >= 1 && data.collectedBy.size() <= 128
         && data.collectedByName is string && data.collectedByName.size() >= 1 && data.collectedByName.size() <= 120

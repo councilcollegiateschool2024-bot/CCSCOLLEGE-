@@ -277,6 +277,9 @@ export interface StudentExtraDueItem {
   addedAt: string;
 }
 
+export type GuardianType = '' | 'father' | 'mother' | 'other';
+export type AdmissionFeeStatus = 'paid' | 'unpaid' | 'partial';
+
 export interface StudentRecord {
   id: string;
   fullName: string;
@@ -285,14 +288,25 @@ export interface StudentRecord {
   fatherNameBn?: string;
   motherName?: string;
   motherNameBn?: string;
+  birthCertificateNo?: string;
+  fatherNidNo?: string;
+  motherNidNo?: string;
   className: string;
   section?: string;
   rollNumber: string;
   session?: string;
   guardianName: string;
+  guardianType?: GuardianType;
+  guardianRelation?: string;
+  guardianPhoneCode?: string;
+  guardianPhoneNumber?: string;
+  guardianNormalizedPhone?: string;
   phoneCode?: string;
   phoneNumber?: string;
   normalizedPhone: string;
+  previousSchool?: string;
+  previousClass?: string;
+  previousRoll?: string;
   address?: string;
   presentAddress?: StructuredAddress;
   permanentAddress?: StructuredAddress;
@@ -309,10 +323,16 @@ export interface StudentRecord {
   status: 'active' | 'promoted' | 'alumni';
   admissionType?: StudentAdmissionType;
   admissionYear?: string;
+  admissionFeeAmount?: number;
+  admissionFeePaidAmount?: number;
+  admissionFeeStatus?: AdmissionFeeStatus;
   dafEnabled?: boolean;
   customAdmissionFee?: number | null;
   dmfEnabled?: boolean;
   customMonthlyFee?: number | null;
+  monthlyDiscountType?: MonthlyDiscountType;
+  monthlyDiscountValue?: number | null;
+  monthlyDiscountNote?: string;
   includeAdmissionFee?: boolean;
   extraDues?: StudentExtraDueItem[];
   qrCodeValue?: string;
@@ -321,6 +341,8 @@ export interface StudentRecord {
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
 }
+
+export type MonthlyDiscountType = 'none' | 'fixed' | 'percent';
 
 export interface StaffMember {
   id: string;
@@ -455,12 +477,23 @@ export interface AdmissionRecord {
   fatherNameBn?: string;
   motherName?: string;
   motherNameBn?: string;
+  birthCertificateNo?: string;
+  fatherNidNo?: string;
+  motherNidNo?: string;
+  studentPhotoUrl?: string;
   appliedClass: string;
   guardianName: string;
+  guardianType?: GuardianType;
+  guardianRelation?: string;
+  guardianPhoneCode?: string;
+  guardianPhoneNumber?: string;
+  guardianNormalizedPhone?: string;
   phoneCode?: string;
   phoneNumber?: string;
   normalizedPhone: string;
   previousSchool?: string;
+  previousClass?: string;
+  previousRoll?: string;
   dateOfBirth?: string;
   gender?: string;
   address?: string;
@@ -474,6 +507,9 @@ export interface AdmissionRecord {
   nidDocuments?: UploadedDocumentFile[];
   admissionType?: StudentAdmissionType;
   admissionYear?: string;
+  admissionFeeAmount?: number;
+  admissionFeePaidAmount?: number;
+  admissionFeeStatus?: AdmissionFeeStatus;
   dafEnabled?: boolean;
   customAdmissionFee?: number | null;
   dmfEnabled?: boolean;
@@ -520,6 +556,9 @@ export interface MarksheetVerificationRecord {
   schoolName: string;
   schoolNameBn?: string;
   eiin?: string;
+  schoolCode?: string;
+  emisCode?: string;
+  establishedYear?: string;
   address?: string;
   schoolLogoUrl?: string;
   headteacherName?: string;
@@ -709,6 +748,8 @@ export interface FeeReceiptRecord {
   month?: string;
   session?: string;
   amount: number;
+  discountApplied?: number;
+  discountNote?: string;
   paymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
   notes?: string;
   collectedBy: string;
@@ -816,14 +857,14 @@ export interface PhoneRegistryRecord {
 }
 
 export const COUNTRY_CODES = [
-  { code: '+880', label: 'BD (+880)' },
-  { code: '+91', label: 'IN (+91)' },
-  { code: '+92', label: 'PK (+92)' },
-  { code: '+44', label: 'UK (+44)' },
-  { code: '+1', label: 'US/CA (+1)' },
-  { code: '+971', label: 'UAE (+971)' },
-  { code: '+966', label: 'SA (+966)' },
-  { code: '+60', label: 'MY (+60)' },
+  { code: '+880', short: 'BD', label: 'BD +880' },
+  { code: '+91', short: 'IN', label: 'IN +91' },
+  { code: '+966', short: 'SA', label: 'SA +966' },
+  { code: '+971', short: 'AE', label: 'AE +971' },
+  { code: '+1', short: 'US', label: 'US +1' },
+  { code: '+44', short: 'UK', label: 'UK +44' },
+  { code: '+60', short: 'MY', label: 'MY +60' },
+  { code: '+92', short: 'PK', label: 'PK +92' },
 ];
 
 export const CLASS_LIST = [

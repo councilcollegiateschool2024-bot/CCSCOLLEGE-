@@ -5,6 +5,7 @@ import {
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
   resolveSchoolLogoUrl,
+  stripRangpurFromAddress,
   toBanglaDigits,
 } from './utils';
 
@@ -156,23 +157,9 @@ export function getCertificateShortLabel(
 export function buildDefaultCertificateRemarks(
   certType: CertificateRecord['certType'],
   gender: string | undefined,
-  language: AppLang
+  _language?: AppLang
 ): string {
   const p = resolveCertificatePronouns(gender);
-  if (language === 'bn') {
-    switch (certType) {
-      case 'transfer':
-        return 'শিক্ষার্থীর বিদ্যালয়ের সকল পাওনা পরিশোধিত হয়েছে এবং অভিভাবকের আবেদনের প্রেক্ষিতে ছাড়পত্র প্রদান করা হলো। তার স্বভাব ও চরিত্র অত্যন্ত ভালো।';
-      case 'character':
-        return 'আমার জানামতে সে অত্যন্ত ভদ্র, বিনয়ী ও উত্তম চরিত্রের অধিকারী। বিদ্যালয়ের শৃঙ্খলা ভঙ্গকারী কোনো কাজে সে কখনো জড়িত ছিল না।';
-      case 'study':
-        return 'সে অত্র বিদ্যালয়ের একজন নিয়মিত, মনোযোগী ও শৃঙ্খলাপরায়ণ শিক্ষার্থী হিসেবে অধ্যয়নরত আছে।';
-      case 'testimonial':
-      default:
-        return 'সে উত্তম নৈতিক চরিত্রের অধিকারী এবং বিদ্যালয়ের একাডেমিক ও সহ-পাঠ্যক্রমিক কার্যক্রমে সক্রিয়ভাবে অংশগ্রহণ করেছে।';
-    }
-  }
-
   switch (certType) {
     case 'transfer':
       return `${p.subjectCap} has cleared all school dues up to date and is granted this Transfer Certificate upon guardian's request. ${p.subjectCap} bears a good moral character.`;
@@ -184,6 +171,139 @@ export function buildDefaultCertificateRemarks(
     default:
       return `${p.subjectCap} bears a good moral character and participated actively in ${p.possessive} academic and co-curricular activities throughout ${p.possessive} stay at this institution.`;
   }
+}
+
+export function normalizeCertificateMatchValue(value?: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function normalizeEducationalYear(session?: string, fallbackDateOrYear?: string): string {
+  const sMatches = String(session || '').match(/\b(19|20)\d{2}\b/g);
+  if (sMatches && sMatches.length > 0) return sMatches[sMatches.length - 1];
+  const fMatches = String(fallbackDateOrYear || '').match(/\b(19|20)\d{2}\b/g);
+  if (fMatches && fMatches.length > 0) return fMatches[fMatches.length - 1];
+  return String(new Date().getFullYear());
+}
+
+export function getCertificateFixedIssueDateISO(educationalYear: string): string {
+  const eduYearNum =
+    Number.parseInt(normalizeEducationalYear(educationalYear), 10) || new Date().getFullYear();
+  return `${eduYearNum + 1}-01-02`;
+}
+
+export function formatCertificateIssueDateEn(educationalYear: string): string {
+  const eduYearNum =
+    Number.parseInt(normalizeEducationalYear(educationalYear), 10) || new Date().getFullYear();
+  return `January 02, ${eduYearNum + 1}`;
+}
+
+export function formatCertificateRefDisplay(certificateNo?: string): string {
+  const clean = String(certificateNo || '')
+    .trim()
+    .replace(/^ref\.?\s*(?:no\.?)?\s*[:\-]?\s*/i, '');
+  return clean ? `Ref: ${clean}` : 'Ref: CCSC-2026-001';
+}
+
+export function findExistingCertificateForStudent(
+  certificates: CertificateRecord[],
+  criteria: {
+    studentName: string;
+    fatherName?: string;
+    guardianName?: string;
+    motherName?: string;
+    educationalYear: string;
+  }
+): CertificateRecord | undefined {
+  const targetYear = normalizeEducationalYear(criteria.educationalYear);
+  const targetStudent = normalizeCertificateMatchValue(criteria.studentName);
+  if (!targetStudent) return undefined;
+  const targetFather = normalizeCertificateMatchValue(criteria.fatherName || criteria.guardianName);
+  const targetMother = normalizeCertificateMatchValue(criteria.motherName);
+
+  const matches = certificates.filter((c) => {
+    const refYearMatch = String(c.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
+    const certYear = normalizeEducationalYear(
+      c.session || (refYearMatch ? refYearMatch[1] : ''),
+      c.issueDate
+    );
+    return (
+      certYear === targetYear &&
+      normalizeCertificateMatchValue(c.studentName) === targetStudent &&
+      normalizeCertificateMatchValue(c.fatherName || c.guardianName) === targetFather &&
+      normalizeCertificateMatchValue(c.motherName) === targetMother
+    );
+  });
+
+  if (matches.length === 0) return undefined;
+  return (
+    matches.find((c) => /^CCSC-\d{4}-\d+$/i.test(String(c.certificateNo || '').trim())) ||
+    matches[matches.length - 1]
+  );
+}
+
+export function computeNextCertificateRefNumber(
+  certificates: CertificateRecord[],
+  educationalYear: string
+): string {
+  const year = normalizeEducationalYear(educationalYear);
+  const pattern = new RegExp(`^CCSC-${year}-(\\d+)$`, 'i');
+  let maxSerial = 0;
+  for (const cert of certificates) {
+    const m = String(cert.certificateNo || '').trim().match(pattern);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxSerial) {
+        maxSerial = n;
+      }
+    }
+  }
+  return `CCSC-${year}-${String(maxSerial + 1).padStart(3, '0')}`;
+}
+
+/**
+ * Strictly English institutional header metadata for Certificates.
+ * Top row: School Code: 491957 (left) | EMIS Code: 0070240143 (right)
+ * Center block: Logo, School Name, Council Bazar, Ranishankail, Thakurgaon, ESTD-2024
+ * Strictly English and excludes "Rangpur".
+ */
+export function getCertificateEnglishHeader(settings: SchoolSettings): {
+  schoolCodeLabel: string;
+  emisCodeLabel: string;
+  schoolName: string;
+  locationLine: string;
+  estdLabel: string;
+  headteacherName: string;
+} {
+  const stripEstd = (text: string) =>
+    stripRangpurFromAddress(
+      text
+        .replace(/\s*[·|,–-]?\s*(?:estd|est\.?|established)\s*[:.-]?\s*\d{0,4}/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+    );
+
+  const schoolCodeVal = String(settings.schoolCode || '491957').trim() || '491957';
+  const rawEmis = String(settings.emisCode || '').trim();
+  const emisCodeVal = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
+  const estdYear = String(settings.establishedYear || '2024').trim() || '2024';
+
+  const schoolName =
+    stripEstd(String(settings.schoolName || '')) || 'Council Collegiate School and College';
+  const locationLine = 'Council Bazar, Ranishankail, Thakurgaon';
+  const headteacherName =
+    String(settings.headteacherName || '').trim() || 'Md. Sohel Rana';
+
+  return {
+    schoolCodeLabel: `School Code: ${schoolCodeVal}`,
+    emisCodeLabel: `EMIS Code: ${emisCodeVal}`,
+    schoolName,
+    locationLine,
+    estdLabel: `ESTD-${estdYear}`,
+    headteacherName,
+  };
 }
 
 export function getCertificateHeaderMetadata(
@@ -234,74 +354,61 @@ export interface CertificateBodyContent {
   remarksParagraph: string;
   closingParagraph: string;
   pronouns: CertificatePronouns;
+  educationalYear: string;
+  formattedIssueDate: string;
+  formattedRefNo: string;
 }
 
 export function buildCertificateBodyContent(
   cert: CertificateRecord,
   settings: SchoolSettings,
-  language: AppLang
+  _language?: AppLang
 ): CertificateBodyContent {
   const p = resolveCertificatePronouns(cert.studentGender);
-  const meta = getOfficialPrintableMeta(settings);
-  const session = cert.session || settings.academicSession || '2026';
+  const header = getCertificateEnglishHeader(settings);
+  const educationalYear = normalizeEducationalYear(
+    cert.session || settings.academicSession,
+    cert.issueDate
+  );
+  const formattedIssueDate = formatCertificateIssueDateEn(educationalYear);
+  const formattedRefNo = formatCertificateRefDisplay(cert.certificateNo);
+
   const fatherOrGuardian =
-    cert.fatherName || cert.guardianName || (language === 'bn' ? 'নিবন্ধিত অভিভাবক' : 'Registered Guardian');
-  const motherPartEn = cert.motherName ? ` and ${cert.motherName}` : '';
-  const motherPartBn = cert.motherName ? ` ও মাতা: ${cert.motherName}` : '';
-  const displayStudentName =
-    language === 'bn' ? cert.studentNameBn || cert.studentName : cert.studentName;
-  const rollText = cert.rollNumber ? fmtDigits(cert.rollNumber, language) : '—';
-  const sessionText = fmtDigits(session, language);
-  const classText = localizeClassName(cert.className, language);
+    String(cert.fatherName || cert.guardianName || '').trim() || 'Registered Guardian';
+  const motherPartEn = cert.motherName ? ` and ${String(cert.motherName).trim()}` : '';
+  const displayStudentName = String(cert.studentName || '').trim() || 'Student';
+  const rollText = String(cert.rollNumber || '').trim() || '—';
+  const classText = String(cert.className || '').trim() || '—';
 
   const hasResult = Boolean(cert.includeResult && String(cert.gpa || '').trim());
   const gpaClean = String(cert.gpa || '').trim();
-  const examLabel = String(cert.examName || '').trim();
+  const examLabelRaw = String(cert.examName || '').trim();
+  const examLabel = /[\u0980-\u09FF]/.test(examLabelRaw)
+    ? `Annual Examination ${educationalYear}`
+    : examLabelRaw;
 
-  let introParagraph = '';
+  const studyPhrase =
+    cert.certType === 'study'
+      ? 'is a bonafide student currently studying in'
+      : 'was a bonafide student of';
+
+  const introParagraph = `This is to certify that ${displayStudentName}, ${p.childOfEn} ${fatherOrGuardian}${motherPartEn}, ${studyPhrase} Class ${classText} (Class Roll: ${rollText}, Educational Year: ${educationalYear}) at ${header.schoolName}.`;
+
   let resultLine: string | null = null;
-  let closingParagraph = '';
-
-  if (language === 'bn') {
-    const parentIntro = cert.fatherName
-      ? `পিতা: ${cert.fatherName}${motherPartBn}`
-      : `অভিভাবক: ${fatherOrGuardian}`;
-    if (cert.certType === 'study') {
-      introParagraph = `এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, ${displayStudentName} (${parentIntro}), ${meta.primaryName}-এর ${classText} শ্রেণির (রোল নং: ${rollText}, শিক্ষাবর্ষ: ${sessionText}) একজন নিয়মিত অধ্যয়নরত শিক্ষার্থী।`;
-    } else if (cert.certType === 'transfer') {
-      introParagraph = `এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, ${displayStudentName} (${parentIntro}), ${meta.primaryName}-এর ${classText} শ্রেণির (রোল নং: ${rollText}, শিক্ষাবর্ষ: ${sessionText}) একজন নিয়মিত শিক্ষার্থী ছিল এবং অদ্য তাকে ছাড়পত্র প্রদান করা হলো।`;
-    } else {
-      introParagraph = `এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, ${displayStudentName} (${parentIntro}), ${meta.primaryName}-এর ${classText} শ্রেণির (রোল নং: ${rollText}, শিক্ষাবর্ষ: ${sessionText}) একজন নিয়মিত শিক্ষার্থী।`;
-    }
-
-    if (hasResult) {
-      resultLine = examLabel
-        ? `সে ${fmtDigits(examLabel, 'bn')}-এ জিপিএ (GPA) ${fmtDigits(gpaClean, 'bn')} অর্জন করে কৃতিত্বের সাথে উত্তীর্ণ হয়েছে।`
-        : `সে অত্র বিদ্যালয়ের পরীক্ষায় জিপিএ (GPA) ${fmtDigits(gpaClean, 'bn')} অর্জন করে কৃতিত্বের সাথে উত্তীর্ণ হয়েছে।`;
-    }
-
-    closingParagraph = `আমি তার উজ্জ্বল ভবিষ্যৎ ও জীবনের সর্বাঙ্গীণ সফলতা কামনা করছি।`;
-  } else {
-    const studyPhrase =
-      cert.certType === 'study'
-        ? `is a bonafide student currently studying in`
-        : `was a bonafide student of`;
-
-    introParagraph = `This is to certify that ${displayStudentName}, ${p.childOfEn} ${fatherOrGuardian}${motherPartEn}, ${studyPhrase} Class ${cert.className} (Class Roll: ${cert.rollNumber || '—'}, Academic Session: ${session}) at ${settings.schoolName}.`;
-
-    if (hasResult) {
-      resultLine = examLabel
-        ? `${p.subjectCap} successfully passed the ${examLabel} and achieved a GPA of ${gpaClean} out of 5.00.`
-        : `${p.subjectCap} achieved a GPA of ${gpaClean} out of 5.00 in ${p.possessive} academic examination.`;
-    }
-
-    closingParagraph = `I wish ${p.object} every success and prosperity in ${p.possessive} future academic and personal endeavors.`;
+  if (hasResult) {
+    resultLine = examLabel
+      ? `${p.subjectCap} successfully passed the ${examLabel} and achieved a GPA of ${gpaClean} out of 5.00.`
+      : `${p.subjectCap} achieved a GPA of ${gpaClean} out of 5.00 in ${p.possessive} academic examination.`;
   }
 
+  const closingParagraph = `I wish ${p.object} every success and prosperity in ${p.possessive} future academic and personal endeavors.`;
+
   const remarksRaw = String(cert.remarks || '').trim();
-  const remarksParagraph = remarksRaw
-    ? applyGenderPronounsToText(remarksRaw, cert.studentGender)
-    : buildDefaultCertificateRemarks(cert.certType, cert.studentGender, language);
+  const hasBengaliRemarks = /[\u0980-\u09FF]/.test(remarksRaw);
+  const remarksParagraph =
+    remarksRaw && !hasBengaliRemarks
+      ? applyGenderPronounsToText(remarksRaw, cert.studentGender)
+      : buildDefaultCertificateRemarks(cert.certType, cert.studentGender);
 
   return {
     introParagraph,
@@ -309,6 +416,9 @@ export function buildCertificateBodyContent(
     remarksParagraph,
     closingParagraph,
     pronouns: p,
+    educationalYear,
+    formattedIssueDate,
+    formattedRefNo,
   };
 }
 
@@ -421,22 +531,129 @@ export function downloadDataUrl(dataUrl: string, filename: string): void {
   document.body.removeChild(link);
 }
 
+export interface RenderedLandscapeCertificate {
+  pngDataUrl: string;
+  jpegDataUrl: string;
+  width: number;
+  height: number;
+}
+
 /**
- * Renders an official A4 Landscape (1754 x 1240 px) Certificate PNG
- * with ornamental institutional border, school logo, TWO distinct School Codes (EIIN & School Code),
+ * Wraps a JPEG data URL into a valid single-page A4 Landscape (841.89 x 595.28 pt)
+ * standards-compliant PDF 1.4 Blob with zero external libraries.
+ */
+export function createA4LandscapePdfBlobFromJpegDataUrl(
+  jpegDataUrl: string,
+  pixelWidth: number,
+  pixelHeight: number
+): Blob {
+  const base64 = jpegDataUrl.split(',')[1] || '';
+  const binaryStr = atob(base64);
+  const imgBytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    imgBytes[i] = binaryStr.charCodeAt(i);
+  }
+
+  const encoder = new TextEncoder();
+  const pageW = 841.89;
+  const pageH = 595.28;
+
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  const pushStr = (s: string) => {
+    const bytes = encoder.encode(s);
+    chunks.push(bytes);
+    offset += bytes.length;
+  };
+  const pushBytes = (b: Uint8Array) => {
+    chunks.push(b);
+    offset += b.length;
+  };
+
+  pushStr('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const offsets: number[] = [0];
+
+  offsets.push(offset);
+  pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+  offsets.push(offset);
+  pushStr('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+
+  offsets.push(offset);
+  pushStr(
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(2)} ${pageH.toFixed(2)}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`
+  );
+
+  offsets.push(offset);
+  pushStr(
+    `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pixelWidth} /Height ${pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imgBytes.length} >>\nstream\n`
+  );
+  pushBytes(imgBytes);
+  pushStr('\nendstream\nendobj\n');
+
+  const contentStream = `q\n${pageW.toFixed(2)} 0 0 ${pageH.toFixed(2)} 0 0 cm\n/Im0 Do\nQ\n`;
+  offsets.push(offset);
+  pushStr(
+    `5 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`
+  );
+
+  const xrefOffset = offset;
+  pushStr(`xref\n0 ${offsets.length}\n`);
+  pushStr('0000000000 65535 f \n');
+  for (let i = 1; i < offsets.length; i++) {
+    pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+
+  pushStr(
+    `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`
+  );
+
+  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.length;
+  }
+  return new Blob([out], { type: 'application/pdf' });
+}
+
+export function downloadLandscapeCertificatePdf(
+  rendered: RenderedLandscapeCertificate,
+  filename: string
+): void {
+  const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
+  const pdfBlob = createA4LandscapePdfBlobFromJpegDataUrl(
+    rendered.jpegDataUrl,
+    rendered.width,
+    rendered.height
+  );
+  const url = URL.createObjectURL(pdfBlob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = safeName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/**
+ * Renders a strictly English A4 Landscape (1754 x 1240 px) Certificate
+ * with clean institutional header (no ESTD year, no separate code box),
+ * single Ref: CCSC-<Year>-<Serial>, Educational Year, fixed 31 December <Year> issue date,
  * automatic gender-matched pronouns, and optional GPA/Result callout.
  */
-export async function renderLandscapeCertificateToPngDataUrl(params: {
+export async function renderLandscapeCertificateAssets(params: {
   cert: CertificateRecord;
   settings: SchoolSettings;
   schoolLogoUrl: string;
-  language: AppLang;
-}): Promise<string> {
-  const { cert, settings, schoolLogoUrl, language } = params;
-  const meta = getOfficialPrintableMeta(settings);
-  const headerMeta = getCertificateHeaderMetadata(settings);
-  const heading = getCertificateHeading(cert.certType, language);
-  const body = buildCertificateBodyContent(cert, settings, language);
+  language?: AppLang;
+}): Promise<RenderedLandscapeCertificate> {
+  const { cert, settings, schoolLogoUrl } = params;
+  const header = getCertificateEnglishHeader(settings);
+  const heading = getCertificateHeading(cert.certType);
+  const body = buildCertificateBodyContent(cert, settings);
 
   // Strict A4 Landscape ratio (297:210 -> 1754 x 1240 px)
   const W = 1754;
@@ -446,9 +663,11 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) {
+    return { pngDataUrl: '', jpegDataUrl: '', width: W, height: H };
+  }
 
-  // Subtle parchment outer canvas + crisp white certificate field
+  // Subtle parchment outer canvas + crisp certificate field
   ctx.fillStyle = '#FFFDF7';
   ctx.fillRect(0, 0, W, H);
 
@@ -503,66 +722,50 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
     ctx.restore();
   }
 
-  // Top Header Section
-  const logoCenterX = 185;
-  const logoCenterY = 178;
+  // Top Header Row: Left = School Code: 491957 | Right = EMIS Code: 0070240143
+  ctx.fillStyle = '#0B3B8C';
+  ctx.font = '700 19px Inter, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(header.schoolCodeLabel, 118, 110);
+  ctx.textAlign = 'right';
+  ctx.fillText(header.emisCodeLabel, W - 118, 110);
+
+  // Center Branding Block: Centered Logo + School Name + Council Bazar Address + ESTD-2024
+  const logoCenterX = W / 2;
+  const logoCenterY = 148;
   if (logoImg) {
     ctx.save();
     ctx.beginPath();
-    ctx.arc(logoCenterX, logoCenterY, 66, 0, Math.PI * 2);
+    ctx.arc(logoCenterX, logoCenterY, 44, 0, Math.PI * 2);
     ctx.closePath();
     ctx.clip();
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.drawImage(logoImg, logoCenterX - 62, logoCenterY - 62, 124, 124);
+    ctx.drawImage(logoImg, logoCenterX - 41, logoCenterY - 41, 82, 82);
     ctx.restore();
 
     ctx.strokeStyle = '#D4A017';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(logoCenterX, logoCenterY, 66, 0, Math.PI * 2);
+    ctx.arc(logoCenterX, logoCenterY, 44, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // School Name & Address (centered)
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0B3B8C';
-  ctx.font = '800 42px Georgia, "Noto Sans Bengali", serif';
-  ctx.fillText(meta.primaryName, W / 2, 146);
-
-  if (language === 'en' && settings.schoolNameBn) {
-    ctx.fillStyle = '#1E3A8A';
-    ctx.font = '700 22px "Noto Sans Bengali", Inter, sans-serif';
-    ctx.fillText(settings.schoolNameBn, W / 2, 180);
-  }
+  ctx.font = '800 40px Georgia, serif';
+  ctx.fillText(header.schoolName, W / 2, 234);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '600 19px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.locationLine, W / 2, language === 'en' && settings.schoolNameBn ? 212 : 186);
-
-  // Exact 3-Column Metadata Row directly below the School Header:
-  // Left: School Code: 491957 | Center: Established 2024 | Right: EMIS Code: ০০৭০২০৪০১৪৩
-  const metaBarY = language === 'en' && settings.schoolNameBn ? 242 : 218;
-  const metaBarH = 42;
-  ctx.fillStyle = '#EFF6FF';
-  ctx.strokeStyle = '#BFD9FF';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.roundRect(110, metaBarY, W - 220, metaBarH, 8);
-  ctx.fill();
-  ctx.stroke();
+  ctx.font = '600 19px Inter, sans-serif';
+  ctx.fillText(header.locationLine, W / 2, 268);
 
   ctx.fillStyle = '#0B3B8C';
-  ctx.font = '800 18px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(headerMeta.schoolCodeText, 134, metaBarY + 27);
-  ctx.textAlign = 'center';
-  ctx.fillText(headerMeta.establishedText, W / 2, metaBarY + 27);
-  ctx.textAlign = 'right';
-  ctx.fillText(headerMeta.emisCodeText, W - 134, metaBarY + 27);
+  ctx.font = '700 18px Inter, sans-serif';
+  ctx.fillText(header.estdLabel, W / 2, 297);
 
   // Gold horizontal divider
-  const divY = metaBarY + metaBarH + 16;
+  const divY = 318;
   ctx.strokeStyle = '#D4A017';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
@@ -572,7 +775,7 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
 
   // Certificate Title Banner — strictly "Certificate"
   const bannerW = 420;
-  const bannerH = 54;
+  const bannerH = 52;
   const bannerX = W / 2 - bannerW / 2;
   const bannerY = divY + 18;
   ctx.fillStyle = '#0B3B8C';
@@ -588,33 +791,39 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
   ctx.textAlign = 'center';
   ctx.fillText(heading, W / 2, bannerY + 37);
 
-  // Ref No & Date Bar
+  // Clean Single Metadata Row: Ref: CCSC-<Year>-<Serial> | Educational Year | Issue Date: January 02, <NextYear>
   const metaY = bannerY + 90;
-  ctx.font = '700 19px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillStyle = '#334155';
+  ctx.font = '700 19px Inter, sans-serif';
+  ctx.fillStyle = '#1E293B';
   ctx.textAlign = 'left';
-  ctx.fillText(
-    `${language === 'bn' ? 'স্মারক নং:' : 'Ref No:'} ${fmtDigits(cert.certificateNo, language)}`,
-    120,
-    metaY
-  );
-  ctx.textAlign = 'right';
-  ctx.fillText(
-    `${language === 'bn' ? 'ইস্যুর তারিখ:' : 'Date of Issue:'} ${formatDateDMY(cert.issueDate, language)}`,
-    W - 120,
-    metaY
-  );
+  ctx.fillText(body.formattedRefNo, 128, metaY);
 
-  // Certificate Body Paragraphs
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0B3B8C';
+  ctx.fillText(`Educational Year: ${body.educationalYear}`, W / 2, metaY);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#1E293B';
+  ctx.fillText(`Issue Date: ${body.formattedIssueDate}`, W - 128, metaY);
+
+  // Subtle hairline beneath metadata row
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(128, metaY + 16);
+  ctx.lineTo(W - 128, metaY + 16);
+  ctx.stroke();
+
+  // Certificate Body Paragraphs (Strictly English)
   const contentX = 128;
   const contentW = W - 256;
-  let curY = metaY + 62;
+  let curY = metaY + 64;
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0F172A';
-  ctx.font = '500 26px Georgia, "Noto Sans Bengali", serif';
+  ctx.font = '500 25px Georgia, serif';
 
-  const drawParagraph = (text: string, lineHeight = 44, extraAfter = 24) => {
+  const drawParagraph = (text: string, lineHeight = 42, extraAfter = 20) => {
     const lines = wrapCanvasText(ctx, text, contentW);
     for (const line of lines) {
       ctx.fillText(line, contentX, curY);
@@ -623,11 +832,11 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
     curY += extraAfter;
   };
 
-  drawParagraph(body.introParagraph, 44, 18);
+  drawParagraph(body.introParagraph, 42, 18);
 
   // Optional Saved GPA / Result Highlight Box (ONLY when Add Result is enabled & GPA saved)
   if (body.resultLine) {
-    ctx.font = 'bold 24px Georgia, "Noto Sans Bengali", serif';
+    ctx.font = 'bold 24px Georgia, serif';
     const resLines = wrapCanvasText(ctx, body.resultLine, contentW - 56);
     const boxH = Math.max(66, resLines.length * 36 + 28);
     ctx.fillStyle = '#FFFBEB';
@@ -646,14 +855,14 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
     }
     curY += boxH + 14;
     ctx.fillStyle = '#0F172A';
-    ctx.font = '500 26px Georgia, "Noto Sans Bengali", serif';
+    ctx.font = '500 25px Georgia, serif';
   }
 
-  drawParagraph(body.remarksParagraph, 44, 18);
-  drawParagraph(body.closingParagraph, 42, 10);
+  drawParagraph(body.remarksParagraph, 42, 18);
+  drawParagraph(body.closingParagraph, 40, 10);
 
-  // Footer Signature Area (Anchored near bottom)
-  const sigLineY = H - 170;
+  // Footer Signature Area (Anchored near bottom — Strictly English)
+  const sigLineY = H - 155;
 
   // Left: Office Seal & Date
   ctx.strokeStyle = '#0F172A';
@@ -664,12 +873,8 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
   ctx.stroke();
   ctx.textAlign = 'center';
   ctx.fillStyle = '#475569';
-  ctx.font = '700 19px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(
-    language === 'bn' ? 'অফিস সিল ও তারিখ' : 'Office Seal & Date',
-    295,
-    sigLineY + 32
-  );
+  ctx.font = '700 19px Inter, sans-serif';
+  ctx.fillText('Office Seal & Date', 295, sigLineY + 32);
 
   // Center: Institutional Verification Seal Stamp
   ctx.save();
@@ -699,7 +904,7 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
   } else {
     ctx.fillStyle = '#0B3B8C';
     ctx.font = 'italic 24px Georgia, serif';
-    ctx.fillText(getLocalizedHeadteacherName(settings), htCenterX, sigLineY - 18);
+    ctx.fillText(header.headteacherName, htCenterX, sigLineY - 18);
   }
 
   ctx.strokeStyle = '#0F172A';
@@ -710,17 +915,28 @@ export async function renderLandscapeCertificateToPngDataUrl(params: {
   ctx.stroke();
 
   ctx.fillStyle = '#0F172A';
-  ctx.font = '800 20px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(
-    `${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'} · ${getLocalizedHeadteacherName(settings)}`,
-    htCenterX,
-    sigLineY + 32
-  );
+  ctx.font = '800 20px Inter, sans-serif';
+  ctx.fillText(`Headteacher · ${header.headteacherName}`, htCenterX, sigLineY + 32);
   ctx.fillStyle = '#475569';
-  ctx.font = '600 16px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.primaryName, htCenterX, sigLineY + 58);
+  ctx.font = '600 16px Inter, sans-serif';
+  ctx.fillText(header.schoolName, htCenterX, sigLineY + 58);
 
-  return canvas.toDataURL('image/png');
+  return {
+    pngDataUrl: canvas.toDataURL('image/png'),
+    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.94),
+    width: W,
+    height: H,
+  };
+}
+
+export async function renderLandscapeCertificateToPngDataUrl(params: {
+  cert: CertificateRecord;
+  settings: SchoolSettings;
+  schoolLogoUrl: string;
+  language?: AppLang;
+}): Promise<string> {
+  const rendered = await renderLandscapeCertificateAssets(params);
+  return rendered.pngDataUrl;
 }
 
 export interface AdmitCardRoutineRow {
@@ -791,18 +1007,19 @@ export async function renderAdmitCardToPngDataUrl(params: {
     ctx.stroke();
   }
 
+  const headerTextMaxW = W - margin * 2 - 332;
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0B3B8C';
-  ctx.font = '800 26px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.primaryName, margin + 104, 82);
+  ctx.font = '800 25px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.primaryName, margin + 104, 80, headerTextMaxW);
 
   ctx.fillStyle = '#4B5563';
-  ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.locationLine, margin + 104, 106);
+  ctx.font = '500 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.locationLine, margin + 104, 105, headerTextMaxW);
 
-  ctx.fillStyle = '#111827';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.codesLine, margin + 104, 128);
+  ctx.fillStyle = '#1E293B';
+  ctx.font = '600 12.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.codesLine, margin + 104, 127, headerTextMaxW);
 
   // Admit Card Badge (top right)
   ctx.fillStyle = '#0B3B8C';
@@ -1074,18 +1291,19 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     ctx.stroke();
   }
 
+  const receiptHeaderMaxW = W - margin * 2 - 348;
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0B3B8C';
-  ctx.font = '800 26px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.primaryName, margin + 104, 82);
+  ctx.font = '800 25px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.primaryName, margin + 104, 80, receiptHeaderMaxW);
 
   ctx.fillStyle = '#4B5563';
-  ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.locationLine, margin + 104, 106);
+  ctx.font = '500 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.locationLine, margin + 104, 105, receiptHeaderMaxW);
 
-  ctx.fillStyle = '#111827';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillText(meta.codesLine, margin + 104, 128);
+  ctx.fillStyle = '#1E293B';
+  ctx.font = '600 12.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(meta.codesLine, margin + 104, 127, receiptHeaderMaxW);
 
   // Right badge
   ctx.fillStyle = '#059669';

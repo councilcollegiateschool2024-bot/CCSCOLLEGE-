@@ -193,8 +193,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     emisCode: settings.emisCode || '00702040143',
     isActiveStatus: settings.isActiveStatus !== false,
     teachingApproved: settings.teachingApproved !== false,
-    division: settings.division || 'Rangpur',
-    divisionBn: settings.divisionBn || 'রংপুর',
+    division: settings.division && !/rangpur/i.test(settings.division) ? settings.division : '',
+    divisionBn: settings.divisionBn && !/রংপুর/.test(settings.divisionBn) ? settings.divisionBn : '',
     district: settings.district || 'Thakurgaon',
     districtBn: settings.districtBn || 'ঠাকুরগাঁও',
     upazila: settings.upazila || 'Ranishankail',
@@ -340,8 +340,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           emisCode: settings.emisCode || '00702040143',
           isActiveStatus: settings.isActiveStatus !== false,
           teachingApproved: settings.teachingApproved !== false,
-          division: settings.division || 'Rangpur',
-          divisionBn: settings.divisionBn || 'রংপুর',
+          division: settings.division && !/rangpur/i.test(settings.division) ? settings.division : '',
+          divisionBn: settings.divisionBn && !/রংপুর/.test(settings.divisionBn) ? settings.divisionBn : '',
           district: settings.district || 'Thakurgaon',
           districtBn: settings.districtBn || 'ঠাকুরগাঁও',
           upazila: settings.upazila || 'Ranishankail',
@@ -553,7 +553,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
         effectiveRole === 'headteacher'
           ? t.collectFee
           : effectiveRole === 'student'
-            ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
+            ? tx(language, 'My Fee', 'আমার ফি')
             : tx(language, 'Collect Fee', 'ফি সংগ্রহ'),
       icon: <Banknote className="w-5 h-5 text-emerald-600 shrink-0" />,
       onClick: () => onOpenSubPage('fees'),

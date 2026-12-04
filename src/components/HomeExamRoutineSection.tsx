@@ -11,18 +11,20 @@ import {
 import { UniversalDocumentPreviewModal } from './UniversalDocumentPreviewModal';
 import { useSchool } from '../context/SchoolContext';
 import {
-  downloadStudentsCopyPng,
-  downloadTeachersCopyPng,
-  extractClassRoutineEntries,
+  downloadStudentsCopyA4Pdf,
+  downloadTeachersCopyA4Pdf,
+  formatCompactDateDMY,
   formatExamTimeRange,
   getDayNameFromISO,
+  localizeCompactClassName,
   localizeDayName,
   localizeMasterExamTitle,
+  localizeShortDayName,
   renderStudentsCopyToPngDataUrl,
   renderTeachersCopyToPngDataUrl,
   sortRoutineRows,
 } from '../lib/examRoutineUtils';
-import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
+import { localizeClassName, tx } from '../lib/i18n';
 import { formatDateDMY } from '../lib/utils';
 import { CLASS_LIST, OFFICIAL_EXAMINATIONS, type MasterExamRoutineRecord } from '../types';
 
@@ -97,11 +99,6 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
     [activeSheet]
   );
 
-  const studentEntries = useMemo(
-    () => extractClassRoutineEntries(activeSheet, effectiveClass),
-    [activeSheet, effectiveClass]
-  );
-
   if (!activeSheet) {
     return null;
   }
@@ -117,7 +114,7 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
   const handleDownloadTeachers = async () => {
     setDownloading(true);
     try {
-      await downloadTeachersCopyPng({
+      await downloadTeachersCopyA4Pdf({
         sheet: activeSheet,
         settings,
         schoolLogoUrl,
@@ -131,7 +128,7 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
   const handleDownloadStudents = async () => {
     setDownloading(true);
     try {
-      await downloadStudentsCopyPng({
+      await downloadStudentsCopyA4Pdf({
         sheet: activeSheet,
         className: effectiveClass,
         settings,
@@ -147,15 +144,12 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
     const isStudentCopy = isStudent || viewMode === 'students';
     const safeSlug = activeSheet.examName.replace(/[^a-zA-Z0-9]+/g, '_');
     const filename = isStudentCopy
-      ? `CCS_Students_Copy_${effectiveClass}_${safeSlug}.png`
-      : `CCS_Teachers_Copy_${safeSlug}.png`;
+      ? `CCSC_Students_Copy_${safeSlug}.png`
+      : `CCSC_Teachers_Copy_${safeSlug}.png`;
     setPreviewState({
       open: true,
       title: isStudentCopy
-        ? `${tx(language, "Student's Copy", 'শিক্ষার্থীর কপি')} — ${localizeClassName(
-            effectiveClass,
-            language
-          )}`
+        ? tx(language, "Student's Copy (All Classes)", 'শিক্ষার্থীর কপি (সকল শ্রেণি)')
         : tx(language, "Teacher's Copy (All Classes)", 'শিক্ষকের কপি (সকল শ্রেণি)'),
       subtitle: `${examTitle} · ${timeRange}`,
       imageDataUrl: null,
@@ -305,7 +299,7 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
             className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            {tx(language, 'Download', 'ডাউনলোড')}
+            {tx(language, 'A4 PDF', 'A4 পিডিএফ')}
           </button>
           {onOpenAdmitCard && (
             <button
@@ -320,116 +314,110 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
         </div>
       </div>
 
-      {/* Table View */}
-      <div className="p-4">
-        {isStudent || viewMode === 'students' ? (
-          studentEntries.length === 0 ? (
-            <p className="text-xs text-[#65676B] text-center py-4">
-              {tx(
-                language,
-                `No exams scheduled for ${effectiveClass} in this routine.`,
-                `${localizeClassName(effectiveClass, 'bn')} শ্রেণির জন্য এই রুটিনে কোনো পরীক্ষা নির্ধারিত নেই।`
-              )}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse border border-[#CED0D4]">
-                <thead>
-                  <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
-                    <th className="border border-[#CED0D4] px-2.5 py-2 text-left">
-                      {tx(language, 'Date', 'তারিখ')}
-                    </th>
-                    <th className="border border-[#CED0D4] px-2.5 py-2 text-left">
-                      {tx(language, 'Day Name', 'বার')}
-                    </th>
-                    <th className="border border-[#CED0D4] px-2.5 py-2 text-left">
-                      {tx(language, 'Exam Time', 'সময়')}
-                    </th>
-                    <th className="border border-[#CED0D4] px-2.5 py-2 text-left">
-                      {tx(language, 'Subject', 'বিষয়')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {studentEntries.map((entry, idx) => (
-                    <tr key={entry.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 font-mono-num font-bold text-[#0B3B8C] whitespace-nowrap">
-                        {formatDateDMY(entry.examDate, language)}
-                      </td>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 font-semibold text-[#050505] whitespace-nowrap">
-                        {localizeDayName(entry.dayName, language)}
-                      </td>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 font-mono-num text-[#65676B] whitespace-nowrap">
-                        {formatExamTimeRange(entry.startTime, entry.endTime, language)}
-                      </td>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 font-bold text-[#050505]">
-                        {entry.subjectCode ? `${entry.subjectCode} - ${entry.subject}` : entry.subject}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse border border-[#CED0D4] min-w-[780px]">
-              <thead>
-                <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
-                  <th className="border border-[#CED0D4] px-2.5 py-2 text-center whitespace-nowrap">
-                    {tx(language, 'Date (DD/MM/YYYY)', 'তারিখ (দিন/মাস/বছর)')}
-                  </th>
-                  <th className="border border-[#CED0D4] px-2.5 py-2 text-center whitespace-nowrap">
-                    {tx(language, 'Day Name', 'বার')}
-                  </th>
-                  {CLASS_LIST.map((cls) => (
+      {/* Unified Compact Full-Width 9-Column Table (All 7 Classes Visible Together) */}
+      <div className="p-2 sm:p-4 space-y-2">
+        <div className="w-full rounded-lg border border-[#CED0D4] overflow-hidden bg-white">
+          <table className="w-full table-fixed border-collapse text-[9px] sm:text-xs">
+            <colgroup>
+              <col className="w-[13%]" />
+              <col className="w-[10%]" />
+              {CLASS_LIST.map((cls) => (
+                <col key={cls} className="w-[11%]" />
+              ))}
+            </colgroup>
+            <thead>
+              <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
+                <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                  {tx(language, 'Date', 'তারিখ')}
+                </th>
+                <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                  {tx(language, 'Day', 'বার')}
+                </th>
+                {CLASS_LIST.map((cls) => {
+                  const isHighlighted =
+                    (isStudent || viewMode === 'students') && cls === effectiveClass;
+                  return (
                     <th
                       key={cls}
-                      className="border border-[#CED0D4] px-2 py-2 text-center whitespace-nowrap"
+                      className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight break-words ${
+                        isHighlighted ? 'bg-[#BFDBFE] text-[#0B3B8C]' : ''
+                      }`}
                     >
-                      {localizeClassName(cls, language)}
+                      <span className="sm:hidden">
+                        {localizeCompactClassName(cls, language)}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {localizeClassName(cls, language)}
+                      </span>
                     </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sortedRows.map((row, rIdx) => {
-                  const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
-                  return (
-                    <tr key={row.id} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 text-center font-mono-num font-bold text-[#0B3B8C] whitespace-nowrap">
-                        {formatDateDMY(row.examDate, language)}
-                      </td>
-                      <td className="border border-[#CED0D4] px-2.5 py-2 text-center font-semibold text-[#050505] whitespace-nowrap">
-                        {localizeDayName(dayEn, language)}
-                      </td>
-                      {CLASS_LIST.map((cls) => {
-                        const sub = String(row.subjects?.[cls] || '').trim();
-                        return (
-                          <td
-                            key={cls}
-                            className="border border-[#CED0D4] px-2 py-2 text-center"
-                          >
-                            {sub ? (
-                              <span className="font-semibold text-[#050505]">{sub}</span>
-                            ) : (
-                              <span
-                                className="inline-flex items-center justify-center text-rose-600 font-extrabold text-sm"
-                                title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
-                              >
-                                ❌
-                              </span>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
+              </tr>
+            </thead>
+            <tbody>
+              {sortedRows.map((row, rIdx) => {
+                const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
+                return (
+                  <tr key={row.id} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}>
+                    <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-mono-num font-bold text-[#0B3B8C] leading-tight break-words">
+                      <span className="sm:hidden">
+                        {formatCompactDateDMY(row.examDate, language)}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {formatDateDMY(row.examDate, language)}
+                      </span>
+                    </td>
+                    <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-semibold text-[#050505] leading-tight break-words">
+                      <span className="sm:hidden">
+                        {localizeShortDayName(dayEn, language)}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {localizeDayName(dayEn, language)}
+                      </span>
+                    </td>
+                    {CLASS_LIST.map((cls) => {
+                      const sub = String(row.subjects?.[cls] || '').trim();
+                      const isHighlighted =
+                        (isStudent || viewMode === 'students') && cls === effectiveClass;
+                      return (
+                        <td
+                          key={cls}
+                          className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center align-middle leading-tight break-words ${
+                            isHighlighted
+                              ? rIdx % 2 === 0
+                                ? 'bg-[#EFF6FF]'
+                                : 'bg-[#E0ECFF]'
+                              : ''
+                          }`}
+                        >
+                          {sub ? (
+                            <span className="font-semibold text-[#050505] break-words">
+                              {sub}
+                            </span>
+                          ) : (
+                            <span
+                              className="inline-flex items-center justify-center text-rose-600 font-bold text-[10px] sm:text-xs"
+                              title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
+                            >
+                              ✕
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[10px] sm:text-[11px] text-[#65676B]">
+          {tx(
+            language,
+            'Note: ✕ indicates No Exam scheduled for that class on the given date.',
+            'বিঃদ্রঃ ✕ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
+          )}
+        </p>
       </div>
 
       <UniversalDocumentPreviewModal
@@ -439,6 +427,12 @@ export const HomeExamRoutineSection: React.FC<HomeExamRoutineSectionProps> = ({
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.filename}
         loading={previewState.loading}
+        onDownloadPdf={() =>
+          void (isStudent || viewMode === 'students'
+            ? handleDownloadStudents()
+            : handleDownloadTeachers())
+        }
+        downloadPdfLabel={tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
         onClose={() => setPreviewState((prev) => ({ ...prev, open: false }))}
       />
     </section>

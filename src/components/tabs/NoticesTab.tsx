@@ -261,9 +261,11 @@ export const NoticesTab: React.FC = () => {
                     </span>
                     {notice.isPinned && <Pin className="w-3.5 h-3.5 text-[#1877F2]" />}
                   </div>
-                  <p className="text-[11px] font-mono-num text-[#65676B]">
-                    {getOfficialPrintableMeta(settings).codesLine} ·{' '}
+                  <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
                     {getOfficialPrintableMeta(settings).locationLine}
+                  </p>
+                  <p className="text-[11px] font-medium font-mono-num text-[#65676B] leading-snug">
+                    {getOfficialPrintableMeta(settings).codesLine}
                   </p>
                   <p className="text-xs text-[#65676B] mt-0.5">
                     {notice.authorName} · {getRoleLabel(notice.authorRole as any, language)} ·{' '}

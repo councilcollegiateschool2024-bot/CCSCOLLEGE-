@@ -8,14 +8,15 @@ import {
   Clock,
   Coins,
   Edit3,
+  Percent,
   PlusCircle,
   RotateCcw,
   Save,
-  ShieldCheck,
+  Tag,
   Trash2,
   Wallet,
 } from 'lucide-react';
-import type { FeeReceiptRecord, StudentRecord } from '../types';
+import type { FeeReceiptRecord, MonthlyDiscountType, StudentRecord } from '../types';
 import { useSchool } from '../context/SchoolContext';
 import {
   calculateStudentFeeSummary,
@@ -33,6 +34,9 @@ interface StudentFeeLedgerViewProps {
   canEditCustomFee?: boolean;
   canManageExtraDue?: boolean;
   canCollectFee?: boolean;
+  defaultExpandSchedule?: boolean;
+  defaultExpandDiscountEditor?: boolean;
+  showSixSummaryCards?: boolean;
   onQuickCollect?: (prefill: {
     studentId: string;
     feeType: string;
@@ -50,6 +54,9 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
   canEditCustomFee = false,
   canManageExtraDue,
   canCollectFee = false,
+  defaultExpandSchedule = false,
+  defaultExpandDiscountEditor = false,
+  showSixSummaryCards = false,
   onQuickCollect,
 }) => {
   const {
@@ -68,7 +75,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
       effectiveRole === 'accountant');
   const defaultYear = extractEducationYear(externalYear || student.session || settings.academicSession);
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
-  const [showFullSchedule, setShowFullSchedule] = useState(false);
+  const [showFullSchedule, setShowFullSchedule] = useState(defaultExpandSchedule);
 
   // Previous / Extra Due Fee addition state
   const [showExtraDueForm, setShowExtraDueForm] = useState(false);
@@ -76,26 +83,6 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
   const [extraDueNote, setExtraDueNote] = useState('');
   const [savingExtraDue, setSavingExtraDue] = useState(false);
   const [removingExtraDueId, setRemovingExtraDueId] = useState<string | null>(null);
-
-  // Admin/Headteacher DAF & DMF Discount Fee editor state
-  const [editingCustom, setEditingCustom] = useState(false);
-  const [dafChecked, setDafChecked] = useState<boolean>(
-    Boolean(student.dafEnabled && student.customAdmissionFee !== undefined && student.customAdmissionFee !== null)
-  );
-  const [customAdmissionInput, setCustomAdmissionInput] = useState<string>(
-    student.customAdmissionFee !== undefined && student.customAdmissionFee !== null
-      ? String(student.customAdmissionFee)
-      : ''
-  );
-  const [dmfChecked, setDmfChecked] = useState<boolean>(
-    Boolean(student.customMonthlyFee !== undefined && student.customMonthlyFee !== null)
-  );
-  const [customFeeInput, setCustomFeeInput] = useState<string>(
-    student.customMonthlyFee !== undefined && student.customMonthlyFee !== null
-      ? String(student.customMonthlyFee)
-      : ''
-  );
-  const [savingCustom, setSavingCustom] = useState(false);
 
   const yearOptions = useMemo(
     () => getEducationYearOptions(settings.academicSession, settings.feeStructure),
@@ -107,6 +94,31 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     [student, allFees, settings, selectedYear]
   );
 
+  // Headteacher Monthly Fee Discount & Optional DAF Admission Discount editor state
+  const [editingCustom, setEditingCustom] = useState(defaultExpandDiscountEditor);
+  const [discountMode, setDiscountMode] = useState<'fixed' | 'percent'>(
+    summary.monthlyDiscountType === 'percent' ? 'percent' : 'fixed'
+  );
+  const [discountValueInput, setDiscountValueInput] = useState<string>(
+    summary.monthlyDiscountAmount > 0
+      ? String(
+          summary.monthlyDiscountType === 'percent'
+            ? summary.monthlyDiscountValue
+            : summary.monthlyDiscountAmount
+        )
+      : ''
+  );
+  const [discountNoteInput, setDiscountNoteInput] = useState<string>(
+    summary.monthlyDiscountNote || ''
+  );
+  const [dafChecked, setDafChecked] = useState<boolean>(summary.hasCustomAdmissionFee);
+  const [customAdmissionInput, setCustomAdmissionInput] = useState<string>(
+    student.customAdmissionFee !== undefined && student.customAdmissionFee !== null
+      ? String(student.customAdmissionFee)
+      : ''
+  );
+  const [savingCustom, setSavingCustom] = useState(false);
+
   useEffect(() => {
     if (externalYear) {
       setSelectedYear(extractEducationYear(externalYear));
@@ -114,28 +126,40 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
   }, [externalYear]);
 
   useEffect(() => {
+    setDiscountMode(summary.monthlyDiscountType === 'percent' ? 'percent' : 'fixed');
+    setDiscountValueInput(
+      summary.monthlyDiscountAmount > 0
+        ? String(
+            summary.monthlyDiscountType === 'percent'
+              ? summary.monthlyDiscountValue
+              : summary.monthlyDiscountAmount
+          )
+        : ''
+    );
+    setDiscountNoteInput(summary.monthlyDiscountNote || '');
     setDafChecked(summary.hasCustomAdmissionFee);
     setCustomAdmissionInput(
       student.customAdmissionFee !== undefined && student.customAdmissionFee !== null
         ? String(student.customAdmissionFee)
         : ''
     );
-    setDmfChecked(summary.hasCustomMonthlyFee);
-    setCustomFeeInput(
-      student.customMonthlyFee !== undefined && student.customMonthlyFee !== null
-        ? String(student.customMonthlyFee)
-        : ''
-    );
-    setEditingCustom(false);
+    setEditingCustom(defaultExpandDiscountEditor);
   }, [
     student.id,
     student.dafEnabled,
     student.customAdmissionFee,
     student.dmfEnabled,
     student.customMonthlyFee,
+    student.monthlyDiscountType,
+    student.monthlyDiscountValue,
+    student.monthlyDiscountNote,
     summary.hasCustomAdmissionFee,
-    summary.hasCustomMonthlyFee,
+    summary.monthlyDiscountType,
+    summary.monthlyDiscountValue,
+    summary.monthlyDiscountAmount,
+    summary.monthlyDiscountNote,
     selectedYear,
+    defaultExpandDiscountEditor,
   ]);
 
   const formatTk = (amount: number) => `৳${fmtDigits(Math.round(amount).toLocaleString(), language)}`;
@@ -152,6 +176,27 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     onEducationYearChange?.(yr);
   };
 
+  // Live preview of Monthly Fee Discount as Headteacher edits
+  const parsedDiscountInput = Number(discountValueInput);
+  const validDiscountRaw =
+    discountValueInput.trim() !== '' && Number.isFinite(parsedDiscountInput) && parsedDiscountInput > 0
+      ? parsedDiscountInput
+      : 0;
+  const previewDiscountVal =
+    discountMode === 'percent'
+      ? Math.min(100, Math.max(0, Math.round(validDiscountRaw * 100) / 100))
+      : Math.min(summary.classDefaultMonthlyFee, Math.max(0, Math.round(validDiscountRaw)));
+  const previewDiscountAmount =
+    discountMode === 'percent'
+      ? Math.min(
+          summary.classDefaultMonthlyFee,
+          Math.round((summary.classDefaultMonthlyFee * previewDiscountVal) / 100)
+        )
+      : previewDiscountVal;
+  const previewNetMonthly = Math.max(0, summary.classDefaultMonthlyFee - previewDiscountAmount);
+  const previewAnnualTuition = previewNetMonthly * 12;
+  const previewAnnualSavings = previewDiscountAmount * 12;
+
   const handleSaveCustomFee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEditCustomFee) return;
@@ -162,18 +207,37 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         dafChecked && admTrim !== ''
           ? Math.max(0, Math.min(1000000, Math.round(Number(admTrim) || 0)))
           : null;
-      const monthlyTrim = customFeeInput.trim();
-      const nextCustomMonthly =
-        dmfChecked && monthlyTrim !== ''
-          ? Math.max(0, Math.min(1000000, Math.round(Number(monthlyTrim) || 0)))
-          : null;
+      const hasDiscount = previewDiscountVal > 0 && previewDiscountAmount > 0;
+      const nextDiscountType: MonthlyDiscountType = hasDiscount ? discountMode : 'none';
+      const nextDiscountValue = hasDiscount ? previewDiscountVal : null;
+      const nextDiscountNote = hasDiscount ? discountNoteInput.trim().slice(0, 200) : '';
+
       await updateStudent(student.id, {
         dafEnabled: dafChecked && nextCustomAdmission !== null,
         customAdmissionFee: nextCustomAdmission,
-        dmfEnabled: dmfChecked && nextCustomMonthly !== null,
-        customMonthlyFee: nextCustomMonthly,
+        dmfEnabled: hasDiscount,
+        customMonthlyFee: hasDiscount ? previewNetMonthly : null,
+        monthlyDiscountType: nextDiscountType,
+        monthlyDiscountValue: nextDiscountValue,
+        monthlyDiscountNote: nextDiscountNote,
       });
-      setEditingCustom(false);
+      pushToast(
+        'success',
+        hasDiscount
+          ? tx(
+              language,
+              `Monthly discount saved! Net fee: ${formatTk(previewNetMonthly)}/mo (12-mo tuition: ${formatTk(previewAnnualTuition)})`,
+              `মাসিক ডিসকাউন্ট সংরক্ষিত! প্রযোজ্য বেতন: ${formatTk(previewNetMonthly)}/মাস (১২ মাসে: ${formatTk(previewAnnualTuition)})`
+            )
+          : tx(
+              language,
+              'Monthly fee reset to standard class rate.',
+              'মাসিক বেতন শ্রেণির নির্ধারিত হারে ফিরিয়ে আনা হয়েছে।'
+            )
+      );
+      if (!defaultExpandDiscountEditor) {
+        setEditingCustom(false);
+      }
     } finally {
       setSavingCustom(false);
     }
@@ -188,12 +252,22 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         customAdmissionFee: null,
         dmfEnabled: false,
         customMonthlyFee: null,
+        monthlyDiscountType: 'none',
+        monthlyDiscountValue: null,
+        monthlyDiscountNote: '',
       });
+      setDiscountMode('fixed');
+      setDiscountValueInput('');
+      setDiscountNoteInput('');
       setDafChecked(false);
       setCustomAdmissionInput('');
-      setDmfChecked(false);
-      setCustomFeeInput('');
-      setEditingCustom(false);
+      pushToast(
+        'info',
+        tx(language, 'Student fee discount cleared to class default.', 'শিক্ষার্থীর ফি ডিসকাউন্ট রিসেট করা হয়েছে।')
+      );
+      if (!defaultExpandDiscountEditor) {
+        setEditingCustom(false);
+      }
     } finally {
       setSavingCustom(false);
     }
@@ -277,21 +351,32 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 DAF: {formatTk(summary.admissionFeeApplied)}
               </span>
             )}
-            {summary.hasCustomMonthlyFee && (
+            {summary.monthlyDiscountAmount > 0 && (
               <span className="px-2 py-0.5 rounded-md bg-[#F3E5F5] text-[#6A1B9A] text-[11px] font-bold font-mono-num">
-                DMF: {formatTk(summary.applicableMonthlyFee)}/mo
+                {summary.monthlyDiscountType === 'percent'
+                  ? tx(
+                      language,
+                      `${fmtDigits(summary.monthlyDiscountValue, language)}% Off (−${formatTk(summary.monthlyDiscountAmount)}/mo)`,
+                      `${fmtDigits(summary.monthlyDiscountValue, language)}% ছাড় (−${formatTk(summary.monthlyDiscountAmount)}/মাস)`
+                    )
+                  : tx(
+                      language,
+                      `Discount: −${formatTk(summary.monthlyDiscountAmount)}/mo`,
+                      `ডিসকাউন্ট: −${formatTk(summary.monthlyDiscountAmount)}/মাস`
+                    )}
               </span>
             )}
           </div>
           <p className="text-[11.5px] text-[#65676B] mt-0.5">
             {tx(
               language,
-              `Monthly Rate: ${formatTk(summary.applicableMonthlyFee)}/mo`,
+              `Net Monthly Fee: ${formatTk(summary.applicableMonthlyFee)}/mo`,
               `প্রযোজ্য মাসিক বেতন: ${formatTk(summary.applicableMonthlyFee)}/মাস`
             )}
-            {summary.hasCustomMonthlyFee && (
+            {summary.monthlyDiscountAmount > 0 && (
               <span className="ml-1.5 text-[#65676B]">
-                ({tx(language, 'Class Default:', 'শ্রেণির ডিফল্ট:')} {formatTk(summary.classDefaultMonthlyFee)})
+                ({tx(language, 'Base:', 'মূল ফি:')} {formatTk(summary.classDefaultMonthlyFee)}
+                {summary.monthlyDiscountNote ? ` · ${summary.monthlyDiscountNote}` : ''})
               </span>
             )}
           </p>
@@ -401,6 +486,124 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 6-CARD FEE BREAKDOWN SUMMARY (Base Monthly, Discount, Net Monthly, Annual Total, Paid, Remaining Due) */}
+      {showSixSummaryCards && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="bg-white rounded-xl border border-[#E4E6EB] p-3">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#65676B]">
+              {tx(language, 'Base Monthly Fee', 'মূল মাসিক ফি')}
+            </p>
+            <p className="text-[18px] font-extrabold font-mono-num text-[#1C1E21] mt-1">
+              {formatTk(summary.classDefaultMonthlyFee)}
+            </p>
+            <p className="text-[10.5px] text-[#65676B] mt-0.5">
+              {tx(language, 'Standard class rate', 'শ্রেণির নির্ধারিত হার')}
+            </p>
+          </div>
+
+          <div className="bg-[#FAF5FF] rounded-xl border border-[#E9D5FF] p-3">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#6A1B9A]">
+              {tx(language, 'Monthly Discount', 'মাসিক ডিসকাউন্ট')}
+            </p>
+            <p className="text-[18px] font-extrabold font-mono-num text-[#6A1B9A] mt-1">
+              {summary.monthlyDiscountAmount > 0 ? `−${formatTk(summary.monthlyDiscountAmount)}` : formatTk(0)}
+            </p>
+            <p className="text-[10.5px] text-[#7E22CE] mt-0.5 truncate">
+              {summary.monthlyDiscountAmount > 0
+                ? summary.monthlyDiscountNote ||
+                  (summary.monthlyDiscountType === 'percent'
+                    ? tx(
+                        language,
+                        `${fmtDigits(summary.monthlyDiscountValue, language)}% approved · ${formatTk(summary.annualDiscountTotal)}/yr`,
+                        `${fmtDigits(summary.monthlyDiscountValue, language)}% অনুমোদিত · ${formatTk(summary.annualDiscountTotal)}/বছর`
+                      )
+                    : tx(
+                        language,
+                        `Saves ${formatTk(summary.annualDiscountTotal)}/year`,
+                        `বার্ষিক সাশ্রয় ${formatTk(summary.annualDiscountTotal)}`
+                      ))
+                : tx(language, 'No discount applied', 'কোনো ডিসকাউন্ট নেই')}
+            </p>
+          </div>
+
+          <div className="bg-[#EFF6FF] rounded-xl border border-[#BFDBFE] p-3">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+              {tx(language, 'Net Monthly Fee', 'নিট মাসিক ফি')}
+            </p>
+            <p className="text-[18px] font-extrabold font-mono-num text-[#1877F2] mt-1">
+              {formatTk(summary.applicableMonthlyFee)}
+            </p>
+            <p className="text-[10.5px] text-[#1D4ED8] mt-0.5 font-mono-num">
+              {tx(
+                language,
+                `12 mo = ${formatTk(summary.applicableMonthlyFee * 12)}`,
+                `১২ মাস = ${formatTk(summary.applicableMonthlyFee * 12)}`
+              )}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-xl border border-[#E4E6EB] p-3">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#65676B]">
+              {tx(language, 'Total Annual Fee', 'মোট বার্ষিক ফি')}
+            </p>
+            <p className="text-[18px] font-extrabold font-mono-num text-[#1C1E21] mt-1">
+              {formatTk(summary.yearlyTotal)}
+            </p>
+            <p className="text-[10.5px] text-[#65676B] mt-0.5">
+              {tx(
+                language,
+                `Session ${summary.educationYear}`,
+                `শিক্ষাবর্ষ ${fmtDigits(summary.educationYear, 'bn')}`
+              )}
+            </p>
+          </div>
+
+          <div className="bg-[#ECFDF5] rounded-xl border border-[#A7F3D0] p-3">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#047857]">
+              {tx(language, 'Total Paid Amount', 'মোট পরিশোধিত')}
+            </p>
+            <p className="text-[18px] font-extrabold font-mono-num text-[#059669] mt-1">
+              {formatTk(summary.totalPaid)}
+            </p>
+            <p className="text-[10.5px] text-[#047857] mt-0.5">
+              {tx(
+                language,
+                `${summary.receiptCount} payment(s)`,
+                `${fmtDigits(summary.receiptCount, 'bn')}টি পেমেন্ট`
+              )}
+            </p>
+          </div>
+
+          <div
+            className={`rounded-xl border p-3 ${
+              summary.remainingYearlyBalance > 0
+                ? 'bg-[#FFF5F5] border-[#FECACA]'
+                : 'bg-[#ECFDF5] border-[#A7F3D0]'
+            }`}
+          >
+            <p
+              className={`text-[10.5px] font-bold uppercase tracking-wide ${
+                summary.remainingYearlyBalance > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
+              }`}
+            >
+              {tx(language, 'Total Remaining Due', 'মোট অবশিষ্ট বকেয়া')}
+            </p>
+            <p
+              className={`text-[18px] font-extrabold font-mono-num mt-1 ${
+                summary.remainingYearlyBalance > 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+              }`}
+            >
+              {formatTk(summary.remainingYearlyBalance)}
+            </p>
+            <p className="text-[10.5px] text-[#65676B] mt-0.5">
+              {summary.remainingYearlyBalance > 0
+                ? tx(language, 'Annual balance left', 'বার্ষিক বাকি বকেয়া')
+                : tx(language, 'All fees cleared!', 'সকল ফি পরিশোধিত!')}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* SIDE-BY-SIDE BREAKDOWN: Left = Previous Dues | Right = Present Month */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -780,33 +983,38 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         </div>
       )}
 
-      {/* ADMIN / HEADTEACHER ONLY: Custom / Discounted Monthly Fee Override */}
+      {/* HEADTEACHER / ADMIN ONLY: Monthly Fee Discount (মাসিক ফি ডিসকাউন্ট) & DAF Control */}
       {canEditCustomFee && (
-        <div className="bg-white rounded-xl border border-[#D8B4FE] p-3.5">
+        <div className="bg-white rounded-xl border-2 border-[#D8B4FE] p-3.5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-[#F3E5F5] text-[#6A1B9A] flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#F3E5F5] text-[#6A1B9A] flex items-center justify-center shrink-0">
+                <Tag className="w-4 h-4" />
               </div>
-              <div>
-                <h4 className="text-[13.5px] font-bold text-[#1C1E21]">
-                  {tx(
-                    language,
-                    'DAF & DMF Fee Discounts (Admin & Headteacher)',
-                    'DAF ও DMF ফি ডিসকাউন্ট (অ্যাডমিন ও প্রধান শিক্ষক)'
-                  )}
+              <div className="min-w-0">
+                <h4 className="text-[14px] font-extrabold text-[#1C1E21] flex items-center gap-1.5 flex-wrap">
+                  <span>
+                    {tx(
+                      language,
+                      'Monthly Fee Discount (মাসিক ফি ডিসকাউন্ট)',
+                      'মাসিক ফি ডিসকাউন্ট (Monthly Fee Discount)'
+                    )}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-[#F3E5F5] text-[#6A1B9A] text-[10px] font-bold">
+                    {tx(language, 'Headteacher Control', 'প্রধান শিক্ষক নিয়ন্ত্রণ')}
+                  </span>
                 </h4>
-                <p className="text-[11.5px] text-[#65676B]">
-                  {summary.hasCustomAdmissionFee || summary.hasCustomMonthlyFee
+                <p className="text-[11.5px] text-[#65676B] mt-0.5">
+                  {summary.monthlyDiscountAmount > 0
                     ? tx(
                         language,
-                        `${summary.hasCustomAdmissionFee ? `DAF Admission: ${formatTk(summary.admissionFeeApplied)}` : `Admission: ${formatTk(summary.classDefaultAdmissionFee)}`} · ${summary.hasCustomMonthlyFee ? `DMF Monthly: ${formatTk(summary.applicableMonthlyFee)}/mo (12× = ${formatTk(12 * summary.applicableMonthlyFee)})` : `Monthly: ${formatTk(summary.classDefaultMonthlyFee)}/mo`}`,
-                        `${summary.hasCustomAdmissionFee ? `DAF ভর্তি ফি: ${formatTk(summary.admissionFeeApplied)}` : `ভর্তি ফি: ${formatTk(summary.classDefaultAdmissionFee)}`} · ${summary.hasCustomMonthlyFee ? `DMF মাসিক: ${formatTk(summary.applicableMonthlyFee)}/মাস (১২× = ${formatTk(12 * summary.applicableMonthlyFee)})` : `মাসিক: ${formatTk(summary.classDefaultMonthlyFee)}/মাস`}`
+                        `Active Discount: ${summary.monthlyDiscountType === 'percent' ? `${summary.monthlyDiscountValue}% (` : ''}−${formatTk(summary.monthlyDiscountAmount)}/mo${summary.monthlyDiscountType === 'percent' ? ')' : ''} · Net: ${formatTk(summary.applicableMonthlyFee)}/mo · 12-Mo Tuition: ${formatTk(12 * summary.applicableMonthlyFee)}${summary.monthlyDiscountNote ? ` · "${summary.monthlyDiscountNote}"` : ''}`,
+                        `সক্রিয় ডিসকাউন্ট: ${summary.monthlyDiscountType === 'percent' ? `${fmtDigits(summary.monthlyDiscountValue, 'bn')}% (` : ''}−${formatTk(summary.monthlyDiscountAmount)}/মাস${summary.monthlyDiscountType === 'percent' ? ')' : ''} · নিট বেতন: ${formatTk(summary.applicableMonthlyFee)}/মাস · ১২ মাসে: ${formatTk(12 * summary.applicableMonthlyFee)}${summary.monthlyDiscountNote ? ` · "${summary.monthlyDiscountNote}"` : ''}`
                       )
                     : tx(
                         language,
-                        `Using Class Default fees (Admission ${formatTk(summary.classDefaultAdmissionFee)}, Monthly ${formatTk(summary.classDefaultMonthlyFee)}/mo).`,
-                        `শ্রেণির ডিফল্ট ফি চালু আছে (ভর্তি ${formatTk(summary.classDefaultAdmissionFee)}, মাসিক ${formatTk(summary.classDefaultMonthlyFee)}/মাস)।`
+                        `Standard Class Monthly Fee: ${formatTk(summary.classDefaultMonthlyFee)}/mo (No monthly discount applied yet).`,
+                        `শ্রেণির নির্ধারিত মাসিক বেতন: ${formatTk(summary.classDefaultMonthlyFee)}/মাস (এখনো কোনো ডিসকাউন্ট দেওয়া হয়নি)।`
                       )}
                 </p>
               </div>
@@ -815,10 +1023,10 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingCustom(true)}
-                className="px-3 py-1.5 rounded-lg bg-[#F3E5F5] hover:bg-[#E1BEE7] text-[#6A1B9A] font-semibold text-[12px] inline-flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#4A148C] text-white font-semibold text-[12px] inline-flex items-center gap-1.5"
               >
                 <Edit3 className="w-3.5 h-3.5" />
-                {tx(language, 'Edit DAF / DMF', 'DAF / DMF সম্পাদনা')}
+                {tx(language, 'Set Monthly Discount', 'মাসিক ডিসকাউন্ট সেট করুন')}
               </button>
             )}
           </div>
@@ -826,10 +1034,152 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
           {editingCustom && (
             <form
               onSubmit={handleSaveCustomFee}
-              className="mt-3 pt-3 border-t border-[#F0F2F5] space-y-2.5"
+              className="mt-3 pt-3 border-t border-[#F0F2F5] space-y-3"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="rounded-lg border border-slate-200 bg-[#F7F8FA] p-2.5 space-y-2">
+              {/* Discount Mode Toggle: Fixed Taka vs Percentage */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-[11.5px] font-bold text-[#1C1E21]">
+                    {tx(language, 'Discount Type', 'ডিসকাউন্টের ধরন')}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F0F2F5]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountMode('fixed');
+                        setDiscountValueInput(
+                          previewDiscountAmount > 0 ? String(previewDiscountAmount) : ''
+                        );
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg text-[12px] font-bold transition-colors flex items-center justify-center gap-1 ${
+                        discountMode === 'fixed'
+                          ? 'bg-[#6A1B9A] text-white shadow-xs'
+                          : 'text-[#65676B] hover:text-[#1C1E21]'
+                      }`}
+                    >
+                      <span>৳</span>
+                      <span>{tx(language, 'Fixed (৳/mo)', 'নির্দিষ্ট (৳/মাস)')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountMode('percent');
+                        if (summary.classDefaultMonthlyFee > 0 && previewDiscountAmount > 0) {
+                          const pct = Math.min(
+                            100,
+                            Math.round((previewDiscountAmount / summary.classDefaultMonthlyFee) * 100)
+                          );
+                          setDiscountValueInput(String(pct));
+                        } else {
+                          setDiscountValueInput('');
+                        }
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg text-[12px] font-bold transition-colors flex items-center justify-center gap-1 ${
+                        discountMode === 'percent'
+                          ? 'bg-[#6A1B9A] text-white shadow-xs'
+                          : 'text-[#65676B] hover:text-[#1C1E21]'
+                      }`}
+                    >
+                      <Percent className="w-3.5 h-3.5" />
+                      <span>{tx(language, 'Percent (%)', 'শতাংশ (%)')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[11.5px] font-bold text-[#1C1E21]">
+                    {discountMode === 'percent'
+                      ? tx(language, 'Monthly Discount (%)', 'মাসিক ডিসকাউন্ট (%)')
+                      : tx(language, 'Monthly Discount Amount (৳)', 'মাসিক ডিসকাউন্টের পরিমাণ (৳)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={discountMode === 'percent' ? 100 : summary.classDefaultMonthlyFee || 1000000}
+                    step={discountMode === 'percent' ? '0.5' : '1'}
+                    value={discountValueInput}
+                    onChange={(e) => setDiscountValueInput(e.target.value)}
+                    placeholder={
+                      discountMode === 'percent'
+                        ? tx(language, 'e.g. 20 (for 20%)', 'যেমন: ২০ (২০% ছাড়)')
+                        : tx(language, 'e.g. 300 (৳300 off/mo)', 'যেমন: ৩০০ (মাসে ৩০০৳ ছাড়)')
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-[#F7F8FA] border border-[#CED0D4] focus:border-[#6A1B9A] focus:bg-white outline-none text-[14px] font-bold font-mono-num text-[#1C1E21]"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Discount Reason / Note */}
+              <div className="space-y-1">
+                <label className="block text-[11.5px] font-bold text-[#1C1E21]">
+                  {tx(
+                    language,
+                    'Discount Reason / Note (Optional)',
+                    'ডিসকাউন্টের কারণ / নোট (ঐচ্ছিক)'
+                  )}
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={discountNoteInput}
+                  onChange={(e) => setDiscountNoteInput(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    'e.g., Sibling concession, Merit scholarship, Financial support',
+                    'যেমন: ভাই-বোন ছাড়, মেধাবৃত্তি, আর্থিক সহায়তা'
+                  )}
+                  className="w-full h-10 px-3 rounded-xl bg-[#F7F8FA] border border-[#CED0D4] focus:border-[#6A1B9A] focus:bg-white outline-none text-[13px] text-[#1C1E21]"
+                />
+              </div>
+
+              {/* Live Calculation Preview Banner */}
+              <div className="rounded-xl bg-[#FAF5FF] border border-[#E9D5FF] p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div>
+                  <p className="text-[10px] font-bold text-[#65676B] uppercase">
+                    {tx(language, 'Base / Mo', 'মূল / মাস')}
+                  </p>
+                  <p className="text-[13.5px] font-extrabold font-mono-num text-[#1C1E21]">
+                    {formatTk(summary.classDefaultMonthlyFee)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-[#6A1B9A] uppercase">
+                    {tx(language, 'Discount / Mo', 'ছাড় / মাস')}
+                  </p>
+                  <p className="text-[13.5px] font-extrabold font-mono-num text-[#6A1B9A]">
+                    −{formatTk(previewDiscountAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-[#1D4ED8] uppercase">
+                    {tx(language, 'Net Monthly', 'নিট মাসিক')}
+                  </p>
+                  <p className="text-[13.5px] font-extrabold font-mono-num text-[#1877F2]">
+                    {formatTk(previewNetMonthly)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-[#047857] uppercase">
+                    {tx(language, '12-Mo Tuition', '১২ মাসের ফি')}
+                  </p>
+                  <p className="text-[13.5px] font-extrabold font-mono-num text-[#059669]">
+                    {formatTk(previewAnnualTuition)}
+                  </p>
+                  {previewAnnualSavings > 0 && (
+                    <p className="text-[9.5px] font-bold text-[#6A1B9A]">
+                      {tx(
+                        language,
+                        `Saves ${formatTk(previewAnnualSavings)}/yr`,
+                        `বার্ষিক ছাড় ${formatTk(previewAnnualSavings)}`
+                      )}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Admission Fee Discount (DAF) toggle for New Admissions */}
+              {summary.isNewAdmission && (
+                <div className="rounded-xl border border-[#E4E6EB] bg-[#F7F8FA] p-2.5 space-y-2">
                   <label className="flex items-center gap-2 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -843,7 +1193,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       className="w-4 h-4 rounded accent-[#6A1B9A]"
                     />
                     <span className="text-xs font-extrabold text-[#1C1E21]">
-                      DAF — {tx(language, 'Discount Admission Fee', 'ছাড়কৃত ভর্তি ফি')}
+                      DAF — {tx(language, 'Custom Discounted Admission Fee', 'ছাড়কৃত ভর্তি ফি')}
                     </span>
                   </label>
                   {dafChecked && (
@@ -858,73 +1208,39 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     />
                   )}
                 </div>
+              )}
 
-                <div className="rounded-lg border border-slate-200 bg-[#F7F8FA] p-2.5 space-y-2">
-                  <label className="flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={dmfChecked}
-                      onChange={(e) => {
-                        setDmfChecked(e.target.checked);
-                        if (e.target.checked && !customFeeInput) {
-                          setCustomFeeInput(String(summary.classDefaultMonthlyFee));
-                        }
-                      }}
-                      className="w-4 h-4 rounded accent-[#6A1B9A]"
-                    />
-                    <span className="text-xs font-extrabold text-[#1C1E21]">
-                      DMF — {tx(language, 'Discount Monthly Fee', 'ছাড়কৃত মাসিক বেতন')}
-                    </span>
-                  </label>
-                  {dmfChecked && (
-                    <div>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        value={customFeeInput}
-                        onChange={(e) => setCustomFeeInput(e.target.value)}
-                        placeholder={String(summary.classDefaultMonthlyFee)}
-                        className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13.5px] font-bold font-mono-num text-[#1C1E21]"
-                      />
-                      <p className="text-[10.5px] font-bold text-emerald-700 font-mono-num mt-1">
-                        12 × {formatTk(Math.max(0, Number(customFeeInput) || 0))} ={' '}
-                        {formatTk(12 * Math.max(0, Number(customFeeInput) || 0))}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="submit"
                   disabled={savingCustom}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#4A148C] text-white font-semibold text-[12.5px] inline-flex items-center gap-1.5 disabled:opacity-50"
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#6A1B9A] hover:bg-[#4A148C] text-white font-bold text-[12.5px] inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {savingCustom
                     ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                    : tx(language, 'Save Student Fee', 'সংরক্ষণ করুন')}
+                    : tx(language, 'Save Discount', 'ডিসকাউন্ট সংরক্ষণ করুন')}
                 </button>
-                {(summary.hasCustomMonthlyFee || summary.hasCustomAdmissionFee) && (
+                {(summary.monthlyDiscountAmount > 0 || summary.hasCustomMonthlyFee || summary.hasCustomAdmissionFee) && (
                   <button
                     type="button"
                     disabled={savingCustom}
                     onClick={handleResetToClassDefault}
-                    className="px-3 py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#1C1E21] font-semibold text-[12px] inline-flex items-center gap-1"
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#1C1E21] font-semibold text-[12px] inline-flex items-center gap-1"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     {tx(language, 'Reset to Default', 'ডিফল্ট ফিরিয়ে আনুন')}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setEditingCustom(false)}
-                  className="px-3 py-1.5 rounded-lg text-[#65676B] hover:bg-[#F0F2F5] font-semibold text-[12px]"
-                >
-                  {tx(language, 'Cancel', 'বাতিল')}
-                </button>
+                {!defaultExpandDiscountEditor && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingCustom(false)}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl text-[#65676B] hover:bg-[#F0F2F5] font-semibold text-[12px]"
+                  >
+                    {tx(language, 'Cancel', 'বাতিল')}
+                  </button>
+                )}
               </div>
             </form>
           )}

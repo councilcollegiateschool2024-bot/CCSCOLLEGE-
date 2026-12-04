@@ -12,8 +12,10 @@ import {
   Paperclip,
   Pin,
   RefreshCw,
+  Tag,
   User,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeStatus, tx } from '../../lib/i18n';
@@ -299,7 +301,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                     />
                   )}
                 </div>
-                <p className="text-[11px] text-[#65676B] font-mono-num">
+                <p className="text-[11px] font-medium text-[#475569] font-mono-num leading-snug mt-0.5">
+                  {getOfficialPrintableMeta(settings).estdLabel} ·{' '}
                   {getOfficialPrintableMeta(settings).codesLine}
                 </p>
                 <div className="flex items-center gap-1.5 text-xs text-[#65676B] flex-wrap mt-0.5">
@@ -552,31 +555,123 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               <div className="flex items-center justify-between">
                 <span
                   className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    studentSelfService.feeSummary.totalDue > 0
+                    studentSelfService.feeSummary.remainingYearlyBalance > 0
                       ? 'bg-rose-50 text-[#E41E3F]'
                       : 'bg-emerald-50 text-emerald-600'
                   }`}
                 >
                   <AlertCircle className="w-5 h-5" />
                 </span>
-                <span className="text-xs text-[#65676B]">
+                <span className="text-xs text-[#65676B] font-mono-num">
                   {tx(language, 'of', 'মোট')} ৳
-                  {fmtDigits(studentSelfService.feeSummary.totalPayable.toLocaleString(), language)}
+                  {fmtDigits(studentSelfService.feeSummary.yearlyTotal.toLocaleString(), language)}
                 </span>
               </div>
               <p
                 className={`text-2xl sm:text-3xl font-extrabold font-mono-num mt-3 ${
-                  studentSelfService.feeSummary.totalDue > 0
+                  studentSelfService.feeSummary.remainingYearlyBalance > 0
                     ? 'text-[#E41E3F]'
                     : 'text-emerald-700'
                 }`}
               >
-                ৳{fmtDigits(studentSelfService.feeSummary.totalDue.toLocaleString(), language)}
+                ৳{fmtDigits(studentSelfService.feeSummary.remainingYearlyBalance.toLocaleString(), language)}
               </p>
               <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
-                {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                {tx(language, 'Annual Due (বকেয়া)', 'বার্ষিক বকেয়া')}
               </p>
             </button>
+          </div>
+        )}
+
+        {/* Live Annual Fee Summary Card (Auto-recalculated from Base Monthly Fee - Approved Monthly Discount) */}
+        {studentSelfService && (
+          <div className="rounded-2xl bg-gradient-to-br from-[#1877F2] via-[#1565C0] to-[#0D47A1] text-white p-4 sm:p-5 shadow-sm space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-white/85 text-[11px] font-bold uppercase tracking-wide">
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>
+                    {tx(
+                      language,
+                      `Annual Fee Summary (${studentSelfService.feeSummary.educationYear})`,
+                      `বার্ষিক ফি সারসংক্ষেপ (${fmtDigits(studentSelfService.feeSummary.educationYear, 'bn')})`
+                    )}
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-white/85 mt-1 font-mono-num">
+                  {studentSelfService.feeSummary.monthlyDiscountAmount > 0
+                    ? tx(
+                        language,
+                        `Net Monthly: ৳${studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString()}/mo (Base ৳${studentSelfService.feeSummary.classDefaultMonthlyFee.toLocaleString()} − ৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()} discount)`,
+                        `নিট মাসিক: ৳${fmtDigits(studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString(), 'bn')}/মাস (মূল ৳${fmtDigits(studentSelfService.feeSummary.classDefaultMonthlyFee.toLocaleString(), 'bn')} − ৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')} ছাড়)`
+                      )
+                    : tx(
+                        language,
+                        `Monthly Tuition: ৳${studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString()}/mo × 12 months`,
+                        `মাসিক বেতন: ৳${fmtDigits(studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString(), 'bn')}/মাস × ১২ মাস`
+                      )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenSubPage('fees')}
+                className="min-h-[34px] px-3 rounded-xl bg-white text-[#1877F2] hover:bg-[#F0F7FF] text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs shrink-0"
+              >
+                <Banknote className="w-3.5 h-3.5" />
+                {tx(language, 'Open My Fee', 'আমার ফি দেখুন')}
+              </button>
+            </div>
+
+            {studentSelfService.feeSummary.monthlyDiscountAmount > 0 && (
+              <div className="rounded-xl bg-white/15 border border-white/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#FFE082]">
+                  <Tag className="w-3.5 h-3.5 shrink-0" />
+                  {studentSelfService.feeSummary.monthlyDiscountType === 'percent'
+                    ? tx(
+                        language,
+                        `Headteacher Monthly Discount: ${studentSelfService.feeSummary.monthlyDiscountValue}% (−৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()}/mo)`,
+                        `প্রধান শিক্ষক অনুমোদিত ডিসকাউন্ট: ${fmtDigits(studentSelfService.feeSummary.monthlyDiscountValue, 'bn')}% (−৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')}/মাস)`
+                      )
+                    : tx(
+                        language,
+                        `Headteacher Monthly Discount: −৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()}/mo (Saves ৳${studentSelfService.feeSummary.annualDiscountTotal.toLocaleString()}/yr)`,
+                        `প্রধান শিক্ষক অনুমোদিত ডিসকাউন্ট: −৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')}/মাস (বার্ষিক সাশ্রয় ৳${fmtDigits(studentSelfService.feeSummary.annualDiscountTotal.toLocaleString(), 'bn')})`
+                      )}
+                </span>
+                {studentSelfService.feeSummary.monthlyDiscountNote && (
+                  <span className="text-[11px] text-white/90">
+                    {studentSelfService.feeSummary.monthlyDiscountNote}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
+                <p className="text-[10.5px] font-semibold text-white/80">
+                  {tx(language, 'Total Payable (Annual)', 'মোট প্রদেয় (বার্ষিক)')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold font-mono-num text-white mt-0.5">
+                  ৳{fmtDigits(studentSelfService.feeSummary.yearlyTotal.toLocaleString(), language)}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
+                <p className="text-[10.5px] font-semibold text-white/80">
+                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold font-mono-num text-[#B9F6CA] mt-0.5">
+                  ৳{fmtDigits(studentSelfService.feeSummary.totalPaid.toLocaleString(), language)}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
+                <p className="text-[10.5px] font-semibold text-white/80">
+                  {tx(language, 'Total Due (বকেয়া)', 'মোট বকেয়া')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold font-mono-num text-[#FFE082] mt-0.5">
+                  ৳{fmtDigits(studentSelfService.feeSummary.remainingYearlyBalance.toLocaleString(), language)}
+                </p>
+              </div>
+            </div>
           </div>
         )}
 
@@ -587,20 +682,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           onOpenAdmitCard={() => onOpenSubPage('admit_card')}
         />
 
-        {/* Dedicated "My Fees & Dues" Summary Card */}
+        {/* Dedicated "My Fee" Quick Breakdown Card */}
         {studentSelfService && (
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
             <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2">
                 <Banknote className="w-4 h-4 text-emerald-600" />
-                {tx(language, 'My Fees & Dues Summary', 'আমার ফি ও বকেয়া সারসংক্ষেপ')}
+                {tx(language, 'My Fee Breakdown', 'আমার ফি বিবরণী')}
               </h3>
               <button
                 type="button"
                 onClick={() => onOpenSubPage('fees')}
                 className="text-xs font-bold text-[#1877F2] hover:underline"
               >
-                {tx(language, 'Receipts & Details', 'রসিদ ও বিস্তারিত')}
+                {tx(language, 'Full History & Receipts', 'সম্পূর্ণ ইতিহাস ও রসিদ')}
               </button>
             </div>
             <div className="divide-y divide-[#E4E6EB]">

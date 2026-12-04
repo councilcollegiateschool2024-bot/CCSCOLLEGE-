@@ -1,29 +1,48 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
+  Camera,
   CheckCircle2,
+  Download,
   Edit3,
+  Eye,
   FileText,
+  GraduationCap,
   Loader2,
   MapPin,
+  Printer,
+  RotateCcw,
   Save,
+  School,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserCheck,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
+import {
+  admissionRecordToPdfInput,
+  buildAdmissionPdfFilename,
+  downloadAdmissionFormPdf,
+  renderAdmissionFormA4,
+  type AdmissionFormPdfInput,
+  type RenderedAdmissionFormA4,
+} from '../../lib/admissionFormPdf';
 import {
   createEmptyAddress,
   formatStructuredAddress,
   hasAddressData,
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
-import { formatTimestamp } from '../../lib/utils';
+import { formatTimestamp, resolveClassFeeStructure } from '../../lib/utils';
 import {
   CLASS_LIST,
   COUNTRY_CODES,
+  type AdmissionFeeStatus,
   type AdmissionFieldMismatch,
   type AdmissionRecord,
   type IdentityDocType,
@@ -37,6 +56,7 @@ import {
 } from '../AdmissionApprovalModal';
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
+import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 
 interface VerifyDocumentsResponse {
   ok?: boolean;
@@ -46,6 +66,26 @@ interface VerifyDocumentsResponse {
   ocrRan?: boolean;
   ocrError?: string;
   checkedAt?: string;
+}
+
+function formatCountryPhoneDisplay(code?: string, num?: string, normalized?: string): string {
+  const matched =
+    COUNTRY_CODES.find((c) => c.code === (code || '+880')) ||
+    (normalized
+      ? [...COUNTRY_CODES]
+          .sort((a, b) => b.code.length - a.code.length)
+          .find((c) => normalized.startsWith(c.code))
+      : undefined);
+  if (num && num.trim()) {
+    return `${matched ? matched.label : code || '+880'} ${num.trim()}`;
+  }
+  if (normalized && normalized.trim()) {
+    if (matched && normalized.startsWith(matched.code)) {
+      return `${matched.label} ${normalized.slice(matched.code.length)}`;
+    }
+    return normalized;
+  }
+  return '—';
 }
 
 export const AdmissionPage: React.FC = () => {
@@ -63,18 +103,30 @@ export const AdmissionPage: React.FC = () => {
     pushToast,
   } = useSchool();
 
-  const [form, setForm] = useState({
+  const getDefaultFeeForClass = (cls: string): string => {
+    const fee = resolveClassFeeStructure(settings, settings.academicSession, cls).admissionFee;
+    return fee > 0 ? String(fee) : '';
+  };
+
+  const [form, setForm] = useState(() => ({
     applicantName: '',
     applicantNameBn: '',
     fatherName: '',
     fatherNameBn: '',
     motherName: '',
     motherNameBn: '',
+    birthCertificateNo: '',
+    fatherNidNo: '',
+    motherNidNo: '',
+    studentPhotoUrl: '',
     appliedClass: CLASS_LIST[0] as string,
+    previousSchool: '',
+    hasOtherGuardian: false,
     guardianName: '',
+    guardianPhoneCode: '+880',
+    guardianPhoneNumber: '',
     phoneCode: '+880',
     phoneNumber: '',
-    previousSchool: '',
     dateOfBirth: '',
     gender: 'Male',
     address: '',
@@ -86,7 +138,13 @@ export const AdmissionPage: React.FC = () => {
     fatherNidDoc: null as UploadedDocumentFile | null,
     motherNidDoc: null as UploadedDocumentFile | null,
     nidDocuments: [] as UploadedDocumentFile[],
-  });
+    admissionFeeAmount: getDefaultFeeForClass(CLASS_LIST[0]),
+    admissionFeeStatus: 'unpaid' as AdmissionFeeStatus,
+    admissionFeePaidAmount: '',
+  }));
+
+  const [feeManuallyEdited, setFeeManuallyEdited] = useState(false);
+  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [lastMismatchAlert, setLastMismatchAlert] = useState<{
@@ -94,8 +152,28 @@ export const AdmissionPage: React.FC = () => {
     mismatches: AdmissionFieldMismatch[];
     summary: string;
   } | null>(null);
+
+  // Post-Submission Confirmation & Auto-Filled A4 Form Screen
+  const [submittedConfirmation, setSubmittedConfirmation] = useState<{
+    pdfData: AdmissionFormPdfInput;
+    rendered: RenderedAdmissionFormA4 | null;
+    rendering: boolean;
+    filename: string;
+  } | null>(null);
+
   const [rejectTarget, setRejectTarget] = useState<AdmissionRecord | null>(null);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
+
+  // Universal Modal Preview for Draft / Queue Cards
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [pdfPreviewLoading, setPdfPreviewLoading] = useState(false);
+  const [pdfRendered, setPdfRendered] = useState<RenderedAdmissionFormA4 | null>(null);
+  const [pdfFilename, setPdfFilename] = useState('Admission_Form_Student.pdf');
+  const [pdfSubtitle, setPdfSubtitle] = useState('');
+  const [downloadingCardId, setDownloadingCardId] = useState<string | null>(null);
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmationTopRef = useRef<HTMLDivElement | null>(null);
 
   // Admin/Headteacher Review & Fix Red-Marked Errors modal
   const [reviewTarget, setReviewTarget] = useState<AdmissionRecord | null>(null);
@@ -106,16 +184,24 @@ export const AdmissionPage: React.FC = () => {
     fatherName: '',
     motherNameBn: '',
     motherName: '',
+    birthCertificateNo: '',
+    fatherNidNo: '',
+    motherNidNo: '',
     appliedClass: CLASS_LIST[0] as string,
     guardianName: '',
+    guardianPhoneCode: '+880',
+    guardianPhoneNumber: '',
     dateOfBirth: '',
     gender: 'Male',
     previousSchool: '',
+    admissionFeeAmount: '',
+    admissionFeeStatus: 'unpaid' as AdmissionFeeStatus,
+    admissionFeePaidAmount: '',
     address: '',
   });
   const [savingReview, setSavingReview] = useState(false);
 
-  // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
+  // Headteacher/Admin Approval modal to assign Roll Number, Section, Session & Fee Confirmation
   const [approveTarget, setApproveTarget] = useState<AdmissionRecord | null>(null);
   const [approveBusy, setApproveBusy] = useState(false);
 
@@ -124,6 +210,164 @@ export const AdmissionPage: React.FC = () => {
     effectiveRole === 'student'
       ? admissions.filter((a) => a.submittedBy === authUser?.uid)
       : admissions;
+
+  const isPlayClass = form.appliedClass.trim().toLowerCase() === 'play';
+
+  const clearFieldError = (field: string) => {
+    setValidationErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const handleClassChange = (nextClass: string) => {
+    const nextIsPlay = nextClass.trim().toLowerCase() === 'play';
+    setForm((prev) => ({
+      ...prev,
+      appliedClass: nextClass,
+      ...(nextIsPlay ? { previousSchool: '' } : {}),
+      ...(!feeManuallyEdited ? { admissionFeeAmount: getDefaultFeeForClass(nextClass) } : {}),
+    }));
+    clearFieldError('appliedClass');
+  };
+
+  const handleToggleOtherGuardian = (checked: boolean) => {
+    setForm((prev) => ({
+      ...prev,
+      hasOtherGuardian: checked,
+      ...(!checked ? { guardianName: '', guardianPhoneNumber: '' } : {}),
+    }));
+    clearFieldError('guardianName');
+    clearFieldError('guardianPhoneNumber');
+  };
+
+  const handleStudentPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      pushToast(
+        'error',
+        tx(language, 'Please select a valid image file (JPG/PNG).', 'অনুগ্রহ করে সঠিক ছবি (JPG/PNG) নির্বাচন করুন।')
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 480;
+        const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setForm((prev) => ({ ...prev, studentPhotoUrl: canvas.toDataURL('image/jpeg', 0.85) }));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const buildPdfInputFromForm = (overrideId?: string): AdmissionFormPdfInput => {
+    const feeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
+    const paidAmt =
+      form.admissionFeeStatus === 'paid'
+        ? feeAmt
+        : form.admissionFeeStatus === 'partial'
+          ? Math.max(
+              0,
+              Math.min(feeAmt || 1000000, Math.round(Number(form.admissionFeePaidAmount || 0)) || 0)
+            )
+          : 0;
+    return {
+      id: overrideId,
+      applicantName: form.applicantName.trim(),
+      applicantNameBn: form.applicantNameBn.trim(),
+      fatherName: form.fatherName.trim(),
+      fatherNameBn: form.fatherNameBn.trim(),
+      motherName: form.motherName.trim(),
+      motherNameBn: form.motherNameBn.trim(),
+      birthCertificateNo: form.birthCertificateNo.trim(),
+      fatherNidNo: form.fatherNidNo.trim(),
+      motherNidNo: form.motherNidNo.trim(),
+      studentPhotoUrl: form.studentPhotoUrl || undefined,
+      dateOfBirth: form.dateOfBirth,
+      gender: form.gender,
+      appliedClass: form.appliedClass,
+      admissionYear: settings.academicSession,
+      phoneCode: form.phoneCode,
+      phoneNumber: form.phoneNumber.trim(),
+      guardianType: form.hasOtherGuardian ? 'other' : '',
+      guardianName: form.hasOtherGuardian ? form.guardianName.trim() : form.fatherName.trim(),
+      guardianRelation: form.hasOtherGuardian ? 'Other Guardian' : '',
+      guardianPhoneCode: form.guardianPhoneCode,
+      guardianPhoneNumber: form.hasOtherGuardian ? form.guardianPhoneNumber.trim() : '',
+      previousSchool: isPlayClass ? '' : form.previousSchool.trim(),
+      presentAddress: form.presentAddress,
+      permanentAddress: form.sameAsPresentAddress ? form.presentAddress : form.permanentAddress,
+      sameAsPresentAddress: form.sameAsPresentAddress,
+      address: formatStructuredAddress(form.presentAddress) || form.address.trim(),
+      admissionFeeAmount: feeAmt,
+      admissionFeePaidAmount: paidAmt,
+      admissionFeeStatus: form.admissionFeeStatus,
+      createdAt: new Date().toISOString(),
+    };
+  };
+
+  const openA4FormPreview = async (pdfInput: AdmissionFormPdfInput) => {
+    setPdfFilename(buildAdmissionPdfFilename(pdfInput.applicantName));
+    setPdfSubtitle(
+      `${pdfInput.applicantName || tx(language, 'Draft Application', 'খসড়া আবেদন')} · ${tx(language, 'Class', 'শ্রেণি')} ${localizeClassName(pdfInput.appliedClass, language)}`
+    );
+    setPdfPreviewOpen(true);
+    setPdfPreviewLoading(true);
+    setPdfRendered(null);
+    try {
+      const rendered = await renderAdmissionFormA4(pdfInput, settings);
+      setPdfRendered(rendered);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Failed to render A4 Admission Form', 'A4 ভর্তি ফরম তৈরি করা যায়নি')
+      );
+      setPdfPreviewOpen(false);
+    } finally {
+      setPdfPreviewLoading(false);
+    }
+  };
+
+  const handleDirectDownloadPdf = async (pdfInput: AdmissionFormPdfInput, cardId?: string) => {
+    if (cardId) setDownloadingCardId(cardId);
+    try {
+      const rendered = await renderAdmissionFormA4(pdfInput, settings);
+      downloadAdmissionFormPdf(rendered, buildAdmissionPdfFilename(pdfInput.applicantName));
+      pushToast(
+        'success',
+        tx(
+          language,
+          'Official A4 Admission Form PDF downloaded!',
+          'অফিসিয়াল A4 ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to generate PDF', 'PDF তৈরি করা যায়নি')
+      );
+    } finally {
+      if (cardId) setDownloadingCardId(null);
+    }
+  };
 
   const getUnresolvedMismatches = (adm: AdmissionRecord): AdmissionFieldMismatch[] =>
     (adm.verificationMismatches || []).filter((m) => !m.resolved);
@@ -143,11 +387,23 @@ export const AdmissionPage: React.FC = () => {
       fatherName: adm.fatherName || '',
       motherNameBn: adm.motherNameBn || '',
       motherName: adm.motherName || '',
+      birthCertificateNo: adm.birthCertificateNo || '',
+      fatherNidNo: adm.fatherNidNo || '',
+      motherNidNo: adm.motherNidNo || '',
       appliedClass: adm.appliedClass || CLASS_LIST[0],
       guardianName: adm.guardianName || '',
+      guardianPhoneCode: adm.guardianPhoneCode || '+880',
+      guardianPhoneNumber: adm.guardianPhoneNumber || '',
       dateOfBirth: adm.dateOfBirth || '',
       gender: adm.gender || 'Male',
       previousSchool: adm.previousSchool || '',
+      admissionFeeAmount:
+        adm.admissionFeeAmount !== undefined ? String(adm.admissionFeeAmount) : '',
+      admissionFeeStatus: adm.admissionFeeStatus || 'unpaid',
+      admissionFeePaidAmount:
+        adm.admissionFeePaidAmount !== undefined && adm.admissionFeePaidAmount > 0
+          ? String(adm.admissionFeePaidAmount)
+          : '',
       address: formatStructuredAddress(adm.presentAddress) || adm.address || '',
     });
   };
@@ -157,6 +413,16 @@ export const AdmissionPage: React.FC = () => {
     if (!reviewTarget) return;
     setSavingReview(true);
     try {
+      const feeAmt =
+        reviewForm.admissionFeeAmount.trim() !== ''
+          ? Math.max(0, Math.round(Number(reviewForm.admissionFeeAmount) || 0))
+          : undefined;
+      const feePaid =
+        reviewForm.admissionFeeStatus === 'paid'
+          ? feeAmt ?? 0
+          : reviewForm.admissionFeeStatus === 'partial'
+            ? Math.max(0, Math.round(Number(reviewForm.admissionFeePaidAmount) || 0))
+            : 0;
       await updateAdmission(reviewTarget.id, {
         applicantNameBn: reviewForm.applicantNameBn.trim(),
         applicantName: reviewForm.applicantName.trim(),
@@ -164,11 +430,20 @@ export const AdmissionPage: React.FC = () => {
         fatherName: reviewForm.fatherName.trim(),
         motherNameBn: reviewForm.motherNameBn.trim(),
         motherName: reviewForm.motherName.trim(),
+        birthCertificateNo: reviewForm.birthCertificateNo.trim(),
+        fatherNidNo: reviewForm.fatherNidNo.trim(),
+        motherNidNo: reviewForm.motherNidNo.trim(),
         appliedClass: reviewForm.appliedClass,
         guardianName: reviewForm.guardianName.trim(),
+        guardianPhoneCode: reviewForm.guardianPhoneCode,
+        guardianPhoneNumber: reviewForm.guardianPhoneNumber.trim(),
         dateOfBirth: reviewForm.dateOfBirth.trim(),
         gender: reviewForm.gender,
-        previousSchool: reviewForm.previousSchool.trim(),
+        previousSchool:
+          reviewForm.appliedClass.toLowerCase() === 'play' ? '' : reviewForm.previousSchool.trim(),
+        ...(feeAmt !== undefined ? { admissionFeeAmount: feeAmt } : {}),
+        admissionFeeStatus: reviewForm.admissionFeeStatus,
+        admissionFeePaidAmount: feePaid,
         address: reviewForm.address.trim(),
         markResolved: true,
       });
@@ -178,15 +453,11 @@ export const AdmissionPage: React.FC = () => {
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to save corrections', 'সংশোধন সংরক্ষণ করা যায়নি')
+          : tx(language, 'Failed to save corrections', 'সংশোধন সংরক্ষণ করা যায়নি')
       );
     } finally {
       setSavingReview(false);
     }
-  };
-
-  const handleRequestApprove = (adm: AdmissionRecord) => {
-    setApproveTarget(adm);
   };
 
   const handleConfirmApprove = async (payload: AdmissionApprovalPayload) => {
@@ -200,46 +471,147 @@ export const AdmissionPage: React.FC = () => {
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to approve admission', 'ভর্তি অনুমোদন করা যায়নি')
+          : tx(language, 'Failed to approve admission', 'ভর্তি অনুমোদন করা যায়নি')
       );
     } finally {
       setApproveBusy(false);
     }
   };
 
+  const validateBeforeSubmit = (): Record<string, string> => {
+    const errs: Record<string, string> = {};
+    if (!form.applicantNameBn.trim()) {
+      errs.applicantNameBn = tx(
+        language,
+        "Student's Full Name (Bangla) is required.",
+        'শিক্ষার্থীর পূর্ণ নাম (বাংলায়) আবশ্যক।'
+      );
+    }
+    if (!form.applicantName.trim()) {
+      errs.applicantName = tx(
+        language,
+        "Student's Full Name (English) is required.",
+        'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) আবশ্যক।'
+      );
+    }
+    if (!form.dateOfBirth.trim()) {
+      errs.dateOfBirth = tx(language, 'Date of Birth is required.', 'জন্ম তারিখ আবশ্যক।');
+    }
+    if (!form.gender.trim()) {
+      errs.gender = tx(language, 'Gender is required.', 'লিঙ্গ নির্বাচন আবশ্যক।');
+    }
+    if (!form.appliedClass.trim()) {
+      errs.appliedClass = tx(language, 'Applying Class is required.', 'ভর্তির শ্রেণি নির্বাচন আবশ্যক।');
+    }
+    if (!form.fatherNameBn.trim()) {
+      errs.fatherNameBn = tx(
+        language,
+        "Father's Name (Bangla) is required.",
+        'পিতার নাম (বাংলায়) আবশ্যক।'
+      );
+    }
+    if (!form.fatherName.trim()) {
+      errs.fatherName = tx(
+        language,
+        "Father's Name (English) is required.",
+        'পিতার নাম (ইংরেজিতে) আবশ্যক।'
+      );
+    }
+    if (!form.motherNameBn.trim()) {
+      errs.motherNameBn = tx(
+        language,
+        "Mother's Name (Bangla) is required.",
+        'মাতার নাম (বাংলায়) আবশ্যক।'
+      );
+    }
+    if (!form.motherName.trim()) {
+      errs.motherName = tx(
+        language,
+        "Mother's Name (English) is required.",
+        'মাতার নাম (ইংরেজিতে) আবশ্যক।'
+      );
+    }
+    const cleanPhoneDigits = form.phoneNumber.replace(/\D/g, '');
+    if (cleanPhoneDigits.length < 7) {
+      errs.phoneNumber = tx(
+        language,
+        "Please enter a valid Parents' Mobile Number.",
+        'অনুগ্রহ করে সঠিক পিতা-মাতার মোবাইল নম্বর দিন।'
+      );
+    }
+
+    // Checkbox-triggered Other Guardian strict validation
+    if (form.hasOtherGuardian) {
+      if (!form.guardianName.trim()) {
+        errs.guardianName = tx(
+          language,
+          'Guardian Name is mandatory when Other Guardian is checked.',
+          'অন্যান্য অভিভাবক নির্বাচন করলে অভিভাবকের নাম দেওয়া বাধ্যতামূলক।'
+        );
+      }
+      const gDigits = form.guardianPhoneNumber.replace(/\D/g, '');
+      if (gDigits.length < 7) {
+        errs.guardianPhoneNumber = tx(
+          language,
+          'Guardian Mobile Number is mandatory when Other Guardian is checked.',
+          'অন্যান্য অভিভাবক নির্বাচন করলে অভিভাবকের মোবাইল নম্বর দেওয়া বাধ্যতামূলক।'
+        );
+      }
+    }
+
+    // Admission fee partial check
+    const feeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
+    if (form.admissionFeeStatus === 'partial') {
+      const paidAmt = Math.round(Number(form.admissionFeePaidAmount || 0)) || 0;
+      if (paidAmt <= 0 || (feeAmt > 0 && paidAmt >= feeAmt)) {
+        errs.admissionFeePaidAmount = tx(
+          language,
+          'For Partial payment, enter a paid amount greater than 0 and less than total fee.',
+          'আংশিক পরিশোধের ক্ষেত্রে ০-এর বেশি এবং মোট ফি-এর কম টাকা লিখুন।'
+        );
+      }
+    }
+
+    return errs;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs = validateBeforeSubmit();
+    setValidationErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      pushToast('error', Object.values(errs)[0]);
+      return;
+    }
+
     setBusy(true);
-    setVerifying(true);
     setLastMismatchAlert(null);
-
-    const resolvedPermanent = form.sameAsPresentAddress
-      ? form.presentAddress
-      : form.permanentAddress;
-    const formattedAddress = formatStructuredAddress(form.presentAddress) || form.address;
-
-    let verificationStatus: AdmissionRecord['verificationStatus'] = 'unverified';
-    let verificationMismatches: AdmissionFieldMismatch[] = [];
-    let verificationSummary = '';
-    let verificationCheckedAt = new Date().toISOString();
-
     try {
-      // Cross-check typed fields against uploaded Birth Certificate / NID & Parents' NID
+      const formattedPresent = formatStructuredAddress(form.presentAddress);
+      const effectivePermanent = form.sameAsPresentAddress
+        ? form.presentAddress
+        : form.permanentAddress;
+
+      // Automatic document cross-verification & typing check
+      let verificationStatus: AdmissionRecord['verificationStatus'] = 'unverified';
+      let verificationMismatches: AdmissionFieldMismatch[] = [];
+      let verificationSummary = '';
+      let verificationCheckedAt = new Date().toISOString();
+
+      setVerifying(true);
       try {
         const res = await fetch('/api/admissions/verify-documents', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
           body: JSON.stringify({
-            applicantName: form.applicantName,
-            applicantNameBn: form.applicantNameBn,
-            fatherName: form.fatherName,
-            fatherNameBn: form.fatherNameBn,
-            motherName: form.motherName,
-            motherNameBn: form.motherNameBn,
-            dateOfBirth: form.dateOfBirth,
-            phoneNumber: form.phoneNumber,
-            identityDocType: form.identityDocType,
+            applicantName: form.applicantName.trim(),
+            applicantNameBn: form.applicantNameBn.trim(),
+            fatherName: form.fatherName.trim(),
+            fatherNameBn: form.fatherNameBn.trim(),
+            motherName: form.motherName.trim(),
+            motherNameBn: form.motherNameBn.trim(),
+            dateOfBirth: form.dateOfBirth.trim(),
+            gender: form.gender,
             identityDoc: form.identityDoc,
             fatherNidDoc: form.fatherNidDoc,
             motherNidDoc: form.motherNidDoc,
@@ -253,51 +625,116 @@ export const AdmissionPage: React.FC = () => {
           if (data.checkedAt) verificationCheckedAt = data.checkedAt;
         }
       } catch {
-        // Proceed gracefully if document verification endpoint is temporarily unavailable
+        // Non-blocking fallback if offline
       } finally {
         setVerifying(false);
       }
 
-      const submittedName = form.applicantNameBn.trim() || form.applicantName.trim();
+      const feeAmt =
+        form.admissionFeeAmount.trim() !== ''
+          ? Math.max(0, Math.round(Number(form.admissionFeeAmount) || 0))
+          : undefined;
+      const feePaid =
+        form.admissionFeeStatus === 'paid'
+          ? feeAmt ?? 0
+          : form.admissionFeeStatus === 'partial'
+            ? Math.max(0, Math.round(Number(form.admissionFeePaidAmount) || 0))
+            : 0;
 
-      await submitAdmission({
-        applicantName: form.applicantName,
-        applicantNameBn: form.applicantNameBn,
-        fatherName: form.fatherName,
-        fatherNameBn: form.fatherNameBn,
-        motherName: form.motherName,
-        motherNameBn: form.motherNameBn,
+      const resolvedGuardianName = form.hasOtherGuardian
+        ? form.guardianName.trim()
+        : form.fatherName.trim();
+
+      const pdfSnapshot = buildPdfInputFromForm();
+
+      const created = await submitAdmission({
+        applicantName: form.applicantName.trim(),
+        applicantNameBn: form.applicantNameBn.trim(),
+        fatherName: form.fatherName.trim(),
+        fatherNameBn: form.fatherNameBn.trim(),
+        motherName: form.motherName.trim(),
+        motherNameBn: form.motherNameBn.trim(),
+        birthCertificateNo: form.birthCertificateNo.trim(),
+        fatherNidNo: form.fatherNidNo.trim(),
+        motherNidNo: form.motherNidNo.trim(),
+        ...(form.studentPhotoUrl ? { studentPhotoUrl: form.studentPhotoUrl } : {}),
         appliedClass: form.appliedClass,
-        admissionType: 'new_admission',
-        guardianName: form.guardianName.trim() || form.fatherName.trim(),
+        guardianName: resolvedGuardianName,
+        guardianType: form.hasOtherGuardian ? 'other' : '',
+        guardianRelation: form.hasOtherGuardian ? 'Other Guardian' : '',
+        guardianPhoneCode: form.guardianPhoneCode,
+        guardianPhoneNumber: form.hasOtherGuardian ? form.guardianPhoneNumber.trim() : '',
         phoneCode: form.phoneCode,
-        phoneNumber: form.phoneNumber,
-        previousSchool: form.previousSchool,
+        phoneNumber: form.phoneNumber.trim(),
+        previousSchool: isPlayClass ? '' : form.previousSchool.trim(),
         dateOfBirth: form.dateOfBirth,
         gender: form.gender,
-        address: formattedAddress,
+        address: formattedPresent || form.address.trim(),
         presentAddress: hasAddressData(form.presentAddress) ? form.presentAddress : undefined,
-        permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+        permanentAddress: hasAddressData(effectivePermanent) ? effectivePermanent : undefined,
         sameAsPresentAddress: form.sameAsPresentAddress,
         identityDocType: form.identityDocType,
         identityDoc: form.identityDoc,
         fatherNidDoc: form.fatherNidDoc,
         motherNidDoc: form.motherNidDoc,
         nidDocuments: form.nidDocuments,
+        ...(feeAmt !== undefined ? { admissionFeeAmount: feeAmt } : {}),
+        admissionFeeStatus: form.admissionFeeStatus,
+        admissionFeePaidAmount: feePaid,
         verificationStatus,
         verificationMismatches,
         verificationSummary,
         verificationCheckedAt,
       });
 
+      const finalPdfData: AdmissionFormPdfInput =
+        created && typeof created === 'object' && 'id' in created
+          ? {
+              ...admissionRecordToPdfInput(created),
+              phoneCode: form.phoneCode,
+              phoneNumber: form.phoneNumber.trim(),
+              guardianPhoneCode: form.guardianPhoneCode,
+              guardianPhoneNumber: form.hasOtherGuardian ? form.guardianPhoneNumber.trim() : '',
+            }
+          : pdfSnapshot;
+
+      const filename = buildAdmissionPdfFilename(finalPdfData.applicantName);
+      setSubmittedConfirmation({
+        pdfData: finalPdfData,
+        rendered: null,
+        rendering: true,
+        filename,
+      });
+
+      // Immediately render the filled A4 Admission Form for the post-submission screen
+      void renderAdmissionFormA4(finalPdfData, settings)
+        .then((rendered) => {
+          setSubmittedConfirmation((prev) =>
+            prev && prev.filename === filename ? { ...prev, rendered, rendering: false } : prev
+          );
+        })
+        .catch(() => {
+          setSubmittedConfirmation((prev) =>
+            prev && prev.filename === filename ? { ...prev, rendering: false } : prev
+          );
+        });
+
+      window.setTimeout(() => {
+        confirmationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+
       if (verificationMismatches.length > 0) {
         setLastMismatchAlert({
-          applicantName: submittedName,
+          applicantName: form.applicantName.trim(),
           mismatches: verificationMismatches,
-          summary: verificationSummary,
+          summary:
+            verificationSummary ||
+            `${verificationMismatches.length} mismatch/typing issue(s) detected and sent to Admin & Headteacher.`,
         });
       }
 
+      setFeeManuallyEdited(false);
+      setValidationErrors({});
       setForm({
         applicantName: '',
         applicantNameBn: '',
@@ -305,11 +742,18 @@ export const AdmissionPage: React.FC = () => {
         fatherNameBn: '',
         motherName: '',
         motherNameBn: '',
-        appliedClass: CLASS_LIST[0] as string,
+        birthCertificateNo: '',
+        fatherNidNo: '',
+        motherNidNo: '',
+        studentPhotoUrl: '',
+        appliedClass: CLASS_LIST[0],
+        previousSchool: '',
+        hasOtherGuardian: false,
         guardianName: '',
+        guardianPhoneCode: '+880',
+        guardianPhoneNumber: '',
         phoneCode: '+880',
         phoneNumber: '',
-        previousSchool: '',
         dateOfBirth: '',
         gender: 'Male',
         address: '',
@@ -321,13 +765,16 @@ export const AdmissionPage: React.FC = () => {
         fatherNidDoc: null,
         motherNidDoc: null,
         nidDocuments: [],
+        admissionFeeAmount: getDefaultFeeForClass(CLASS_LIST[0]),
+        admissionFeeStatus: 'unpaid',
+        admissionFeePaidAmount: '',
       });
     } catch (err) {
       pushToast(
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to submit admission', 'ভর্তি আবেদন জমা দেওয়া যায়নি')
+          : tx(language, 'Failed to submit admission', 'ভর্তি আবেদন জমা দেওয়া যায়নি')
       );
     } finally {
       setVerifying(false);
@@ -335,551 +782,1273 @@ export const AdmissionPage: React.FC = () => {
     }
   };
 
-  const reviewMismatches = reviewTarget ? getUnresolvedMismatches(reviewTarget) : [];
-  const isReviewFieldFlagged = (fieldKey: string) =>
-    reviewMismatches.some((m) => m.field === fieldKey);
-  const getReviewFieldIssue = (fieldKey: string) =>
-    reviewMismatches.find((m) => m.field === fieldKey);
+  const isReviewFieldFlagged = (field: string): boolean =>
+    Boolean(reviewTarget && getUnresolvedMismatches(reviewTarget).some((m) => m.field === field));
+
+  const getReviewFieldIssue = (field: string): AdmissionFieldMismatch | undefined =>
+    reviewTarget ? getUnresolvedMismatches(reviewTarget).find((m) => m.field === field) : undefined;
+
+  const inputBase = (field?: string) =>
+    `w-full h-11 px-3.5 rounded-xl text-sm transition-colors focus:outline-none ${
+      field && validationErrors[field]
+        ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
+        : 'bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-[#050505]'
+    }`;
+
+  const numericFeeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
+  const numericPaidAmt =
+    form.admissionFeeStatus === 'paid'
+      ? numericFeeAmt
+      : form.admissionFeeStatus === 'partial'
+        ? Math.max(
+            0,
+            Math.min(numericFeeAmt || 1000000, Math.round(Number(form.admissionFeePaidAmount || 0)) || 0)
+          )
+        : 0;
+  const liveFeeDue = Math.max(0, numericFeeAmt - numericPaidAmt);
 
   return (
-    <div className="space-y-4 pb-6 w-full max-w-full">
-      {/* Admission Application Form */}
-      <form
-        onSubmit={handleSubmit}
-        className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4"
-      >
-        <div className="flex items-center gap-2">
-          <UserPlus className="w-5 h-5 text-rose-600" />
-          <div>
-            <h2 className="text-base font-bold text-[#050505]">
-              {tx(language, 'Admission Application', 'ভর্তি আবেদন')}
-            </h2>
-            <p className="text-xs text-[#65676B]">
-              {tx(
-                language,
-                'Typed details are automatically verified against uploaded Birth Certificate & Parents NID. Any mismatch alerts Admin & Headteacher.',
-                'টাইপ করা তথ্য স্বয়ংক্রিয়ভাবে সংযুক্ত জন্ম নিবন্ধন ও পিতা-মাতার এনআইডি-এর সাথে যাচাই করা হয়। কোনো অমিল থাকলে অ্যাডমিন ও প্রধান শিক্ষককে সতর্কবার্তা পাঠানো হয়।'
-              )}
-            </p>
-          </div>
-        </div>
-
-        {/* Bilingual Student Name — Bangla FIRST, English immediately below */}
-        <div className="space-y-2.5">
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Student Full Name (in Bangla)', 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(
-                language,
-                'Enter student name in Bangla',
-                'বাংলায় শিক্ষার্থীর পূর্ণ নাম লিখুন'
-              )}
-              value={form.applicantNameBn}
-              onChange={(e) => setForm((p) => ({ ...p, applicantNameBn: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Student Full Name (in English) *', 'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) *')}
-            </label>
-            <input
-              type="text"
-              required
-              placeholder={tx(
-                language,
-                'Enter student name in English *',
-                'ইংরেজিতে শিক্ষার্থীর পূর্ণ নাম লিখুন *'
-              )}
-              value={form.applicantName}
-              onChange={(e) => setForm((p) => ({ ...p, applicantName: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, "Father's Name (in Bangla)", 'পিতার নাম (বাংলায়)')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(language, "Father's Name in Bangla", 'বাংলায় পিতার নাম')}
-              value={form.fatherNameBn}
-              onChange={(e) => setForm((p) => ({ ...p, fatherNameBn: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, "Father's Name (in English)", 'পিতার নাম (ইংরেজিতে)')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
-              value={form.fatherName}
-              onChange={(e) => setForm((p) => ({ ...p, fatherName: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, "Mother's Name (in Bangla)", 'মাতার নাম (বাংলায়)')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(language, "Mother's Name in Bangla", 'বাংলায় মাতার নাম')}
-              value={form.motherNameBn}
-              onChange={(e) => setForm((p) => ({ ...p, motherNameBn: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, "Mother's Name (in English)", 'মাতার নাম (ইংরেজিতে)')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
-              value={form.motherName}
-              onChange={(e) => setForm((p) => ({ ...p, motherName: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Applying For Class', 'আবেদনকৃত শ্রেণি')}
-            </label>
-            <select
-              value={form.appliedClass}
-              onChange={(e) => setForm((p) => ({ ...p, appliedClass: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-            >
-              {CLASS_LIST.map((c) => (
-                <option key={c} value={c}>
-                  {localizeClassName(c, language)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Guardian Full Name *', 'অভিভাবকের পূর্ণ নাম *')}
-            </label>
-            <input
-              type="text"
-              required
-              placeholder={tx(language, 'Guardian Full Name *', 'অভিভাবকের নাম লিখুন *')}
-              value={form.guardianName}
-              onChange={(e) => setForm((p) => ({ ...p, guardianName: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Guardian Unique Mobile *', 'অভিভাবকের মোবাইল নম্বর *')}
-            </label>
-            <div className="flex gap-2 min-w-0">
-              <select
-                value={form.phoneCode}
-                onChange={(e) => setForm((p) => ({ ...p, phoneCode: e.target.value }))}
-                className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-semibold shrink-0"
-              >
-                {COUNTRY_CODES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="tel"
-                required
-                placeholder={tx(language, 'Mobile number *', 'মোবাইল নম্বর *')}
-                value={form.phoneNumber}
-                onChange={(e) => setForm((p) => ({ ...p, phoneNumber: e.target.value }))}
-                className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Previous School Name', 'পূর্ববর্তী বিদ্যালয়ের নাম')}
-            </label>
-            <input
-              type="text"
-              placeholder={tx(language, 'Previous School Name', 'পূর্ববর্তী বিদ্যালয়ের নাম')}
-              value={form.previousSchool}
-              onChange={(e) => setForm((p) => ({ ...p, previousSchool: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Date of Birth', 'জন্ম তারিখ')}
-            </label>
-            <input
-              type="date"
-              value={form.dateOfBirth}
-              onChange={(e) => setForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#65676B] mb-1">
-              {tx(language, 'Gender', 'লিঙ্গ')}
-            </label>
-            <select
-              value={form.gender}
-              onChange={(e) => setForm((p) => ({ ...p, gender: e.target.value }))}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            >
-              <option value="Male">{tx(language, 'Male', 'ছাত্র')}</option>
-              <option value="Female">{tx(language, 'Female', 'ছাত্রী')}</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Cascading Present & Permanent Address */}
-        <AddressFieldsGroup
-          presentAddress={form.presentAddress}
-          permanentAddress={form.permanentAddress}
-          sameAsPresent={form.sameAsPresentAddress}
-          onChangePresent={(next) => setForm((p) => ({ ...p, presentAddress: next }))}
-          onChangePermanent={(next) => setForm((p) => ({ ...p, permanentAddress: next }))}
-          onToggleSameAsPresent={(same) => setForm((p) => ({ ...p, sameAsPresentAddress: same }))}
-          compact
-        />
-
-        {/* Student Birth Certificate & Parents NID Upload */}
-        <DocumentUploadSection
-          mode="student"
-          identityDocType={form.identityDocType}
-          identityDoc={form.identityDoc}
-          onChangeIdentityDocType={(t) => setForm((p) => ({ ...p, identityDocType: t }))}
-          onChangeIdentityDoc={(doc) => setForm((p) => ({ ...p, identityDoc: doc }))}
-          nidDocuments={form.nidDocuments}
-          onChangeNidDocuments={(docs) => setForm((p) => ({ ...p, nidDocuments: docs }))}
-          fatherNidDoc={form.fatherNidDoc}
-          motherNidDoc={form.motherNidDoc}
-          onChangeFatherNidDoc={(doc) => setForm((p) => ({ ...p, fatherNidDoc: doc }))}
-          onChangeMotherNidDoc={(doc) => setForm((p) => ({ ...p, motherNidDoc: doc }))}
-        />
-
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-bold transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
-        >
-          {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-          {verifying
-            ? tx(
-                language,
-                'Verifying documents & form fields...',
-                'নথিপত্র ও তথ্য যাচাই করা হচ্ছে...'
-              )
-            : busy
-              ? tx(language, 'Submitting...', 'জমা দেওয়া হচ্ছে...')
-              : tx(language, 'Submit Admission Application', 'ভর্তি আবেদন জমা দিন')}
-        </button>
-
-        {/* Immediate Post-Submit Mismatch Alert Banner */}
-        {lastMismatchAlert && (
-          <div className="rounded-xl border-2 border-rose-500 bg-rose-50 p-4 space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-sm font-extrabold text-rose-800">
-                    {tx(
-                      language,
-                      `Document / Typing Mismatch Detected for ${lastMismatchAlert.applicantName}`,
-                      `${lastMismatchAlert.applicantName}-এর তথ্য ও নথিপত্রে অমিল শনাক্ত হয়েছে`
-                    )}
-                  </p>
-                  <p className="text-xs text-rose-700 mt-0.5">
-                    {tx(
-                      language,
-                      'The application was submitted and an automatic red-marked alert has been sent to the Admin & Headteacher to review and resolve these fields before approval.',
-                      'আবেদনটি জমা হয়েছে এবং অনুমোদনের আগে এই লাল চিহ্নিত ত্রুটিগুলো যাচাই ও সমাধানের জন্য অ্যাডমিন ও প্রধান শিক্ষকের কাছে স্বয়ংক্রিয় সতর্কবার্তা পাঠানো হয়েছে।'
-                    )}
-                  </p>
-                </div>
+    <div className="space-y-4 pb-8" ref={confirmationTopRef}>
+      {/* ================================================================== */}
+      {/* POST-SUBMISSION CONFIRMATION & FILLED A4 ADMISSION FORM SCREEN     */}
+      {/* ================================================================== */}
+      {submittedConfirmation ? (
+        <div className="bg-white rounded-2xl border-2 border-emerald-200 shadow-sm overflow-hidden">
+          {/* Confirmation Top Banner */}
+          <div className="bg-emerald-600 text-white px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-6 h-6 text-white" />
               </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold leading-tight">
+                  {tx(
+                    language,
+                    'Admission Application Submitted Successfully!',
+                    'ভর্তি আবেদন সফলভাবে জমা হয়েছে!'
+                  )}
+                </h2>
+                <p className="text-xs text-emerald-50 mt-0.5">
+                  {submittedConfirmation.pdfData.applicantName}
+                  {submittedConfirmation.pdfData.applicantNameBn
+                    ? ` (${submittedConfirmation.pdfData.applicantNameBn})`
+                    : ''}{' '}
+                  · {tx(language, 'Class', 'শ্রেণি')}{' '}
+                  {localizeClassName(submittedConfirmation.pdfData.appliedClass, language)}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSubmittedConfirmation(null)}
+              className="self-start sm:self-center min-h-[38px] px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {tx(language, 'Submit Another Application', 'নতুন আবেদন করুন')}
+            </button>
+          </div>
+
+          {/* Primary PDF Download Bar */}
+          <div className="px-4 sm:px-6 py-4 bg-emerald-50/70 border-b border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs sm:text-sm font-extrabold text-emerald-950">
+                {tx(
+                  language,
+                  'Your Official Filled A4 Admission Form is Ready',
+                  'আপনার পূরণকৃত অফিসিয়াল A4 ভর্তি ফরম প্রস্তুত'
+                )}
+              </p>
+              <p className="text-[11px] text-emerald-800 mt-0.5 font-mono-num">
+                {submittedConfirmation.filename}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={() => setLastMismatchAlert(null)}
-                className="text-rose-600 hover:text-rose-800"
-                aria-label={tx(language, 'Dismiss', 'বন্ধ করুন')}
+                disabled={submittedConfirmation.rendering}
+                onClick={async () => {
+                  if (submittedConfirmation.rendered) {
+                    downloadAdmissionFormPdf(
+                      submittedConfirmation.rendered,
+                      submittedConfirmation.filename
+                    );
+                    pushToast(
+                      'success',
+                      tx(
+                        language,
+                        'Filled Admission Form PDF downloaded!',
+                        'পূরণকৃত ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
+                      )
+                    );
+                  } else {
+                    await handleDirectDownloadPdf(submittedConfirmation.pdfData);
+                  }
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
               >
-                <X className="w-4 h-4" />
+                {submittedConfirmation.rendering ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                {tx(
+                  language,
+                  'Download Filled Admission Form (PDF)',
+                  'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={submittedConfirmation.rendering || !submittedConfirmation.rendered}
+                onClick={() => window.print()}
+                className="min-h-[44px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <Printer className="w-4 h-4" />
+                {tx(language, 'Print A4', 'প্রিন্ট')}
               </button>
             </div>
-            <ul className="space-y-1.5">
-              {lastMismatchAlert.mismatches.map((m, idx) => (
-                <li
-                  key={`${m.field}-${idx}`}
-                  className="text-xs rounded-lg bg-white border border-rose-300 px-3 py-2 text-rose-900"
-                >
-                  <span className="font-bold">
-                    {language === 'bn' ? m.labelBn : m.labelEn}:
-                  </span>{' '}
-                  {language === 'bn' ? m.issueBn : m.issueEn}
-                  {m.documentValue && (
-                    <span className="block text-[11px] text-rose-700 mt-0.5">
-                      {tx(language, 'Typed:', 'টাইপকৃত:')} "{m.typedValue || '—'}" ·{' '}
-                      {tx(language, 'Document:', 'নথি অনুযায়ী:')} "{m.documentValue}"
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
           </div>
-        )}
-      </form>
 
-      {/* Applications Queue */}
-      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-2">
-          <h3 className="text-sm font-bold text-[#050505]">
-            {effectiveRole === 'student'
-              ? tx(language, 'My Submitted Admission Applications', 'আমার জমাকৃত ভর্তি আবেদনসমূহ')
-              : tx(language, 'Admission Applications', 'ভর্তি আবেদন তালিকা')}{' '}
-            ({fmtDigits(visibleAdmissions.length, language)})
-          </h3>
-          {!canReviewAdmissions && (
-            <span className="text-xs text-[#65676B]">
-              {tx(
-                language,
-                'Approval handled by Headteacher or Admin',
-                'অনুমোদন প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক সম্পন্ন হবে'
-              )}
-            </span>
+          {/* Embedded Auto-Filled A4 Admission Form Preview */}
+          <div className="p-4 sm:p-6 bg-slate-100 flex flex-col items-center justify-center">
+            {submittedConfirmation.rendering ? (
+              <div className="py-16 flex flex-col items-center gap-3 text-slate-600">
+                <Loader2 className="w-8 h-8 animate-spin text-[#0B3B8C]" />
+                <p className="text-xs font-bold">
+                  {tx(
+                    language,
+                    'Generating your auto-filled A4 Admission Form...',
+                    'আপনার পূরণকৃত A4 ভর্তি ফরম তৈরি হচ্ছে...'
+                  )}
+                </p>
+              </div>
+            ) : submittedConfirmation.rendered ? (
+              <img
+                src={submittedConfirmation.rendered.pngDataUrl}
+                alt="Filled Official A4 Admission Form"
+                className="w-full max-w-[760px] rounded-xl shadow-lg border border-slate-300 bg-white"
+              />
+            ) : (
+              <p className="text-xs font-semibold text-slate-600 py-8">
+                {tx(
+                  language,
+                  'Click the Download PDF button above to save your official A4 Admission Form.',
+                  'উপরের PDF ডাউনলোড বাটনে ক্লিক করে আপনার অফিসিয়াল A4 ভর্তি ফরম সংরক্ষণ করুন।'
+                )}
+              </p>
+            )}
+          </div>
+
+          {/* Post-submit Document Verification Mismatch Alert if any */}
+          {lastMismatchAlert && (
+            <div className="m-4 rounded-xl bg-rose-50 border-2 border-rose-300 p-4 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 text-rose-800 font-extrabold text-sm">
+                  <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+                  <span>
+                    {tx(
+                      language,
+                      `Document Verification Alert for ${lastMismatchAlert.applicantName}`,
+                      `${lastMismatchAlert.applicantName}-এর নথিপত্র যাচাই সতর্কতা`
+                    )}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastMismatchAlert(null)}
+                  className="text-rose-500 hover:text-rose-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-rose-800">{lastMismatchAlert.summary}</p>
+            </div>
           )}
+        </div>
+      ) : (
+        /* ================================================================ */
+        /* MAIN ADMISSION APPLICATION FORM CARD                             */
+        /* ================================================================ */
+        <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-xs p-4 sm:p-5">
+          {/* Top Header */}
+          <div className="flex items-start justify-between gap-3 flex-wrap mb-4 pb-3 border-b border-[#E4E6EB]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                <UserPlus className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-[#050505]">
+                  {tx(language, 'Student Admission Application', 'শিক্ষার্থী ভর্তি আবেদন ফরম')}
+                </h2>
+                <p className="text-xs text-[#65676B]">
+                  {tx(
+                    language,
+                    'Fields marked with red asterisk (*) are mandatory. Your filled A4 PDF form opens right after submission.',
+                    'লাল তারকা (*) চিহ্নিত ঘরগুলো পূরণ করা বাধ্যতামূলক। সাবমিট করার সাথে সাথে পূরণকৃত A4 PDF ফরম ডাউনলোড করা যাবে।'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openA4FormPreview(buildPdfInputFromForm())}
+              className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#0B3B8C] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Eye className="w-4 h-4" />
+              {tx(language, 'Preview A4 PDF', 'A4 PDF প্রিভিউ')}
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} noValidate className="space-y-5">
+            {/* ============================================================ */}
+            {/* SECTION 1: STUDENT INFORMATION (MANDATORY BANGLA & ENGLISH)  */}
+            {/* ============================================================ */}
+            <div className="rounded-2xl border border-[#E4E6EB] bg-[#F7F8FA]/60 p-3.5 sm:p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] inline-flex items-center gap-1.5">
+                  <GraduationCap className="w-4 h-4 text-[#1877F2]" />
+                  {tx(
+                    language,
+                    '1. Student Information (Mandatory)',
+                    '১. শিক্ষার্থীর তথ্য (বাধ্যতামূলক)'
+                  )}
+                </h3>
+
+                {/* Optional Passport Photo Upload for A4 Form */}
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleStudentPhotoUpload}
+                    className="hidden"
+                  />
+                  {form.studentPhotoUrl ? (
+                    <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-2 py-1">
+                      <img
+                        src={form.studentPhotoUrl}
+                        alt="Student"
+                        className="w-7 h-7 rounded-lg object-cover border border-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current?.click()}
+                        className="text-[11px] font-bold text-[#1877F2] hover:underline"
+                      >
+                        {tx(language, 'Change Photo', 'ছবি পরিবর্তন')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setForm((p) => ({ ...p, studentPhotoUrl: '' }))}
+                        className="text-rose-500 hover:text-rose-700"
+                        aria-label={tx(language, 'Remove photo', 'ছবি মুছুন')}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-[#1877F2] text-[11px] font-bold text-slate-700 inline-flex items-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {tx(language, 'Student Photo (Optional)', 'শিক্ষার্থীর ছবি (ঐচ্ছিক)')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Student Full Name (Bangla) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Student's Full Name (Bangla)", 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.applicantNameBn}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, applicantNameBn: e.target.value }));
+                      clearFieldError('applicantNameBn');
+                    }}
+                    placeholder={tx(language, 'যেমন: মোছাঃ তাসনিম আক্তার', 'যেমন: মোছাঃ তাসনিম আক্তার')}
+                    className={inputBase('applicantNameBn')}
+                  />
+                  {validationErrors.applicantNameBn && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.applicantNameBn}
+                    </p>
+                  )}
+                </div>
+
+                {/* Student Full Name (English) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Student's Full Name (English)", 'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.applicantName}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, applicantName: e.target.value }));
+                      clearFieldError('applicantName');
+                    }}
+                    placeholder={tx(language, 'e.g. Mst. Tasnim Akter', 'যেমন: Mst. Tasnim Akter')}
+                    className={inputBase('applicantName')}
+                  />
+                  {validationErrors.applicantName && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.applicantName}
+                    </p>
+                  )}
+                </div>
+
+                {/* Date of Birth * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, 'Date of Birth', 'জন্ম তারিখ')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={form.dateOfBirth}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, dateOfBirth: e.target.value }));
+                      clearFieldError('dateOfBirth');
+                    }}
+                    className={`${inputBase('dateOfBirth')} font-mono-num`}
+                  />
+                  {validationErrors.dateOfBirth && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.dateOfBirth}
+                    </p>
+                  )}
+                </div>
+
+                {/* Gender * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, 'Gender', 'লিঙ্গ')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <select
+                    required
+                    value={form.gender}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, gender: e.target.value }));
+                      clearFieldError('gender');
+                    }}
+                    className={`${inputBase('gender')} font-semibold`}
+                  >
+                    <option value="Male">{tx(language, 'Male (ছেলে)', 'ছেলে (Male)')}</option>
+                    <option value="Female">{tx(language, 'Female (মেয়ে)', 'মেয়ে (Female)')}</option>
+                  </select>
+                  {validationErrors.gender && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.gender}
+                    </p>
+                  )}
+                </div>
+
+                {/* Student Birth Certificate Number */}
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(
+                      language,
+                      "Student's Birth Certificate Number",
+                      'শিক্ষার্থীর জন্ম নিবন্ধন নম্বর'
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={30}
+                    value={form.birthCertificateNo}
+                    onChange={(e) => setForm((p) => ({ ...p, birthCertificateNo: e.target.value }))}
+                    placeholder={tx(
+                      language,
+                      '17-digit Birth Registration No.',
+                      '১৭ ডিজিটের জন্ম নিবন্ধন নম্বর'
+                    )}
+                    className={`${inputBase()} font-mono-num`}
+                  />
+                </div>
+
+                {/* Applying Class * + Immediate Previous School Name Box Directly Underneath */}
+                <div className="sm:col-span-2 space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-[#050505] mb-1">
+                      {tx(language, 'Applying Class', 'ভর্তির শ্রেণি')}{' '}
+                      <span className="text-rose-600 font-extrabold">*</span>
+                    </label>
+                    <select
+                      required
+                      value={form.appliedClass}
+                      onChange={(e) => handleClassChange(e.target.value)}
+                      className={`${inputBase('appliedClass')} font-bold`}
+                    >
+                      {CLASS_LIST.map((c) => (
+                        <option key={c} value={c}>
+                          {localizeClassName(c, language)}
+                        </option>
+                      ))}
+                    </select>
+                    {validationErrors.appliedClass && (
+                      <p className="text-[11px] font-bold text-rose-600 mt-1">
+                        {validationErrors.appliedClass}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Immediately Revealed Single Previous School Name Input for Any Class Other Than "Play" */}
+                  {!isPlayClass && (
+                    <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-3">
+                      <label className="block text-xs font-bold text-indigo-950 mb-1 inline-flex items-center gap-1.5">
+                        <School className="w-3.5 h-3.5 text-indigo-600" />
+                        {tx(
+                          language,
+                          'Previous School Name (পূর্ববর্তী বিদ্যালয়ের নাম)',
+                          'পূর্ববর্তী বিদ্যালয়ের নাম (Previous School Name)'
+                        )}
+                      </label>
+                      <input
+                        type="text"
+                        value={form.previousSchool}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, previousSchool: e.target.value }))
+                        }
+                        placeholder={tx(
+                          language,
+                          'Enter previous school name',
+                          'পূর্ববর্তী বিদ্যালয়ের নাম লিখুন'
+                        )}
+                        className="w-full h-11 px-3.5 rounded-xl bg-white border border-indigo-200 focus:border-[#1877F2] text-sm text-[#050505] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* ============================================================ */}
+            {/* SECTION 2: PARENTS INFORMATION (MANDATORY BANGLA & ENGLISH)  */}
+            {/* ============================================================ */}
+            <div className="rounded-2xl border border-[#E4E6EB] bg-[#F7F8FA]/60 p-3.5 sm:p-4 space-y-3.5">
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] inline-flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-[#1877F2]" />
+                {tx(
+                  language,
+                  '2. Parents Information (Mandatory)',
+                  '২. পিতা-মাতার তথ্য (বাধ্যতামূলক)'
+                )}
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Father's Name (Bangla) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Father's Name (Bangla)", 'পিতার নাম (বাংলায়)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.fatherNameBn}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, fatherNameBn: e.target.value }));
+                      clearFieldError('fatherNameBn');
+                    }}
+                    placeholder={tx(language, 'যেমন: মোঃ আব্দুর রহমান', 'যেমন: মোঃ আব্দুর রহমান')}
+                    className={inputBase('fatherNameBn')}
+                  />
+                  {validationErrors.fatherNameBn && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.fatherNameBn}
+                    </p>
+                  )}
+                </div>
+
+                {/* Father's Name (English) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Father's Name (English)", 'পিতার নাম (ইংরেজিতে)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.fatherName}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, fatherName: e.target.value }));
+                      clearFieldError('fatherName');
+                    }}
+                    placeholder={tx(language, 'e.g. Md. Abdur Rahman', 'যেমন: Md. Abdur Rahman')}
+                    className={inputBase('fatherName')}
+                  />
+                  {validationErrors.fatherName && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.fatherName}
+                    </p>
+                  )}
+                </div>
+
+                {/* Mother's Name (Bangla) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Mother's Name (Bangla)", 'মাতার নাম (বাংলায়)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.motherNameBn}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, motherNameBn: e.target.value }));
+                      clearFieldError('motherNameBn');
+                    }}
+                    placeholder={tx(language, 'যেমন: মোছাঃ সালমা খাতুন', 'যেমন: মোছাঃ সালমা খাতুন')}
+                    className={inputBase('motherNameBn')}
+                  />
+                  {validationErrors.motherNameBn && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.motherNameBn}
+                    </p>
+                  )}
+                </div>
+
+                {/* Mother's Name (English) * */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Mother's Name (English)", 'মাতার নাম (ইংরেজিতে)')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.motherName}
+                    onChange={(e) => {
+                      setForm((p) => ({ ...p, motherName: e.target.value }));
+                      clearFieldError('motherName');
+                    }}
+                    placeholder={tx(language, 'e.g. Mst. Salma Khatun', 'যেমন: Mst. Salma Khatun')}
+                    className={inputBase('motherName')}
+                  />
+                  {validationErrors.motherName && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.motherName}
+                    </p>
+                  )}
+                </div>
+
+                {/* Father's NID Number */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Father's NID Number", 'পিতার এনআইডি নম্বর')}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={30}
+                    value={form.fatherNidNo}
+                    onChange={(e) => setForm((p) => ({ ...p, fatherNidNo: e.target.value }))}
+                    placeholder={tx(
+                      language,
+                      '10 / 13 / 17-digit NID No.',
+                      '১০ / ১৩ / ১৭ ডিজিটের এনআইডি নম্বর'
+                    )}
+                    className={`${inputBase()} font-mono-num`}
+                  />
+                </div>
+
+                {/* Mother's NID Number */}
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Mother's NID Number", 'মাতার এনআইডি নম্বর')}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={30}
+                    value={form.motherNidNo}
+                    onChange={(e) => setForm((p) => ({ ...p, motherNidNo: e.target.value }))}
+                    placeholder={tx(
+                      language,
+                      '10 / 13 / 17-digit NID No.',
+                      '১০ / ১৩ / ১৭ ডিজিটের এনআইডি নম্বর'
+                    )}
+                    className={`${inputBase()} font-mono-num`}
+                  />
+                </div>
+
+                {/* Parents' Mobile Number * with Country Short Name + Dial Code (BD +880) */}
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, "Parents' Mobile Number", 'পিতা-মাতার মোবাইল নম্বর')}{' '}
+                    <span className="text-rose-600 font-extrabold">*</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <select
+                      value={form.phoneCode}
+                      onChange={(e) => setForm((p) => ({ ...p, phoneCode: e.target.value }))}
+                      aria-label={tx(language, 'Country Code', 'কান্ট্রি কোড')}
+                      className="h-11 px-2.5 rounded-xl bg-[#F0F2F5] border border-slate-200 text-xs font-extrabold font-mono-num text-[#050505] shrink-0 focus:outline-none focus:bg-white focus:border-[#1877F2]"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      required
+                      value={form.phoneNumber}
+                      onChange={(e) => {
+                        setForm((p) => ({ ...p, phoneNumber: e.target.value }));
+                        clearFieldError('phoneNumber');
+                      }}
+                      placeholder="17XXXXXXXX"
+                      className={`flex-1 ${inputBase('phoneNumber')} font-mono-num`}
+                    />
+                  </div>
+                  {validationErrors.phoneNumber && (
+                    <p className="text-[11px] font-bold text-rose-600 mt-1">
+                      {validationErrors.phoneNumber}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* ============================================================ */}
+            {/* SECTION 3: SIDE-BY-SIDE PRESENT & PERMANENT ADDRESS          */}
+            {/* ============================================================ */}
+            <div className="space-y-2">
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] inline-flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, '3. Present & Permanent Address', '৩. বর্তমান ও স্থায়ী ঠিকানা')}
+              </h3>
+              <AddressFieldsGroup
+                presentAddress={form.presentAddress}
+                permanentAddress={form.permanentAddress}
+                sameAsPresent={form.sameAsPresentAddress}
+                onChangePresent={(presentAddress) => setForm((p) => ({ ...p, presentAddress }))}
+                onChangePermanent={(permanentAddress) =>
+                  setForm((p) => ({ ...p, permanentAddress }))
+                }
+                onToggleSameAsPresent={(sameAsPresentAddress) =>
+                  setForm((p) => ({ ...p, sameAsPresentAddress }))
+                }
+                sideBySide
+              />
+            </div>
+
+            {/* ============================================================ */}
+            {/* SECTION 4: CHECKBOX-TRIGGERED OTHER GUARDIAN SECTION         */}
+            {/* ============================================================ */}
+            <div className="rounded-2xl border border-[#E4E6EB] bg-[#F7F8FA]/60 p-3.5 sm:p-4 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.hasOtherGuardian}
+                  onChange={(e) => handleToggleOtherGuardian(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-400 text-[#1877F2] focus:ring-[#1877F2]"
+                />
+                <span className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] inline-flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4 text-[#1877F2] shrink-0" />
+                  {tx(
+                    language,
+                    'Other Guardian (অন্যান্য অভিভাবক — পিতা/মাতা ব্যতীত)',
+                    'অন্যান্য অভিভাবক — পিতা/মাতা ব্যতীত (Other Guardian)'
+                  )}
+                </span>
+              </label>
+
+              {form.hasOtherGuardian && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                  {/* 1. Guardian Name * */}
+                  <div>
+                    <label className="block text-xs font-bold text-[#050505] mb-1">
+                      {tx(language, 'Guardian Name (অভিভাবকের নাম)', 'অভিভাবকের নাম (Guardian Name)')}{' '}
+                      <span className="text-rose-600 font-extrabold">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={form.guardianName}
+                      onChange={(e) => {
+                        setForm((p) => ({ ...p, guardianName: e.target.value }));
+                        clearFieldError('guardianName');
+                      }}
+                      placeholder={tx(
+                        language,
+                        'Enter full name of guardian',
+                        'অভিভাবকের পূর্ণ নাম লিখুন'
+                      )}
+                      className={`w-full h-11 px-3.5 rounded-xl text-sm focus:outline-none ${
+                        validationErrors.guardianName
+                          ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
+                          : 'bg-white border border-slate-300 focus:border-[#1877F2] text-[#050505]'
+                      }`}
+                    />
+                    {validationErrors.guardianName && (
+                      <p className="text-[11px] font-bold text-rose-600 mt-1">
+                        {validationErrors.guardianName}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* 2. Guardian Mobile Number * with Country Short Name + Dial Code (BD +880) */}
+                  <div>
+                    <label className="block text-xs font-bold text-[#050505] mb-1">
+                      {tx(
+                        language,
+                        'Guardian Mobile Number (অভিভাবকের মোবাইল নম্বর)',
+                        'অভিভাবকের মোবাইল নম্বর (Guardian Mobile)'
+                      )}{' '}
+                      <span className="text-rose-600 font-extrabold">*</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        value={form.guardianPhoneCode}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, guardianPhoneCode: e.target.value }))
+                        }
+                        aria-label={tx(language, 'Guardian Country Code', 'অভিভাবকের কান্ট্রি কোড')}
+                        className="h-11 px-2.5 rounded-xl bg-white border border-slate-300 text-xs font-extrabold font-mono-num text-[#050505] shrink-0 focus:outline-none focus:border-[#1877F2]"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="tel"
+                        required
+                        value={form.guardianPhoneNumber}
+                        onChange={(e) => {
+                          setForm((p) => ({ ...p, guardianPhoneNumber: e.target.value }));
+                          clearFieldError('guardianPhoneNumber');
+                        }}
+                        placeholder="17XXXXXXXX"
+                        className={`flex-1 h-11 px-3.5 rounded-xl text-sm font-mono-num focus:outline-none ${
+                          validationErrors.guardianPhoneNumber
+                            ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
+                            : 'bg-white border border-slate-300 focus:border-[#1877F2] text-[#050505]'
+                        }`}
+                      />
+                    </div>
+                    {validationErrors.guardianPhoneNumber && (
+                      <p className="text-[11px] font-bold text-rose-600 mt-1">
+                        {validationErrors.guardianPhoneNumber}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ============================================================ */}
+            {/* SECTION 5: ADMISSION FEE OPTION                              */}
+            {/* ============================================================ */}
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3.5 sm:p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs sm:text-sm font-extrabold text-emerald-900 inline-flex items-center gap-1.5">
+                  <Banknote className="w-4 h-4 text-emerald-600" />
+                  {tx(language, '5. Admission Fee (ভর্তি ফি)', '৫. ভর্তি ফি বিবরণ')}
+                </h3>
+                <span className="text-[11px] font-bold text-emerald-700">
+                  {tx(
+                    language,
+                    'Auto-syncs to Fee Record upon approval',
+                    'অনুমোদনের পর ফি রেকর্ডে স্বয়ংক্রিয়ভাবে যুক্ত হবে'
+                  )}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, 'Admission Fee Amount (৳)', 'ভর্তি ফি পরিমাণ (৳)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    value={form.admissionFeeAmount}
+                    onChange={(e) => {
+                      setFeeManuallyEdited(true);
+                      setForm((p) => ({ ...p, admissionFeeAmount: e.target.value }));
+                    }}
+                    placeholder={tx(language, 'e.g. 1500', 'যেমন: ১৫০০')}
+                    className="w-full h-11 px-3.5 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold font-mono-num text-[#050505] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#050505] mb-1">
+                    {tx(language, 'Payment Status', 'পরিশোধের অবস্থা')}
+                  </label>
+                  <select
+                    value={form.admissionFeeStatus}
+                    onChange={(e) => {
+                      const next = e.target.value as AdmissionFeeStatus;
+                      setForm((p) => ({
+                        ...p,
+                        admissionFeeStatus: next,
+                        ...(next !== 'partial' ? { admissionFeePaidAmount: '' } : {}),
+                      }));
+                      clearFieldError('admissionFeePaidAmount');
+                    }}
+                    className="w-full h-11 px-3.5 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold text-[#050505] focus:outline-none"
+                  >
+                    <option value="unpaid">{tx(language, 'Unpaid', 'অপরিশোধিত')}</option>
+                    <option value="partial">{tx(language, 'Partial', 'আংশিক পরিশোধিত')}</option>
+                    <option value="paid">{tx(language, 'Paid', 'পরিশোধিত')}</option>
+                  </select>
+                </div>
+
+                {form.admissionFeeStatus === 'partial' ? (
+                  <div>
+                    <label className="block text-xs font-bold text-amber-900 mb-1">
+                      {tx(language, 'Paid Amount (৳)', 'জমাকৃত টাকা (৳)')}{' '}
+                      <span className="text-rose-600 font-extrabold">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={numericFeeAmt || 1000000}
+                      value={form.admissionFeePaidAmount}
+                      onChange={(e) => {
+                        setForm((p) => ({ ...p, admissionFeePaidAmount: e.target.value }));
+                        clearFieldError('admissionFeePaidAmount');
+                      }}
+                      placeholder={tx(language, 'Enter paid amount', 'জমাকৃত টাকা লিখুন')}
+                      className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold font-mono-num focus:outline-none ${
+                        validationErrors.admissionFeePaidAmount
+                          ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
+                          : 'bg-white border border-amber-300 focus:border-amber-500 text-[#050505]'
+                      }`}
+                    />
+                    {validationErrors.admissionFeePaidAmount && (
+                      <p className="text-[11px] font-bold text-rose-600 mt-1">
+                        {validationErrors.admissionFeePaidAmount}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-col justify-end">
+                    <div className="h-11 px-3.5 rounded-xl bg-white/80 border border-emerald-200 flex items-center justify-between text-xs font-bold">
+                      <span className="text-slate-600">{tx(language, 'Balance Due:', 'বকেয়া:')}</span>
+                      <span
+                        className={`font-mono-num ${
+                          liveFeeDue > 0 ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        ৳{fmtDigits(liveFeeDue, language)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ============================================================ */}
+            {/* SUPPORTING DOCUMENTS (BIRTH CERT & PARENTS NID UPLOAD)       */}
+            {/* ============================================================ */}
+            <DocumentUploadSection
+              mode="student"
+              identityDocType={form.identityDocType}
+              identityDoc={form.identityDoc}
+              fatherNidDoc={form.fatherNidDoc}
+              motherNidDoc={form.motherNidDoc}
+              nidDocuments={form.nidDocuments}
+              onChangeIdentityDocType={(identityDocType) =>
+                setForm((p) => ({ ...p, identityDocType }))
+              }
+              onChangeIdentityDoc={(identityDoc) => setForm((p) => ({ ...p, identityDoc }))}
+              onChangeFatherNidDoc={(fatherNidDoc) => setForm((p) => ({ ...p, fatherNidDoc }))}
+              onChangeMotherNidDoc={(motherNidDoc) => setForm((p) => ({ ...p, motherNidDoc }))}
+              onChangeNidDocuments={(nidDocuments) => setForm((p) => ({ ...p, nidDocuments }))}
+            />
+
+            {/* Submit Button */}
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
+              >
+                {busy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {verifying
+                      ? tx(
+                          language,
+                          'Verifying Documents & Checking Spelling...',
+                          'নথিপত্র ও বানান যাচাই করা হচ্ছে...'
+                        )
+                      : tx(language, 'Submitting Application...', 'আবেদন জমা হচ্ছে...')}
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4" />
+                    {tx(language, 'Submit Admission Application', 'ভর্তি আবেদন জমা দিন')}
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* APPLICATIONS QUEUE WITH A4 PDF DOWNLOAD, VERIFICATION & APPROVAL   */}
+      {/* ================================================================== */}
+      <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-xs p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-base font-extrabold text-[#050505]">
+            {tx(language, 'Admission Applications Queue', 'ভর্তি আবেদন তালিকা')} (
+            {fmtDigits(visibleAdmissions.length, language)})
+          </h3>
+          <span className="text-xs font-bold text-[#65676B]">
+            {fmtDigits(visibleAdmissions.filter((a) => a.status === 'pending').length, language)}{' '}
+            {tx(language, 'pending', 'অপেক্ষমাণ')}
+          </span>
         </div>
 
         {visibleAdmissions.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[#65676B]">
-            {tx(language, 'No admission applications in queue.', 'কোনো ভর্তি আবেদন জমা নেই।')}
+          <div className="text-center py-8 text-sm text-[#65676B]">
+            {tx(language, 'No admission applications yet.', 'এখনও কোনো ভর্তি আবেদন নেই।')}
           </div>
         ) : (
-          <div className="divide-y divide-[#E4E6EB]">
+          <div className="space-y-3">
             {visibleAdmissions.map((adm) => {
-              const addrSummary = formatStructuredAddress(adm.presentAddress) || adm.address || '';
-              const displayName =
-                language === 'bn'
-                  ? adm.applicantNameBn || adm.applicantName
-                  : adm.applicantName || adm.applicantNameBn || '';
-              const fatherLabel =
-                language === 'bn' ? adm.fatherNameBn || adm.fatherName : adm.fatherName || adm.fatherNameBn;
-              const motherLabel =
-                language === 'bn' ? adm.motherNameBn || adm.motherName : adm.motherName || adm.motherNameBn;
               const unresolved = getUnresolvedMismatches(adm);
               const flagged = hasUnresolvedMismatches(adm);
+              const feeAmt = adm.admissionFeeAmount ?? 0;
+              const feeStatus = adm.admissionFeeStatus || 'unpaid';
+              const feePaid = adm.admissionFeePaidAmount ?? 0;
+              const isCardDownloading = downloadingCardId === adm.id;
 
               return (
                 <div
                   key={adm.id}
-                  className={`p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                    flagged ? 'bg-rose-50/45 border-l-4 border-l-rose-600' : ''
+                  className={`p-3.5 rounded-xl border space-y-2.5 ${
+                    flagged
+                      ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-200'
+                      : 'bg-[#F7F8FA] border-[#E4E6EB]'
                   }`}
                 >
-                  <div className="space-y-1 flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-sm font-bold text-[#050505]">{displayName}</p>
-                      <span className="text-xs font-semibold text-[#1877F2]">
-                        {tx(language, 'Applying:', 'আবেদনকৃত শ্রেণি:')}{' '}
-                        {localizeClassName(adm.appliedClass, language)}
-                      </span>
-                      {adm.dafEnabled && adm.customAdmissionFee !== undefined && adm.customAdmissionFee !== null && (
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold font-mono-num">
-                          DAF: ৳{fmtDigits(adm.customAdmissionFee.toLocaleString(), language)}
-                        </span>
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {adm.studentPhotoUrl && (
+                        <img
+                          src={adm.studentPhotoUrl}
+                          alt={adm.applicantName}
+                          className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
+                        />
                       )}
-                      {adm.dmfEnabled && adm.customMonthlyFee !== undefined && adm.customMonthlyFee !== null && (
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold font-mono-num">
-                          DMF: ৳{fmtDigits(adm.customMonthlyFee.toLocaleString(), language)}/mo
-                        </span>
-                      )}
-                      <span className="text-xs text-[#65676B]">
-                        ·{' '}
-                        <span
-                          className={
-                            adm.status === 'approved'
-                              ? 'font-semibold text-emerald-700'
-                              : 'font-semibold text-amber-700'
-                          }
-                        >
-                          {adm.status === 'approved'
-                            ? tx(language, 'Approved & Enrolled', 'অনুমোদিত ও ভর্তি সম্পন্ন')
-                            : tx(language, 'Pending Review', 'পর্যালোচনার অপেক্ষায়')}
-                        </span>
-                      </span>
-
-                      {flagged && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">
-                          <AlertTriangle className="w-3 h-3" />
-                          {tx(
-                            language,
-                            `${unresolved.length || 1} Mismatch — Fix First`,
-                            `${fmtDigits(unresolved.length || 1, 'bn')}টি অমিল — আগে সমাধান করুন`
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-[#050505]">
+                            {adm.applicantName}
+                            {adm.applicantNameBn ? ` (${adm.applicantNameBn})` : ''}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold">
+                            {tx(language, 'Class', 'শ্রেণি')}:{' '}
+                            {localizeClassName(adm.appliedClass, language)}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                              adm.status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {adm.status === 'approved'
+                              ? tx(language, 'Approved & Enrolled', 'অনুমোদিত ও ভর্তি সম্পন্ন')
+                              : tx(language, 'Pending Review', 'অনুমোদনের অপেক্ষায়')}
+                          </span>
+                          {flagged && (
+                            <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1">
+                              <ShieldAlert className="w-3 h-3" />
+                              {tx(
+                                language,
+                                `${unresolved.length || 1} Mismatch Alert`,
+                                `${fmtDigits(unresolved.length || 1, 'bn')}টি অমিল সতর্কতা`
+                              )}
+                            </span>
                           )}
-                        </span>
-                      )}
+                          {!flagged && adm.verificationStatus === 'verified' && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1">
+                              <ShieldCheck className="w-3 h-3" />
+                              {tx(language, 'Docs Verified', 'নথি যাচাইকৃত')}
+                            </span>
+                          )}
+                        </div>
 
-                      {!flagged && adm.verificationStatus === 'verified' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                          <ShieldCheck className="w-3 h-3" />
-                          {adm.verificationResolvedAt
-                            ? tx(language, 'Errors Resolved', 'ত্রুটি সমাধানকৃত')
-                            : tx(language, 'Docs Verified', 'নথি যাচাইকৃত')}
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-xs text-[#65676B]">
-                      {tx(language, 'Guardian', 'অভিভাবক')}: {adm.guardianName} ·{' '}
-                      <span className="font-mono-num">{adm.normalizedPhone}</span>
-                      {adm.previousSchool
-                        ? ` · ${tx(language, 'Prev', 'পূর্ববর্তী')}: ${adm.previousSchool}`
-                        : ''}
-                    </p>
-                    {(fatherLabel || motherLabel) && (
-                      <p className="text-[11px] text-[#65676B]">
-                        {fatherLabel ? `${tx(language, 'Father', 'পিতা')}: ${fatherLabel}` : ''}
-                        {fatherLabel && motherLabel ? ' · ' : ''}
-                        {motherLabel ? `${tx(language, 'Mother', 'মাতা')}: ${motherLabel}` : ''}
-                      </p>
-                    )}
-                    {addrSummary && (
-                      <p className="text-[11px] text-[#65676B] flex items-center gap-1">
-                        <MapPin className="w-3 h-3 text-[#1877F2] shrink-0" />
-                        <span>{addrSummary}</span>
-                      </p>
-                    )}
-                    <p className="text-[11px] text-[#65676B]">
-                      {tx(language, 'Submitted', 'জমা হয়েছে')} {formatTimestamp(adm.createdAt, language)}
-                    </p>
-
-                    {/* Red-Marked Mismatch Summary Box */}
-                    {flagged && unresolved.length > 0 && (
-                      <div className="mt-2 rounded-xl border-2 border-rose-400 bg-rose-50 p-2.5 space-y-1.5">
-                        <p className="text-[11px] font-extrabold text-rose-800 flex items-center gap-1.5">
-                          <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                          {tx(
-                            language,
-                            'Fix / Resolve these red-marked errors first before approving:',
-                            'অনুমোদনের আগে এই লাল চিহ্নিত ত্রুটিগুলো সমাধান করুন:'
+                        <p className="text-xs text-[#65676B] mt-1">
+                          {tx(language, 'Father:', 'পিতা:')}{' '}
+                          {adm.fatherName || adm.fatherNameBn || '—'} ·{' '}
+                          {tx(language, 'Mother:', 'মাতা:')}{' '}
+                          {adm.motherName || adm.motherNameBn || '—'}
+                        </p>
+                        <p className="text-xs text-[#65676B] mt-0.5">
+                          {tx(language, 'Mobile:', 'মোবাইল:')}{' '}
+                          <span className="font-mono-num font-semibold text-[#050505]">
+                            {formatCountryPhoneDisplay(
+                              adm.phoneCode,
+                              adm.phoneNumber,
+                              adm.normalizedPhone
+                            )}
+                          </span>
+                          {(adm.guardianPhoneNumber || adm.guardianNormalizedPhone) && (
+                            <>
+                              {' '}
+                              · {tx(language, 'Other Guardian', 'অন্যান্য অভিভাবক')} (
+                              {adm.guardianName}):{' '}
+                              <span className="font-mono-num font-semibold text-[#050505]">
+                                {formatCountryPhoneDisplay(
+                                  adm.guardianPhoneCode,
+                                  adm.guardianPhoneNumber,
+                                  adm.guardianNormalizedPhone
+                                )}
+                              </span>
+                            </>
                           )}
                         </p>
-                        <div className="space-y-1">
-                          {unresolved.map((m, idx) => (
-                            <div
-                              key={`${m.field}-${idx}`}
-                              className="text-[11px] rounded-lg bg-white border border-rose-300 px-2.5 py-1.5 text-rose-900"
+                        {(adm.birthCertificateNo || adm.fatherNidNo || adm.motherNidNo) && (
+                          <p className="text-[11px] text-[#65676B] mt-0.5 font-mono-num">
+                            {adm.birthCertificateNo && (
+                              <span>
+                                {tx(language, 'Birth Reg:', 'জন্ম নিবন্ধন:')}{' '}
+                                {adm.birthCertificateNo}
+                              </span>
+                            )}
+                            {adm.fatherNidNo && (
+                              <span>
+                                {adm.birthCertificateNo ? ' · ' : ''}
+                                {tx(language, 'Father NID:', 'পিতার এনআইডি:')} {adm.fatherNidNo}
+                              </span>
+                            )}
+                            {adm.motherNidNo && (
+                              <span>
+                                {adm.birthCertificateNo || adm.fatherNidNo ? ' · ' : ''}
+                                {tx(language, 'Mother NID:', 'মাতার এনআইডি:')} {adm.motherNidNo}
+                              </span>
+                            )}
+                          </p>
+                        )}
+                        {adm.previousSchool && (
+                          <p className="text-[11px] text-indigo-800 font-semibold mt-0.5">
+                            {tx(language, 'Previous School:', 'পূর্ববর্তী বিদ্যালয়:')}{' '}
+                            {adm.previousSchool}
+                          </p>
+                        )}
+                        {(formatStructuredAddress(adm.presentAddress) || adm.address) && (
+                          <p className="text-[11px] text-[#65676B] mt-0.5 flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#1877F2] shrink-0" />
+                            <span>
+                              {tx(language, 'Present:', 'বর্তমান:')}{' '}
+                              {formatStructuredAddress(adm.presentAddress) || adm.address}
+                            </span>
+                          </p>
+                        )}
+
+                        {feeAmt > 0 && (
+                          <div className="flex items-center gap-2 flex-wrap mt-1">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num ${
+                                feeStatus === 'paid'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : feeStatus === 'partial'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-700'
+                              }`}
                             >
-                              <span className="font-bold text-rose-700">
-                                {language === 'bn' ? m.labelBn : m.labelEn}:
-                              </span>{' '}
-                              <span>{language === 'bn' ? m.issueBn : m.issueEn}</span>
-                              {m.documentValue && (
-                                <span className="block text-[10px] text-rose-700/90 mt-0.5">
-                                  {tx(language, 'Typed:', 'টাইপকৃত:')} "{m.typedValue || '—'}" →{' '}
-                                  {tx(language, 'Document:', 'নথি:')} "{m.documentValue}" ({m.documentSource})
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                              {tx(language, 'Admission Fee:', 'ভর্তি ফি:')} ৳
+                              {fmtDigits(feeAmt, language)} ·{' '}
+                              {feeStatus === 'paid'
+                                ? tx(language, 'Paid', 'পরিশোধিত')
+                                : feeStatus === 'partial'
+                                  ? tx(
+                                      language,
+                                      `Partial (৳${feePaid} paid)`,
+                                      `আংশিক (৳${fmtDigits(feePaid, 'bn')} জমা)`
+                                    )
+                                  : tx(language, 'Unpaid', 'অপরিশোধিত')}
+                            </span>
+                          </div>
+                        )}
 
-                    {/* Approved Override Reason Audit Trail */}
-                    {adm.status === 'approved' && adm.approvalOverrideReason && (
-                      <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                        <span className="font-bold">
-                          {tx(language, 'Approval Override Reason:', 'অনুমোদনের বিশেষ কারণ:')}
-                        </span>{' '}
-                        {adm.approvalOverrideReason}
-                        {adm.approvalOverrideBy && (
-                          <span className="text-amber-800/80"> ({adm.approvalOverrideBy})</span>
-                        )}
+                        <p className="text-[11px] text-[#65676B] mt-1">
+                          {tx(language, 'Applied', 'আবেদনের সময়')}: {formatTimestamp(adm.createdAt)}
+                        </p>
                       </div>
-                    )}
+                    </div>
 
-                    {(adm.identityDoc || adm.fatherNidDoc || adm.motherNidDoc) && (
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                        {adm.identityDoc && (
+                    {/* Action Buttons */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => openA4FormPreview(admissionRecordToPdfInput(adm))}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-white border border-slate-300 hover:border-[#1877F2] text-slate-700 hover:text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+                        title={tx(language, 'Preview A4 Admission Form', 'A4 ভর্তি ফরম দেখুন')}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {tx(language, 'Form', 'ফরম')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCardDownloading}
+                        onClick={() =>
+                          handleDirectDownloadPdf(admissionRecordToPdfInput(adm), adm.id)
+                        }
+                        className="min-h-[34px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1"
+                        title={tx(language, 'Download Filled A4 PDF', 'পূরণকৃত A4 PDF ডাউনলোড')}
+                      >
+                        {isCardDownloading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {tx(language, 'A4 PDF', 'A4 PDF')}
+                      </button>
+
+                      {adm.status === 'pending' && canReviewAdmissions && (
+                        <>
                           <button
                             type="button"
-                            onClick={() => setPreviewDoc(adm.identityDoc!)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[11px] font-bold text-[#1877F2]"
+                            onClick={() => openReviewModal(adm)}
+                            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                              flagged
+                                ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                                : 'bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2]'
+                            }`}
                           >
-                            <FileText className="w-3 h-3" />
-                            {adm.identityDocType === 'nid'
-                              ? tx(language, 'NID', 'এনআইডি')
-                              : tx(language, 'Birth Certificate', 'জন্ম নিবন্ধন')}
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {flagged
+                              ? tx(language, 'Review & Fix', 'পর্যালোচনা ও সংশোধন')
+                              : tx(language, 'Edit', 'সম্পাদনা')}
                           </button>
-                        )}
-                        {adm.fatherNidDoc && (
                           <button
                             type="button"
-                            onClick={() => setPreviewDoc(adm.fatherNidDoc!)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800"
+                            onClick={() => setApproveTarget(adm)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
                           >
-                            <FileText className="w-3 h-3" />
-                            {tx(language, "Father's NID", 'পিতার এনআইডি')}
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {tx(language, 'Approve', 'অনুমোদন')}
                           </button>
-                        )}
-                        {adm.motherNidDoc && (
                           <button
                             type="button"
-                            onClick={() => setPreviewDoc(adm.motherNidDoc!)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-bold text-violet-800"
+                            onClick={() => setRejectTarget(adm)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold inline-flex items-center gap-1"
                           >
-                            <FileText className="w-3 h-3" />
-                            {tx(language, "Mother's NID", 'মাতার এনআইডি')}
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {tx(language, 'Reject', 'বাতিল')}
                           </button>
-                        )}
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
-                  {canReviewAdmissions && adm.status === 'pending' && (
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openReviewModal(adm)}
-                        className={`min-h-[38px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 ${
-                          flagged
-                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                            : 'bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2]'
-                        }`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        {flagged
-                          ? tx(language, 'Fix Red Errors', 'ত্রুটি সংশোধন')
-                          : tx(language, 'Edit', 'সম্পাদনা')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRequestApprove(adm)}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        {tx(language, 'Approve', 'অনুমোদন')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRejectTarget(adm)}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                        {tx(language, 'Reject', 'বাতিল')}
-                      </button>
+                  {/* Uploaded Document Quick Preview Pills */}
+                  {(adm.identityDoc ||
+                    adm.fatherNidDoc ||
+                    adm.motherNidDoc ||
+                    (adm.nidDocuments && adm.nidDocuments.length > 0)) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {adm.identityDoc && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(adm.identityDoc!)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E6EB] hover:border-[#1877F2] text-[11px] font-bold text-[#050505] inline-flex items-center gap-1"
+                        >
+                          <FileText className="w-3 h-3 text-[#1877F2]" />
+                          {adm.identityDocType === 'nid'
+                            ? tx(language, 'Student NID', 'শিক্ষার্থীর এনআইডি')
+                            : tx(language, 'Birth Certificate', 'জন্ম নিবন্ধন')}
+                        </button>
+                      )}
+                      {adm.fatherNidDoc && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(adm.fatherNidDoc!)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E6EB] hover:border-emerald-500 text-[11px] font-bold text-[#050505] inline-flex items-center gap-1"
+                        >
+                          <FileText className="w-3 h-3 text-emerald-600" />
+                          {tx(language, "Father's NID", 'পিতার এনআইডি')}
+                        </button>
+                      )}
+                      {adm.motherNidDoc && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(adm.motherNidDoc!)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E6EB] hover:border-violet-500 text-[11px] font-bold text-[#050505] inline-flex items-center gap-1"
+                        >
+                          <FileText className="w-3 h-3 text-violet-600" />
+                          {tx(language, "Mother's NID", 'মাতার এনআইডি')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Red-Marked Mismatch Details Panel */}
+                  {flagged && unresolved.length > 0 && (
+                    <div className="rounded-xl bg-white border-2 border-rose-300 p-3 space-y-2">
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-rose-700">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>
+                          {tx(
+                            language,
+                            'Red-Marked Verification Errors (Review Required Before Approval)',
+                            'লাল চিহ্নিত যাচাই ত্রুটি (অনুমোদনের আগে সংশোধন প্রয়োজন)'
+                          )}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {unresolved.map((m, idx) => (
+                          <div
+                            key={`${m.field}-${idx}`}
+                            className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-extrabold text-rose-800">
+                                {language === 'bn' ? m.labelBn || m.labelEn : m.labelEn}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">
+                                {m.documentSource}
+                              </span>
+                            </div>
+                            <p className="text-rose-900 font-semibold mt-1">
+                              {language === 'bn' ? m.issueBn || m.issueEn : m.issueEn}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Override Audit Note if approved with override */}
+                  {adm.approvalOverrideReason && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                      <span className="font-bold">
+                        {tx(language, 'Override Approval Note:', 'বিশেষ অনুমোদনের কারণ:')}
+                      </span>{' '}
+                      {adm.approvalOverrideReason}
+                      {adm.approvalOverrideBy ? ` — ${adm.approvalOverrideBy}` : ''}
                     </div>
                   )}
                 </div>
@@ -889,80 +2058,46 @@ export const AdmissionPage: React.FC = () => {
         )}
       </div>
 
-      {/* Review & Fix Red-Marked Errors Modal (Admin / Headteacher) */}
+      {/* ================================================================== */}
+      {/* ADMIN / HEADTEACHER REVIEW & FIX RED-MARKED ERRORS MODAL           */}
+      {/* ================================================================== */}
       {reviewTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
-          onClick={() => !savingReview && setReviewTarget(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="w-full max-w-2xl max-h-[100dvh] sm:max-h-[92dvh] flex flex-col rounded-2xl bg-white shadow-2xl border border-[#E4E6EB] my-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-[#E4E6EB] flex items-center justify-between gap-3 bg-[#FAFBFD]">
-              <div className="flex items-center gap-2.5">
-                <Edit3 className="w-5 h-5 text-rose-600" />
-                <div>
-                  <h3 className="text-base font-extrabold text-[#050505]">
-                    {tx(language, 'Review & Fix Admission Details', 'ভর্তি তথ্য পর্যালোচনা ও সংশোধন')}
-                  </h3>
-                  <p className="text-xs text-[#65676B]">
-                    {tx(
-                      language,
-                      'Fields marked in red mismatched uploaded documents. Correct them and save to mark resolved.',
-                      'লাল চিহ্নিত ঘরগুলোতে সংযুক্ত নথির সাথে অমিল রয়েছে। সঠিক তথ্য লিখে সংরক্ষণ করুন।'
-                    )}
-                  </p>
-                </div>
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain">
+          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[100dvh] sm:max-h-[92dvh] flex flex-col my-auto">
+            <div className="px-5 py-4 border-b border-[#E4E6EB] flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base font-extrabold text-[#050505]">
+                  {tx(
+                    language,
+                    'Review & Edit Admission Application',
+                    'ভর্তি আবেদন পর্যালোচনা ও সংশোধন'
+                  )}
+                </h3>
+                <p className="text-xs text-[#65676B]">
+                  {tx(
+                    language,
+                    'Fields highlighted in red had mismatches or typing issues against uploaded documents.',
+                    'লাল চিহ্নিত ঘরগুলোতে আপলোডকৃত নথির সাথে অমিল পাওয়া গেছে।'
+                  )}
+                </p>
               </div>
               <button
                 type="button"
-                disabled={savingReview}
                 onClick={() => setReviewTarget(null)}
-                className="w-8 h-8 rounded-full hover:bg-[#E4E6EB] flex items-center justify-center text-[#65676B]"
-                aria-label={tx(language, 'Close', 'বন্ধ করুন')}
+                className="w-8 h-8 rounded-full bg-[#F0F2F5] hover:bg-[#E4E6EB] flex items-center justify-center text-[#050505]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveResolved} className="flex-1 min-h-0 p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4">
-              {reviewMismatches.length > 0 && (
-                <div className="rounded-xl border-2 border-rose-500 bg-rose-50 p-3.5 space-y-2">
-                  <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                    {tx(
-                      language,
-                      'Fix / Resolve these errors first:',
-                      'আগে এই লাল চিহ্নিত ত্রুটিগুলো সমাধান করুন:'
-                    )}
-                  </p>
-                  <ul className="space-y-1.5">
-                    {reviewMismatches.map((m, idx) => (
-                      <li
-                        key={`${m.field}-${idx}`}
-                        className="text-xs rounded-lg bg-white border border-rose-300 px-3 py-1.5 text-rose-900"
-                      >
-                        <span className="font-bold text-rose-700">
-                          {language === 'bn' ? m.labelBn : m.labelEn}:
-                        </span>{' '}
-                        {language === 'bn' ? m.issueBn : m.issueEn}
-                        {m.documentValue && (
-                          <span className="block text-[11px] text-rose-700 mt-0.5">
-                            {tx(language, 'Document says:', 'নথিতে আছে:')} "{m.documentValue}" ({m.documentSource})
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Quick Document Preview Buttons */}
-              {(reviewTarget.identityDoc || reviewTarget.fatherNidDoc || reviewTarget.motherNidDoc) && (
-                <div className="flex items-center gap-2 flex-wrap">
+            <form
+              onSubmit={handleSaveResolved}
+              className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain p-5 pb-[120px] space-y-4"
+            >
+              {(reviewTarget.identityDoc ||
+                reviewTarget.fatherNidDoc ||
+                reviewTarget.motherNidDoc) && (
+                <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#E4E6EB]">
                   <span className="text-xs font-bold text-[#65676B]">
                     {tx(language, 'Compare Documents:', 'নথি দেখুন:')}
                   </span>
@@ -1001,25 +2136,21 @@ export const AdmissionPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Editable Form Fields — Bangla Name FIRST, English immediately below; Red Highlight on Mismatched Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+                <div>
                   <label
                     className={`block text-xs font-bold mb-1 ${
                       isReviewFieldFlagged('applicantNameBn') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, 'Student Full Name (in Bangla)', 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')}
-                    {isReviewFieldFlagged('applicantNameBn') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
+                    {tx(language, 'Student Full Name (Bangla)', 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')}
                   </label>
                   <input
                     type="text"
                     value={reviewForm.applicantNameBn}
-                    onChange={(e) => setReviewForm((p) => ({ ...p, applicantNameBn: e.target.value }))}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, applicantNameBn: e.target.value }))
+                    }
                     className={`w-full h-10 px-3 rounded-xl text-sm ${
                       isReviewFieldFlagged('applicantNameBn')
                         ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 font-semibold'
@@ -1035,24 +2166,25 @@ export const AdmissionPage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="sm:col-span-2">
+                <div>
                   <label
                     className={`block text-xs font-bold mb-1 ${
                       isReviewFieldFlagged('applicantName') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, 'Student Full Name (in English) *', 'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) *')}
-                    {isReviewFieldFlagged('applicantName') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
+                    {tx(
+                      language,
+                      'Student Full Name (English) *',
+                      'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) *'
                     )}
                   </label>
                   <input
                     type="text"
                     required
                     value={reviewForm.applicantName}
-                    onChange={(e) => setReviewForm((p) => ({ ...p, applicantName: e.target.value }))}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, applicantName: e.target.value }))
+                    }
                     className={`w-full h-10 px-3 rounded-xl text-sm ${
                       isReviewFieldFlagged('applicantName')
                         ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 font-semibold'
@@ -1074,12 +2206,7 @@ export const AdmissionPage: React.FC = () => {
                       isReviewFieldFlagged('fatherNameBn') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, "Father's Name (in Bangla)", 'পিতার নাম (বাংলায়)')}
-                    {isReviewFieldFlagged('fatherNameBn') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
+                    {tx(language, "Father's Name (Bangla)", 'পিতার নাম (বাংলায়)')}
                   </label>
                   <input
                     type="text"
@@ -1091,13 +2218,6 @@ export const AdmissionPage: React.FC = () => {
                         : 'bg-[#F0F2F5]'
                     }`}
                   />
-                  {getReviewFieldIssue('fatherNameBn') && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {language === 'bn'
-                        ? getReviewFieldIssue('fatherNameBn')!.issueBn
-                        : getReviewFieldIssue('fatherNameBn')!.issueEn}
-                    </p>
-                  )}
                 </div>
 
                 <div>
@@ -1106,12 +2226,7 @@ export const AdmissionPage: React.FC = () => {
                       isReviewFieldFlagged('fatherName') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, "Father's Name (in English)", 'পিতার নাম (ইংরেজিতে)')}
-                    {isReviewFieldFlagged('fatherName') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
+                    {tx(language, "Father's Name (English)", 'পিতার নাম (ইংরেজিতে)')}
                   </label>
                   <input
                     type="text"
@@ -1123,13 +2238,6 @@ export const AdmissionPage: React.FC = () => {
                         : 'bg-[#F0F2F5]'
                     }`}
                   />
-                  {getReviewFieldIssue('fatherName') && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {language === 'bn'
-                        ? getReviewFieldIssue('fatherName')!.issueBn
-                        : getReviewFieldIssue('fatherName')!.issueEn}
-                    </p>
-                  )}
                 </div>
 
                 <div>
@@ -1138,12 +2246,7 @@ export const AdmissionPage: React.FC = () => {
                       isReviewFieldFlagged('motherNameBn') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, "Mother's Name (in Bangla)", 'মাতার নাম (বাংলায়)')}
-                    {isReviewFieldFlagged('motherNameBn') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
+                    {tx(language, "Mother's Name (Bangla)", 'মাতার নাম (বাংলায়)')}
                   </label>
                   <input
                     type="text"
@@ -1155,13 +2258,6 @@ export const AdmissionPage: React.FC = () => {
                         : 'bg-[#F0F2F5]'
                     }`}
                   />
-                  {getReviewFieldIssue('motherNameBn') && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {language === 'bn'
-                        ? getReviewFieldIssue('motherNameBn')!.issueBn
-                        : getReviewFieldIssue('motherNameBn')!.issueEn}
-                    </p>
-                  )}
                 </div>
 
                 <div>
@@ -1170,12 +2266,7 @@ export const AdmissionPage: React.FC = () => {
                       isReviewFieldFlagged('motherName') ? 'text-rose-700' : 'text-[#65676B]'
                     }`}
                   >
-                    {tx(language, "Mother's Name (in English)", 'মাতার নাম (ইংরেজিতে)')}
-                    {isReviewFieldFlagged('motherName') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
+                    {tx(language, "Mother's Name (English)", 'মাতার নাম (ইংরেজিতে)')}
                   </label>
                   <input
                     type="text"
@@ -1187,13 +2278,44 @@ export const AdmissionPage: React.FC = () => {
                         : 'bg-[#F0F2F5]'
                     }`}
                   />
-                  {getReviewFieldIssue('motherName') && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {language === 'bn'
-                        ? getReviewFieldIssue('motherName')!.issueBn
-                        : getReviewFieldIssue('motherName')!.issueEn}
-                    </p>
-                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, 'Birth Certificate No.', 'জন্ম নিবন্ধন নম্বর')}
+                  </label>
+                  <input
+                    type="text"
+                    value={reviewForm.birthCertificateNo}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, birthCertificateNo: e.target.value }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, "Father's NID No.", 'পিতার এনআইডি নম্বর')}
+                  </label>
+                  <input
+                    type="text"
+                    value={reviewForm.fatherNidNo}
+                    onChange={(e) => setReviewForm((p) => ({ ...p, fatherNidNo: e.target.value }))}
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, "Mother's NID No.", 'মাতার এনআইডি নম্বর')}
+                  </label>
+                  <input
+                    type="text"
+                    value={reviewForm.motherNidNo}
+                    onChange={(e) => setReviewForm((p) => ({ ...p, motherNidNo: e.target.value }))}
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
                 </div>
 
                 <div>
@@ -1203,11 +2325,6 @@ export const AdmissionPage: React.FC = () => {
                     }`}
                   >
                     {tx(language, 'Date of Birth', 'জন্ম তারিখ')}
-                    {isReviewFieldFlagged('dateOfBirth') && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
-                        {tx(language, 'MISMATCH', 'অমিল')}
-                      </span>
-                    )}
                   </label>
                   <input
                     type="date"
@@ -1219,13 +2336,6 @@ export const AdmissionPage: React.FC = () => {
                         : 'bg-[#F0F2F5]'
                     }`}
                   />
-                  {getReviewFieldIssue('dateOfBirth') && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {language === 'bn'
-                        ? getReviewFieldIssue('dateOfBirth')!.issueBn
-                        : getReviewFieldIssue('dateOfBirth')!.issueEn}
-                    </p>
-                  )}
                 </div>
 
                 <div>
@@ -1245,6 +2355,22 @@ export const AdmissionPage: React.FC = () => {
                   </select>
                 </div>
 
+                {reviewForm.appliedClass.toLowerCase() !== 'play' && (
+                  <div>
+                    <label className="block text-xs font-bold text-[#65676B] mb-1">
+                      {tx(language, 'Previous School Name', 'পূর্ববর্তী বিদ্যালয়ের নাম')}
+                    </label>
+                    <input
+                      type="text"
+                      value={reviewForm.previousSchool}
+                      onChange={(e) =>
+                        setReviewForm((p) => ({ ...p, previousSchool: e.target.value }))
+                      }
+                      className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-bold text-[#65676B] mb-1">
                     {tx(language, 'Guardian Name', 'অভিভাবকের নাম')}
@@ -1258,6 +2384,70 @@ export const AdmissionPage: React.FC = () => {
                 </div>
 
                 <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, 'Guardian Mobile', 'অভিভাবকের মোবাইল')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={reviewForm.guardianPhoneCode}
+                      onChange={(e) =>
+                        setReviewForm((p) => ({ ...p, guardianPhoneCode: e.target.value }))
+                      }
+                      className="h-10 px-2 rounded-xl bg-[#F0F2F5] text-xs font-bold font-mono-num shrink-0"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      value={reviewForm.guardianPhoneNumber}
+                      onChange={(e) =>
+                        setReviewForm((p) => ({ ...p, guardianPhoneNumber: e.target.value }))
+                      }
+                      className="flex-1 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, 'Admission Fee (৳)', 'ভর্তি ফি (৳)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={reviewForm.admissionFeeAmount}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, admissionFeeAmount: e.target.value }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, 'Fee Status', 'ফি অবস্থা')}
+                  </label>
+                  <select
+                    value={reviewForm.admissionFeeStatus}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({
+                        ...p,
+                        admissionFeeStatus: e.target.value as AdmissionFeeStatus,
+                      }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                  >
+                    <option value="unpaid">{tx(language, 'Unpaid', 'অপরিশোধিত')}</option>
+                    <option value="partial">{tx(language, 'Partial', 'আংশিক')}</option>
+                    <option value="paid">{tx(language, 'Paid', 'পরিশোধিত')}</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-[#65676B] mb-1">
                     {tx(language, 'Address', 'ঠিকানা')}
                   </label>
@@ -1295,12 +2485,16 @@ export const AdmissionPage: React.FC = () => {
         </div>
       )}
 
-      {/* Headteacher / Admin Approval Modal — Assign Roll Number, Section & Academic Session */}
+      {/* Headteacher / Admin Approval Modal */}
       {approveTarget && (
         <AdmissionApprovalModal
           admission={approveTarget}
           students={students}
           defaultSession={settings.academicSession}
+          defaultAdmissionFee={
+            resolveClassFeeStructure(settings, settings.academicSession, approveTarget.appliedClass)
+              .admissionFee
+          }
           language={language}
           busy={approveBusy}
           onCancel={() => setApproveTarget(null)}
@@ -1312,6 +2506,36 @@ export const AdmissionPage: React.FC = () => {
           onConfirmApprove={handleConfirmApprove}
         />
       )}
+
+      {/* Official Auto-Filled A4 Admission Form Preview + PDF Download Modal */}
+      <UniversalDocumentPreviewModal
+        open={pdfPreviewOpen}
+        title={tx(language, 'Official A4 Admission Form', 'অফিসিয়াল A4 ভর্তি ফরম')}
+        subtitle={pdfSubtitle}
+        orientationBadge="A4 PORTRAIT PDF"
+        imageDataUrl={pdfRendered?.pngDataUrl || null}
+        filename={pdfFilename.replace(/\.pdf$/i, '.png')}
+        loading={pdfPreviewLoading}
+        onDownloadPdf={() => {
+          if (!pdfRendered) return;
+          downloadAdmissionFormPdf(pdfRendered, pdfFilename);
+          pushToast(
+            'success',
+            tx(
+              language,
+              'Official A4 Admission Form PDF downloaded!',
+              'অফিসিয়াল A4 ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
+            )
+          );
+        }}
+        downloadPdfLabel={tx(
+          language,
+          'Download Filled Admission Form (PDF)',
+          'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
+        )}
+        onPrint={() => window.print()}
+        onClose={() => setPdfPreviewOpen(false)}
+      />
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
 

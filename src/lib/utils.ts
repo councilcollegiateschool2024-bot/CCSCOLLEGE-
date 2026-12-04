@@ -1204,6 +1204,11 @@ export interface StudentFeeSummary {
   classDefaultMonthlyFee: number;
   applicableMonthlyFee: number;
   hasCustomMonthlyFee: boolean;
+  monthlyDiscountType: 'none' | 'fixed' | 'percent';
+  monthlyDiscountValue: number;
+  monthlyDiscountAmount: number;
+  monthlyDiscountNote: string;
+  annualDiscountTotal: number;
   classDefaultAdmissionFee: number;
   hasCustomAdmissionFee: boolean;
   isNewAdmission: boolean;
@@ -1343,22 +1348,89 @@ export function getEducationYearOptions(
 }
 
 export function getApplicableMonthlyFee(
-  student: Pick<StudentRecord, 'className' | 'customMonthlyFee'>,
+  student: Pick<
+    StudentRecord,
+    | 'className'
+    | 'dmfEnabled'
+    | 'customMonthlyFee'
+    | 'monthlyDiscountType'
+    | 'monthlyDiscountValue'
+    | 'monthlyDiscountNote'
+  >,
   settings: Pick<SchoolSettings, 'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'>,
   educationYear?: string
-): { classDefault: number; applicable: number; hasCustom: boolean } {
+): {
+  classDefault: number;
+  applicable: number;
+  hasCustom: boolean;
+  discountType: 'none' | 'fixed' | 'percent';
+  discountValue: number;
+  discountAmount: number;
+  discountNote: string;
+} {
   const year = extractEducationYear(educationYear || settings.academicSession);
   const clsFee = resolveClassFeeStructure(settings, year, student.className);
   const classDefault = clsFee.monthlyFee;
+  const rawType = student.monthlyDiscountType;
+  const rawVal = student.monthlyDiscountValue;
+  const discountNote = String(student.monthlyDiscountNote || '').trim();
+
+  const hasStructuredDiscount =
+    (rawType === 'fixed' || rawType === 'percent') &&
+    rawVal !== undefined &&
+    rawVal !== null &&
+    String(rawVal).trim() !== '' &&
+    Number.isFinite(Number(rawVal)) &&
+    Number(rawVal) > 0;
+
+  if (hasStructuredDiscount) {
+    if (rawType === 'percent') {
+      const pct = Math.min(100, Math.max(0, Number(rawVal)));
+      const discountAmount = Math.min(classDefault, Math.round((classDefault * pct) / 100));
+      const applicable = Math.max(0, classDefault - discountAmount);
+      return {
+        classDefault,
+        applicable,
+        hasCustom: discountAmount > 0,
+        discountType: 'percent',
+        discountValue: pct,
+        discountAmount,
+        discountNote,
+      };
+    }
+    const fixedAmt = Math.min(classDefault, clampFeeAmount(rawVal, 0));
+    const applicable = Math.max(0, classDefault - fixedAmt);
+    return {
+      classDefault,
+      applicable,
+      hasCustom: fixedAmt > 0,
+      discountType: 'fixed',
+      discountValue: fixedAmt,
+      discountAmount: fixedAmt,
+      discountNote,
+    };
+  }
+
   const rawCustom = student.customMonthlyFee;
   const hasCustom =
+    rawType !== 'none' &&
+    (student.dmfEnabled === undefined || student.dmfEnabled === true) &&
     rawCustom !== undefined &&
     rawCustom !== null &&
     String(rawCustom).trim() !== '' &&
     Number.isFinite(Number(rawCustom)) &&
     Number(rawCustom) >= 0;
   const applicable = hasCustom ? clampFeeAmount(rawCustom, classDefault) : classDefault;
-  return { classDefault, applicable, hasCustom };
+  const legacyDiscountAmount = hasCustom ? Math.max(0, classDefault - applicable) : 0;
+  return {
+    classDefault,
+    applicable,
+    hasCustom,
+    discountType: legacyDiscountAmount > 0 ? 'fixed' : 'none',
+    discountValue: legacyDiscountAmount,
+    discountAmount: legacyDiscountAmount,
+    discountNote,
+  };
 }
 
 export function getApplicableAdmissionFee(
@@ -1518,6 +1590,9 @@ export function calculateStudentFeeSummary(
     | 'customAdmissionFee'
     | 'dmfEnabled'
     | 'customMonthlyFee'
+    | 'monthlyDiscountType'
+    | 'monthlyDiscountValue'
+    | 'monthlyDiscountNote'
     | 'includeAdmissionFee'
     | 'extraDues'
   >,
@@ -1539,8 +1614,15 @@ export function calculateStudentFeeSummary(
   const presentMonthIndex = isCurrentYear ? currentCalMonth : isPastYear ? 12 : 1;
 
   const classFeeStructure = resolveClassFeeStructure(settings, educationYear, student.className);
-  const { classDefault, applicable: applicableMonthlyFee, hasCustom: hasCustomMonthlyFee } =
-    getApplicableMonthlyFee(student, settings, educationYear);
+  const {
+    classDefault,
+    applicable: applicableMonthlyFee,
+    hasCustom: hasCustomMonthlyFee,
+    discountType: monthlyDiscountType,
+    discountValue: monthlyDiscountValue,
+    discountAmount: monthlyDiscountAmount,
+    discountNote: monthlyDiscountNote,
+  } = getApplicableMonthlyFee(student, settings, educationYear);
 
   const studentReceipts = allFees.filter(
     (f) => f.studentId === student.id && matchesEducationYearForReceipt(f, educationYear, activeYear)
@@ -1979,6 +2061,11 @@ export function calculateStudentFeeSummary(
     classDefaultMonthlyFee: classDefault,
     applicableMonthlyFee,
     hasCustomMonthlyFee,
+    monthlyDiscountType,
+    monthlyDiscountValue,
+    monthlyDiscountAmount,
+    monthlyDiscountNote,
+    annualDiscountTotal: monthlyDiscountAmount * 12,
     classDefaultAdmissionFee,
     hasCustomAdmissionFee,
     isNewAdmission,
@@ -2044,37 +2131,74 @@ export function getLocalizedHeadteacherName(
     : settings.headteacherName || 'Md. Sohel Rana';
 }
 
+/**
+ * Removes "Rangpur" / "রংপুর" (with surrounding commas or separators) from school branding addresses.
+ */
+export function stripRangpurFromAddress(value?: string): string {
+  return String(value || '')
+    .replace(/\s*[,·|–-]?\s*\bRangpur\b(?:\s+Division)?\s*/gi, '')
+    .replace(/\s*[,·|–-]?\s*রংপুর(?:\s+বিভাগ)?\s*/g, '')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/(?:^[\s,·|–-]+|[\s,·|–-]+$)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function getOfficialPrintableMeta(settings: SchoolSettings): {
   primaryName: string;
   secondaryName: string;
+  addressLine: string;
+  estdLabel: string;
   locationLine: string;
   codesLine: string;
+  compactHeaderMetaLine: string;
 } {
   const isBn = settings.language === 'bn';
-  const schoolCode = settings.schoolCode || '491957';
-  const emisCode = settings.emisCode || '00702040143';
-  const estd = settings.establishedYear || '2024';
+  const eiin = String(settings.eiin || '108452').trim();
+  const schoolCode = String(settings.schoolCode || '491957').trim();
+  const emisCode = String(settings.emisCode || '00702040143').trim();
+  const estd = String(settings.establishedYear || '2024').trim();
 
-  const union = isBn
-    ? settings.unionWardBn || '১নং ধর্মগড়'
-    : settings.unionWard || 'No. 1 Dharmagarh';
-  const upazila = isBn
-    ? settings.upazilaBn || 'রানীসংকৈল'
-    : settings.upazila || 'Ranishankail';
-  const district = isBn
-    ? settings.districtBn || 'ঠাকুরগাঁও'
-    : settings.district || 'Thakurgaon';
-  const division = isBn
-    ? settings.divisionBn || 'রংপুর'
-    : settings.division || 'Rangpur';
+  const union = stripRangpurFromAddress(
+    isBn ? settings.unionWardBn || '১নং ধর্মগড়' : settings.unionWard || 'No. 1 Dharmagarh'
+  );
+  const upazila = stripRangpurFromAddress(
+    isBn ? settings.upazilaBn || 'রানীসংকৈল' : settings.upazila || 'Ranishankail'
+  );
+  const district = stripRangpurFromAddress(
+    isBn ? settings.districtBn || 'ঠাকুরগাঁও' : settings.district || 'Thakurgaon'
+  );
 
-  const locationLine = isBn
-    ? `${union}, ${upazila}, ${district}, ${division} · স্থাপিত: ${toBanglaDigits(estd)}`
-    : `${union}, ${upazila}, ${district}, ${division} · ESTD: ${estd}`;
+  const addressLine = [union, upazila, district].filter(Boolean).join(', ');
+  const estdLabel = isBn ? `স্থাপিত-${toBanglaDigits(estd)}` : `ESTD-${estd}`;
 
-  const codesLine = isBn
-    ? `স্কুল কোড: ${toBanglaDigits(schoolCode)} · ইএমআইএস কোড: ${toBanglaDigits(emisCode)}`
-    : `School Code: ${schoolCode} · EMIS Code: ${emisCode}`;
+  const locationLine = addressLine ? `${addressLine} · ${estdLabel}` : estdLabel;
+
+  const codeParts = isBn
+    ? [
+        eiin ? `ইআইআইএন: ${toBanglaDigits(eiin)}` : '',
+        schoolCode ? `স্কুল কোড: ${toBanglaDigits(schoolCode)}` : '',
+        emisCode ? `ইএমআইএস: ${toBanglaDigits(emisCode)}` : '',
+      ]
+    : [
+        eiin ? `EIIN: ${eiin}` : '',
+        schoolCode ? `School Code: ${schoolCode}` : '',
+        emisCode ? `EMIS: ${emisCode}` : '',
+      ];
+  const codesLine = codeParts.filter(Boolean).join(' · ');
+
+  const compactParts = isBn
+    ? [
+        estdLabel,
+        eiin ? `ইআইআইএন: ${toBanglaDigits(eiin)}` : '',
+        schoolCode ? `স্কুল কোড: ${toBanglaDigits(schoolCode)}` : '',
+      ]
+    : [
+        estdLabel,
+        eiin ? `EIIN: ${eiin}` : '',
+        schoolCode ? `School Code: ${schoolCode}` : '',
+      ];
+  const compactHeaderMetaLine = compactParts.filter(Boolean).join(' · ');
 
   return {
     primaryName: isBn
@@ -2083,9 +2207,53 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
     secondaryName: isBn
       ? settings.schoolName || 'Council Collegiate School and College'
       : settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
+    addressLine,
+    estdLabel,
     locationLine,
     codesLine,
+    compactHeaderMetaLine,
   };
+}
+
+/**
+ * Formats a Firestore Timestamp, ISO string, or Date into DD/MM/YYYY · hh:mm AM/PM
+ */
+export function formatDateTimeDMY(
+  value: unknown,
+  lang: 'en' | 'bn' = 'en'
+): string {
+  if (!value) return '—';
+  let dt: Date | null = null;
+  if (value instanceof Date) {
+    dt = value;
+  } else if (typeof value === 'string') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) dt = parsed;
+  } else if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    dt = (value as { toDate: () => Date }).toDate();
+  }
+  if (!dt || Number.isNaN(dt.getTime())) return '—';
+
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  const rawHours = dt.getHours();
+  const minutes = String(dt.getMinutes()).padStart(2, '0');
+  const isPm = rawHours >= 12;
+  const h12 = String(rawHours % 12 || 12).padStart(2, '0');
+  const datePart = `${dd}/${mm}/${yyyy}`;
+  const timePart = `${h12}:${minutes} ${isPm ? 'PM' : 'AM'}`;
+
+  if (lang === 'bn') {
+    const bnMeridiem = isPm ? 'অপরাহ্ণ' : 'পূর্বাহ্ণ';
+    return `${toBanglaDigits(datePart)} · ${toBanglaDigits(`${h12}:${minutes}`)} ${bnMeridiem}`;
+  }
+  return `${datePart} · ${timePart}`;
 }
 
 

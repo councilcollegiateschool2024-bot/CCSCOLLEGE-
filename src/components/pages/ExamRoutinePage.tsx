@@ -19,14 +19,16 @@ import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal'
 import { useSchool } from '../../context/SchoolContext';
 import {
   createEmptySubjectsMap,
-  downloadStudentsCopyPng,
-  downloadTeachersCopyPng,
-  extractClassRoutineEntries,
+  downloadStudentsCopyA4Pdf,
+  downloadTeachersCopyA4Pdf,
+  formatCompactDateDMY,
   formatExamTimeRange,
   getClassSubjectChoices,
   getDayNameFromISO,
+  localizeCompactClassName,
   localizeDayName,
   localizeMasterExamTitle,
+  localizeShortDayName,
   renderStudentsCopyToPngDataUrl,
   renderTeachersCopyToPngDataUrl,
   sortRoutineRows,
@@ -435,20 +437,40 @@ export const ExamRoutinePage: React.FC = () => {
     ? linkedStudent?.className || studentCopyClass
     : studentCopyClass;
 
-  const activeStudentCopyEntries = useMemo(
-    () => extractClassRoutineEntries(activePublishedSheet, activeStudentClass),
-    [activePublishedSheet, activeStudentClass]
-  );
-
   const meta = getOfficialPrintableMeta(settings);
+
+  const handleDownloadActiveRoutinePdf = async () => {
+    if (!activePublishedSheet) return;
+    setDownloadingPng(true);
+    try {
+      if (isStudent || copyTab === 'students') {
+        await downloadStudentsCopyA4Pdf({
+          sheet: activePublishedSheet,
+          className: activeStudentClass,
+          settings,
+          schoolLogoUrl,
+          language,
+        });
+      } else {
+        await downloadTeachersCopyA4Pdf({
+          sheet: activePublishedSheet,
+          settings,
+          schoolLogoUrl,
+          language,
+        });
+      }
+    } finally {
+      setDownloadingPng(false);
+    }
+  };
 
   const handlePreviewPublishedRoutine = async () => {
     if (!activePublishedSheet) return;
     const isStudentCopy = isStudent || copyTab === 'students';
     const safeSlug = activePublishedSheet.examName.replace(/[^a-zA-Z0-9]+/g, '_');
     const filename = isStudentCopy
-      ? `CCS_Students_Copy_${activeStudentClass}_${safeSlug}.png`
-      : `CCS_Teachers_Copy_${safeSlug}.png`;
+      ? `CCSC_Students_Copy_${safeSlug}.png`
+      : `CCSC_Teachers_Copy_${safeSlug}.png`;
     const examTitle = localizeMasterExamTitle(
       activePublishedSheet.examKey,
       activePublishedSheet.examName,
@@ -464,11 +486,8 @@ export const ExamRoutinePage: React.FC = () => {
     setPreviewState({
       open: true,
       title: isStudentCopy
-        ? `${tx(language, "Student's Copy", 'শিক্ষার্থীর কপি')} — ${localizeClassName(
-            activeStudentClass,
-            language
-          )}`
-        : tx(language, "Teacher's Copy (Master Routine)", 'শিক্ষকের কপি (মাস্টার রুটিন)'),
+        ? tx(language, "Student's Copy (All Classes)", 'শিক্ষার্থীর কপি (সকল শ্রেণি)')
+        : tx(language, "Teacher's Copy (All Classes)", 'শিক্ষকের কপি (সকল শ্রেণি)'),
       subtitle: `${examTitle} · ${timeRange}`,
       imageDataUrl: null,
       filename,
@@ -710,125 +729,113 @@ export const ExamRoutinePage: React.FC = () => {
               </div>
 
               <div
-                className={`overflow-x-auto rounded-xl border-2 ${
-                  editingRowId ? 'border-amber-400 bg-amber-50/30' : 'border-[#1877F2]/40 bg-white'
+                className={`rounded-xl border-2 p-3 space-y-3 ${
+                  editingRowId ? 'border-amber-400 bg-amber-50/40' : 'border-[#1877F2]/35 bg-[#FAFBFD]'
                 }`}
               >
-                <table className="w-full text-xs border-collapse min-w-[1060px]">
-                  <thead>
-                    <tr className="bg-[#0B3B8C] text-white font-bold">
-                      <th className="border border-[#0B3B8C]/40 px-2.5 py-2.5 text-center w-[155px]">
-                        {tx(language, 'Date (DD/MM/YYYY)', 'তারিখ (দিন/মাস/বছর)')}
-                      </th>
-                      <th className="border border-[#0B3B8C]/40 px-2.5 py-2.5 text-center w-[108px]">
-                        {tx(language, 'Day Name', 'বার')}
-                      </th>
-                      {CLASS_LIST.map((cls) => (
-                        <th
-                          key={cls}
-                          className="border border-[#0B3B8C]/40 px-2 py-2.5 text-center min-w-[112px]"
-                        >
-                          {localizeClassName(cls, language)}
-                        </th>
-                      ))}
-                      <th className="border border-[#0B3B8C]/40 px-2.5 py-2.5 text-center w-[112px]">
-                        {tx(language, 'Action', 'কার্যক্রম')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className={editingRowId ? 'bg-amber-50/50' : 'bg-white'}>
-                      {/* Date Input + DD/MM/YYYY Display */}
-                      <td className="border border-[#CED0D4] p-2 align-top">
-                        <input
-                          type="date"
-                          value={entryDate}
-                          onChange={(e) => setEntryDate(e.target.value)}
-                          className="w-full h-9 px-2 rounded-lg bg-[#F0F2F5] border border-[#CED0D4] text-xs font-mono-num font-semibold"
-                        />
-                        <p className="text-[11px] font-mono-num font-bold text-[#0B3B8C] text-center mt-1">
-                          {entryDate ? formatDateDMY(entryDate, language) : '—'}
-                        </p>
-                      </td>
+                {/* Date, Auto Day Name, and Save Button */}
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="col-span-1 sm:col-span-5">
+                    <label className="block text-[11px] font-bold text-[#0B3B8C] mb-1">
+                      {tx(language, 'Exam Date', 'পরীক্ষার তারিখ')} *
+                    </label>
+                    <input
+                      type="date"
+                      value={entryDate}
+                      onChange={(e) => setEntryDate(e.target.value)}
+                      className="w-full h-9 px-2 rounded-lg bg-white border border-[#CED0D4] text-xs font-mono-num font-semibold"
+                    />
+                  </div>
+                  <div className="col-span-1 sm:col-span-4">
+                    <label className="block text-[11px] font-bold text-[#65676B] mb-1">
+                      {tx(language, 'Day & Date', 'বার ও তারিখ')}
+                    </label>
+                    <div className="h-9 px-2.5 rounded-lg bg-[#E7F3FF] border border-[#BFD9FF] flex items-center justify-between gap-1 text-xs font-bold text-[#0B3B8C]">
+                      <span className="truncate">{localizeDayName(entryDayEn, language)}</span>
+                      <span className="font-mono-num text-[11px] shrink-0">
+                        {entryDate ? formatCompactDateDMY(entryDate, language) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="col-span-2 sm:col-span-3">
+                    <button
+                      type="button"
+                      disabled={savingEntry}
+                      onClick={() => void handleSaveEntryRow()}
+                      className={`w-full h-9 px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors ${
+                        editingRowId
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-[#1877F2] hover:bg-[#166FE5] text-white'
+                      } disabled:opacity-50`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      {savingEntry
+                        ? tx(language, 'Saving...', 'সংরক্ষণ...')
+                        : editingRowId
+                          ? tx(language, 'Update Date', 'আপডেট করুন')
+                          : tx(language, 'Save Date', 'সংরক্ষণ করুন')}
+                    </button>
+                  </div>
+                </div>
 
-                      {/* Auto Day Name */}
-                      <td className="border border-[#CED0D4] px-2 py-2 text-center align-middle">
-                        <span className="inline-block px-2.5 py-1 rounded-lg bg-[#E7F3FF] text-[#0B3B8C] font-bold text-xs whitespace-nowrap">
-                          {localizeDayName(entryDayEn, language)}
-                        </span>
-                      </td>
-
-                      {/* Play .. Five Class Subject Dropdowns with automatic ❌ */}
-                      {CLASS_LIST.map((cls) => {
-                        const val = String(entrySubjects[cls] || '');
-                        const options = classSubjectsMap[cls] || [];
-                        return (
-                          <td
-                            key={cls}
-                            className="border border-[#CED0D4] p-1.5 align-top text-center"
-                          >
-                            <select
-                              value={val}
-                              onChange={(e) =>
-                                setEntrySubjects((prev) => ({
-                                  ...prev,
-                                  [cls]: e.target.value,
-                                }))
-                              }
-                              className={`w-full h-9 px-1.5 rounded-lg border text-[11px] font-semibold ${
-                                val
-                                  ? 'bg-emerald-50/80 border-emerald-400 text-[#050505]'
-                                  : 'bg-rose-50/50 border-rose-200 text-rose-700'
-                              }`}
+                {/* All 7 Classes (Play .. Five) Subject Selectors in Responsive Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                  {CLASS_LIST.map((cls) => {
+                    const val = String(entrySubjects[cls] || '');
+                    const options = classSubjectsMap[cls] || [];
+                    return (
+                      <div
+                        key={cls}
+                        className={`rounded-lg border p-1.5 ${
+                          val
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : 'bg-white border-[#CED0D4]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1 px-0.5">
+                          <span className="text-[11px] font-extrabold text-[#0B3B8C]">
+                            {localizeClassName(cls, language)}
+                          </span>
+                          {!val && (
+                            <span
+                              className="text-[10px] font-extrabold text-rose-600"
+                              title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
                             >
-                              <option value="">
-                                {tx(language, '❌ No Exam', '❌ পরীক্ষা নেই')}
-                              </option>
-                              {options.map((opt) => (
-                                <option key={opt.code + opt.name} value={opt.name}>
-                                  {opt.name}
-                                </option>
-                              ))}
-                            </select>
-                            {!val && (
-                              <div
-                                className="mt-1 text-center text-sm leading-none select-none"
-                                title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
-                              >
-                                ❌
-                              </div>
-                            )}
-                          </td>
-                        );
-                      })}
-
-                      {/* Save Row Button */}
-                      <td className="border border-[#CED0D4] p-2 align-middle text-center">
-                        <button
-                          type="button"
-                          disabled={savingEntry}
-                          onClick={() => void handleSaveEntryRow()}
-                          className={`w-full min-h-[38px] px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors ${
-                            editingRowId
-                              ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                              : 'bg-[#1877F2] hover:bg-[#166FE5] text-white'
-                          } disabled:opacity-50`}
+                              ✕
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          value={val}
+                          onChange={(e) =>
+                            setEntrySubjects((prev) => ({
+                              ...prev,
+                              [cls]: e.target.value,
+                            }))
+                          }
+                          className={`w-full h-8 px-1.5 rounded-md border text-[11px] font-semibold ${
+                            val
+                              ? 'bg-white border-emerald-400 text-[#050505]'
+                              : 'bg-rose-50/40 border-rose-200 text-rose-700'
+                          }`}
                         >
-                          <Save className="w-3.5 h-3.5" />
-                          {savingEntry
-                            ? tx(language, 'Saving...', 'সংরক্ষণ...')
-                            : editingRowId
-                              ? tx(language, 'Update', 'আপডেট')
-                              : tx(language, 'Save', 'সংরক্ষণ')}
-                        </button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                          <option value="">
+                            {tx(language, '✕ No Exam', '✕ পরীক্ষা নেই')}
+                          </option>
+                          {options.map((opt) => (
+                            <option key={opt.code + opt.name} value={opt.name}>
+                              {opt.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
-            {/* STEP 3: Growing Draft Routine Preview Table (Accumulates Unlimited Saved Rows) */}
+            {/* STEP 3: Growing Draft Routine Preview Table (All 7 Classes Visible Together Without Horizontal Clipping) */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -871,32 +878,46 @@ export const ExamRoutinePage: React.FC = () => {
                   <p className="text-[11px] text-[#65676B]">
                     {tx(
                       language,
-                      'Select a Date and class subjects in the input row above, then click "Save". Each saved date will appear here automatically.',
-                      'উপরের ইনপুট সারিতে তারিখ ও শ্রেণিভিত্তিক বিষয় নির্বাচন করে "সংরক্ষণ" বাটনে ক্লিক করুন। প্রতিটি সংরক্ষিত তারিখ স্বয়ংক্রিয়ভাবে এখানে যুক্ত হবে।'
+                      'Select a Date and class subjects in the input section above, then click "Save Date". Each saved date will appear here together across all classes.',
+                      'উপরের ইনপুট অংশে তারিখ ও শ্রেণিভিত্তিক বিষয় নির্বাচন করে "সংরক্ষণ করুন" বাটনে ক্লিক করুন। প্রতিটি সংরক্ষিত তারিখ সকল শ্রেণিসহ এখানে একসাথে দেখা যাবে।'
                     )}
                   </p>
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-[#CED0D4]">
-                  <table className="w-full text-xs border-collapse min-w-[980px]">
+                <div className="w-full rounded-xl border border-[#CED0D4] bg-white overflow-hidden">
+                  <table className="w-full table-fixed border-collapse text-[9px] sm:text-xs">
+                    <colgroup>
+                      <col className="w-[12.5%]" />
+                      <col className="w-[8.5%]" />
+                      {CLASS_LIST.map((cls) => (
+                        <col key={cls} className="w-[10.1%]" />
+                      ))}
+                      <col className="w-[8.3%]" />
+                    </colgroup>
                     <thead>
                       <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
-                        <th className="border border-[#CED0D4] px-2.5 py-2 text-center whitespace-nowrap w-[130px]">
-                          {tx(language, 'Date (DD/MM/YYYY)', 'তারিখ (দিন/মাস/বছর)')}
+                        <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center leading-tight">
+                          {tx(language, 'Date', 'তারিখ')}
                         </th>
-                        <th className="border border-[#CED0D4] px-2.5 py-2 text-center whitespace-nowrap w-[104px]">
-                          {tx(language, 'Day Name', 'বার')}
+                        <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center leading-tight">
+                          {tx(language, 'Day', 'বার')}
                         </th>
                         {CLASS_LIST.map((cls) => (
                           <th
                             key={cls}
-                            className="border border-[#CED0D4] px-2 py-2 text-center whitespace-nowrap"
+                            className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center leading-tight break-words"
                           >
-                            {localizeClassName(cls, language)}
+                            <span className="sm:hidden">
+                              {localizeCompactClassName(cls, language)}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {localizeClassName(cls, language)}
+                            </span>
                           </th>
                         ))}
-                        <th className="border border-[#CED0D4] px-2.5 py-2 text-center whitespace-nowrap w-[112px]">
-                          {tx(language, 'Edit / Remove', 'সম্পাদনা / মুছুন')}
+                        <th className="border border-[#CED0D4] px-0.5 sm:px-1 py-1.5 text-center leading-tight">
+                          <span className="sm:hidden">{tx(language, 'Act.', 'কাজ')}</span>
+                          <span className="hidden sm:inline">{tx(language, 'Edit', 'সম্পাদনা')}</span>
                         </th>
                       </tr>
                     </thead>
@@ -916,51 +937,62 @@ export const ExamRoutinePage: React.FC = () => {
                                   : 'bg-[#F8FAFC]'
                             }
                           >
-                            <td className="border border-[#CED0D4] px-2.5 py-2.5 text-center font-mono-num font-bold text-[#0B3B8C] whitespace-nowrap">
-                              {formatDateDMY(row.examDate, language)}
+                            <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center font-mono-num font-bold text-[#0B3B8C] leading-tight break-words">
+                              <span className="sm:hidden">
+                                {formatCompactDateDMY(row.examDate, language)}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatDateDMY(row.examDate, language)}
+                              </span>
                             </td>
-                            <td className="border border-[#CED0D4] px-2.5 py-2.5 text-center font-semibold text-[#050505] whitespace-nowrap">
-                              {localizeDayName(dayEn, language)}
+                            <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center font-semibold text-[#050505] leading-tight break-words">
+                              <span className="sm:hidden">
+                                {localizeShortDayName(dayEn, language)}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {localizeDayName(dayEn, language)}
+                              </span>
                             </td>
                             {CLASS_LIST.map((cls) => {
                               const sub = String(row.subjects?.[cls] || '').trim();
                               return (
                                 <td
                                   key={cls}
-                                  className="border border-[#CED0D4] px-2 py-2.5 text-center"
+                                  className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 text-center align-middle leading-tight break-words"
                                 >
                                   {sub ? (
-                                    <span className="font-semibold text-[#050505]">{sub}</span>
+                                    <span className="font-semibold text-[#050505] break-words">
+                                      {sub}
+                                    </span>
                                   ) : (
                                     <span
-                                      className="inline-flex items-center justify-center text-rose-600 font-extrabold text-sm"
+                                      className="inline-flex items-center justify-center text-rose-600 font-bold text-[10px] sm:text-xs"
                                       title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
                                     >
-                                      ❌
+                                      ✕
                                     </span>
                                   )}
                                 </td>
                               );
                             })}
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center">
-                              <div className="flex items-center justify-center gap-1">
+                            <td className="border border-[#CED0D4] px-0.5 sm:px-1 py-1 text-center align-middle">
+                              <div className="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1">
                                 <button
                                   type="button"
                                   onClick={() => handleStartEditDraftRow(row)}
-                                  className="h-8 px-2 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1"
+                                  className="w-5 h-5 sm:w-7 sm:h-7 rounded bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] inline-flex items-center justify-center"
                                   title={tx(language, 'Edit this date row', 'এই তারিখ সম্পাদনা করুন')}
                                 >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                  {tx(language, 'Edit', 'সম্পাদনা')}
+                                  <Edit3 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                                 </button>
                                 <button
                                   type="button"
                                   disabled={isDeleting}
                                   onClick={() => void handleRemoveDraftRow(row.id)}
-                                  className="h-8 w-8 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 inline-flex items-center justify-center"
+                                  className="w-5 h-5 sm:w-7 sm:h-7 rounded text-rose-600 hover:bg-rose-50 disabled:opacity-40 inline-flex items-center justify-center"
                                   title={tx(language, 'Remove this row', 'এই সারি মুছুন')}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                                 </button>
                               </div>
                             </td>
@@ -1080,33 +1112,11 @@ export const ExamRoutinePage: React.FC = () => {
                 <button
                   type="button"
                   disabled={downloadingPng}
-                  onClick={async () => {
-                    setDownloadingPng(true);
-                    try {
-                      if (isStudent || copyTab === 'students') {
-                        await downloadStudentsCopyPng({
-                          sheet: activePublishedSheet,
-                          className: activeStudentClass,
-                          settings,
-                          schoolLogoUrl,
-                          language,
-                        });
-                      } else {
-                        await downloadTeachersCopyPng({
-                          sheet: activePublishedSheet,
-                          settings,
-                          schoolLogoUrl,
-                          language,
-                        });
-                      }
-                    } finally {
-                      setDownloadingPng(false);
-                    }
-                  }}
+                  onClick={() => void handleDownloadActiveRoutinePdf()}
                   className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
-                  {tx(language, 'Download', 'ডাউনলোড')}
+                  {tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
                 </button>
                 <button
                   type="button"
@@ -1133,7 +1143,7 @@ export const ExamRoutinePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Printable Official Routine Sheet */}
+        {/* Printable Official Routine Sheet (Unified All 7 Classes for Both Teacher's & Student's Copy) */}
         {!activePublishedSheet ? (
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-8 text-center space-y-2">
             <CalendarDays className="w-10 h-10 text-[#65676B]/50 mx-auto" />
@@ -1153,11 +1163,11 @@ export const ExamRoutinePage: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="print-a4-sheet bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-[#0B3B8C] p-6 space-y-5 print:rounded-none print:shadow-none">
+          <div className="print-a4-sheet print-landscape-sheet bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-[#0B3B8C] p-2.5 sm:p-6 space-y-4 print:rounded-none print:shadow-none">
             {/* Official School Header */}
-            <div className="flex items-center justify-between gap-4 border-b-2 border-[#0B3B8C] pb-4">
-              <div className="flex items-center gap-3.5">
-                <span className="w-14 h-14 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b-2 border-[#0B3B8C] pb-3">
+              <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+                <span className="w-11 h-11 sm:w-14 sm:h-14 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
                   <img
                     src={schoolLogoUrl}
                     alt={meta.primaryName}
@@ -1165,184 +1175,169 @@ export const ExamRoutinePage: React.FC = () => {
                     className="w-full h-full rounded-full object-contain"
                   />
                 </span>
-                <div>
-                  <h2 className="text-base sm:text-xl font-extrabold text-[#0B3B8C] leading-tight">
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-xl font-extrabold text-[#0B3B8C] leading-tight">
                     {meta.primaryName}
                   </h2>
-                  <p className="text-xs text-[#65676B]">{meta.locationLine}</p>
-                  <p className="text-[11px] font-mono-num font-semibold text-[#050505]/80">
+                  <p className="text-[11px] sm:text-xs text-[#65676B] leading-snug">
+                    {meta.locationLine}
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] font-mono-num font-semibold text-[#050505]/80 leading-snug">
                     {meta.codesLine}
                   </p>
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <span className="inline-block px-3 py-1 rounded-md bg-[#0B3B8C] text-white text-xs font-extrabold tracking-wide">
+              <div className="sm:text-right shrink-0 flex sm:block items-center justify-between gap-2 pt-1 sm:pt-0 border-t sm:border-t-0 border-[#E4E6EB]">
+                <span className="inline-block px-2.5 py-1 rounded-md bg-[#0B3B8C] text-white text-[10px] sm:text-xs font-extrabold tracking-wide">
                   {isStudent || copyTab === 'students'
                     ? tx(language, "STUDENT'S COPY", 'শিক্ষার্থীর কপি')
                     : tx(language, "TEACHER'S COPY", 'শিক্ষকের কপি')}
                 </span>
-                <p className="text-xs font-bold text-[#050505] mt-1">
-                  {localizeMasterExamTitle(
-                    activePublishedSheet.examKey,
-                    activePublishedSheet.examName,
-                    activePublishedSheet.session,
-                    language
-                  )}
-                </p>
-                <p className="text-[11px] font-mono-num font-semibold text-[#65676B]">
-                  {tx(language, 'Time:', 'সময়:')}{' '}
-                  {formatExamTimeRange(
-                    activePublishedSheet.startTime,
-                    activePublishedSheet.endTime,
-                    language
-                  )}
-                </p>
+                <div className="text-right">
+                  <p className="text-[11px] sm:text-xs font-bold text-[#050505] sm:mt-1">
+                    {localizeMasterExamTitle(
+                      activePublishedSheet.examKey,
+                      activePublishedSheet.examName,
+                      activePublishedSheet.session,
+                      language
+                    )}
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] font-mono-num font-semibold text-[#65676B]">
+                    {tx(language, 'Time:', 'সময়:')}{' '}
+                    {formatExamTimeRange(
+                      activePublishedSheet.startTime,
+                      activePublishedSheet.endTime,
+                      language
+                    )}
+                  </p>
+                </div>
               </div>
             </div>
 
-            {/* Body Table: Either Student's Copy (Class-specific, no ❌) or Teacher's Copy (Master with ❌) */}
-            {isStudent || copyTab === 'students' ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between bg-[#E7F3FF] px-3.5 py-2 rounded-xl border border-[#BFD9FF]">
-                  <span className="text-xs sm:text-sm font-extrabold text-[#0B3B8C]">
-                    {tx(language, 'Class:', 'শ্রেণি:')}{' '}
+            {/* Unified Full-Width 9-Column All-Classes Table (Consistent for Teacher's Copy & Student's Copy) */}
+            <div className="space-y-2">
+              {(isStudent || copyTab === 'students') && (
+                <div className="flex items-center justify-between bg-[#E7F3FF] px-3 py-1.5 rounded-lg border border-[#BFD9FF] text-[11px] sm:text-xs">
+                  <span className="font-extrabold text-[#0B3B8C]">
+                    {tx(language, 'All Classes Routine (Play – Five)', 'সকল শ্রেণির রুটিন (প্লে – ৫ম)')}
+                  </span>
+                  <span className="font-bold text-[#0B3B8C]">
+                    {tx(language, 'Highlighted:', 'হাইলাইট:')}{' '}
                     {localizeClassName(activeStudentClass, language)}
                   </span>
-                  <span className="text-xs font-bold text-[#050505]">
-                    {tx(language, 'Total Exams:', 'মোট পরীক্ষা:')}{' '}
-                    {fmtDigits(activeStudentCopyEntries.length, language)}
-                  </span>
                 </div>
+              )}
 
-                {activeStudentCopyEntries.length === 0 ? (
-                  <p className="text-sm text-[#65676B] text-center py-6">
-                    {tx(
-                      language,
-                      `No exams scheduled for ${activeStudentClass} in this examination.`,
-                      `${localizeClassName(activeStudentClass, 'bn')} শ্রেণির জন্য এই পরীক্ষায় কোনো বিষয় নির্ধারিত নেই।`
-                    )}
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs sm:text-sm border-collapse border border-[#0B3B8C]/40">
-                      <thead>
-                        <tr className="bg-[#F0F2F5] text-[#0B3B8C] font-bold">
-                          <th className="border border-[#CED0D4] px-3 py-2.5 text-center">
-                            {tx(language, 'Date (DD/MM/YYYY)', 'তারিখ (দিন/মাস/বছর)')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-3 py-2.5 text-center">
-                            {tx(language, 'Day Name', 'বার')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-3 py-2.5 text-center">
-                            {tx(language, 'Exam Time', 'পরীক্ষার সময়')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-3 py-2.5 text-left">
-                            {tx(language, 'Subject', 'বিষয়')}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {activeStudentCopyEntries.map((entry, idx) => (
-                          <tr
-                            key={entry.id}
-                            className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
-                          >
-                            <td className="border border-[#CED0D4] px-3 py-2.5 text-center font-mono-num font-bold text-[#0B3B8C]">
-                              {formatDateDMY(entry.examDate, language)}
-                            </td>
-                            <td className="border border-[#CED0D4] px-3 py-2.5 text-center font-semibold text-[#050505]">
-                              {localizeDayName(entry.dayName, language)}
-                            </td>
-                            <td className="border border-[#CED0D4] px-3 py-2.5 text-center font-mono-num text-[#050505]">
-                              {formatExamTimeRange(entry.startTime, entry.endTime, language)}
-                            </td>
-                            <td className="border border-[#CED0D4] px-3 py-2.5 font-bold text-[#050505]">
-                              {entry.subjectCode
-                                ? `${entry.subjectCode} - ${entry.subject}`
-                                : entry.subject}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs sm:text-sm border-collapse border border-[#0B3B8C]/40 min-w-[820px]">
-                    <thead>
-                      <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
-                        <th className="border border-[#CED0D4] px-2.5 py-2.5 text-center whitespace-nowrap">
-                          {tx(language, 'Date (DD/MM/YYYY)', 'তারিখ (দিন/মাস/বছর)')}
-                        </th>
-                        <th className="border border-[#CED0D4] px-2.5 py-2.5 text-center whitespace-nowrap">
-                          {tx(language, 'Day Name', 'বার')}
-                        </th>
-                        {CLASS_LIST.map((cls) => (
+              <div className="w-full rounded-lg border border-[#0B3B8C]/40 overflow-hidden bg-white">
+                <table className="w-full table-fixed border-collapse text-[9px] sm:text-xs">
+                  <colgroup>
+                    <col className="w-[13%]" />
+                    <col className="w-[10%]" />
+                    {CLASS_LIST.map((cls) => (
+                      <col key={cls} className="w-[11%]" />
+                    ))}
+                  </colgroup>
+                  <thead>
+                    <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
+                      <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                        {tx(language, 'Date', 'তারিখ')}
+                      </th>
+                      <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                        {tx(language, 'Day', 'বার')}
+                      </th>
+                      {CLASS_LIST.map((cls) => {
+                        const isHighlighted =
+                          (isStudent || copyTab === 'students') && cls === activeStudentClass;
+                        return (
                           <th
                             key={cls}
-                            className="border border-[#CED0D4] px-2 py-2.5 text-center whitespace-nowrap"
+                            className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight break-words ${
+                              isHighlighted ? 'bg-[#BFDBFE] text-[#0B3B8C]' : ''
+                            }`}
                           >
-                            {localizeClassName(cls, language)}
+                            <span className="sm:hidden">
+                              {localizeCompactClassName(cls, language)}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {localizeClassName(cls, language)}
+                            </span>
                           </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortRoutineRows(activePublishedSheet.rows).map((row, rIdx) => {
-                        const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
-                        return (
-                          <tr
-                            key={row.id}
-                            className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
-                          >
-                            <td className="border border-[#CED0D4] px-2.5 py-2.5 text-center font-mono-num font-bold text-[#0B3B8C] whitespace-nowrap">
-                              {formatDateDMY(row.examDate, language)}
-                            </td>
-                            <td className="border border-[#CED0D4] px-2.5 py-2.5 text-center font-semibold text-[#050505] whitespace-nowrap">
-                              {localizeDayName(dayEn, language)}
-                            </td>
-                            {CLASS_LIST.map((cls) => {
-                              const sub = String(row.subjects?.[cls] || '').trim();
-                              return (
-                                <td
-                                  key={cls}
-                                  className="border border-[#CED0D4] px-2 py-2.5 text-center"
-                                >
-                                  {sub ? (
-                                    <span className="font-semibold text-[#050505]">{sub}</span>
-                                  ) : (
-                                    <span
-                                      className="inline-flex items-center justify-center text-rose-600 font-extrabold text-sm"
-                                      title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
-                                    >
-                                      ❌
-                                    </span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                          </tr>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="text-[11px] text-[#65676B]">
-                  {tx(
-                    language,
-                    'Note: ❌ indicates No Exam scheduled for that class on the given date.',
-                    'বিঃদ্রঃ ❌ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
-                  )}
-                </p>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortRoutineRows(activePublishedSheet.rows).map((row, rIdx) => {
+                      const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
+                      return (
+                        <tr
+                          key={row.id}
+                          className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
+                        >
+                          <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-mono-num font-bold text-[#0B3B8C] leading-tight break-words">
+                            <span className="sm:hidden">
+                              {formatCompactDateDMY(row.examDate, language)}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {formatDateDMY(row.examDate, language)}
+                            </span>
+                          </td>
+                          <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-semibold text-[#050505] leading-tight break-words">
+                            <span className="sm:hidden">
+                              {localizeShortDayName(dayEn, language)}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {localizeDayName(dayEn, language)}
+                            </span>
+                          </td>
+                          {CLASS_LIST.map((cls) => {
+                            const sub = String(row.subjects?.[cls] || '').trim();
+                            const isHighlighted =
+                              (isStudent || copyTab === 'students') && cls === activeStudentClass;
+                            return (
+                              <td
+                                key={cls}
+                                className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center align-middle leading-tight break-words ${
+                                  isHighlighted
+                                    ? rIdx % 2 === 0
+                                      ? 'bg-[#EFF6FF]'
+                                      : 'bg-[#E0ECFF]'
+                                    : ''
+                                }`}
+                              >
+                                {sub ? (
+                                  <span className="font-semibold text-[#050505] break-words">
+                                    {sub}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="inline-flex items-center justify-center text-rose-600 font-bold text-[10px] sm:text-xs"
+                                    title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
+                                  >
+                                    ✕
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            )}
+              <p className="text-[10px] sm:text-[11px] text-[#65676B]">
+                {tx(
+                  language,
+                  'Note: ✕ indicates No Exam scheduled for that class on the given date.',
+                  'বিঃদ্রঃ ✕ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
+                )}
+              </p>
+            </div>
 
             {/* Official Signature Footer */}
-            <div className="pt-8 flex items-end justify-between gap-4">
-              <div className="text-[11px] text-[#65676B]">
+            <div className="pt-5 sm:pt-8 flex items-end justify-between gap-4">
+              <div className="text-[10px] sm:text-[11px] text-[#65676B]">
                 {activePublishedSheet.headteacherApprovedAt && (
                   <p>
                     {tx(language, 'Approved Date:', 'অনুমোদনের তারিখ:')}{' '}
@@ -1353,21 +1348,21 @@ export const ExamRoutinePage: React.FC = () => {
                 )}
               </div>
               <div className="text-center">
-                <div className="w-44 border-b border-[#050505] h-10 flex items-end justify-center pb-1">
+                <div className="w-36 sm:w-44 border-b border-[#050505] h-9 sm:h-10 flex items-end justify-center pb-1">
                   {settings.headteacherSignature ? (
                     <img
                       src={settings.headteacherSignature}
                       alt={tx(language, 'Headteacher Signature', 'প্রধান শিক্ষকের স্বাক্ষর')}
                       referrerPolicy="no-referrer"
-                      className="max-h-9 object-contain"
+                      className="max-h-8 sm:max-h-9 object-contain"
                     />
                   ) : (
-                    <span className="text-xs italic text-[#0B3B8C]">
+                    <span className="text-[11px] sm:text-xs italic text-[#0B3B8C]">
                       {getLocalizedHeadteacherName(settings)}
                     </span>
                   )}
                 </div>
-                <p className="text-xs font-bold text-[#050505] mt-1">
+                <p className="text-[11px] sm:text-xs font-bold text-[#050505] mt-1">
                   {tx(language, 'Headteacher', 'প্রধান শিক্ষক')},{' '}
                   {getLocalizedHeadteacherName(settings)}
                 </p>
@@ -1384,6 +1379,8 @@ export const ExamRoutinePage: React.FC = () => {
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.filename}
         loading={previewState.loading}
+        onDownloadPdf={() => void handleDownloadActiveRoutinePdf()}
+        downloadPdfLabel={tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
         onPrint={() => {
           setPreviewState((prev) => ({ ...prev, open: false }));
           setTimeout(() => window.print(), 150);

@@ -3,6 +3,7 @@ import {
   Banknote,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   Eye,
   Lock,
@@ -11,6 +12,7 @@ import {
   Receipt,
   Save,
   ShieldAlert,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,6 +26,7 @@ import {
   calculateStudentFeeSummary,
   extractEducationYear,
   formatDateDMY,
+  formatDateTimeDMY,
   formatDisplayMobile,
   getApplicableAdmissionFee,
   getApplicableMonthlyFee,
@@ -602,13 +605,29 @@ export const FeesPage: React.FC = () => {
         ? activeOwnStudent.fullNameBn || activeOwnStudent.fullName
         : activeOwnStudent.fullName;
 
+    // Sort personal receipts newest-first for chronological Payment Transaction History
+    const sortedOwnReceipts = [...ownStudentReceipts].sort((a, b) => {
+      const toMs = (val: unknown): number => {
+        if (!val) return 0;
+        if (typeof val === 'string') {
+          const t = Date.parse(val);
+          return Number.isNaN(t) ? 0 : t;
+        }
+        if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+          return (val as { toDate: () => Date }).toDate().getTime();
+        }
+        return 0;
+      };
+      return toMs(b.createdAt) - toMs(a.createdAt);
+    });
+
     return (
       <div className="space-y-4 pb-6">
         {/* Student Identity Banner */}
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-xs font-bold text-[#1877F2] uppercase tracking-wide">
-              {tx(language, 'Personal Fee Ledger · My Fees & Dues', 'ব্যক্তিগত ফি হিসাব · আমার ফি ও বকেয়া')}
+              {tx(language, 'My Fee · Personal Fee & Payment History', 'আমার ফি · ব্যক্তিগত ফি ও পরিশোধের ইতিহাস')}
             </p>
             <h2 className="text-lg font-extrabold text-[#050505] mt-0.5">
               {ownStudentDisplayName}
@@ -657,7 +676,7 @@ export const FeesPage: React.FC = () => {
           )}
         </div>
 
-        {/* Comprehensive Yearly Total + Paid/Remaining + Side-by-Side Previous Dues & Present Month Dashboard */}
+        {/* 6 Top Summary Cards + Expanded January-December Monthly Breakdown + Exams/Annual Breakdown */}
         <div className="no-print">
           <StudentFeeLedgerView
             student={activeOwnStudent}
@@ -667,75 +686,153 @@ export const FeesPage: React.FC = () => {
             canEditCustomFee={false}
             canManageExtraDue={false}
             canCollectFee={false}
+            defaultExpandSchedule={true}
+            showSixSummaryCards={true}
           />
         </div>
 
         {/* Official Receipt Preview (Printable / Downloadable) */}
         {selectedReceipt && renderReceiptPreview(selectedReceipt)}
 
-        {/* Personal Paid Receipts History */}
+        {/* Complete Payment Transaction History (Date & Time, Purpose/Reason, Amount Paid, Discount Applied, Receipt No) */}
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-          <div className="px-4 py-3.5 border-b border-[#E4E6EB]">
-            <h3 className="text-sm font-bold text-[#050505]">
-              {tx(language, 'My Paid Fee Receipts', 'আমার পরিশোধিত ফি রসিদ')} (
-              {fmtDigits(ownStudentReceipts.length, language)})
-            </h3>
+          <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, 'Complete Payment Transaction History', 'সম্পূর্ণ পেমেন্ট লেনদেনের ইতিহাস')} (
+                {fmtDigits(sortedOwnReceipts.length, language)})
+              </h3>
+              <p className="text-[11px] text-[#65676B] mt-0.5">
+                {tx(
+                  language,
+                  'Every fee payment with exact date & time, purpose/reason, amount paid, discount applied, and official receipt.',
+                  'প্রতিটি ফি পরিশোধের তারিখ ও সময়, কারণ/খাত, টাকার পরিমাণ, প্রযোজ্য ডিসকাউন্ট ও অফিসিয়াল রসিদ।'
+                )}
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold font-mono-num">
+              {tx(language, 'Total Paid:', 'মোট পরিশোধ:')} ৳{fmtAmount(ownFeeSummary.totalPaid)}
+            </span>
           </div>
-          {ownStudentReceipts.length === 0 ? (
+
+          {sortedOwnReceipts.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#65676B]">
               {tx(
                 language,
-                'No fee payments recorded for your account yet. Official receipts will appear here once fees are collected by the Headteacher.',
-                'আপনার অ্যাকাউন্টে এখনো কোনো ফি পরিশোধের তথ্য নেই। প্রধান শিক্ষক ফি সংগ্রহ করলে অফিসিয়াল রসিদ এখানে দেখা যাবে।'
+                'No fee payments recorded for your account yet. Official payment history & receipts will appear here once fees are collected by the Headteacher.',
+                'আপনার অ্যাকাউন্টে এখনো কোনো ফি পরিশোধের তথ্য নেই। প্রধান শিক্ষক ফি সংগ্রহ করলে পেমেন্টের ইতিহাস ও অফিসিয়াল রসিদ এখানে দেখা যাবে।'
               )}
             </div>
           ) : (
             <div className="divide-y divide-[#E4E6EB]">
-              {ownStudentReceipts.map((f) => (
-                <div
-                  key={f.id}
-                  className="px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap"
-                >
-                  <div>
-                    <p className="text-sm font-bold text-[#050505]">
-                      {localizeFeeType(f.feeType, language)}{' '}
-                      <span className="text-xs font-mono-num font-semibold text-[#1877F2]">
-                        ({fmtDigits(f.receiptNo, language)})
-                      </span>
-                    </p>
-                    <p className="text-xs text-[#65676B] mt-0.5">
-                      {fmtDigits(f.month || f.session || settings.academicSession, language)} ·{' '}
-                      {localizePaymentMethod(f.paymentMethod, language)} ·{' '}
-                      {formatDateDMY(f.createdAt, language)}
-                    </p>
+              {sortedOwnReceipts.map((f) => {
+                const kindLower = (f.feeType || '').toLowerCase();
+                const isMonthlyReceipt =
+                  kindLower.includes('monthly') ||
+                  kindLower.includes('tuition') ||
+                  kindLower.includes('মাসিক');
+                const inferredDiscount =
+                  typeof f.discountApplied === 'number' && f.discountApplied > 0
+                    ? f.discountApplied
+                    : isMonthlyReceipt && ownFeeSummary.monthlyDiscountAmount > 0
+                      ? ownFeeSummary.monthlyDiscountAmount
+                      : 0;
+                const discountLabel =
+                  f.discountNote ||
+                  (inferredDiscount > 0 ? ownFeeSummary.monthlyDiscountNote : '');
+                const purposeText = f.month
+                  ? `${localizeFeeType(f.feeType, language)} — ${fmtDigits(f.month, language)}`
+                  : `${localizeFeeType(f.feeType, language)}${f.session ? ` (${fmtDigits(f.session, language)})` : ''}`;
+
+                return (
+                  <div
+                    key={f.id}
+                    className="px-4 py-3.5 hover:bg-[#FAFBFD] transition-colors space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div className="min-w-0 space-y-1">
+                        {/* Purpose / Reason (কী কারণে) */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-extrabold text-[#050505]">
+                            {purposeText}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[11px] font-mono-num font-bold">
+                            {fmtDigits(f.receiptNo, language)}
+                          </span>
+                        </div>
+
+                        {/* Date & Time (কখন দিয়েছে) + Payment Method + Collector */}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#65676B]">
+                          <span className="inline-flex items-center gap-1 font-medium text-[#1C1E21]">
+                            <Clock className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                            <span>{formatDateTimeDMY(f.createdAt, language)}</span>
+                          </span>
+                          <span>· {localizePaymentMethod(f.paymentMethod, language)}</span>
+                          {f.collectedByName && (
+                            <span>
+                              · {tx(language, 'Collected by:', 'সংগ্রহকারী:')}{' '}
+                              <strong className="text-[#1C1E21]">{f.collectedByName}</strong>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Optional Payment Notes */}
+                        {f.notes && (
+                          <p className="text-[11.5px] text-[#4B5563] bg-[#F7F8FA] rounded-lg px-2.5 py-1 inline-block">
+                            {tx(language, 'Reason / Note:', 'কারণ / নোট:')} {f.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Right Side: Amount Paid + Discount Applied */}
+                      <div className="text-right shrink-0 space-y-1">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-[#65676B] block">
+                            {tx(language, 'Amount Paid', 'পরিশোধিত টাকা')}
+                          </span>
+                          <span className="text-base font-extrabold font-mono-num text-emerald-700">
+                            ৳{fmtAmount(Number(f.amount))}
+                          </span>
+                        </div>
+                        {inferredDiscount > 0 && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3E5F5] text-[#6A1B9A] text-[10.5px] font-bold font-mono-num">
+                            <Tag className="w-3 h-3 shrink-0" />
+                            <span>
+                              {tx(language, 'Discount:', 'ডিসকাউন্ট:')} −৳{fmtAmount(inferredDiscount)}
+                              {discountLabel ? ` (${discountLabel})` : ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Receipt Actions */}
+                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#F0F2F5]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedReceipt(f);
+                          void handleOpenReceiptPreviewModal(f);
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {tx(language, 'Preview Receipt', 'রসিদ দেখুন')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingReceiptId === f.id}
+                        onClick={() => void handleDownloadReceiptPng(f)}
+                        className="min-h-[34px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {tx(language, 'Download Receipt', 'ডাউনলোড')}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-extrabold font-mono-num text-emerald-700 mr-1">
-                      ৳{fmtAmount(Number(f.amount))}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedReceipt(f);
-                        void handleOpenReceiptPreviewModal(f);
-                      }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={downloadingReceiptId === f.id}
-                      onClick={() => void handleDownloadReceiptPng(f)}
-                      className="min-h-[36px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      {tx(language, 'Download', 'ডাউনলোড')}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

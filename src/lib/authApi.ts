@@ -682,7 +682,81 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
 
-    // Generic fallback for notices, attendance, fees, results, leaves, certificates, etc.
+    if (action === 'issueCertificate') {
+      const normKey = (v: unknown) =>
+        String(v || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+      const extractYear = (sessionVal: unknown, fallbackVal?: unknown): string => {
+        const m1 = String(sessionVal || '').match(/\b(19|20)\d{2}\b/g);
+        if (m1 && m1.length > 0) return m1[m1.length - 1];
+        const m2 = String(fallbackVal || '').match(/\b(19|20)\d{2}\b/g);
+        if (m2 && m2.length > 0) return m2[m2.length - 1];
+        return String(new Date().getFullYear());
+      };
+
+      const eduYear = extractYear(
+        payload.session || store.settings?.academicSession,
+        payload.issueDate
+      );
+      const eduYearNum = Number.parseInt(eduYear, 10) || new Date().getFullYear();
+      const fixedIssueDate = `${eduYearNum + 1}-01-02`;
+      const targetStudent = normKey(payload.studentName);
+      const targetFather = normKey(payload.fatherName || payload.guardianName);
+      const targetMother = normKey(payload.motherName);
+
+      const list = Array.isArray(store.certificates) ? store.certificates : [];
+      const matches = list.filter((existing) => {
+        const refYearMatch = String(existing.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
+        const exYear = extractYear(
+          existing.session || (refYearMatch ? refYearMatch[1] : ''),
+          existing.issueDate
+        );
+        return (
+          exYear === eduYear &&
+          normKey(existing.studentName) === targetStudent &&
+          normKey(existing.fatherName || existing.guardianName) === targetFather &&
+          normKey(existing.motherName) === targetMother
+        );
+      });
+
+      if (matches.length > 0) {
+        const existingRecord =
+          matches.find((c) => /^CCSC-\d{4}-\d+$/i.test(String(c.certificateNo || ''))) ||
+          matches[matches.length - 1];
+        return { ok: true, record: existingRecord, alreadyExists: true } as unknown as T;
+      }
+
+      let maxSerial = 0;
+      const pattern = new RegExp(`^CCSC-${eduYear}-(\\d+)$`, 'i');
+      for (const existing of list) {
+        const m = String(existing.certificateNo || '').trim().match(pattern);
+        if (m) {
+          const num = Number.parseInt(m[1], 10);
+          if (Number.isFinite(num) && num > maxSerial) maxSerial = num;
+        }
+      }
+      const certificateNo = `CCSC-${eduYear}-${String(maxSerial + 1).padStart(3, '0')}`;
+      const rawRemarks = String(payload.remarks || '').trim().slice(0, 400);
+      const cleanRemarks = /[\u0980-\u09FF]/.test(rawRemarks) ? '' : rawRemarks;
+
+      const rec = {
+        ...payload,
+        id,
+        certificateNo,
+        session: eduYear,
+        issueDate: fixedIssueDate,
+        remarks: cleanRemarks,
+        createdAt: now,
+        updatedAt: now,
+      } as unknown as (typeof list)[number];
+      store.certificates = [rec, ...list];
+      writeLocalStore(store);
+      return { ok: true, record: rec, alreadyExists: false } as unknown as T;
+    }
+
+    // Generic fallback for notices, attendance, fees, results, leaves, etc.
     const collectionMap: Record<string, keyof LocalStoreShape> = {
       createNotice: 'notices',
       submitAdmission: 'admissions',
@@ -691,7 +765,6 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       collectFee: 'fees',
       recordTeacherSalary: 'teacherSalaries',
       submitLeave: 'leaves',
-      issueCertificate: 'certificates',
     };
     const targetCol = collectionMap[action];
     if (targetCol && Array.isArray(store[targetCol])) {

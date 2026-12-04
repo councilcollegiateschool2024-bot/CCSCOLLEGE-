@@ -313,7 +313,7 @@ export const AdmitCardPage: React.FC = () => {
                 >
                   {/* School Header */}
                   <div className="flex items-center justify-between gap-3 border-b-2 border-[#0B3B8C] pb-3">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <span className="w-14 h-14 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
                         <img
                           src={schoolLogoUrl}
@@ -322,14 +322,14 @@ export const AdmitCardPage: React.FC = () => {
                           className="w-full h-full rounded-full object-contain"
                         />
                       </span>
-                      <div>
+                      <div className="min-w-0">
                         <h3 className="text-base sm:text-lg font-extrabold text-[#0B3B8C] leading-tight">
                           {getOfficialPrintableMeta(settings).primaryName}
                         </h3>
-                        <p className="text-xs text-[#65676B]">
+                        <p className="text-[11px] sm:text-xs font-medium text-[#475569] leading-snug mt-0.5">
                           {getOfficialPrintableMeta(settings).locationLine}
                         </p>
-                        <p className="text-[11px] font-mono-num font-semibold text-[#050505]/80">
+                        <p className="text-[11px] font-mono-num font-medium text-[#0B3B8C]/90 leading-snug mt-0.5">
                           {getOfficialPrintableMeta(settings).codesLine}
                         </p>
                       </div>

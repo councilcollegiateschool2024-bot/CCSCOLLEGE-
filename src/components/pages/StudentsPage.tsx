@@ -622,11 +622,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     <select
                       value={form.phoneCode}
                       onChange={(e) => setForm((p) => ({ ...p, phoneCode: e.target.value }))}
-                      className="h-10 px-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold shrink-0"
+                      className="h-10 px-2.5 rounded-xl bg-[#F0F2F5] text-xs font-bold font-mono-num shrink-0"
                     >
                       {COUNTRY_CODES.map((c) => (
                         <option key={c.code} value={c.code}>
-                          {c.code}
+                          {c.label}
                         </option>
                       ))}
                     </select>

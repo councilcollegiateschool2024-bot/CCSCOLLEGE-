@@ -12,6 +12,8 @@ interface UniversalDocumentPreviewModalProps {
   imageDataUrl: string | null;
   filename: string;
   loading?: boolean;
+  onDownloadPdf?: () => void;
+  downloadPdfLabel?: string;
   onPrint?: () => void;
   onClose: () => void;
 }
@@ -24,6 +26,8 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   imageDataUrl,
   filename,
   loading = false,
+  onDownloadPdf,
+  downloadPdfLabel,
   onPrint,
   onClose,
 }) => {
@@ -68,6 +72,16 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {onDownloadPdf && imageDataUrl && !loading && (
+              <button
+                type="button"
+                onClick={onDownloadPdf}
+                className="min-h-[36px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadPdfLabel || tx(language, 'Download A4 PDF', 'A4 PDF ডাউনলোড')}
+              </button>
+            )}
             {imageDataUrl && !loading && (
               <button
                 type="button"
@@ -75,7 +89,9 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                 className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
               >
                 <Download className="w-3.5 h-3.5" />
-                {tx(language, 'Download', 'ডাউনলোড')}
+                {onDownloadPdf
+                  ? tx(language, 'Save PNG', 'ছবি (PNG)')
+                  : tx(language, 'Download', 'ডাউনলোড')}
               </button>
             )}
             {onPrint && !loading && (

@@ -12,6 +12,8 @@ import { useSchool } from '../context/SchoolContext';
 import {
   getLocalizedHeadteacherName,
   getLocalizedSchoolName,
+  getOfficialPrintableMeta,
+  stripRangpurFromAddress,
   toBanglaDigits,
 } from '../lib/utils';
 
@@ -33,27 +35,26 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
   };
 
   const primaryName = getLocalizedSchoolName(settings);
+  const officialMeta = getOfficialPrintableMeta(settings);
 
+  const eiin = settings.eiin || '108452';
   const schoolCode = settings.schoolCode || '491957';
   const emisCode = settings.emisCode || '00702040143';
   const isActive = settings.isActiveStatus !== false;
   const teachingApproved = settings.teachingApproved !== false;
 
-  const division = isBn
-    ? settings.divisionBn || 'রংপুর'
-    : settings.division || 'Rangpur';
-  const district = isBn
-    ? settings.districtBn || 'ঠাকুরগাঁও'
-    : settings.district || 'Thakurgaon';
-  const upazila = isBn
-    ? settings.upazilaBn || 'রানীসংকৈল'
-    : settings.upazila || 'Ranishankail';
-  const cluster = isBn
-    ? settings.clusterBn || 'কাদিহাট'
-    : settings.cluster || 'Kadihat';
-  const unionWard = isBn
-    ? settings.unionWardBn || '১নং ধর্মগড়'
-    : settings.unionWard || 'No. 1 Dharmagarh';
+  const district = stripRangpurFromAddress(
+    isBn ? settings.districtBn || 'ঠাকুরগাঁও' : settings.district || 'Thakurgaon'
+  );
+  const upazila = stripRangpurFromAddress(
+    isBn ? settings.upazilaBn || 'রানীসংকৈল' : settings.upazila || 'Ranishankail'
+  );
+  const cluster = stripRangpurFromAddress(
+    isBn ? settings.clusterBn || 'কাদিহাট' : settings.cluster || 'Kadihat'
+  );
+  const unionWard = stripRangpurFromAddress(
+    isBn ? settings.unionWardBn || '১নং ধর্মগড়' : settings.unionWard || 'No. 1 Dharmagarh'
+  );
   const schoolType = isBn
     ? settings.schoolTypeBn || 'কিন্ডারগার্টেন'
     : settings.schoolType || 'Kindergarten';
@@ -76,6 +77,11 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
 
   const infoItems: Array<{ label: string; value: string; mono?: boolean }> = [
     {
+      label: isBn ? 'ইআইআইএন (EIIN)' : 'EIIN',
+      value: fmtNum(eiin),
+      mono: true,
+    },
+    {
       label: isBn ? 'স্কুল কোড' : 'School Code',
       value: fmtNum(schoolCode),
       mono: true,
@@ -86,8 +92,9 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
       mono: true,
     },
     {
-      label: isBn ? 'বিভাগ' : 'Division',
-      value: division,
+      label: isBn ? 'স্থাপিত' : 'Established',
+      value: officialMeta.estdLabel,
+      mono: true,
     },
     {
       label: isBn ? 'জেলা' : 'District',
@@ -137,6 +144,9 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
             <h2 className="text-sm font-extrabold text-[#050505] leading-snug mt-0.5">
               {primaryName}
             </h2>
+            <p className="text-[11px] font-medium text-[#475569] font-mono-num mt-0.5">
+              {officialMeta.compactHeaderMetaLine}
+            </p>
           </div>
           {statusParts.length > 0 && (
             <span className="text-[11px] font-semibold text-emerald-700 shrink-0 text-right leading-tight">
@@ -164,10 +174,10 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
           </div>
           <div className="col-span-2 pt-1.5 border-t border-[#E4E6EB]/70">
             <p className="text-[11px] font-medium text-[#65676B]">
-              {isBn ? 'অবস্থান (ইউনিয়ন, ক্লাস্টার, উপজেলা, জেলা, বিভাগ)' : 'Location'}
+              {isBn ? 'অবস্থান (ইউনিয়ন, ক্লাস্টার, উপজেলা, জেলা)' : 'Location'}
             </p>
             <p className="font-semibold text-[#050505] leading-snug mt-0.5">
-              {unionWard}, {cluster}, {upazila}, {district}, {division}
+              {[unionWard, cluster, upazila, district].filter(Boolean).join(', ')}
             </p>
           </div>
           <div className="pt-1.5 border-t border-[#E4E6EB]/70">
@@ -220,6 +230,9 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
             <h2 className="text-base sm:text-lg font-extrabold text-[#050505] leading-snug mt-0.5">
               {primaryName}
             </h2>
+            <p className="text-[11px] sm:text-xs font-medium text-[#475569] font-mono-num mt-0.5 leading-snug">
+              {officialMeta.estdLabel} · {officialMeta.codesLine}
+            </p>
           </div>
         </div>
 
@@ -323,9 +336,7 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
             <div className="text-right text-[11px] text-[#65676B] hidden sm:block shrink-0">
               <span className="inline-flex items-center gap-1 tabular-nums">
                 <Hash className="w-3 h-3" />
-                {isBn
-                  ? `স্থাপিত ${fmtNum(settings.establishedYear || '2024')}`
-                  : `ESTD ${settings.establishedYear || '2024'}`}
+                {officialMeta.estdLabel}
               </span>
               <span className="flex items-center justify-end gap-1 mt-0.5">
                 <MapPin className="w-3 h-3" />

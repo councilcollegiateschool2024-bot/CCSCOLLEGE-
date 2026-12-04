@@ -5,9 +5,14 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  FileText,
   Printer,
   Save,
+  Search,
+  ShieldCheck,
   Sparkles,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 import { useSchool } from '../../context/SchoolContext';
@@ -15,21 +20,23 @@ import {
   applyGenderPronounsToText,
   buildCertificateBodyContent,
   buildDefaultCertificateRemarks,
-  downloadDataUrl,
-  getCertificateHeaderMetadata,
+  computeNextCertificateRefNumber,
+  downloadLandscapeCertificatePdf,
+  findExistingCertificateForStudent,
+  formatCertificateIssueDateEn,
+  formatCertificateRefDisplay,
+  getCertificateEnglishHeader,
+  getCertificateFixedIssueDateISO,
   getCertificateHeading,
   getCertificateShortLabel,
-  renderLandscapeCertificateToPngDataUrl,
+  normalizeEducationalYear,
+  renderLandscapeCertificateAssets,
   resolveCertificatePronouns,
+  type RenderedLandscapeCertificate,
 } from '../../lib/documentExport';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
-import {
-  formatDateDMY,
-  getLocalizedHeadteacherName,
-  getOfficialPrintableMeta,
-  getTodayISO,
-} from '../../lib/utils';
-import type { CertificateRecord } from '../../types';
+import { formatDisplayMobile } from '../../lib/utils';
+import { CLASS_LIST, type CertificateRecord, type StudentRecord } from '../../types';
 
 export const CertificatesPage: React.FC = () => {
   const {
@@ -42,20 +49,27 @@ export const CertificatesPage: React.FC = () => {
     pushToast,
   } = useSchool();
 
+  const defaultEduYear = useMemo(
+    () => normalizeEducationalYear(settings.academicSession),
+    [settings.academicSession]
+  );
+
+  // Class Dropdown First + Smart Search Box state
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
   const [certType, setCertType] = useState<CertificateRecord['certType']>('testimonial');
   const [studentId, setStudentId] = useState('');
-  const [issueDate, setIssueDate] = useState(getTodayISO());
+  const [educationalYear, setEducationalYear] = useState<string>(defaultEduYear);
   const [remarks, setRemarks] = useState(() =>
-    buildDefaultCertificateRemarks('testimonial', 'Male', language)
+    buildDefaultCertificateRemarks('testimonial', 'Male')
   );
   const [remarksTouched, setRemarksTouched] = useState(false);
 
   // Optional "Add Result" checkbox + GPA input + Save button (unchecked by default)
   const [addResultEnabled, setAddResultEnabled] = useState(false);
   const [gpaDraft, setGpaDraft] = useState('');
-  const [examNameDraft, setExamNameDraft] = useState(
-    `Annual Examination ${settings.academicSession || '2026'}`
-  );
+  const [examNameDraft, setExamNameDraft] = useState(`Annual Examination ${defaultEduYear}`);
   const [savedGpa, setSavedGpa] = useState('');
   const [savedExamName, setSavedExamName] = useState('');
 
@@ -65,26 +79,142 @@ export const CertificatesPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
 
-  // Universal Preview Modal state
+  // Universal Preview Modal state (includes rendered JPEG for direct A4 Landscape PDF download)
   const [previewState, setPreviewState] = useState<{
     open: boolean;
     title: string;
     subtitle: string;
     imageDataUrl: string | null;
-    filename: string;
+    rendered: RenderedLandscapeCertificate | null;
+    pngFilename: string;
+    pdfFilename: string;
     loading: boolean;
   }>({
     open: false,
     title: '',
     subtitle: '',
     imageDataUrl: null,
-    filename: 'certificate.png',
+    rendered: null,
+    pngFilename: 'certificate.png',
+    pdfFilename: 'certificate.pdf',
     loading: false,
   });
+
+  // Dynamic filtering by Class Dropdown + Smart Search (Name EN/BN, Roll, Father, Mother, Guardian, Mobile)
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    return students
+      .filter((s) => {
+        if (selectedClassFilter !== 'ALL' && s.className !== selectedClassFilter) {
+          return false;
+        }
+        if (!q) return true;
+        const localPhone = formatDisplayMobile(s.normalizedPhone, s.phoneNumber);
+        const guardianLocalPhone = formatDisplayMobile(
+          s.guardianNormalizedPhone,
+          s.guardianPhoneNumber
+        );
+        const haystack = [
+          s.fullName,
+          s.fullNameBn,
+          s.rollNumber,
+          fmtDigits(s.rollNumber, 'bn'),
+          s.fatherName,
+          s.fatherNameBn,
+          s.motherName,
+          s.motherNameBn,
+          s.guardianName,
+          s.phoneNumber,
+          s.normalizedPhone,
+          localPhone,
+          s.guardianPhoneNumber,
+          s.guardianNormalizedPhone,
+          guardianLocalPhone,
+          s.className,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+
+        if (haystack.includes(q)) return true;
+        if (qDigits.length >= 3) {
+          const phoneDigits = [
+            s.phoneNumber,
+            s.normalizedPhone,
+            localPhone,
+            s.guardianPhoneNumber,
+            s.guardianNormalizedPhone,
+            guardianLocalPhone,
+          ]
+            .map((p) => String(p || '').replace(/\D/g, ''))
+            .join(' ');
+          if (phoneDigits.includes(qDigits)) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => {
+        const clsDiff =
+          CLASS_LIST.indexOf(a.className as (typeof CLASS_LIST)[number]) -
+          CLASS_LIST.indexOf(b.className as (typeof CLASS_LIST)[number]);
+        if (clsDiff !== 0) return clsDiff;
+        const rA = Number.parseInt(a.rollNumber, 10);
+        const rB = Number.parseInt(b.rollNumber, 10);
+        if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
+        return a.fullName.localeCompare(b.fullName);
+      });
+  }, [searchQuery, selectedClassFilter, students]);
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === studentId) || null,
     [studentId, students]
+  );
+
+  const educationalYearOptions = useMemo(() => {
+    const baseYear = Number.parseInt(defaultEduYear, 10) || new Date().getFullYear();
+    const set = new Set<string>([
+      String(baseYear - 2),
+      String(baseYear - 1),
+      String(baseYear),
+      String(baseYear + 1),
+      String(baseYear + 2),
+    ]);
+    if (selectedStudent?.session) {
+      set.add(normalizeEducationalYear(selectedStudent.session));
+    }
+    if (educationalYear) {
+      set.add(normalizeEducationalYear(educationalYear));
+    }
+    return Array.from(set).sort((a, b) => Number(b) - Number(a));
+  }, [defaultEduYear, educationalYear, selectedStudent?.session]);
+
+  const fixedIssueDateISO = useMemo(
+    () => getCertificateFixedIssueDateISO(educationalYear),
+    [educationalYear]
+  );
+  const formattedFixedIssueDate = useMemo(
+    () => formatCertificateIssueDateEn(educationalYear),
+    [educationalYear]
+  );
+
+  // Live duplicate check by Student English Name + Father's Name + Mother's Name + Educational Year
+  const existingCertForSelection = useMemo(() => {
+    if (!selectedStudent) return null;
+    return (
+      findExistingCertificateForStudent(certificates, {
+        studentName: selectedStudent.fullName,
+        fatherName: selectedStudent.fatherName,
+        guardianName: selectedStudent.guardianName,
+        motherName: selectedStudent.motherName,
+        educationalYear,
+      }) || null
+    );
+  }, [certificates, educationalYear, selectedStudent]);
+
+  // Preview next serial number when creating a brand-new certificate for the selected Educational Year
+  const nextPreviewRefNo = useMemo(
+    () => computeNextCertificateRefNumber(certificates, educationalYear),
+    [certificates, educationalYear]
   );
 
   const detectedPronouns = useMemo(
@@ -92,34 +222,53 @@ export const CertificatesPage: React.FC = () => {
     [selectedStudent?.gender]
   );
 
-  // Immediately keep certificate remarks synchronized whenever selected student, gender, cert type, or language changes
+  const englishHeader = useMemo(() => getCertificateEnglishHeader(settings), [settings]);
+
+  // Keep remarks strictly English and gender-synced when student or certificate type changes
   useEffect(() => {
     if (!selectedStudent) return;
     if (!remarksTouched) {
-      setRemarks(buildDefaultCertificateRemarks(certType, selectedStudent.gender, language));
+      setRemarks(buildDefaultCertificateRemarks(certType, selectedStudent.gender));
     } else {
       setRemarks((prev) => applyGenderPronounsToText(prev, selectedStudent.gender));
     }
-  }, [certType, language, remarksTouched, selectedStudent]);
+  }, [certType, remarksTouched, selectedStudent]);
+
+  // Automatically surface the existing saved certificate whenever a duplicate student + year is selected
+  useEffect(() => {
+    if (!selectedStudent) return;
+    if (existingCertForSelection) {
+      setSelectedIssuedCert(existingCertForSelection);
+    } else {
+      setSelectedIssuedCert(null);
+    }
+  }, [existingCertForSelection, selectedStudent]);
 
   const handleCertTypeChange = (nextType: CertificateRecord['certType']) => {
     setCertType(nextType);
     if (!remarksTouched) {
-      setRemarks(buildDefaultCertificateRemarks(nextType, selectedStudent?.gender, language));
+      setRemarks(buildDefaultCertificateRemarks(nextType, selectedStudent?.gender));
     }
   };
 
-  const handleStudentChange = (nextStudentId: string) => {
-    setStudentId(nextStudentId);
-    const stu = students.find((s) => s.id === nextStudentId);
-    if (stu) {
-      setSelectedIssuedCert(null); // switch live canvas to selected student draft
-      if (!remarksTouched) {
-        setRemarks(buildDefaultCertificateRemarks(certType, stu.gender, language));
-      } else {
-        setRemarks((prev) => applyGenderPronounsToText(prev, stu.gender));
-      }
+  const handleSelectStudent = (stu: StudentRecord) => {
+    setStudentId(stu.id);
+    const stuYear = normalizeEducationalYear(stu.session || defaultEduYear);
+    setEducationalYear(stuYear);
+    setExamNameDraft(`Annual Examination ${stuYear}`);
+    if (!remarksTouched) {
+      setRemarks(buildDefaultCertificateRemarks(certType, stu.gender));
+    } else {
+      setRemarks((prev) => applyGenderPronounsToText(prev, stu.gender));
     }
+  };
+
+  const handleEducationalYearChange = (nextYear: string) => {
+    const cleanYear = normalizeEducationalYear(nextYear);
+    setEducationalYear(cleanYear);
+    setExamNameDraft((prev) =>
+      /^Annual Examination \d{4}$/.test(prev.trim()) ? `Annual Examination ${cleanYear}` : prev
+    );
   };
 
   const handleToggleAddResult = (checked: boolean) => {
@@ -168,21 +317,24 @@ export const CertificatesPage: React.FC = () => {
     try {
       const normalizedGender: 'Male' | 'Female' =
         resolveCertificatePronouns(selectedStudent.gender).gender;
-      const finalRemarks = applyGenderPronounsToText(
-        remarks.trim() || buildDefaultCertificateRemarks(certType, selectedStudent.gender, language),
-        selectedStudent.gender
-      );
-      const effectiveGpa = addResultEnabled ? (savedGpa || gpaDraft.trim()) : '';
+      const trimmedRemarks = remarks.trim();
+      const englishRemarks =
+        trimmedRemarks && !/[\u0980-\u09FF]/.test(trimmedRemarks)
+          ? applyGenderPronounsToText(trimmedRemarks, selectedStudent.gender)
+          : buildDefaultCertificateRemarks(certType, selectedStudent.gender);
+
+      const effectiveGpa = addResultEnabled ? savedGpa || gpaDraft.trim() : '';
       const includeResultFinal = Boolean(addResultEnabled && effectiveGpa);
 
       const issued = await issueCertificate({
         certType,
         student: selectedStudent,
-        issueDate,
-        remarks: finalRemarks,
+        educationalYear,
+        issueDate: fixedIssueDateISO,
+        remarks: englishRemarks,
         includeResult: includeResultFinal,
         gpa: includeResultFinal ? effectiveGpa : undefined,
-        examName: includeResultFinal ? (savedExamName || examNameDraft.trim()) : undefined,
+        examName: includeResultFinal ? savedExamName || examNameDraft.trim() : undefined,
       });
 
       setSelectedIssuedCert({
@@ -190,10 +342,6 @@ export const CertificatesPage: React.FC = () => {
         studentGender: issued.studentGender || normalizedGender,
         fatherName: issued.fatherName || selectedStudent.fatherName,
         motherName: issued.motherName || selectedStudent.motherName,
-        studentNameBn: issued.studentNameBn || selectedStudent.fullNameBn,
-        includeResult: includeResultFinal,
-        gpa: includeResultFinal ? effectiveGpa : undefined,
-        examName: includeResultFinal ? (savedExamName || examNameDraft.trim()) : undefined,
       });
     } finally {
       setBusy(false);
@@ -203,45 +351,45 @@ export const CertificatesPage: React.FC = () => {
   // Active certificate displayed on the Landscape A4 canvas (either saved issued record or live student draft)
   const displayCert: CertificateRecord | null = useMemo(() => {
     if (selectedIssuedCert) {
-      // Always prefer the live student's registered gender so Female -> She/her/her never stays stale
       const matchedStu = students.find((s) => s.id === selectedIssuedCert.studentId);
       const resolvedGender = matchedStu?.gender
         ? resolveCertificatePronouns(matchedStu.gender).gender
         : selectedIssuedCert.studentGender
           ? resolveCertificatePronouns(selectedIssuedCert.studentGender).gender
           : undefined;
+      const refYearMatch = String(selectedIssuedCert.certificateNo || '').match(
+        /^CCSC-(\d{4})-\d+$/i
+      );
+      const certEduYear = normalizeEducationalYear(
+        selectedIssuedCert.session || (refYearMatch ? refYearMatch[1] : settings.academicSession),
+        selectedIssuedCert.issueDate
+      );
       return {
         ...selectedIssuedCert,
+        session: certEduYear,
+        issueDate: getCertificateFixedIssueDateISO(certEduYear),
         studentGender: resolvedGender,
         remarks: applyGenderPronounsToText(selectedIssuedCert.remarks || '', resolvedGender),
         fatherName: selectedIssuedCert.fatherName || matchedStu?.fatherName,
         motherName: selectedIssuedCert.motherName || matchedStu?.motherName,
-        studentNameBn: selectedIssuedCert.studentNameBn || matchedStu?.fullNameBn,
       };
     }
 
     if (selectedStudent) {
-      const prefixMap: Record<CertificateRecord['certType'], string> = {
-        transfer: 'TC',
-        character: 'CC',
-        testimonial: 'TM',
-        study: 'SC',
-      };
       return {
         id: 'draft_preview',
-        certificateNo: `CCS-${prefixMap[certType]}-DRAFT`,
+        certificateNo: nextPreviewRefNo,
         certType,
         studentId: selectedStudent.id,
         studentName: selectedStudent.fullName,
-        studentNameBn: selectedStudent.fullNameBn,
         fatherName: selectedStudent.fatherName,
         motherName: selectedStudent.motherName,
         guardianName: selectedStudent.guardianName,
         studentGender: resolveCertificatePronouns(selectedStudent.gender).gender,
         className: selectedStudent.className,
         rollNumber: selectedStudent.rollNumber,
-        session: selectedStudent.session || settings.academicSession,
-        issueDate,
+        session: educationalYear,
+        issueDate: fixedIssueDateISO,
         includeResult: Boolean(addResultEnabled && savedGpa),
         gpa: addResultEnabled && savedGpa ? savedGpa : undefined,
         examName: addResultEnabled && savedGpa ? savedExamName : undefined,
@@ -255,7 +403,9 @@ export const CertificatesPage: React.FC = () => {
   }, [
     addResultEnabled,
     certType,
-    issueDate,
+    educationalYear,
+    fixedIssueDateISO,
+    nextPreviewRefNo,
     remarks,
     savedExamName,
     savedGpa,
@@ -266,54 +416,69 @@ export const CertificatesPage: React.FC = () => {
     students,
   ]);
 
-  const headerMeta = useMemo(() => getCertificateHeaderMetadata(settings), [settings]);
-  const printableMeta = useMemo(() => getOfficialPrintableMeta(settings), [settings]);
-
-  const buildCertFilename = (cert: CertificateRecord) =>
-    `CCS_${cert.certType}_${cert.studentName}_${cert.certificateNo}.png`.replace(
-      /[^a-zA-Z0-9._-]+/g,
-      '_'
-    );
-
-  const openCertificatePreviewModal = async (cert: CertificateRecord) => {
+  const enrichCertificateForExport = (cert: CertificateRecord): CertificateRecord => {
     const matchedStu = students.find((s) => s.id === cert.studentId);
     const resolvedGender = matchedStu?.gender
       ? resolveCertificatePronouns(matchedStu.gender).gender
       : cert.studentGender
         ? resolveCertificatePronouns(cert.studentGender).gender
         : undefined;
-    const enriched: CertificateRecord = {
+    const refYearMatch = String(cert.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
+    const certEduYear = normalizeEducationalYear(
+      cert.session || (refYearMatch ? refYearMatch[1] : settings.academicSession),
+      cert.issueDate
+    );
+    return {
       ...cert,
+      session: certEduYear,
+      issueDate: getCertificateFixedIssueDateISO(certEduYear),
       studentGender: resolvedGender,
       remarks: applyGenderPronounsToText(cert.remarks || '', resolvedGender),
       fatherName: cert.fatherName || matchedStu?.fatherName,
       motherName: cert.motherName || matchedStu?.motherName,
-      studentNameBn: cert.studentNameBn || matchedStu?.fullNameBn,
     };
+  };
 
-    const heading = getCertificateHeading(enriched.certType, language);
-    const filename = buildCertFilename(enriched);
+  const buildCertFilenames = (cert: CertificateRecord) => {
+    const base = `Certificate_${cert.certificateNo}_${cert.studentName}`.replace(
+      /[^a-zA-Z0-9._-]+/g,
+      '_'
+    );
+    return {
+      pdfFilename: `${base}.pdf`,
+      pngFilename: `${base}.png`,
+    };
+  };
+
+  const openCertificatePreviewModal = async (cert: CertificateRecord) => {
+    const enriched = enrichCertificateForExport(cert);
+    const heading = getCertificateHeading(enriched.certType);
+    const { pdfFilename, pngFilename } = buildCertFilenames(enriched);
+    const eduYear = normalizeEducationalYear(enriched.session, enriched.issueDate);
 
     setPreviewState({
       open: true,
       title: `${heading} — ${enriched.studentName}`,
-      subtitle: `${fmtDigits(enriched.certificateNo, language)} · ${localizeClassName(
-        enriched.className,
-        language
-      )} · ${formatDateDMY(enriched.issueDate, language)}`,
+      subtitle: `${formatCertificateRefDisplay(enriched.certificateNo)} · Educational Year: ${eduYear} · Issue Date: ${formatCertificateIssueDateEn(eduYear)}`,
       imageDataUrl: null,
-      filename,
+      rendered: null,
+      pngFilename,
+      pdfFilename,
       loading: true,
     });
 
     try {
-      const dataUrl = await renderLandscapeCertificateToPngDataUrl({
+      const rendered = await renderLandscapeCertificateAssets({
         cert: enriched,
         settings,
         schoolLogoUrl,
-        language,
       });
-      setPreviewState((prev) => ({ ...prev, imageDataUrl: dataUrl, loading: false }));
+      setPreviewState((prev) => ({
+        ...prev,
+        imageDataUrl: rendered.pngDataUrl,
+        rendered,
+        loading: false,
+      }));
     } catch {
       setPreviewState((prev) => ({ ...prev, loading: false }));
       pushToast(
@@ -323,38 +488,25 @@ export const CertificatesPage: React.FC = () => {
     }
   };
 
-  const handleDirectDownloadCertificate = async (cert: CertificateRecord) => {
-    const matchedStu = students.find((s) => s.id === cert.studentId);
-    const resolvedGender = matchedStu?.gender
-      ? resolveCertificatePronouns(matchedStu.gender).gender
-      : cert.studentGender
-        ? resolveCertificatePronouns(cert.studentGender).gender
-        : undefined;
-    const enriched: CertificateRecord = {
-      ...cert,
-      studentGender: resolvedGender,
-      remarks: applyGenderPronounsToText(cert.remarks || '', resolvedGender),
-      fatherName: cert.fatherName || matchedStu?.fatherName,
-      motherName: cert.motherName || matchedStu?.motherName,
-      studentNameBn: cert.studentNameBn || matchedStu?.fullNameBn,
-    };
+  const handleDirectDownloadPdf = async (cert: CertificateRecord) => {
+    const enriched = enrichCertificateForExport(cert);
+    const { pdfFilename } = buildCertFilenames(enriched);
 
     setExportBusy(true);
     try {
-      const dataUrl = await renderLandscapeCertificateToPngDataUrl({
+      const rendered = await renderLandscapeCertificateAssets({
         cert: enriched,
         settings,
         schoolLogoUrl,
-        language,
       });
-      if (dataUrl) {
-        downloadDataUrl(dataUrl, buildCertFilename(enriched));
+      if (rendered.jpegDataUrl) {
+        downloadLandscapeCertificatePdf(rendered, pdfFilename);
         pushToast(
           'success',
           tx(
             language,
-            'A4 Landscape Certificate downloaded',
-            'A4 ল্যান্ডস্কেপ সনদপত্র ডাউনলোড হয়েছে'
+            `Certificate PDF downloaded (${formatCertificateRefDisplay(enriched.certificateNo)})`,
+            `সনদপত্র PDF ডাউনলোড হয়েছে (${formatCertificateRefDisplay(enriched.certificateNo)})`
           )
         );
       }
@@ -364,9 +516,11 @@ export const CertificatesPage: React.FC = () => {
   };
 
   const displayBody = useMemo(
-    () => (displayCert ? buildCertificateBodyContent(displayCert, settings, language) : null),
-    [displayCert, language, settings]
+    () => (displayCert ? buildCertificateBodyContent(displayCert, settings) : null),
+    [displayCert, settings]
   );
+
+  const hasBanglaRemarksWarning = /[\u0980-\u09FF]/.test(remarks);
 
   return (
     <div className="space-y-4 pb-6">
@@ -388,8 +542,8 @@ export const CertificatesPage: React.FC = () => {
             <p className="text-xs text-[#65676B] mt-0.5">
               {tx(
                 language,
-                'Generates official A4 Landscape certificates with dual school codes (EIIN & School Code), auto gender pronouns, and optional GPA.',
-                'দুটি বিদ্যালয় কোড (EIIN ও বিদ্যালয় কোড), স্বয়ংক্রিয় লিঙ্গভিত্তিক সর্বনাম এবং ঐচ্ছিক জিপিএ-সহ অফিসিয়াল A4 ল্যান্ডস্কেপ সনদপত্র তৈরি করুন।'
+                'Select class or search student to auto-fill an official English certificate with unique Ref (CCSC-Year-Serial) and January 02 next-year issue date.',
+                'শ্রেণি নির্বাচন বা শিক্ষার্থী অনুসন্ধান করে একক স্থায়ী রেফারেন্স নম্বর (CCSC-Year-Serial) এবং পরবর্তী বছরের ২ জানুয়ারি ইস্যু তারিখ-সহ ইংরেজি সনদপত্র তৈরি করুন।'
               )}
             </p>
           </div>
@@ -407,13 +561,13 @@ export const CertificatesPage: React.FC = () => {
               <button
                 type="button"
                 disabled={exportBusy}
-                onClick={() => void handleDirectDownloadCertificate(displayCert)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                onClick={() => void handleDirectDownloadPdf(displayCert)}
+                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <Download className="w-4 h-4" />
                 {exportBusy
-                  ? tx(language, 'Downloading...', 'ডাউনলোড হচ্ছে...')
-                  : tx(language, 'Download', 'ডাউনলোড')}
+                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
               </button>
               <button
                 type="button"
@@ -427,7 +581,172 @@ export const CertificatesPage: React.FC = () => {
           )}
         </div>
 
-        {/* Row 1: Type, Student, Date */}
+        {/* TOP PRIORITY: Class Dropdown First + Live Smart Search Box + Dynamic Student Results */}
+        <div className="rounded-2xl border border-[#DCE6F7] bg-[#F8FAFF] p-3.5 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-2.5">
+            {/* 1. Class Dropdown First */}
+            <div>
+              <label
+                htmlFor="cert-class-filter"
+                className="block text-[11px] font-bold text-[#0B3B8C] mb-1"
+              >
+                {tx(language, 'Select Class', 'শ্রেণি নির্বাচন করুন')}
+              </label>
+              <select
+                id="cert-class-filter"
+                value={selectedClassFilter}
+                onChange={(e) => setSelectedClassFilter(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-sm font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              >
+                <option value="ALL">{tx(language, 'All Classes', 'সকল শ্রেণি')}</option>
+                {CLASS_LIST.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {localizeClassName(cls, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 2. Live Smart Search Box */}
+            <div>
+              <label
+                htmlFor="cert-student-search"
+                className="block text-[11px] font-bold text-[#0B3B8C] mb-1"
+              >
+                {tx(language, 'Smart Student Search', 'স্মার্ট শিক্ষার্থী অনুসন্ধান')}
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="cert-student-search"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    "Search by Name, Roll, Parents' Name, or Mobile...",
+                    'নাম, রোল, পিতা-মাতার নাম বা মোবাইল দিয়ে খুঁজুন...'
+                  )}
+                  className="w-full h-11 pl-10 pr-9 rounded-xl bg-white border border-[#CBD5E1] text-sm font-medium text-[#050505] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label={tx(language, 'Clear search', 'খোঁজা মুছুন')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-[#E2E8F0] flex items-center justify-center text-[#64748B]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Matching Students List (auto-fills certificate on tap) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#475569]">
+              <span>
+                {tx(
+                  language,
+                  `Matching Students (${filteredStudents.length}) — tap a student to auto-fill certificate`,
+                  `শিক্ষার্থী তালিকা (${fmtDigits(filteredStudents.length, 'bn')}) — সনদপত্র পূরণ করতে শিক্ষার্থীতে ট্যাপ করুন`
+                )}
+              </span>
+              {selectedStudent && (
+                <span className="inline-flex items-center gap-1 text-[#0B3B8C] font-bold">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  {selectedStudent.fullName}
+                </span>
+              )}
+            </div>
+
+            {filteredStudents.length === 0 ? (
+              <div className="rounded-xl bg-white border border-dashed border-[#CBD5E1] py-5 px-3 text-center text-xs font-medium text-[#64748B]">
+                {tx(
+                  language,
+                  'No students matched your class filter or search query.',
+                  'নির্বাচিত শ্রেণি বা অনুসন্ধানের সাথে কোনো শিক্ষার্থী মেলেনি।'
+                )}
+              </div>
+            ) : (
+              <div className="max-h-56 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9]">
+                {filteredStudents.map((s) => {
+                  const isSelected = s.id === studentId;
+                  const studentPhone = formatDisplayMobile(s.normalizedPhone, s.phoneNumber);
+                  const existingMatch = findExistingCertificateForStudent(certificates, {
+                    studentName: s.fullName,
+                    fatherName: s.fatherName,
+                    guardianName: s.guardianName,
+                    motherName: s.motherName,
+                    educationalYear,
+                  });
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => handleSelectStudent(s)}
+                      className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-2.5 transition-colors ${
+                        isSelected
+                          ? 'bg-[#E7F3FF] border-l-4 border-l-[#1877F2]'
+                          : 'hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-9 h-9 rounded-full bg-[#EFF6FF] border border-[#BFD9FF] overflow-hidden flex items-center justify-center shrink-0 text-xs font-extrabold text-[#0B3B8C]">
+                          {s.avatarUrl ? (
+                            <img
+                              src={s.avatarUrl}
+                              alt={s.fullName}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            s.fullName.charAt(0).toUpperCase()
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs sm:text-sm font-bold text-[#050505] truncate">
+                              {s.fullName}
+                            </span>
+                            {s.fullNameBn && (
+                              <span className="text-[11px] font-medium text-[#64748B] truncate">
+                                ({s.fullNameBn})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#475569] truncate mt-0.5">
+                            {localizeClassName(s.className, language)} ·{' '}
+                            {tx(language, 'Roll', 'রোল')} {fmtDigits(s.rollNumber, language)}
+                            {s.fatherName ? ` · F: ${s.fatherName}` : ''}
+                            {s.motherName ? ` · M: ${s.motherName}` : ''}
+                            {studentPhone ? ` · ${studentPhone}` : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {existingMatch && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] font-mono-num font-bold text-emerald-700">
+                            {existingMatch.certificateNo}
+                          </span>
+                        )}
+                        {isSelected && (
+                          <span className="w-5 h-5 rounded-full bg-[#1877F2] text-white flex items-center justify-center">
+                            <Check className="w-3 h-3" />
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Certificate Type, Educational Year, Fixed Issue Date (January 02, <Next Year>) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-[11px] font-bold text-[#65676B] mb-1">
@@ -453,23 +772,16 @@ export const CertificatesPage: React.FC = () => {
 
           <div>
             <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-              {tx(language, 'Select Student *', 'শিক্ষার্থী নির্বাচন করুন *')}
+              {tx(language, 'Educational Year *', 'শিক্ষাবর্ষ *')}
             </label>
             <select
-              required
-              value={studentId}
-              onChange={(e) => handleStudentChange(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
+              value={educationalYear}
+              onChange={(e) => handleEducationalYearChange(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-bold text-[#050505]"
             >
-              <option value="">
-                {tx(language, 'Select Student *', 'শিক্ষার্থী নির্বাচন করুন *')}
-              </option>
-              {students.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {language === 'bn' ? s.fullNameBn || s.fullName : s.fullName} (
-                  {localizeClassName(s.className, language)} · {tx(language, 'Roll', 'রোল')}{' '}
-                  {fmtDigits(s.rollNumber, language)}
-                  {s.gender ? ` · ${s.gender}` : ''})
+              {educationalYearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
                 </option>
               ))}
             </select>
@@ -477,35 +789,69 @@ export const CertificatesPage: React.FC = () => {
 
           <div>
             <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-              {tx(language, 'Issue Date', 'ইস্যুর তারিখ')}
+              {tx(language, 'Issue Date (Fixed Next Year)', 'ইস্যুর তারিখ (নির্ধারিত)')}
             </label>
-            <input
-              type="date"
-              value={issueDate}
-              onChange={(e) => setIssueDate(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-            />
+            <div className="w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-bold text-[#0B3B8C] flex items-center">
+              {formattedFixedIssueDate}
+            </div>
           </div>
         </div>
 
-        {/* Auto-Detected Gender Pronoun Banner */}
+        {/* Duplicate Prevention / Permanent Ref Status Banner */}
+        {selectedStudent && existingCertForSelection && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-3 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-emerald-900">
+                  {tx(
+                    language,
+                    `Certificate Already Issued for ${educationalYear} — ${formatCertificateRefDisplay(existingCertForSelection.certificateNo)}`,
+                    `${educationalYear} শিক্ষাবর্ষের সনদপত্র পূর্বেই ইস্যু করা হয়েছে — ${formatCertificateRefDisplay(existingCertForSelection.certificateNo)}`
+                  )}
+                </p>
+                <p className="text-[11px] text-emerald-800 mt-0.5">
+                  {tx(
+                    language,
+                    'Only one certificate is created per student per educational year. Re-downloading preserves this exact original Ref number unchanged.',
+                    'প্রতি শিক্ষার্থীর জন্য প্রতি শিক্ষাবর্ষে একটি মাত্র সনদপত্র সংরক্ষিত থাকে। পুনরায় ডাউনলোড করলে একই মূল রেফারেন্স নম্বর অপরিবর্তিত থাকবে।'
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={() => void handleDirectDownloadPdf(existingCertForSelection)}
+              className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {tx(language, 'Re-download PDF', 'পুনরায় PDF ডাউনলোড')}
+            </button>
+          </div>
+        )}
+
+        {/* Auto-Detected Gender Pronoun & Permanent Ref Preview Banner */}
         {selectedStudent && (
           <div className="flex items-center justify-between gap-2 flex-wrap rounded-xl bg-[#F0F6FF] border border-[#BFD9FF] px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Sparkles className="w-4 h-4 text-[#0B3B8C] shrink-0" />
               <span className="font-bold text-[#0B3B8C]">
-                {tx(language, 'Auto Gender Pronouns Active:', 'স্বয়ংক্রিয় লিঙ্গভিত্তিক সর্বনাম সক্রিয়:')}
+                {tx(language, 'Auto Gender Pronouns Active:', 'স্বয়ংক্রিয় সর্বনাম সক্রিয়:')}
               </span>
               <span className="px-2 py-0.5 rounded-md bg-white border border-[#BFD9FF] font-extrabold text-[#050505]">
-                {language === 'bn' ? detectedPronouns.labelBn : detectedPronouns.labelEn} →{' '}
+                {detectedPronouns.labelEn} →{' '}
                 <span className="font-mono-num text-[#1877F2]">
                   {detectedPronouns.subject} / {detectedPronouns.object} /{' '}
                   {detectedPronouns.possessive}
                 </span>
               </span>
             </div>
-            <span className="text-[11px] font-mono-num font-bold text-[#475569]">
-              {headerMeta.schoolCodeText} · {headerMeta.establishedText} · {headerMeta.emisCodeText}
+            <span className="text-[11px] font-mono-num font-bold text-[#0B3B8C]">
+              {formatCertificateRefDisplay(
+                existingCertForSelection ? existingCertForSelection.certificateNo : nextPreviewRefNo
+              )}{' '}
+              · Educational Year: {educationalYear} · Issue Date: {formattedFixedIssueDate}
             </span>
           </div>
         )}
@@ -525,8 +871,8 @@ export const CertificatesPage: React.FC = () => {
             <span className="text-[11px] text-[#65676B]">
               {tx(
                 language,
-                '(Optional — check to include exam GPA inside the certificate)',
-                '(ঐচ্ছিক — সনদপত্রে পরীক্ষার জিপিএ যুক্ত করতে টিক দিন)'
+                '(Optional — check to include exam GPA in English inside the certificate)',
+                '(ঐচ্ছিক — সনদপত্রে পরীক্ষার জিপিএ ইংরেজিতে যুক্ত করতে টিক দিন)'
               )}
             </span>
           </label>
@@ -549,13 +895,13 @@ export const CertificatesPage: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  {tx(language, 'Examination Name (Optional)', 'পরীক্ষার নাম (ঐচ্ছিক)')}
+                  {tx(language, 'Examination Name (English)', 'পরীক্ষার নাম (ইংরেজি)')}
                 </label>
                 <input
                   type="text"
                   value={examNameDraft}
                   onChange={(e) => setExamNameDraft(e.target.value)}
-                  placeholder={`Annual Examination ${settings.academicSession || '2026'}`}
+                  placeholder={`Annual Examination ${educationalYear}`}
                   className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#0B3B8C]"
                 />
               </div>
@@ -578,27 +924,29 @@ export const CertificatesPage: React.FC = () => {
                 {tx(
                   language,
                   `Saved Result: GPA ${savedGpa}${savedExamName ? ` (${savedExamName})` : ''} — displayed on certificate below.`,
-                  `সংরক্ষিত ফলাফল: জিপিএ ${fmtDigits(savedGpa, 'bn')}${savedExamName ? ` (${fmtDigits(savedExamName, 'bn')})` : ''} — নিচের সনদপত্রে যুক্ত হয়েছে।`
+                  `সংরক্ষিত ফলাফল: GPA ${savedGpa}${savedExamName ? ` (${savedExamName})` : ''} — নিচের সনদপত্রে যুক্ত হয়েছে।`
                 )}
               </span>
             </div>
           )}
         </div>
 
-        {/* Remarks textarea */}
+        {/* Remarks textarea (English-only for certificate output) */}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] font-bold text-[#65676B]">
-              {tx(language, 'Certificate Remarks / Character Note', 'সনদপত্রের মন্তব্য / চরিত্র বিবরণ')}
+              {tx(
+                language,
+                'Certificate Remarks / Character Note (English Only)',
+                'সনদপত্রের মন্তব্য / চরিত্র বিবরণ (শুধুমাত্র ইংরেজি)'
+              )}
             </label>
             {remarksTouched && (
               <button
                 type="button"
                 onClick={() => {
                   setRemarksTouched(false);
-                  setRemarks(
-                    buildDefaultCertificateRemarks(certType, selectedStudent?.gender, language)
-                  );
+                  setRemarks(buildDefaultCertificateRemarks(certType, selectedStudent?.gender));
                 }}
                 className="text-[11px] font-bold text-[#1877F2] hover:underline"
               >
@@ -614,8 +962,17 @@ export const CertificatesPage: React.FC = () => {
               setRemarks(e.target.value);
             }}
             className="w-full p-3 rounded-xl bg-[#F0F2F5] text-sm"
-            placeholder={tx(language, 'Official remarks...', 'অফিসিয়াল মন্তব্য লিখুন...')}
+            placeholder="Official remarks in English..."
           />
+          {hasBanglaRemarksWarning && (
+            <p className="text-[11px] font-semibold text-amber-700 mt-1">
+              {tx(
+                language,
+                'Certificates are strictly English-only. Bangla text in remarks will automatically use standard English remarks.',
+                'সনদপত্র সম্পূর্ণ ইংরেজিতে তৈরি হয়। বাংলা মন্তব্যের পরিবর্তে স্বয়ংক্রিয়ভাবে মানসম্মত ইংরেজি মন্তব্য ব্যবহৃত হবে।'
+              )}
+            </p>
+          )}
         </div>
 
         <button
@@ -625,16 +982,22 @@ export const CertificatesPage: React.FC = () => {
         >
           <Check className="w-4 h-4" />
           {busy
-            ? tx(language, 'Generating & Saving...', 'তৈরি ও সংরক্ষণ হচ্ছে...')
-            : tx(
-                language,
-                'Generate & Save Official Landscape Certificate',
-                'অফিসিয়াল ল্যান্ডস্কেপ সনদপত্র তৈরি ও সংরক্ষণ করুন'
-              )}
+            ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+            : existingCertForSelection
+              ? tx(
+                  language,
+                  `Retrieve Existing Certificate (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`,
+                  `বিদ্যমান সনদপত্র লোড করুন (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`
+                )
+              : tx(
+                  language,
+                  'Generate & Save Official Landscape Certificate',
+                  'অফিসিয়াল ল্যান্ডস্কেপ সনদপত্র তৈরি ও সংরক্ষণ করুন'
+                )}
         </button>
       </form>
 
-      {/* Printable Formal A4 Landscape Certificate Preview */}
+      {/* Printable Formal A4 Landscape Certificate Preview — Strictly English */}
       {displayCert && displayBody && (
         <div className="overflow-x-auto pb-1">
           <div className="print-landscape-sheet relative bg-[#FFFDF7] rounded-2xl border-[6px] border-double border-[#0B3B8C] p-6 sm:p-9 shadow-sm min-w-[780px] aspect-[297/210] flex flex-col justify-between print:rounded-none print:shadow-none print:min-w-0">
@@ -642,81 +1005,71 @@ export const CertificatesPage: React.FC = () => {
             <div className="pointer-events-none absolute inset-2.5 rounded-xl border-2 border-[#D4A017]" />
             <div className="pointer-events-none absolute inset-4 rounded-lg border border-[#0B3B8C]/25" />
 
-            {/* Top Institutional Header + Exact 3-Column Metadata Row */}
-            <div className="relative z-10 border-b-2 border-[#D4A017] pb-4">
-              <div className="flex items-center justify-between gap-4">
-                {/* School Logo */}
-                <div className="w-20 h-20 rounded-full bg-white p-1 border-2 border-[#D4A017] overflow-hidden shrink-0 shadow-xs">
+            {/* Exact Certificate Header Layout */}
+            <div className="relative z-10 border-b-2 border-[#D4A017] pb-3.5">
+              {/* Top Row: Far-Left School Code | Far-Right EMIS Code */}
+              <div className="flex justify-between items-center gap-2 text-[11px] sm:text-xs font-bold text-[#0B3B8C] font-mono-num">
+                <span>{englishHeader.schoolCodeLabel}</span>
+                <div className="flex items-center gap-2">
+                  {displayCert.id === 'draft_preview' && (
+                    <span className="no-print inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold uppercase font-sans">
+                      Draft
+                    </span>
+                  )}
+                  <span>{englishHeader.emisCodeLabel}</span>
+                </div>
+              </div>
+
+              {/* Center Branding Block: Logo + School Name + Council Bazar Address + ESTD-2024 */}
+              <div className="mt-1.5 text-center flex flex-col items-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white p-1 border-2 border-[#D4A017] overflow-hidden shadow-xs">
                   <img
                     src={schoolLogoUrl}
-                    alt={printableMeta.primaryName}
+                    alt={englishHeader.schoolName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full rounded-full object-contain"
                   />
                 </div>
+                <h2 className="mt-1.5 text-xl sm:text-2xl font-extrabold text-[#0B3B8C] tracking-tight font-serif leading-tight">
+                  {englishHeader.schoolName}
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-[13px] text-[#475569] font-semibold leading-snug">
+                  {englishHeader.locationLine}
+                </p>
+                <p className="mt-0.5 text-[11px] sm:text-xs font-semibold text-[#0B3B8C] tracking-wide">
+                  {englishHeader.estdLabel}
+                </p>
+              </div>
+            </div>
 
-                {/* Institution Title & Location */}
-                <div className="flex-1 text-center space-y-1">
-                  <h2 className="text-xl sm:text-2xl font-extrabold text-[#0B3B8C] tracking-tight font-serif">
-                    {printableMeta.primaryName}
-                  </h2>
-                  {language === 'en' && settings.schoolNameBn && (
-                    <p className="text-sm font-bold text-[#1E3A8A]">{settings.schoolNameBn}</p>
-                  )}
-                  <p className="text-xs text-[#475569] font-medium">
-                    {printableMeta.locationLine}
-                  </p>
-                </div>
-
-                {/* Right Spacer / Draft Badge (balanced layout) */}
-                <div className="w-20 shrink-0 text-right hidden sm:block">
-                  {displayCert.id === 'draft_preview' && (
-                    <span className="no-print inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold uppercase">
-                      {tx(language, 'Draft', 'খসড়া')}
-                    </span>
-                  )}
-                </div>
+            {/* Certificate Title Ribbon + Single Reference & Issue Date Row */}
+            <div className="relative z-10 pt-2.5 space-y-2.5">
+              <div className="text-center">
+                <span className="inline-block px-10 py-1.5 rounded-lg bg-[#0B3B8C] border-2 border-[#D4A017] text-white text-base sm:text-lg font-extrabold tracking-wide font-serif shadow-xs">
+                  {getCertificateHeading(displayCert.certType)}
+                </span>
               </div>
 
-              {/* Exact 3-Column Metadata Row directly below School Header */}
-              <div className="mt-3 px-4 py-1.5 rounded-lg bg-[#EFF6FF] border border-[#BFD9FF] grid grid-cols-3 items-center gap-2 text-xs font-extrabold text-[#0B3B8C]">
+              <div className="grid grid-cols-3 items-center gap-2 text-xs sm:text-[13px] font-bold text-[#1E293B] pb-2 border-b border-slate-200/80">
                 <span className="text-left font-mono-num whitespace-nowrap">
-                  {headerMeta.schoolCodeText}
+                  {displayBody.formattedRefNo}
                 </span>
-                <span className="text-center whitespace-nowrap">
-                  {headerMeta.establishedText}
+                <span className="text-center text-[#0B3B8C] whitespace-nowrap">
+                  Educational Year: {displayBody.educationalYear}
                 </span>
                 <span className="text-right whitespace-nowrap">
-                  {headerMeta.emisCodeText}
-                </span>
-              </div>
-
-              {/* Certificate Heading Ribbon — Strictly "Certificate" */}
-              <div className="mt-3 text-center">
-                <span className="inline-block px-10 py-1.5 rounded-lg bg-[#0B3B8C] border-2 border-[#D4A017] text-white text-base sm:text-lg font-extrabold tracking-wide font-serif shadow-xs">
-                  {getCertificateHeading(displayCert.certType, language)}
+                  Issue Date: {displayBody.formattedIssueDate}
                 </span>
               </div>
             </div>
 
-            {/* Ref No & Issue Date */}
-            <div className="relative z-10 flex items-center justify-between text-xs font-mono-num font-bold text-[#334155] pt-3">
-              <span>
-                {tx(language, 'Ref No:', 'স্মারক নং:')} {fmtDigits(displayCert.certificateNo, language)}
-              </span>
-              <span>
-                {tx(language, 'Date of Issue:', 'ইস্যুর তারিখ:')}{' '}
-                {formatDateDMY(displayCert.issueDate, language)}
-              </span>
-            </div>
-
-            {/* Formal Certificate Body */}
-            <div className="relative z-10 space-y-3.5 text-sm sm:text-base leading-8 text-[#0F172A] py-3 px-2 font-serif">
+            {/* Formal Strictly-English Certificate Body */}
+            <div className="relative z-10 space-y-3 text-sm sm:text-[15px] leading-7 sm:leading-8 text-[#0F172A] py-2 px-2 font-serif">
               <p>{displayBody.introParagraph}</p>
 
               {/* Optional Saved GPA / Result Callout (ONLY shown when Add Result is checked & saved) */}
               {displayBody.resultLine && (
-                <div className="rounded-lg bg-amber-50 border border-[#D4A017] px-4 py-2.5 text-[#0B3B8C] font-bold">
+                <div className="rounded-lg bg-amber-50 border border-[#D4A017] px-4 py-2 text-[#0B3B8C] font-bold">
                   {displayBody.resultLine}
                 </div>
               )}
@@ -725,13 +1078,11 @@ export const CertificatesPage: React.FC = () => {
               <p>{displayBody.closingParagraph}</p>
             </div>
 
-            {/* Official Footer Signatures */}
-            <div className="relative z-10 pt-4 flex items-end justify-between text-xs px-2">
+            {/* Official English Footer Signatures */}
+            <div className="relative z-10 pt-3 flex items-end justify-between text-xs px-2">
               <div className="text-center">
-                <div className="w-40 border-b-2 border-[#0F172A] h-10" />
-                <p className="mt-1.5 font-bold text-[#475569]">
-                  {tx(language, 'Office Seal & Date', 'অফিস সিল ও তারিখ')}
-                </p>
+                <div className="w-40 border-b-2 border-[#0F172A] h-9" />
+                <p className="mt-1.5 font-bold text-[#475569]">Office Seal & Date</p>
               </div>
 
               <div className="hidden sm:flex w-16 h-16 rounded-full border-2 border-[#D4A017] items-center justify-center">
@@ -742,32 +1093,31 @@ export const CertificatesPage: React.FC = () => {
               </div>
 
               <div className="text-center">
-                <div className="w-52 border-b-2 border-[#0F172A] h-12 flex items-end justify-center pb-1">
+                <div className="w-52 border-b-2 border-[#0F172A] h-11 flex items-end justify-center pb-1">
                   {settings.headteacherSignature ? (
                     <img
                       src={settings.headteacherSignature}
-                      alt={tx(language, 'Headteacher Signature', 'প্রধান শিক্ষকের স্বাক্ষর')}
+                      alt="Headteacher Signature"
                       referrerPolicy="no-referrer"
-                      className="max-h-11 object-contain"
+                      className="max-h-10 object-contain"
                     />
                   ) : (
                     <span className="italic text-sm text-[#0B3B8C] font-serif">
-                      {getLocalizedHeadteacherName(settings)}
+                      {englishHeader.headteacherName}
                     </span>
                   )}
                 </div>
                 <p className="mt-1.5 font-extrabold text-[#0F172A]">
-                  {tx(language, 'Headteacher', 'প্রধান শিক্ষক')} ·{' '}
-                  {getLocalizedHeadteacherName(settings)}
+                  Headteacher · {englishHeader.headteacherName}
                 </p>
-                <p className="text-[11px] text-[#475569]">{printableMeta.primaryName}</p>
+                <p className="text-[11px] text-[#475569]">{englishHeader.schoolName}</p>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Issued Certificates Registry with Preview & Download on Every Row */}
+      {/* Issued Certificates Registry with Preview & Direct PDF Re-download on Every Row */}
       {certificates.length > 0 && (
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E4E6EB] text-sm font-bold text-[#050505]">
@@ -775,54 +1125,62 @@ export const CertificatesPage: React.FC = () => {
             {fmtDigits(certificates.length, language)})
           </div>
           <div className="divide-y divide-[#E4E6EB]">
-            {certificates.map((c) => (
-              <div
-                key={c.id}
-                className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap hover:bg-[#F7F8FA]"
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelectedIssuedCert(c)}
-                  className="text-left min-w-0 flex-1"
+            {certificates.map((c) => {
+              const refYearMatch = String(c.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
+              const certYear = normalizeEducationalYear(
+                c.session || (refYearMatch ? refYearMatch[1] : ''),
+                c.issueDate
+              );
+              return (
+                <div
+                  key={c.id}
+                  className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap hover:bg-[#F7F8FA]"
                 >
-                  <p className="text-sm font-bold text-[#050505] truncate">
-                    {c.studentName} · {getCertificateShortLabel(c.certType, language)}
-                    {c.includeResult && c.gpa && (
-                      <span className="ml-2 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-mono-num font-extrabold text-amber-800">
-                        GPA {fmtDigits(c.gpa, language)}
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-xs text-[#65676B] font-mono-num mt-0.5">
-                    {fmtDigits(c.certificateNo, language)} · {localizeClassName(c.className, language)}{' '}
-                    · {formatDateDMY(c.issueDate, language)}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIssuedCert(c)}
+                    className="text-left min-w-0 flex-1"
+                  >
+                    <p className="text-sm font-bold text-[#050505] truncate">
+                      {c.studentName} · {getCertificateShortLabel(c.certType, language)}
+                      {c.includeResult && c.gpa && (
+                        <span className="ml-2 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-mono-num font-extrabold text-amber-800">
+                          GPA {c.gpa}
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-[#65676B] font-mono-num mt-0.5">
+                      {formatCertificateRefDisplay(c.certificateNo)} · Class {c.className} ·
+                      Educational Year: {certYear} · Issue Date:{' '}
+                      {formatCertificateIssueDateEn(certYear)}
+                    </p>
+                  </button>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedIssuedCert(c);
-                      void openCertificatePreviewModal(c);
-                    }}
-                    className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportBusy}
-                    onClick={() => void handleDirectDownloadCertificate(c)}
-                    className="min-h-[34px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {tx(language, 'Download', 'ডাউনলোড')}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedIssuedCert(c);
+                        void openCertificatePreviewModal(c);
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportBusy}
+                      onClick={() => void handleDirectDownloadPdf(c)}
+                      className="min-h-[34px] px-3 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {tx(language, 'PDF', 'PDF')}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -832,10 +1190,19 @@ export const CertificatesPage: React.FC = () => {
         open={previewState.open}
         title={previewState.title}
         subtitle={previewState.subtitle}
-        orientationBadge={tx(language, 'A4 Landscape', 'A4 ল্যান্ডস্কেপ')}
+        orientationBadge="A4 Landscape"
         imageDataUrl={previewState.imageDataUrl}
-        filename={previewState.filename}
+        filename={previewState.pngFilename}
         loading={previewState.loading}
+        downloadPdfLabel={tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+        onDownloadPdf={() => {
+          if (!previewState.rendered) return;
+          downloadLandscapeCertificatePdf(previewState.rendered, previewState.pdfFilename);
+          pushToast(
+            'success',
+            tx(language, 'Certificate PDF downloaded', 'সনদপত্র PDF ডাউনলোড হয়েছে')
+          );
+        }}
         onPrint={() => {
           setPreviewState((prev) => ({ ...prev, open: false }));
           setTimeout(() => window.print(), 150);

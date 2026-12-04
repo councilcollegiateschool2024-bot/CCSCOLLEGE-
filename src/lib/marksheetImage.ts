@@ -1,6 +1,11 @@
 import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
-import { formatDateDMY, localizeExamName, resolveSchoolLogoUrl } from './utils';
+import {
+  formatDateDMY,
+  localizeExamName,
+  resolveSchoolLogoUrl,
+  stripRangpurFromAddress,
+} from './utils';
 import type { ExamResultRecord, MarksheetVerificationRecord, SchoolSettings, StudentRecord } from '../types';
 
 const SUBJECT_BN_MAP: Record<string, string> = {
@@ -107,8 +112,12 @@ export function buildMarksheetRecordFromLocal(
     classTotalStudents: peers.length > 0 ? peers.length : undefined,
     schoolName: settings.schoolName || 'Council Collegiate School and College',
     schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
-    eiin: settings.eiin || '',
-    address: settings.address || '',
+    eiin: settings.eiin || '108452',
+    schoolCode: settings.schoolCode || '491957',
+    emisCode: settings.emisCode || '00702040143',
+    establishedYear: settings.establishedYear || '2024',
+    address:
+      stripRangpurFromAddress(settings.address) || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
     schoolLogoUrl: resolveSchoolLogoUrl(settings.schoolLogoUrl),
     headteacherName: settings.headteacherName || '',
     headteacherNameBn: settings.headteacherNameBn || '',
@@ -253,34 +262,59 @@ export async function renderMarksheetToPngDataUrl(
     ctx.restore();
   }
 
-  // School Name & Address
+  // School Name, Address, ESTD-2024 & Official Codes
   ctx.textAlign = 'center';
   ctx.fillStyle = '#1B365D';
-  ctx.font = `bold 44px ${fontSerif}`;
+  ctx.font = `bold 43px ${fontSerif}`;
   const schoolTitle =
     language === 'bn'
       ? record.schoolNameBn || record.schoolName
       : record.schoolName;
-  ctx.fillText(truncateText(ctx, schoolTitle, 1080), W / 2 + 30, y + 48);
+  ctx.fillText(truncateText(ctx, schoolTitle, 1080), W / 2 + 30, y + 40);
 
-  if (record.schoolNameBn && language === 'en') {
+  const hasBnSubtitle = Boolean(record.schoolNameBn && language === 'en');
+  if (hasBnSubtitle && record.schoolNameBn) {
     ctx.fillStyle = '#334155';
-    ctx.font = `600 24px "Hind Siliguri", "Noto Sans Bengali", sans-serif`;
-    ctx.fillText(truncateText(ctx, record.schoolNameBn, 1000), W / 2 + 30, y + 86);
+    ctx.font = `600 22px "Hind Siliguri", "Noto Sans Bengali", sans-serif`;
+    ctx.fillText(truncateText(ctx, record.schoolNameBn, 1000), W / 2 + 30, y + 74);
   }
 
+  const cleanAddress =
+    stripRangpurFromAddress(record.address) ||
+    (language === 'bn'
+      ? '১নং ধর্মগড়, রানীসংকৈল, ঠাকুরগাঁও'
+      : 'No. 1 Dharmagarh, Ranishankail, Thakurgaon');
+  const estdYear = record.establishedYear || '2024';
+  const estdText =
+    language === 'bn'
+      ? `স্থাপিত-${fmtDigits(estdYear, 'bn')}`
+      : `ESTD-${estdYear}`;
+
   ctx.fillStyle = '#475569';
-  ctx.font = `500 21px ${fontSans}`;
-  const subLine = [
-    record.address,
-    record.eiin ? `${tx(language, 'EIIN', 'ইআইআইএন')}: ${fmtDigits(record.eiin, language)}` : '',
-  ]
-    .filter(Boolean)
-    .join('  •  ');
-  ctx.fillText(truncateText(ctx, subLine, 1100), W / 2 + 30, y + 122);
+  ctx.font = `500 19px ${fontSans}`;
+  ctx.fillText(
+    truncateText(ctx, `${cleanAddress}  •  ${estdText}`, 1080),
+    W / 2 + 30,
+    hasBnSubtitle ? y + 106 : y + 84
+  );
+
+  const codeSegments = [
+    record.eiin
+      ? `${tx(language, 'EIIN', 'ইআইআইএন')}: ${fmtDigits(record.eiin, language)}`
+      : `${tx(language, 'EIIN', 'ইআইআইএন')}: ${fmtDigits('108452', language)}`,
+    `${tx(language, 'School Code', 'স্কুল কোড')}: ${fmtDigits(record.schoolCode || '491957', language)}`,
+    `${tx(language, 'EMIS', 'ইএমআইএস')}: ${fmtDigits(record.emisCode || '00702040143', language)}`,
+  ];
+  ctx.fillStyle = '#1B365D';
+  ctx.font = `600 18px ${fontSans}`;
+  ctx.fillText(
+    truncateText(ctx, codeSegments.join('  •  '), 1080),
+    W / 2 + 30,
+    hasBnSubtitle ? y + 136 : y + 116
+  );
 
   // Official MarkSheet Ribbon
-  y += 162;
+  y += 164;
   drawRoundedRect(ctx, W / 2 - 260, y, 520, 62, 12);
   ctx.fillStyle = '#1B365D';
   ctx.fill();
