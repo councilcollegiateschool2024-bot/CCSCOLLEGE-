@@ -159,6 +159,7 @@ const PortalShell: React.FC = () => {
   const [studentsInitialClass, setStudentsInitialClass] = useState<string | null>(null);
   const [studentsClassNonce, setStudentsClassNonce] = useState(0);
   const [openPasswordSettingsNonce, setOpenPasswordSettingsNonce] = useState(0);
+  const [openPersonalInfoNonce, setOpenPersonalInfoNonce] = useState(0);
   const [showCloudRestoreBox, setShowCloudRestoreBox] = useState(false);
   const [cloudRestoreUrlInput, setCloudRestoreUrlInput] = useState<string>(
     () => resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl)
@@ -1605,10 +1606,16 @@ const PortalShell: React.FC = () => {
     return <MenuIcon className={`w-5 h-5 ${active ? 'text-[#1877F2]' : 'text-[#65676B]'}`} />;
   };
 
+  const handleOpenPersonalSettings = () => {
+    setActiveSubPage(null);
+    setActiveTab('menu');
+    setOpenPersonalInfoNonce((n) => n + 1);
+  };
+
   const renderSubPage = (page: SubPageId) => {
     switch (page) {
       case 'profile':
-        return <ProfilePage />;
+        return <ProfilePage onOpenPersonalSettings={handleOpenPersonalSettings} />;
       case 'notices':
         return <NoticesTab />;
       case 'students':
@@ -2003,7 +2010,7 @@ const PortalShell: React.FC = () => {
                 onOpenSubPage={handleOpenSubPage}
               />
             ) : activeTab === 'profile' ? (
-              <ProfilePage />
+              <ProfilePage onOpenPersonalSettings={handleOpenPersonalSettings} />
             ) : activeTab === 'attendance' || activeTab === 'qr_scanner' ? (
               <AttendanceTab
                 initialView={
@@ -2020,6 +2027,7 @@ const PortalShell: React.FC = () => {
               <MenuTab
                 onOpenSubPage={handleOpenSubPage}
                 openChangePasswordNonce={openPasswordSettingsNonce}
+                openPersonalInfoNonce={openPersonalInfoNonce}
               />
             )}
           </div>

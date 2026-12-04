@@ -33,6 +33,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserCog,
   UserPlus,
   Users,
   Wallet,
@@ -65,19 +66,20 @@ import {
   type UserProfile,
   type UserRole,
 } from '../../types';
-import { ChangePasswordSection } from '../ChangePasswordSection';
 import { ConfirmModal } from '../ConfirmModal';
 import { FeeStructureEditor } from '../FeeStructureEditor';
 import { MarkSystemEditor } from '../MarkSystemEditor';
 import { OfficialSchoolProfileCard } from '../OfficialSchoolProfileCard';
+import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
 
 interface MenuTabProps {
   onOpenSubPage: (page: SubPageId) => void;
   openChangePasswordNonce?: number;
+  openPersonalInfoNonce?: number;
 }
 
 type AccordionKey =
-  | 'change_password'
+  | 'personal_info'
   | 'roles'
   | 'class_teachers'
   | 'gps'
@@ -89,6 +91,7 @@ type AccordionKey =
 export const MenuTab: React.FC<MenuTabProps> = ({
   onOpenSubPage,
   openChangePasswordNonce = 0,
+  openPersonalInfoNonce = 0,
 }) => {
   const {
     authUser,
@@ -121,13 +124,26 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   const [aboutSchoolOpen, setAboutSchoolOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openAccordion, setOpenAccordion] = useState<AccordionKey | null>(null);
+  const [personalInfoInitialTab, setPersonalInfoInitialTab] = useState<'profile' | 'password'>('profile');
+  const [personalInfoTabNonce, setPersonalInfoTabNonce] = useState(0);
 
   useEffect(() => {
     if (openChangePasswordNonce > 0) {
       setSettingsOpen(true);
-      setOpenAccordion('change_password');
+      setOpenAccordion('personal_info');
+      setPersonalInfoInitialTab('password');
+      setPersonalInfoTabNonce((n) => n + 1);
     }
   }, [openChangePasswordNonce]);
+
+  useEffect(() => {
+    if (openPersonalInfoNonce > 0) {
+      setSettingsOpen(true);
+      setOpenAccordion('personal_info');
+      setPersonalInfoInitialTab('profile');
+      setPersonalInfoTabNonce((n) => n + 1);
+    }
+  }, [openPersonalInfoNonce]);
   const [savingSection, setSavingSection] = useState<string | null>(null);
   const [capturingGps, setCapturingGps] = useState(false);
   const [gdriveUrlInput, setGdriveUrlInput] = useState<string>(
@@ -696,13 +712,13 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                   {canEditSettings
                     ? tx(
                         language,
-                        'Language, Change Password, School Info, Exam/Mark Settings, GPS, SMS & Cloud Backup',
-                        'ভাষা, পাসওয়ার্ড পরিবর্তন, বিদ্যালয়ের তথ্য, নম্বর সেটিংস, জিপিএস, এসএমএস ও ক্লাউড ব্যাকআপ'
+                        'Language, My Personal Information, School Info, Exam/Mark Settings, GPS, SMS & Cloud Backup',
+                        'ভাষা, আমার ব্যক্তিগত তথ্য, বিদ্যালয়ের তথ্য, নম্বর সেটিংস, জিপিএস, এসএমএস ও ক্লাউড ব্যাকআপ'
                       )
                     : tx(
                         language,
-                        'App Language, Change Password & Preferences',
-                        'অ্যাপের ভাষা, পাসওয়ার্ড পরিবর্তন ও পছন্দসমূহ'
+                        'App Language, My Personal Information & Password',
+                        'অ্যাপের ভাষা, আমার ব্যক্তিগত তথ্য ও পাসওয়ার্ড পরিবর্তন'
                       )}
                 </p>
               </div>
@@ -761,46 +777,51 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 </div>
               </div>
 
-              {/* Change Password Section (Visible to EVERY logged-in role inside Settings) */}
+              {/* My Personal Information (Edit Profile + Photo + Change Password — Visible to EVERY role) */}
               <div>
                 <button
                   type="button"
-                  aria-expanded={openAccordion === 'change_password'}
-                  onClick={() => toggleAccordion('change_password')}
+                  aria-expanded={openAccordion === 'personal_info'}
+                  onClick={() => toggleAccordion('personal_info')}
                   className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-full bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                      <KeyRound className="w-5 h-5" />
+                    <span className="w-9 h-9 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                      <UserCog className="w-5 h-5" />
                     </span>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-[#050505]">
-                          {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
+                          {tx(language, 'My Personal Information', 'আমার ব্যক্তিগত তথ্য')}
                         </span>
                         {currentProfile?.usingDefaultPassword && (
                           <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                            {tx(language, 'Action Recommended', 'পরিবর্তন করুন')}
+                            {tx(language, 'Update Password', 'পাসওয়ার্ড পরিবর্তন')}
                           </span>
                         )}
                       </div>
                       <p className="text-[11px] text-[#65676B] truncate">
                         {tx(
                           language,
-                          'Update password or verify via SMS OTP if forgotten',
-                          'পাসওয়ার্ড হালনাগাদ অথবা মনে না থাকলে OTP দিয়ে পরিবর্তন করুন'
+                          'Edit profile photo, personal details, qualification, phone & change password',
+                          'প্রোফাইল ছবি, নাম, যোগ্যতা, মোবাইল নম্বর ও পাসওয়ার্ড পরিবর্তন করুন'
                         )}
                       </p>
                     </div>
                   </div>
                   <ChevronDown
                     className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
-                      openAccordion === 'change_password' ? 'rotate-180' : ''
+                      openAccordion === 'personal_info' ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
-                {openAccordion === 'change_password' && <ChangePasswordSection />}
+                {openAccordion === 'personal_info' && (
+                  <PersonalInfoSettingsSection
+                    initialTab={personalInfoInitialTab}
+                    tabNonce={personalInfoTabNonce}
+                  />
+                )}
               </div>
 
               {canEditSettings && (
