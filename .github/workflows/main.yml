@@ -45,8 +45,9 @@ jobs:
               cp /tmp/MainActivity.java android/app/src/main/java/com/ccscollege/app/MainActivity.java
             fi
           fi
+          rm -f android/app/src/main/java/com/ccscollege/app/MainActivity.kt
           # Remove deprecated kotlin-android / kotlin-gradle-plugin (AGP 9+ has built-in Kotlin)
-          # and explicitly enforce compileSdk = 35 + ACCESS_NETWORK_STATE permission
+          # and strictly enforce compileSdk = 37 & targetSdk = 37 (preventing android-35)
           node -e '
             const fs = require("fs");
 
@@ -60,8 +61,8 @@ jobs:
             const varsGradle = "android/variables.gradle";
             if (fs.existsSync(varsGradle)) {
               let vg = fs.readFileSync(varsGradle, "utf8");
-              vg = vg.replace(/compileSdkVersion\s*=\s*\d+/, "compileSdkVersion = 35");
-              vg = vg.replace(/targetSdkVersion\s*=\s*\d+/, "targetSdkVersion = 35");
+              vg = vg.replace(/compileSdkVersion\s*=\s*[^\n]+/g, "compileSdkVersion = 37");
+              vg = vg.replace(/targetSdkVersion\s*=\s*[^\n]+/g, "targetSdkVersion = 37");
               fs.writeFileSync(varsGradle, vg);
             }
 
@@ -72,9 +73,14 @@ jobs:
               ag = ag.replace(/^\s*id\s*\(?["\x27](kotlin-android|org\.jetbrains\.kotlin\.android)["\x27]\)?[^\n]*\n?/gm, "");
               ag = ag.replace(/\n?\s*kotlinOptions\s*\{[^}]*\}\s*\n?/g, "\n");
               if (/^\s*compileSdk(Version)?\s*[=\s]/m.test(ag)) {
-                ag = ag.replace(/^\s*compileSdk(Version)?\s*[=\s][^\n]*/m, "    compileSdk = 35");
+                ag = ag.replace(/^\s*compileSdk(Version)?\s*[=\s][^\n]*/m, "    compileSdk = 37");
               } else {
-                ag = ag.replace(/(android\s*\{)/, "$1\n    compileSdk = 35");
+                ag = ag.replace(/(android\s*\{)/, "$1\n    compileSdk = 37");
+              }
+              if (/^\s*targetSdk(Version)?\s*[=\s]/m.test(ag)) {
+                ag = ag.replace(/^\s*targetSdk(Version)?\s*[=\s][^\n]*/m, "        targetSdk = 37");
+              } else {
+                ag = ag.replace(/(defaultConfig\s*\{)/, "$1\n        targetSdk = 37");
               }
               fs.writeFileSync(appGradle, ag);
             }
