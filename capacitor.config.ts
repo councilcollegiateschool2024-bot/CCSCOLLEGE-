@@ -16,7 +16,7 @@ interface CapacitorConfigShape {
 }
 
 export const ONLINE_APP_URL =
-  'https://councilcollegiateschool2024-bot.github.io/ccs-college-2024/';
+  'https://councilcollegiateschool2024-bot.github.io/CCSCOLLEGE-/';
 
 const config: CapacitorConfigShape = {
   appId: 'com.ccscollege.app',

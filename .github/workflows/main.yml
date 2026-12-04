@@ -34,61 +34,61 @@ jobs:
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
           rm -f capacitor.config.json
           if [ ! -f "android/gradlew" ]; then
-            if [ -f "android/app/src/main/java/com/ccscollege/app/MainActivity.kt" ]; then
-              cp android/app/src/main/java/com/ccscollege/app/MainActivity.kt /tmp/MainActivity.kt
+            if [ -f "android/app/src/main/java/com/ccscollege/app/MainActivity.java" ]; then
+              cp android/app/src/main/java/com/ccscollege/app/MainActivity.java /tmp/MainActivity.java
             fi
             rm -rf android
             npx cap add android
-            if [ -f "/tmp/MainActivity.kt" ]; then
-              rm -f android/app/src/main/java/com/ccscollege/app/MainActivity.java
+            if [ -f "/tmp/MainActivity.java" ]; then
+              rm -f android/app/src/main/java/com/ccscollege/app/MainActivity.kt
               mkdir -p android/app/src/main/java/com/ccscollege/app
-              cp /tmp/MainActivity.kt android/app/src/main/java/com/ccscollege/app/MainActivity.kt
+              cp /tmp/MainActivity.java android/app/src/main/java/com/ccscollege/app/MainActivity.java
             fi
           fi
-          # Ensure Kotlin Android plugin & JVM target alignment so MainActivity.kt compiles cleanly
+          # Remove deprecated kotlin-android / kotlin-gradle-plugin (AGP 9+ has built-in Kotlin)
+          # and explicitly enforce compileSdk = 35 + ACCESS_NETWORK_STATE permission
           node -e '
             const fs = require("fs");
+
             const rootGradle = "android/build.gradle";
-            let rg = fs.readFileSync(rootGradle, "utf8");
-            if (!rg.includes("kotlin-gradle-plugin")) {
-              rg = rg.replace(
-                /(com\.android\.tools\.build:gradle[^\n]*\n)/,
-                "$1        classpath \"org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21\"\n"
-              );
+            if (fs.existsSync(rootGradle)) {
+              let rg = fs.readFileSync(rootGradle, "utf8");
+              rg = rg.replace(/^\s*classpath\s+["\x27]org\.jetbrains\.kotlin:kotlin-gradle-plugin:[^\n]*\n?/gm, "");
               fs.writeFileSync(rootGradle, rg);
             }
+
+            const varsGradle = "android/variables.gradle";
+            if (fs.existsSync(varsGradle)) {
+              let vg = fs.readFileSync(varsGradle, "utf8");
+              vg = vg.replace(/compileSdkVersion\s*=\s*\d+/, "compileSdkVersion = 35");
+              vg = vg.replace(/targetSdkVersion\s*=\s*\d+/, "targetSdkVersion = 35");
+              fs.writeFileSync(varsGradle, vg);
+            }
+
             const appGradle = "android/app/build.gradle";
-            let ag = fs.readFileSync(appGradle, "utf8");
-            if (!ag.includes("kotlin-android") && !ag.includes("org.jetbrains.kotlin.android")) {
-              if (ag.includes("apply plugin: \x27com.android.application\x27")) {
-                ag = ag.replace(
-                  "apply plugin: \x27com.android.application\x27",
-                  "apply plugin: \x27com.android.application\x27\napply plugin: \x27kotlin-android\x27"
-                );
-              } else if (ag.includes("id \x27com.android.application\x27")) {
-                ag = ag.replace(
-                  "id \x27com.android.application\x27",
-                  "id \x27com.android.application\x27\n    id \x27org.jetbrains.kotlin.android\x27"
-                );
+            if (fs.existsSync(appGradle)) {
+              let ag = fs.readFileSync(appGradle, "utf8");
+              ag = ag.replace(/^\s*apply\s+plugin:\s*["\x27](kotlin-android|org\.jetbrains\.kotlin\.android)["\x27]\s*\n?/gm, "");
+              ag = ag.replace(/^\s*id\s*\(?["\x27](kotlin-android|org\.jetbrains\.kotlin\.android)["\x27]\)?[^\n]*\n?/gm, "");
+              ag = ag.replace(/\n?\s*kotlinOptions\s*\{[^}]*\}\s*\n?/g, "\n");
+              if (/^\s*compileSdk(Version)?\s*[=\s]/m.test(ag)) {
+                ag = ag.replace(/^\s*compileSdk(Version)?\s*[=\s][^\n]*/m, "    compileSdk = 35");
+              } else {
+                ag = ag.replace(/(android\s*\{)/, "$1\n    compileSdk = 35");
               }
+              fs.writeFileSync(appGradle, ag);
             }
-            if (!ag.includes("kotlinOptions")) {
-              const jvmMatch = ag.match(/VERSION_(\d+)/);
-              const target = jvmMatch ? jvmMatch[1] : "21";
-              ag = ag.replace(
-                /(android\s*\{)/,
-                `$1\n    kotlinOptions {\n        jvmTarget = "${target}"\n    }\n`
-              );
-            }
-            fs.writeFileSync(appGradle, ag);
+
             const manifest = "android/app/src/main/AndroidManifest.xml";
-            let mf = fs.readFileSync(manifest, "utf8");
-            if (!mf.includes("ACCESS_NETWORK_STATE")) {
-              mf = mf.replace(
-                /(android\.permission\.INTERNET[^\n]*\n)/,
-                "$1    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n"
-              );
-              fs.writeFileSync(manifest, mf);
+            if (fs.existsSync(manifest)) {
+              let mf = fs.readFileSync(manifest, "utf8");
+              if (!mf.includes("ACCESS_NETWORK_STATE")) {
+                mf = mf.replace(
+                  /(android\.permission\.INTERNET[^\n]*\n)/,
+                  "$1    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n"
+                );
+                fs.writeFileSync(manifest, mf);
+              }
             }
           '
           npx cap sync android
