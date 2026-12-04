@@ -551,6 +551,8 @@ interface SchoolContextValue {
   saveAndTestGoogleDriveSync: (url: string) => Promise<void>;
   syncNowToGoogleDrive: () => Promise<void>;
   restoreFromGoogleDrive: (urlOverride?: string) => Promise<void>;
+  isRefreshingAppData: boolean;
+  refreshAppData: (opts?: { silentToast?: boolean }) => Promise<void>;
   activeEntityProfile: EntityProfileTarget | null;
   openEntityProfile: (target: EntityProfileTarget) => void;
   closeEntityProfile: () => void;
@@ -601,6 +603,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return cached?.googleDriveLastSyncAt || getStoredGdriveLastSyncAt() ? 'synced' : 'idle';
   });
   const [cloudSyncError, setCloudSyncError] = useState<string>('');
+  const [isRefreshingAppData, setIsRefreshingAppData] = useState(false);
+  const refreshInFlightRef = useRef(false);
   const syncHydratedRef = useRef(false);
   const lastSyncedFingerprintRef = useRef<string>('');
   const suppressAutoSyncUntilRef = useRef<number>(0);
@@ -5798,6 +5802,263 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [pushToast, restoreSchoolBackup, settings.googleDriveBackupUrl]
   );
 
+  // Unified live refresh for Home Pull-to-Refresh and Home Tab tap:
+  // Re-fetches latest backend state + Google Drive cloud sync (when online), updates localStorage/IndexedDB
+  // immediately without hard-reloading or clearing login state, and shows a subtle confirmation toast.
+  const refreshAppData = useCallback(
+    async (opts?: { silentToast?: boolean }) => {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      setIsRefreshingAppData(true);
+
+      const minDisplayDelay = new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 420);
+      });
+
+      try {
+        // 1. Re-fetch latest live records from backend / local store first
+        if (isMobileMode) {
+          try {
+            await refreshServerState();
+          } catch {
+            // Fall through gracefully to Google Drive / local cache if offline
+          }
+        }
+
+        // 2. Sync with Google Drive Backup Sync API when online & configured
+        const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+        const onlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+        if (onlineNow && isValidGoogleDriveWebhookUrl(activeUrl)) {
+          // If local edits are waiting to be pushed, flush them up first so no local changes are lost
+          const hasPendingLocal =
+            getGdrivePendingSync() ||
+            Boolean(
+              latestFingerprintRef.current &&
+                lastSyncedFingerprintRef.current &&
+                latestFingerprintRef.current !== lastSyncedFingerprintRef.current
+            );
+
+          if (hasPendingLocal && latestSnapshotRef.current) {
+            try {
+              await executeGoogleDrivePush(
+                activeUrl,
+                latestSnapshotRef.current,
+                latestFingerprintRef.current,
+                { silent: true }
+              );
+            } catch {
+              // Keep pending flag for next reconnect
+            }
+          }
+
+          // Pull latest cloud snapshot (bounded by an 8s timeout so slow networks never stall UI)
+          try {
+            const driveResult = await Promise.race([
+              fetchBackupFromGoogleDrive(activeUrl),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8000)),
+            ]);
+
+            if (driveResult && backupHasMeaningfulRecords(driveResult.parsed)) {
+              const { parsed, rawJson } = driveResult;
+              const cloudExportedAt = typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '';
+              const shouldApplyCloud =
+                !hasPendingLocal &&
+                (!cloudLastSyncAt || !cloudExportedAt || cloudExportedAt >= cloudLastSyncAt);
+
+              if (shouldApplyCloud) {
+                suppressAutoSyncUntilRef.current = Date.now() + 5000;
+                saveLocalDbSnapshot(rawJson);
+
+                const nextSettings: SchoolSettings =
+                  parsed.settings && typeof parsed.settings === 'object'
+                    ? {
+                        ...DEFAULT_SCHOOL_SETTINGS,
+                        ...settings,
+                        ...(parsed.settings as Partial<SchoolSettings>),
+                        googleDriveBackupUrl: activeUrl,
+                        language: uiLanguageRef.current,
+                      }
+                    : settings;
+
+                const nextUsers = Array.isArray(parsed.users)
+                  ? (parsed.users as unknown as UserProfile[])
+                  : users;
+                const nextStudents = Array.isArray(parsed.students)
+                  ? (parsed.students as unknown as StudentRecord[])
+                  : students;
+                const nextStaff = Array.isArray(parsed.staff)
+                  ? (parsed.staff as unknown as StaffMember[])
+                  : staff;
+                const nextAttendance = Array.isArray(parsed.attendance)
+                  ? (parsed.attendance as unknown as AttendanceRecord[])
+                  : attendance;
+                const nextNotices = Array.isArray(parsed.notices)
+                  ? (parsed.notices as unknown as NoticeRecord[])
+                  : notices;
+                const nextAdmissions = Array.isArray(parsed.admissions)
+                  ? (parsed.admissions as unknown as AdmissionRecord[])
+                  : admissions;
+                const nextExamRoutines = Array.isArray(parsed.examRoutines)
+                  ? (parsed.examRoutines as unknown as ExamRoutineRecord[])
+                  : examRoutines;
+                const nextExamRoutineSheets = Array.isArray(parsed.examRoutineSheets)
+                  ? (parsed.examRoutineSheets as unknown as MasterExamRoutineRecord[])
+                  : examRoutineSheets;
+                const nextExamSchedules = Array.isArray(parsed.examSchedules)
+                  ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
+                  : examSchedules;
+                const nextResults = Array.isArray(parsed.results)
+                  ? (parsed.results as unknown as ExamResultRecord[])
+                  : results;
+                const nextFees = Array.isArray(parsed.fees)
+                  ? (parsed.fees as unknown as FeeReceiptRecord[])
+                  : fees;
+                const nextTeacherSalaries = Array.isArray(parsed.teacherSalaries)
+                  ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
+                  : teacherSalaries;
+                const nextLeaves = Array.isArray(parsed.leaves)
+                  ? (parsed.leaves as unknown as LeaveRecord[])
+                  : leaves;
+                const nextCertificates = Array.isArray(parsed.certificates)
+                  ? (parsed.certificates as unknown as CertificateRecord[])
+                  : certificates;
+                const nextNotifications = Array.isArray(parsed.notifications)
+                  ? (parsed.notifications as unknown as NotificationRecord[])
+                  : notifications;
+                const nextPhoneRegistry = Array.isArray(parsed.phoneRegistry)
+                  ? (parsed.phoneRegistry as unknown as PhoneRegistryRecord[])
+                  : phoneRegistry;
+
+                // Refresh current user profile seamlessly without ever clearing login session
+                if (currentProfile && nextUsers.length > 0) {
+                  const matchedProfile = nextUsers.find(
+                    (u) =>
+                      u.uid === currentProfile.uid ||
+                      (currentProfile.normalizedPhone &&
+                        u.normalizedPhone === currentProfile.normalizedPhone)
+                  );
+                  if (matchedProfile) {
+                    const mergedProfile: UserProfile = {
+                      ...currentProfile,
+                      ...matchedProfile,
+                      avatarUrl: matchedProfile.avatarUrl || currentProfile.avatarUrl || '',
+                      signatureDataUrl:
+                        matchedProfile.signatureDataUrl || currentProfile.signatureDataUrl || '',
+                    };
+                    setCurrentProfile(mergedProfile);
+                    if (isMobileMode) {
+                      setMobileUser(mergedProfile);
+                    }
+                  }
+                }
+
+                setSettings(nextSettings);
+                if (nextSettings.schoolLogoUrl) {
+                  setCachedSchoolLogo(resolveSchoolLogoUrl(nextSettings.schoolLogoUrl));
+                }
+                setUsers(nextUsers);
+                setStudents(nextStudents);
+                setStaff(nextStaff);
+                setAttendance(nextAttendance);
+                setNotices(nextNotices);
+                setAdmissions(nextAdmissions);
+                setExamRoutines(nextExamRoutines);
+                setExamRoutineSheets(nextExamRoutineSheets);
+                setExamSchedules(nextExamSchedules);
+                setResults(nextResults);
+                setFees(nextFees);
+                setTeacherSalaries(nextTeacherSalaries);
+                setLeaves(nextLeaves);
+                setCertificates(nextCertificates);
+                setNotifications(nextNotifications);
+                setPhoneRegistry(nextPhoneRegistry);
+
+                void persistSchoolSettingsLocally(nextSettings);
+                void persistResultsLocally(nextResults);
+                void persistSchoolSnapshotLocally({
+                  settings: nextSettings,
+                  users: nextUsers,
+                  students: nextStudents,
+                  staff: nextStaff,
+                  attendance: nextAttendance,
+                  notices: nextNotices,
+                  admissions: nextAdmissions,
+                  examRoutines: nextExamRoutines,
+                  examRoutineSheets: nextExamRoutineSheets,
+                  examSchedules: nextExamSchedules,
+                  results: nextResults,
+                  fees: nextFees,
+                  teacherSalaries: nextTeacherSalaries,
+                  leaves: nextLeaves,
+                  certificates: nextCertificates,
+                  notifications: nextNotifications,
+                });
+
+                // Mirror into localStorage/server fallback store cleanly (non-admin 403 ignored safely)
+                if (isMobileMode) {
+                  void runSchoolActionApi('restoreSchoolBackup', {
+                    backup: parsed,
+                    backupUrl: activeUrl,
+                  }).catch(() => {
+                    // Safe no-op for non-admin roles on server mode; local state & localStorage are already updated
+                  });
+                }
+
+                const nowIso = new Date().toISOString();
+                setCloudLastSyncAt(nowIso);
+                setStoredGdriveLastSyncAt(nowIso);
+                setCloudSyncStatus('synced');
+                setCloudSyncError('');
+                setGdrivePendingSync(false);
+              }
+            }
+          } catch {
+            // Graceful offline/network fallback — local data remains intact
+          }
+        } else if (latestSnapshotRef.current) {
+          saveLocalDbSnapshot(latestSnapshotRef.current);
+        }
+      } finally {
+        await minDisplayDelay;
+        setIsRefreshingAppData(false);
+        refreshInFlightRef.current = false;
+      }
+
+      if (!opts?.silentToast) {
+        pushToast(
+          'success',
+          uiLanguageRef.current === 'bn' ? 'তথ্য আপডেট হয়েছে' : 'Updated'
+        );
+      }
+    },
+    [
+      admissions,
+      attendance,
+      certificates,
+      cloudLastSyncAt,
+      currentProfile,
+      examRoutineSheets,
+      examRoutines,
+      examSchedules,
+      executeGoogleDrivePush,
+      fees,
+      isMobileMode,
+      leaves,
+      notices,
+      notifications,
+      phoneRegistry,
+      pushToast,
+      refreshServerState,
+      results,
+      settings,
+      staff,
+      students,
+      teacherSalaries,
+      users,
+    ]
+  );
+
   const effectiveSettings = useMemo<SchoolSettings>(
     () => ({
       ...settings,
@@ -5914,6 +6175,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     saveAndTestGoogleDriveSync,
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
+    isRefreshingAppData,
+    refreshAppData,
     activeEntityProfile,
     openEntityProfile,
     closeEntityProfile,

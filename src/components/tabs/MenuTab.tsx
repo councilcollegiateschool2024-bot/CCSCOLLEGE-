@@ -3,6 +3,7 @@ import {
   Award,
   Banknote,
   Building2,
+  CalendarCheck,
   CalendarClock,
   CalendarDays,
   Check,
@@ -63,6 +64,7 @@ import {
   CLASS_LIST,
   type ClassTeacherAssignment,
   type SubPageId,
+  type TabId,
   type UserProfile,
   type UserRole,
 } from '../../types';
@@ -73,6 +75,7 @@ import { OfficialSchoolProfileCard } from '../OfficialSchoolProfileCard';
 import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
 
 interface MenuTabProps {
+  onNavigateTab?: (tab: TabId) => void;
   onOpenSubPage: (page: SubPageId) => void;
   openChangePasswordNonce?: number;
   openPersonalInfoNonce?: number;
@@ -89,6 +92,7 @@ type AccordionKey =
   | 'backup';
 
 export const MenuTab: React.FC<MenuTabProps> = ({
+  onNavigateTab,
   onOpenSubPage,
   openChangePasswordNonce = 0,
   openPersonalInfoNonce = 0,
@@ -126,22 +130,32 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   const [openAccordion, setOpenAccordion] = useState<AccordionKey | null>(null);
   const [personalInfoInitialTab, setPersonalInfoInitialTab] = useState<'profile' | 'password'>('profile');
   const [personalInfoTabNonce, setPersonalInfoTabNonce] = useState(0);
+  const aboutPanelRef = React.useRef<HTMLDivElement | null>(null);
+  const settingsPanelRef = React.useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (openChangePasswordNonce > 0) {
+      setAboutSchoolOpen(false);
       setSettingsOpen(true);
       setOpenAccordion('personal_info');
       setPersonalInfoInitialTab('password');
       setPersonalInfoTabNonce((n) => n + 1);
+      window.setTimeout(() => {
+        settingsPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     }
   }, [openChangePasswordNonce]);
 
   useEffect(() => {
     if (openPersonalInfoNonce > 0) {
+      setAboutSchoolOpen(false);
       setSettingsOpen(true);
       setOpenAccordion('personal_info');
       setPersonalInfoInitialTab('profile');
       setPersonalInfoTabNonce((n) => n + 1);
+      window.setTimeout(() => {
+        settingsPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     }
   }, [openPersonalInfoNonce]);
   const [savingSection, setSavingSection] = useState<string | null>(null);
@@ -481,257 +495,304 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       ? currentProfile?.fullNameBn || currentProfile?.fullName || authUser?.displayName || 'অতিথি ব্যবহারকারী'
       : currentProfile?.fullName || authUser?.displayName || 'Guest User';
 
-  // All Core Shortcuts — Strict single-language titles & subtitles, ZERO truncation, strictly role-filtered
-  const allShortcuts: Array<{
-    id: SubPageId;
-    title: string;
-    subtitle: string;
+  const pendingUsersCount = users.filter((u) => u.status === 'pending').length;
+
+  const handleToggleAboutSchool = () => {
+    setAboutSchoolOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setSettingsOpen(false);
+        window.setTimeout(() => {
+          aboutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSettings = () => {
+    setSettingsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setAboutSchoolOpen(false);
+        window.setTimeout(() => {
+          settingsPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+      return next;
+    });
+  };
+
+  // Single Unified Menu Grid — ALL options merged together, zero duplicates, strictly role-filtered
+  const unifiedMenuItems: Array<{
+    id: string;
+    label: string;
     icon: React.ReactNode;
-    colorClass: string;
+    iconBg: string;
+    onClick: () => void;
+    visible: boolean;
+    active?: boolean;
+    badgeCount?: number;
   }> = [
     {
+      id: 'attendance',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Attendance', 'আমার হাজিরা')
+          : t.takeAttendance,
+      icon: <CalendarCheck className="w-4 h-4 text-[#1877F2]" />,
+      iconBg: 'bg-[#E7F3FF]',
+      onClick: () => onNavigateTab?.('attendance'),
+      visible: true,
+    },
+    {
       id: 'notices',
-      title: tx(language, 'Notice Board', 'নোটিশ বোর্ড'),
-      subtitle: tx(
-        language,
-        'Official School Notices & Announcements',
-        'বিদ্যালয়ের অফিসিয়াল নোটিশ ও ঘোষণা'
-      ),
-      icon: <Megaphone className="w-6 h-6 text-amber-600" />,
-      colorClass: 'bg-amber-50',
-    },
-    {
-      id: 'students',
-      title: tx(language, 'Students', 'শিক্ষার্থী'),
-      subtitle: tx(language, 'Directory & Promotion', 'তালিকা ও শ্রেণি উত্তীর্ণ'),
-      icon: <GraduationCap className="w-6 h-6 text-[#1877F2]" />,
-      colorClass: 'bg-[#E7F3FF]',
-    },
-    {
-      id: 'staff',
-      title: tx(language, 'Teachers & Staff', 'শিক্ষক ও কর্মচারী'),
-      subtitle: tx(language, 'Directory, Subjects & Management', 'তালিকা, বিষয় ও ব্যবস্থাপনা'),
-      icon: <Users className="w-6 h-6 text-emerald-600" />,
-      colorClass: 'bg-emerald-50',
-    },
-    {
-      id: 'admission',
-      title: tx(language, 'Admission', 'ভর্তি'),
-      subtitle: tx(
-        language,
-        'Applications & Head Teacher Approval',
-        'ভর্তি আবেদন ও প্রধান শিক্ষকের অনুমোদন'
-      ),
-      icon: <UserPlus className="w-6 h-6 text-rose-600" />,
-      colorClass: 'bg-rose-50',
-    },
-    {
-      id: 'admit_card',
-      title: tx(language, 'Admit Card', 'প্রবেশপত্র'),
-      subtitle: tx(
-        language,
-        'Admit Card & Routine Print',
-        'প্রবেশপত্র ও রুটিন প্রিন্ট'
-      ),
-      icon: <FileBadge className="w-6 h-6 text-indigo-600" />,
-      colorClass: 'bg-indigo-50',
-    },
-    {
-      id: 'exam_routine',
-      title: tx(language, 'Exam Routine', 'পরীক্ষার রুটিন'),
-      subtitle: tx(language, 'Schedules & Print', 'সময়সূচি ও প্রিন্ট'),
-      icon: <CalendarDays className="w-6 h-6 text-violet-600" />,
-      colorClass: 'bg-violet-50',
-    },
-    {
-      id: 'results',
-      title: tx(language, 'Results & MarkSheet', 'ফলাফল ও নম্বরপত্র'),
-      subtitle: tx(
-        language,
-        'Marks Entry, Tabulation & MarkSheet',
-        'নম্বর এন্ট্রি, ট্যাবুলেশন ও নম্বরপত্র'
-      ),
-      icon: <FileSpreadsheet className="w-6 h-6 text-amber-600" />,
-      colorClass: 'bg-amber-50',
+      label: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole)
+        ? t.postNotice
+        : tx(language, 'Notice Board', 'নোটিশ বোর্ড'),
+      icon: <Megaphone className="w-4 h-4 text-amber-600" />,
+      iconBg: 'bg-amber-50',
+      onClick: () => onOpenSubPage('notices'),
+      visible: canAccessShortcut(effectiveRole, 'notices'),
     },
     {
       id: 'fees',
-      title:
-        effectiveRole === 'student'
-          ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
-          : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
-      subtitle:
+      label:
         effectiveRole === 'headteacher'
-          ? tx(language, 'Headteacher Collection, Dues & Receipts', 'প্রধান শিক্ষকের ফি সংগ্রহ, বকেয়া ও রসিদ')
-          : effectiveRole === 'admin'
-            ? tx(language, 'Admin Read-Only Fee Reports & Dues', 'অ্যাডমিন শুধু দেখার জন্য ফি রিপোর্ট ও বকেয়া')
-            : effectiveRole === 'student'
-              ? tx(language, 'Paid Receipts & Remaining Due Fees', 'পরিশোধিত রসিদ ও অবশিষ্ট বকেয়া ফি')
-              : tx(language, 'Fee Records & Receipts', 'ফি রেকর্ড ও রসিদ'),
-      icon: <Banknote className="w-6 h-6 text-teal-600" />,
-      colorClass: 'bg-teal-50',
+          ? t.collectFee
+          : effectiveRole === 'student'
+            ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
+            : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
+      icon: <Banknote className="w-4 h-4 text-emerald-600" />,
+      iconBg: 'bg-emerald-50',
+      onClick: () => onOpenSubPage('fees'),
+      visible: canAccessShortcut(effectiveRole, 'fees'),
     },
     {
-      id: 'teacher_salary',
-      title:
-        effectiveRole === 'admin' || effectiveRole === 'headteacher'
-          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন ব্যবস্থাপনা')
-          : tx(language, 'My Salary', 'আমার বেতন হিসাব'),
-      subtitle:
-        effectiveRole === 'admin' || effectiveRole === 'headteacher'
-          ? tx(language, 'Monthly Salary, Due & Advance', 'মাসিক বেতন, বকেয়া ও অগ্রিম হিসাব')
-          : tx(language, 'Personal Salary, Due & Advance Ledger', 'নিজের মাসিক বেতন, বকেয়া ও অগ্রিম'),
-      icon: <Wallet className="w-6 h-6 text-emerald-600" />,
-      colorClass: 'bg-emerald-50',
+      id: 'admit_card',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Admit Card', 'আমার প্রবেশপত্র')
+          : t.admitCard,
+      icon: <FileBadge className="w-4 h-4 text-indigo-600" />,
+      iconBg: 'bg-indigo-50',
+      onClick: () => onOpenSubPage('admit_card'),
+      visible: canAccessShortcut(effectiveRole, 'admit_card'),
+    },
+    {
+      id: 'exam_routine',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'Exam Routine', 'পরীক্ষার রুটিন')
+          : tx(language, 'Exam Schedule', 'পরীক্ষার সময়সূচি'),
+      icon: <CalendarDays className="w-4 h-4 text-violet-600" />,
+      iconBg: 'bg-violet-50',
+      onClick: () => onOpenSubPage('exam_routine'),
+      visible: canAccessShortcut(effectiveRole, 'exam_routine'),
+    },
+    {
+      id: 'admission',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'New Admission', 'নতুন ভর্তি')
+          : tx(language, 'Admission', 'ভর্তি'),
+      icon: <UserPlus className="w-4 h-4 text-rose-600" />,
+      iconBg: 'bg-rose-50',
+      onClick: () => onOpenSubPage('admission'),
+      visible: canAccessShortcut(effectiveRole, 'admission'),
     },
     {
       id: 'qr_scanner',
-      title:
-        effectiveRole === 'student'
-          ? tx(language, 'My QR ID Card', 'আমার কিউআর আইডি কার্ড')
-          : tx(language, 'QR Scanner & ID', 'কিউআর স্ক্যানার ও আইডি'),
-      subtitle:
-        effectiveRole === 'student'
-          ? tx(language, 'Personal Student Identity & QR Card', 'ব্যক্তিগত শিক্ষার্থী পরিচয়পত্র ও কিউআর কার্ড')
-          : tx(language, 'QR Generator & Camera/Image Scanner', 'কিউআর জেনারেটর ও ক্যামেরা/ছবি স্ক্যানার'),
-      icon: <QrCode className="w-6 h-6 text-sky-600" />,
-      colorClass: 'bg-sky-50',
-    },
-    {
-      id: 'certificates',
-      title: tx(language, 'Certificates', 'সনদপত্র'),
-      subtitle: tx(language, 'Certificates & Testimonials', 'সনদপত্র ও প্রশংসাপত্র'),
-      icon: <Award className="w-6 h-6 text-orange-600" />,
-      colorClass: 'bg-orange-50',
+      label: tx(language, 'QR Scanner', 'QR স্ক্যানার'),
+      icon: <QrCode className="w-4 h-4 text-sky-600" />,
+      iconBg: 'bg-sky-50',
+      onClick: () =>
+        onNavigateTab ? onNavigateTab('qr_scanner') : onOpenSubPage('qr_scanner'),
+      visible: canAccessShortcut(effectiveRole, 'qr_scanner'),
     },
     {
       id: 'leaves',
-      title: tx(language, 'Leave Management', 'ছুটি ব্যবস্থাপনা'),
-      subtitle: tx(language, 'Leave Requests, Days & Hours Report', 'ছুটির আবেদন, দিন ও ঘণ্টার রিপোর্ট'),
-      icon: <CalendarClock className="w-6 h-6 text-pink-600" />,
-      colorClass: 'bg-pink-50',
+      label: tx(language, 'Leave Applications', 'ছুটির আবেদন'),
+      icon: <CalendarClock className="w-4 h-4 text-pink-600" />,
+      iconBg: 'bg-pink-50',
+      onClick: () => onOpenSubPage('leaves'),
+      visible: canAccessShortcut(effectiveRole, 'leaves'),
     },
-  ];
-  const shortcuts = allShortcuts.filter((item) => canAccessShortcut(effectiveRole, item.id));
-  const pendingUsersCount = users.filter((u) => u.status === 'pending').length;
+    {
+      id: 'results',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Results', 'আমার ফলাফল')
+          : tx(language, 'Results & Marks', 'ফলাফল ও নম্বর'),
+      icon: <FileSpreadsheet className="w-4 h-4 text-amber-600" />,
+      iconBg: 'bg-amber-50',
+      onClick: () => onOpenSubPage('results'),
+      visible: canAccessShortcut(effectiveRole, 'results'),
+    },
+    {
+      id: 'students',
+      label: tx(language, 'Students', 'শিক্ষার্থী'),
+      icon: <GraduationCap className="w-4 h-4 text-[#1877F2]" />,
+      iconBg: 'bg-[#E7F3FF]',
+      onClick: () => onOpenSubPage('students'),
+      visible: canAccessShortcut(effectiveRole, 'students'),
+    },
+    {
+      id: 'staff',
+      label: tx(language, 'Teachers & Staff', 'শিক্ষক ও কর্মচারী'),
+      icon: <Users className="w-4 h-4 text-emerald-600" />,
+      iconBg: 'bg-emerald-50',
+      onClick: () => onOpenSubPage('staff'),
+      visible: canAccessShortcut(effectiveRole, 'staff'),
+    },
+    {
+      id: 'teacher_salary',
+      label:
+        effectiveRole === 'admin' || effectiveRole === 'headteacher'
+          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন')
+          : tx(language, 'My Salary', 'আমার বেতন'),
+      icon: <Wallet className="w-4 h-4 text-teal-600" />,
+      iconBg: 'bg-teal-50',
+      onClick: () => onOpenSubPage('teacher_salary'),
+      visible: canAccessShortcut(effectiveRole, 'teacher_salary'),
+    },
+    {
+      id: 'certificates',
+      label: tx(language, 'Certificates', 'সনদপত্র'),
+      icon: <Award className="w-4 h-4 text-orange-600" />,
+      iconBg: 'bg-orange-50',
+      onClick: () => onOpenSubPage('certificates'),
+      visible: canAccessShortcut(effectiveRole, 'certificates'),
+    },
+    {
+      id: 'about_school',
+      label: tx(language, 'About School', 'প্রতিষ্ঠানের তথ্য'),
+      icon: <Building2 className="w-4 h-4 text-amber-700" />,
+      iconBg: 'bg-amber-50',
+      onClick: handleToggleAboutSchool,
+      visible: true,
+      active: aboutSchoolOpen,
+    },
+    {
+      id: 'settings',
+      label: tx(language, 'Settings', 'সেটিংস'),
+      icon: <Settings className="w-4 h-4 text-[#1877F2]" />,
+      iconBg: 'bg-[#E7F3FF]',
+      onClick: handleToggleSettings,
+      visible: true,
+      active: settingsOpen,
+      badgeCount: canEditSettings && pendingUsersCount > 0 ? pendingUsersCount : 0,
+    },
+    {
+      id: 'logout',
+      label: t.logOut,
+      icon: <LogOut className="w-4 h-4 text-[#E41E3F]" />,
+      iconBg: 'bg-rose-50',
+      onClick: () => setLogoutConfirmOpen(true),
+      visible: Boolean(authUser),
+    },
+  ].filter((item) => item.visible);
 
   return (
-    <div className="space-y-5 pb-4">
-      {/* 1. "All shortcuts" 2-Column Facebook Menu Grid (NEVER truncated) */}
-      <section className="space-y-2.5">
-        <h3 className="text-sm font-bold text-[#65676B] px-1">{t.allShortcuts}</h3>
-        <div className="grid grid-cols-2 gap-3">
-          {shortcuts.map((card) => (
+    <div className="space-y-4 pb-4 w-full max-w-full overflow-x-hidden">
+      {/* Single Unified 2-Column Menu Grid (All Options Together, Zero Sub-Sections, Zero Duplicates) */}
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
+        <div className="grid grid-cols-2 gap-2">
+          {unifiedMenuItems.map((item) => (
             <button
-              key={card.id}
+              key={item.id}
               type="button"
-              onClick={() => onOpenSubPage(card.id)}
-              className="bg-white rounded-xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] hover:shadow-[0_2px_6px_rgba(0,0,0,0.1)] active:scale-[0.98] transition-all p-3.5 text-left flex flex-col items-start gap-2.5 min-h-[112px]"
+              onClick={item.onClick}
+              aria-expanded={
+                item.id === 'settings'
+                  ? settingsOpen
+                  : item.id === 'about_school'
+                    ? aboutSchoolOpen
+                    : undefined
+              }
+              className={`w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl active:scale-[0.98] transition-all flex items-center gap-2 text-left ${
+                item.active
+                  ? 'bg-[#E7F3FF] ring-1 ring-[#1877F2]'
+                  : 'bg-[#F3F4F6] hover:bg-[#E5E7EB]'
+              }`}
             >
-              <div className={`w-10 h-10 rounded-xl ${card.colorClass} flex items-center justify-center shrink-0`}>
-                {card.icon}
-              </div>
-              <div className="w-full space-y-0.5">
-                <p className="text-sm font-bold text-[#050505] leading-snug break-words">
-                  {card.title}
-                </p>
-                <p className="text-xs text-[#65676B] leading-snug break-words">
-                  {card.subtitle}
-                </p>
-              </div>
+              <span
+                className={`w-7 h-7 rounded-full ${item.iconBg} flex items-center justify-center shrink-0`}
+              >
+                {item.icon}
+              </span>
+              <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate flex-1">
+                {item.label}
+              </span>
+              {item.badgeCount ? (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+                  {fmtDigits(item.badgeCount, language)}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
-      </section>
+      </div>
 
-      {/* 2. Dedicated "About School (প্রতিষ্ঠানের তথ্য)" Section inside Main Menu */}
-      <section className="space-y-2">
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-          <button
-            type="button"
-            aria-expanded={aboutSchoolOpen}
-            onClick={() => setAboutSchoolOpen((prev) => !prev)}
-            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                <Building2 className="w-5 h-5" />
+      {/* Expandable Inline Panel: About School (Opens when "About School" card is tapped) */}
+      {aboutSchoolOpen && (
+        <div
+          ref={aboutPanelRef}
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4" />
               </span>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#050505]">
-                  {tx(language, 'About School', 'প্রতিষ্ঠানের তথ্য')}
-                </p>
-                <p className="text-xs text-[#65676B] truncate">
-                  {tx(
-                    language,
-                    `Official School Information · Code ${settings.schoolCode || '491957'} · EMIS ${settings.emisCode || '00702040143'}`,
-                    `বিদ্যালয়ের অফিসিয়াল তথ্য · কোড ${fmtDigits(settings.schoolCode || '491957', 'bn')} · ইএমআইএস ${fmtDigits(settings.emisCode || '00702040143', 'bn')}`
-                  )}
-                </p>
-              </div>
+              <p className="text-sm font-bold text-[#050505] truncate">
+                {tx(language, 'About School', 'প্রতিষ্ঠানের তথ্য')}
+              </p>
             </div>
-            <ChevronDown
-              className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
-                aboutSchoolOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          {aboutSchoolOpen && (
-            <div className="border-t border-[#E4E6EB]">
-              <OfficialSchoolProfileCard embedded />
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => setAboutSchoolOpen(false)}
+              className="text-xs font-bold text-[#1877F2] hover:underline shrink-0"
+            >
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
+          </div>
+          <OfficialSchoolProfileCard embedded />
         </div>
-      </section>
+      )}
 
-      {/* 3. Unified "Settings" Panel inside Main Menu */}
-      <section className="space-y-2">
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen((prev) => !prev)}
-            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="w-10 h-10 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
-                <Settings className="w-5 h-5" />
+      {/* Expandable Inline Panel: Settings (Opens when "Settings" card is tapped) */}
+      {settingsOpen && (
+        <div
+          ref={settingsPanelRef}
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                <Settings className="w-4 h-4" />
               </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <p className="text-sm font-bold text-[#050505]">
-                    {tx(language, 'Settings', 'সেটিংস')}
-                  </p>
-                  {canEditSettings && pendingUsersCount > 0 && (
-                    <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                      {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-[#65676B] truncate">
-                  {canEditSettings
-                    ? tx(
-                        language,
-                        'Language, My Personal Information, School Info, Exam/Mark Settings, GPS, SMS & Cloud Backup',
-                        'ভাষা, আমার ব্যক্তিগত তথ্য, বিদ্যালয়ের তথ্য, নম্বর সেটিংস, জিপিএস, এসএমএস ও ক্লাউড ব্যাকআপ'
-                      )
-                    : tx(
-                        language,
-                        'App Language, My Personal Information & Password',
-                        'অ্যাপের ভাষা, আমার ব্যক্তিগত তথ্য ও পাসওয়ার্ড পরিবর্তন'
-                      )}
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <p className="text-sm font-bold text-[#050505]">
+                  {tx(language, 'Settings', 'সেটিংস')}
                 </p>
+                {canEditSettings && pendingUsersCount > 0 && (
+                  <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                    {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                  </span>
+                )}
               </div>
             </div>
-            <ChevronDown
-              className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform ${
-                settingsOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className="text-xs font-bold text-[#1877F2] hover:underline shrink-0"
+            >
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
+          </div>
 
-          {settingsOpen && (
-            <div className="border-t border-[#E4E6EB] divide-y divide-[#E4E6EB]">
+          <div className="divide-y divide-[#E4E6EB]">
               {/* App Language Setting (Visible to ALL roles inside Settings) */}
               <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-[#FAFBFD]">
                 <div className="flex items-center gap-3 min-w-0">
@@ -2597,22 +2658,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
             </div>
                 </>
               )}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* 4. Full-Width Log Out Button at bottom of Menu */}
-      {authUser && (
-        <div className="pt-1">
-          <button
-            type="button"
-            onClick={() => setLogoutConfirmOpen(true)}
-            className="w-full min-h-[46px] rounded-xl bg-[#E4E6EB] hover:bg-[#D8DADF] text-[#050505] text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-          >
-            <LogOut className="w-4 h-4" />
-            {t.logOut}
-          </button>
+          </div>
         </div>
       )}
 

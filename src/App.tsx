@@ -149,6 +149,7 @@ const PortalShell: React.FC = () => {
     autoRestoringFromDrive,
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
+    refreshAppData,
   } = useSchool();
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
@@ -585,6 +586,9 @@ const PortalShell: React.FC = () => {
       setActiveTab(tab);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (tab === 'home') {
+      void refreshAppData();
+    }
   };
 
   const handleOpenSubPage = (page: SubPageId) => {
@@ -2025,6 +2029,7 @@ const PortalShell: React.FC = () => {
               />
             ) : (
               <MenuTab
+                onNavigateTab={handleSelectTab}
                 onOpenSubPage={handleOpenSubPage}
                 openChangePasswordNonce={openPasswordSettingsNonce}
                 openPersonalInfoNonce={openPersonalInfoNonce}

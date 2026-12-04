@@ -1,9 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Banknote,
   CalendarCheck,
-  CalendarDays,
   CheckCircle2,
   Clock,
   FileBadge,
@@ -12,9 +11,8 @@ import {
   Megaphone,
   Paperclip,
   Pin,
-  QrCode,
+  RefreshCw,
   User,
-  UserPlus,
   Users,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
@@ -55,10 +53,121 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     leaves,
     results,
     fees,
+    isRefreshingAppData,
+    refreshAppData,
   } = useSchool();
 
   const t = getUiText(language);
   const today = getTodayISO();
+
+  // Facebook-style Pull-to-Refresh touch gesture state (activates only when scrolled to top)
+  const [pullDistance, setPullDistance] = useState(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+  const pullActiveRef = useRef(false);
+  const PULL_TRIGGER_PX = 52;
+
+  const isAtPageTop = () => {
+    const winY = typeof window !== 'undefined' ? window.scrollY || window.pageYOffset || 0 : 0;
+    const docY =
+      typeof document !== 'undefined'
+        ? document.documentElement.scrollTop || document.body.scrollTop || 0
+        : 0;
+    return winY <= 2 && docY <= 2;
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isRefreshingAppData || e.touches.length !== 1) return;
+    if (!isAtPageTop()) {
+      touchStartYRef.current = null;
+      touchStartXRef.current = null;
+      pullActiveRef.current = false;
+      return;
+    }
+    touchStartYRef.current = e.touches[0].clientY;
+    touchStartXRef.current = e.touches[0].clientX;
+    pullActiveRef.current = false;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isRefreshingAppData || touchStartYRef.current === null || touchStartXRef.current === null) {
+      return;
+    }
+    if (!isAtPageTop()) {
+      touchStartYRef.current = null;
+      touchStartXRef.current = null;
+      pullActiveRef.current = false;
+      if (pullDistance !== 0) setPullDistance(0);
+      return;
+    }
+    const currentY = e.touches[0].clientY;
+    const currentX = e.touches[0].clientX;
+    const dy = currentY - touchStartYRef.current;
+    const dx = Math.abs(currentX - touchStartXRef.current);
+
+    if (dy <= 6 || (!pullActiveRef.current && dx > dy)) {
+      if (pullDistance !== 0 && dy <= 0) setPullDistance(0);
+      return;
+    }
+
+    pullActiveRef.current = true;
+    const damped = Math.min(84, Math.round((dy - 6) * 0.48));
+    setPullDistance(damped);
+  };
+
+  const handleTouchEnd = () => {
+    const shouldRefresh = pullActiveRef.current && pullDistance >= PULL_TRIGGER_PX && !isRefreshingAppData;
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    pullActiveRef.current = false;
+    setPullDistance(0);
+    if (shouldRefresh) {
+      void refreshAppData();
+    }
+  };
+
+  const renderPullRefreshIndicator = () => {
+    const isVisible = isRefreshingAppData || pullDistance > 8;
+    const readyToRelease = pullDistance >= PULL_TRIGGER_PX;
+    const containerHeightClass = isRefreshingAppData
+      ? 'h-12 opacity-100 mb-1'
+      : pullDistance >= 60
+        ? 'h-14 opacity-100 mb-1'
+        : pullDistance >= 36
+          ? 'h-11 opacity-100 mb-0.5'
+          : pullDistance > 8
+            ? 'h-8 opacity-80'
+            : 'h-0 opacity-0';
+    const dragRotateClass = isRefreshingAppData
+      ? 'animate-spin'
+      : pullDistance >= 52
+        ? 'rotate-180'
+        : pullDistance >= 30
+          ? 'rotate-90'
+          : 'rotate-45';
+
+    return (
+      <div
+        aria-live="polite"
+        className={`flex items-center justify-center overflow-hidden transition-all duration-200 ${containerHeightClass}`}
+      >
+        {isVisible && (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.12)] border border-[#E4E6EB]">
+            <RefreshCw
+              className={`w-4 h-4 text-[#1877F2] transition-transform duration-150 ${dragRotateClass}`}
+            />
+            <span className="text-xs font-semibold text-[#65676B]">
+              {isRefreshingAppData
+                ? tx(language, 'Updating...', 'আপডেট হচ্ছে...')
+                : readyToRelease
+                  ? tx(language, 'Release to refresh', 'রিফ্রেশ করতে ছেড়ে দিন')
+                  : tx(language, 'Pull to refresh', 'রিফ্রেশ করতে নিচে টানুন')}
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const publishedNotices = useMemo(
     () =>
@@ -250,59 +359,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
         ? stu?.fullNameBn || stu?.fullName || currentProfile?.fullNameBn || currentProfile?.fullName
         : stu?.fullName || currentProfile?.fullName;
 
-    const studentQuickActions: Array<{
-      id: string;
-      label: string;
-      icon: React.ReactNode;
-      iconBg: string;
-      onClick: () => void;
-    }> = [
-      {
-        id: 'fees',
-        label: tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া'),
-        icon: <Banknote className="w-4 h-4 text-emerald-600" />,
-        iconBg: 'bg-emerald-50',
-        onClick: () => onOpenSubPage('fees'),
-      },
-      {
-        id: 'attendance',
-        label: tx(language, 'My Attendance', 'আমার হাজিরা'),
-        icon: <CalendarCheck className="w-4 h-4 text-[#1877F2]" />,
-        iconBg: 'bg-[#E7F3FF]',
-        onClick: () => onNavigateTab('attendance'),
-      },
-      {
-        id: 'admit',
-        label: tx(language, 'My Admit Card', 'আমার প্রবেশপত্র'),
-        icon: <FileBadge className="w-4 h-4 text-indigo-600" />,
-        iconBg: 'bg-indigo-50',
-        onClick: () => onOpenSubPage('admit_card'),
-      },
-      {
-        id: 'results',
-        label: tx(language, 'My Results', 'আমার ফলাফল'),
-        icon: <FileSpreadsheet className="w-4 h-4 text-amber-600" />,
-        iconBg: 'bg-amber-50',
-        onClick: () => onOpenSubPage('results'),
-      },
-      {
-        id: 'routine',
-        label: tx(language, 'Exam Routine', 'পরীক্ষার রুটিন'),
-        icon: <CalendarDays className="w-4 h-4 text-violet-600" />,
-        iconBg: 'bg-violet-50',
-        onClick: () => onOpenSubPage('exam_routine'),
-      },
-      {
-        id: 'admission',
-        label: tx(language, 'New Admission', 'নতুন ভর্তি আবেদন'),
-        icon: <UserPlus className="w-4 h-4 text-rose-600" />,
-        iconBg: 'bg-rose-50',
-        onClick: () => onOpenSubPage('admission'),
-      },
-    ];
-
     return (
-      <div className="space-y-4">
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        className="w-full max-w-full overflow-x-hidden"
+      >
+        {renderPullRefreshIndicator()}
+        <div className="space-y-4">
         {/* Personal Student Profile & ID Card */}
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-3.5">
           <div className="flex items-start justify-between gap-3">
@@ -364,29 +430,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               </div>
             </div>
           )}
-        </div>
-
-        {/* Student Quick Actions Grid (100% mobile-fit, zero horizontal cutoff) */}
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {studentQuickActions.map((action) => (
-              <button
-                key={action.id}
-                type="button"
-                onClick={action.onClick}
-                className="w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 text-left"
-              >
-                <span
-                  className={`w-7 h-7 rounded-full ${action.iconBg} flex items-center justify-center shrink-0`}
-                >
-                  {action.icon}
-                </span>
-                <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate">
-                  {action.label}
-                </span>
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* Personal 2x2 KPI Grid (Strictly Own Data) */}
@@ -566,6 +609,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
 
         {/* Official School Notices Feed */}
         {renderNoticesFeed()}
+        </div>
       </div>
     );
   }
@@ -593,97 +637,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   const totalPending =
     pendingAdmissions + pendingLeaves + pendingExamSchedules + pendingExamRoutines;
 
-  const quickActions: Array<{
-    id: string;
-    label: string;
-    icon: React.ReactNode;
-    iconBg: string;
-    onClick: () => void;
-    visible: boolean;
-  }> = [
-    {
-      id: 'attendance',
-      label: t.takeAttendance,
-      icon: <CalendarCheck className="w-4 h-4 text-[#1877F2]" />,
-      iconBg: 'bg-[#E7F3FF]',
-      onClick: () => onNavigateTab('attendance'),
-      visible: true,
-    },
-    {
-      id: 'notice',
-      label: t.postNotice,
-      icon: <Megaphone className="w-4 h-4 text-amber-600" />,
-      iconBg: 'bg-amber-50',
-      onClick: () => onOpenSubPage('notices'),
-      visible: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole),
-    },
-    {
-      id: 'fee',
-      label: t.collectFee,
-      icon: <Banknote className="w-4 h-4 text-emerald-600" />,
-      iconBg: 'bg-emerald-50',
-      onClick: () => onOpenSubPage('fees'),
-      visible: effectiveRole === 'headteacher',
-    },
-    {
-      id: 'admit',
-      label: t.admitCard,
-      icon: <FileBadge className="w-4 h-4 text-indigo-600" />,
-      iconBg: 'bg-indigo-50',
-      onClick: () => onOpenSubPage('admit_card'),
-      visible: true,
-    },
-    {
-      id: 'exam_schedule',
-      label: tx(language, 'Exam Schedule', 'পরীক্ষার সময়সূচি'),
-      icon: <CalendarDays className="w-4 h-4 text-violet-600" />,
-      iconBg: 'bg-violet-50',
-      onClick: () => onOpenSubPage('exam_routine'),
-      visible: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole),
-    },
-    {
-      id: 'admission',
-      label: tx(language, 'Admission', 'ভর্তি'),
-      icon: <UserPlus className="w-4 h-4 text-rose-600" />,
-      iconBg: 'bg-rose-50',
-      onClick: () => onOpenSubPage('admission'),
-      visible: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole),
-    },
-    {
-      id: 'qr',
-      label: tx(language, 'QR Scanner', 'QR স্ক্যানার'),
-      icon: <QrCode className="w-4 h-4 text-sky-600" />,
-      iconBg: 'bg-sky-50',
-      onClick: () => onNavigateTab('qr_scanner'),
-      visible: true,
-    },
-  ].filter((a) => a.visible);
-
   return (
-    <div className="space-y-4 w-full max-w-full overflow-x-hidden">
-      {/* Responsive Quick Actions Grid (100% mobile-fit, zero horizontal cutoff) */}
-      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {quickActions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              onClick={action.onClick}
-              className="w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all flex items-center gap-2 text-left"
-            >
-              <span
-                className={`w-7 h-7 rounded-full ${action.iconBg} flex items-center justify-center shrink-0`}
-              >
-                {action.icon}
-              </span>
-              <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate">
-                {action.label}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-
+    <div
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+      className="w-full max-w-full overflow-x-hidden"
+    >
+      {renderPullRefreshIndicator()}
+      <div className="space-y-4">
       {/* Clean 2x2 KPI Summary Grid */}
       <div className="grid grid-cols-2 gap-3">
         <button
@@ -792,6 +755,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
 
       {/* Recent School Notices & Activity Feed */}
       {renderNoticesFeed()}
+      </div>
     </div>
   );
 };
