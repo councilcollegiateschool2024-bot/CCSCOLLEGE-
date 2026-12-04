@@ -27,7 +27,7 @@ public class MainActivity extends BridgeActivity {
     private boolean usingLocalFallback = false;
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         final Bridge currentBridge = getBridge();
@@ -111,14 +111,36 @@ public class MainActivity extends BridgeActivity {
             }
         });
 
+        loadLatestPortal(webView);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Bridge currentBridge = getBridge();
+        if (currentBridge != null && currentBridge.getWebView() != null) {
+            WebView webView = currentBridge.getWebView();
+            // অ্যাপ ব্যাকগ্রাউন্ড থেকে আবার ওপেন করলেও যেন নতুন আপডেট চেক করে
+            if (isNetworkAvailable() && usingLocalFallback) {
+                loadLatestPortal(webView);
+            }
+        }
+    }
+
+    private void loadLatestPortal(final WebView webView) {
+        if (webView == null) {
+            return;
+        }
         if (isNetworkAvailable()) {
             usingLocalFallback = false;
+            webView.stopLoading();
             webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
-            // Clears HTTP disk/memory resource cache only; localStorage and IndexedDB remain untouched.
+            // শুধু HTTP ক্যাশ মুছবে, localStorage ও লগইন ডেটা সম্পূর্ণ অক্ষত থাকবে
             webView.clearCache(true);
-            if (!ONLINE_URL.equals(webView.getUrl())) {
-                webView.loadUrl(ONLINE_URL);
-            }
+
+            // প্রতিবার নতুন index.html লোড করার জন্য টাইমস্ট্যাম্প যোগ করা হলো
+            String freshUrl = ONLINE_URL + "?v=" + System.currentTimeMillis();
+            webView.loadUrl(freshUrl);
         } else {
             fallbackToLocalBundle(webView);
         }
