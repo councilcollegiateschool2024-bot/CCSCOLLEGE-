@@ -14,16 +14,13 @@
     --fb-red: #E41E3F;
   }
 
-  html,
-  body,
-  #root {
+  html {
     width: 100%;
-    max-width: 100%;
-    overflow-x: hidden;
-  }
-
-  html,
-  body {
+    height: auto;
+    min-height: 100%;
+    overflow-y: auto;
+    overflow-x: clip;
+    -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
   }
 
@@ -31,9 +28,22 @@
     font-family: 'DM Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--fb-bg);
     color: var(--fb-text);
+    width: 100%;
+    height: auto;
+    min-height: 100%;
     margin: 0;
     padding: 0;
-    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-x: clip;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  #root {
+    width: 100%;
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
   }
 
   h1, h2, h3, h4, .font-display {

@@ -342,7 +342,7 @@ export const AdmissionPage: React.FC = () => {
     reviewMismatches.find((m) => m.field === fieldKey);
 
   return (
-    <div className="space-y-4 pb-6 w-full max-w-full overflow-x-hidden">
+    <div className="space-y-4 pb-6 w-full max-w-full">
       {/* Admission Application Form */}
       <form
         onSubmit={handleSubmit}

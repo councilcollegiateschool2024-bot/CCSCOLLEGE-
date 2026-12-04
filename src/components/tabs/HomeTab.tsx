@@ -60,28 +60,40 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   const t = getUiText(language);
   const today = getTodayISO();
 
-  // Facebook-style Pull-to-Refresh touch gesture state (activates only when scrolled to top)
+  // Facebook-style Pull-to-Refresh touch gesture state (activates strictly at top on >15px downward drag, never calls preventDefault)
   const [pullDistance, setPullDistance] = useState(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const pullActiveRef = useRef(false);
+  const PULL_ACTIVATE_THRESHOLD_PX = 15;
   const PULL_TRIGGER_PX = 52;
 
   const isAtPageTop = () => {
     const winY = typeof window !== 'undefined' ? window.scrollY || window.pageYOffset || 0 : 0;
     const docY =
       typeof document !== 'undefined'
-        ? document.documentElement.scrollTop || document.body.scrollTop || 0
+        ? Math.max(document.documentElement.scrollTop || 0, document.body.scrollTop || 0)
         : 0;
-    return winY <= 2 && docY <= 2;
+    if (winY > 0 || docY > 0) return false;
+    let node: HTMLElement | null = containerRef.current;
+    while (node) {
+      if (node.scrollTop > 0) return false;
+      node = node.parentElement;
+    }
+    return true;
+  };
+
+  const resetPullTracking = () => {
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    pullActiveRef.current = false;
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (isRefreshingAppData || e.touches.length !== 1) return;
     if (!isAtPageTop()) {
-      touchStartYRef.current = null;
-      touchStartXRef.current = null;
-      pullActiveRef.current = false;
+      resetPullTracking();
       return;
     }
     touchStartYRef.current = e.touches[0].clientY;
@@ -90,14 +102,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isRefreshingAppData || touchStartYRef.current === null || touchStartXRef.current === null) {
-      return;
-    }
-    if (!isAtPageTop()) {
-      touchStartYRef.current = null;
-      touchStartXRef.current = null;
-      pullActiveRef.current = false;
-      if (pullDistance !== 0) setPullDistance(0);
+    if (
+      isRefreshingAppData ||
+      touchStartYRef.current === null ||
+      touchStartXRef.current === null ||
+      e.touches.length !== 1
+    ) {
       return;
     }
     const currentY = e.touches[0].clientY;
@@ -105,21 +115,26 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     const dy = currentY - touchStartYRef.current;
     const dx = Math.abs(currentX - touchStartXRef.current);
 
-    if (dy <= 6 || (!pullActiveRef.current && dx > dy)) {
-      if (pullDistance !== 0 && dy <= 0) setPullDistance(0);
+    // Upward swipe or scrolled away from top: immediately disengage so vertical scrolling is completely unobstructed
+    if (dy <= 0 || !isAtPageTop()) {
+      resetPullTracking();
+      if (pullDistance !== 0) setPullDistance(0);
+      return;
+    }
+
+    // Only activate pull-to-refresh after a clear downward drag (> 15px) strictly at the top
+    if (dy <= PULL_ACTIVATE_THRESHOLD_PX || (!pullActiveRef.current && dx > dy)) {
       return;
     }
 
     pullActiveRef.current = true;
-    const damped = Math.min(84, Math.round((dy - 6) * 0.48));
+    const damped = Math.min(84, Math.round((dy - PULL_ACTIVATE_THRESHOLD_PX) * 0.48));
     setPullDistance(damped);
   };
 
   const handleTouchEnd = () => {
     const shouldRefresh = pullActiveRef.current && pullDistance >= PULL_TRIGGER_PX && !isRefreshingAppData;
-    touchStartYRef.current = null;
-    touchStartXRef.current = null;
-    pullActiveRef.current = false;
+    resetPullTracking();
     setPullDistance(0);
     if (shouldRefresh) {
       void refreshAppData();
@@ -361,11 +376,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
 
     return (
       <div
+        ref={containerRef}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        className="w-full max-w-full overflow-x-hidden"
+        className="w-full max-w-full"
       >
         {renderPullRefreshIndicator()}
         <div className="space-y-4">
@@ -639,11 +655,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
 
   return (
     <div
+      ref={containerRef}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
-      className="w-full max-w-full overflow-x-hidden"
+      className="w-full max-w-full"
     >
       {renderPullRefreshIndicator()}
       <div className="space-y-4">

@@ -213,7 +213,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
         : settings.schoolName || 'Council Collegiate School and College';
 
     return (
-      <div className="pb-6 w-full max-w-full overflow-x-hidden">
+      <div className="pb-6 w-full max-w-full">
         <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden divide-y divide-[#E4E6EB]">
           {/* Section 1: Identity Header & Printable Official ID Card */}
           <div className="p-5 sm:p-6 space-y-4">
@@ -514,7 +514,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   ];
 
   return (
-    <div className="pb-6 w-full max-w-full overflow-x-hidden">
+    <div className="pb-6 w-full max-w-full">
       {/* Single Unified Read-Only Profile Card (No Photo Edit Buttons Here) */}
       <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden divide-y divide-[#E4E6EB]">
         {/* Section 1: Identity Header */}

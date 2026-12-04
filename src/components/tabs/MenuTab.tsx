@@ -668,7 +668,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   ].filter((item) => item.visible);
 
   return (
-    <div className="space-y-4 pb-4 w-full max-w-full overflow-x-hidden">
+    <div className="space-y-4 pb-4 w-full max-w-full">
       {/* Single Unified 2-Column Menu Grid (Prioritized by Daily Usage, Zero Sub-Sections, Zero Duplicates) */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
         <div className="grid grid-cols-2 gap-2.5">
