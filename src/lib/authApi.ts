@@ -21,6 +21,7 @@ import type {
   UserProfile,
   UserRole,
 } from '../types';
+import { appendCacheBustParams } from './appVersion';
 
 export interface SessionResponse {
   authenticated: boolean;
@@ -219,8 +220,12 @@ async function apiJson<T>(
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  const res = await fetch(url, {
+  const method = (options.method || 'GET').toUpperCase();
+  const requestUrl = method === 'GET' ? appendCacheBustParams(url) : url;
+
+  const res = await fetch(requestUrl, {
     credentials: 'include',
+    cache: 'no-store',
     ...options,
     headers,
   });

@@ -1,5 +1,6 @@
 import type { AppLang } from './i18n';
 import { fmtDigits } from './i18n';
+import { appendCacheBustParams } from './appVersion';
 
 const STORAGE_KEY_GDRIVE_URL = 'ccs_gdrive_backup_url_v1';
 const STORAGE_KEY_GDRIVE_LAST_SYNC = 'ccs_gdrive_last_sync_at_v1';
@@ -489,11 +490,11 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
     );
   }
 
-  // 1. Direct browser GET
+  // 1. Direct browser GET with cache-busting timestamp/version query params
   try {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 20000);
-    const res = await fetch(cleanUrl, {
+    const res = await fetch(appendCacheBustParams(cleanUrl), {
       method: 'GET',
       redirect: 'follow',
       cache: 'no-store',
@@ -513,9 +514,10 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
   }
 
   // 2. Hardened server-side proxy GET
-  const proxyRes = await fetch('/api/gdrive/restore', {
+  const proxyRes = await fetch(appendCacheBustParams('/api/gdrive/restore'), {
     method: 'POST',
     credentials: 'include',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',

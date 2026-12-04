@@ -113,7 +113,9 @@ public class MainActivity extends BridgeActivity {
 
         if (isNetworkAvailable()) {
             usingLocalFallback = false;
-            webView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
+            webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+            // Clears HTTP disk/memory resource cache only; localStorage and IndexedDB remain untouched.
+            webView.clearCache(true);
             if (!ONLINE_URL.equals(webView.getUrl())) {
                 webView.loadUrl(ONLINE_URL);
             }
@@ -132,7 +134,7 @@ public class MainActivity extends BridgeActivity {
         settings.setAllowContentAccess(true);
         settings.setCacheMode(
             isNetworkAvailable()
-                ? WebSettings.LOAD_DEFAULT
+                ? WebSettings.LOAD_NO_CACHE
                 : WebSettings.LOAD_CACHE_ELSE_NETWORK
         );
     }
