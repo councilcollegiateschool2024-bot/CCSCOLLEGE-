@@ -34,12 +34,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-xl max-w-md w-full max-h-[92dvh] flex flex-col my-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#E4E6EB]">
           <div className="flex items-center gap-2.5">
             <div

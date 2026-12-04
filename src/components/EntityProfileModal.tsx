@@ -400,11 +400,13 @@ export const EntityProfileModal: React.FC = () => {
 
     return (
       <div
-        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto"
+        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
         onClick={closeEntityProfile}
+        role="dialog"
+        aria-modal="true"
       >
         <div
-          className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl my-auto"
+          className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[100dvh] sm:max-h-[94dvh] flex flex-col shadow-2xl my-auto"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Sticky Top Bar */}
@@ -426,7 +428,7 @@ export const EntityProfileModal: React.FC = () => {
           </div>
 
           {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain p-3.5 sm:p-5 pb-[120px] space-y-4">
             {/* Hero Identity Header — Bangla Name FIRST, then English Name + Automated Performance Title */}
             <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
               {avatarUrl ? (
@@ -1274,11 +1276,13 @@ export const EntityProfileModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={closeEntityProfile}
+      role="dialog"
+      aria-modal="true"
     >
       <div
-        className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl my-auto"
+        className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[100dvh] sm:max-h-[94dvh] flex flex-col shadow-2xl my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Top Bar */}
@@ -1300,7 +1304,7 @@ export const EntityProfileModal: React.FC = () => {
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain p-3.5 sm:p-5 pb-[120px] space-y-4">
           {/* Student Hero Header — Bangla Name FIRST, then English Name */}
           <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
             {s.avatarUrl ? (

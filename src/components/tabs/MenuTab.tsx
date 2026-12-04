@@ -668,7 +668,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   ].filter((item) => item.visible);
 
   return (
-    <div className="space-y-4 pb-4 w-full max-w-full">
+    <div className="space-y-4 pb-[120px] w-full max-w-full">
       {/* Single Unified 2-Column Menu Grid (Prioritized by Daily Usage, Zero Sub-Sections, Zero Duplicates) */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
         <div className="grid grid-cols-2 gap-2.5">
@@ -708,7 +708,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       {aboutSchoolOpen && (
         <div
           ref={aboutPanelRef}
-          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
         >
           <div className="px-4 py-3 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -735,7 +735,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       {settingsOpen && (
         <div
           ref={settingsPanelRef}
-          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
         >
           <div className="px-4 py-3 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -762,13 +762,13 @@ export const MenuTab: React.FC<MenuTabProps> = ({
             </button>
           </div>
 
-          <div className="p-3 sm:p-4 space-y-4 bg-[#F0F2F5]/70">
+          <div className="p-3 sm:p-4 pb-12 space-y-4 bg-[#F0F2F5]/70 rounded-b-2xl">
               {/* Group 1: Account */}
               <div className="space-y-1.5">
                 <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
                   {tx(language, 'Account', 'অ্যাকাউন্ট')}
                 </h4>
-                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] divide-y divide-gray-100">
                   {/* Row: My Personal Information */}
                   <div>
                     <button
@@ -859,7 +859,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
                   {tx(language, 'Preferences', 'পছন্দসমূহ')}
                 </h4>
-                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] divide-y divide-gray-100">
                   {/* Row: Language / ভাষা */}
                   <div>
                     <button
@@ -1074,7 +1074,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                   <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
                     {tx(language, 'School & System', 'বিদ্যালয় ও সিস্টেম')}
                   </h4>
-                  <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+                  <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] divide-y divide-gray-100">
             {/* Row: Role & Account Control */}
             <div>
               <button

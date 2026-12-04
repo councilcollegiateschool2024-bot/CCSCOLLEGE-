@@ -197,13 +197,13 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={() => !busy && onCancel()}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`w-full max-w-lg max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-2xl border overflow-hidden ${
+        className={`w-full max-w-lg max-h-[100dvh] sm:max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl border my-auto ${
           hasUnresolved ? 'border-rose-300' : 'border-emerald-200'
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -246,7 +246,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <form onSubmit={handleSubmit} className="p-4 sm:p-5 overflow-y-auto space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 p-4 sm:p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4">
           {/* Student Summary Strip */}
           <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3 text-xs space-y-1">
             <div className="flex items-center justify-between gap-2 flex-wrap">

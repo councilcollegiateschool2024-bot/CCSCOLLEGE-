@@ -144,12 +144,12 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/90 px-4 py-3.5">
+      <div className="w-full max-w-md max-h-[100dvh] sm:max-h-[92dvh] flex flex-col rounded-2xl border border-amber-200 bg-white shadow-2xl my-auto">
+        <div className="flex items-center justify-between rounded-t-2xl border-b border-amber-100 bg-amber-50/90 px-4 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white shadow-sm">
               <ShieldAlert className="h-5 w-5" />
@@ -173,7 +173,7 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-4">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-3.5 p-4 pb-[120px]">
           <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <span className="font-semibold text-slate-600">
               {tx(language, 'Attendance Date', 'হাজিরার তারিখ')}

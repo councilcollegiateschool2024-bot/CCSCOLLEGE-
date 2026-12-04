@@ -42,11 +42,13 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-5"
+      className="no-print fixed inset-0 z-50 bg-black/75 flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
     >
       <div
-        className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl"
+        className="bg-white rounded-2xl max-w-5xl w-full max-h-[92dvh] flex flex-col shadow-2xl my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -98,7 +100,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
         </div>
 
         {/* Rendered Document Canvas */}
-        <div className="flex-1 overflow-auto bg-slate-100 p-4 sm:p-6 flex items-center justify-center min-h-[340px]">
+        <div className="flex-1 min-h-0 overflow-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain bg-slate-100 p-4 sm:p-6 pb-12 flex items-center justify-center min-h-[340px] rounded-b-2xl">
           {loading ? (
             <div className="flex flex-col items-center gap-2.5 text-slate-600 py-12">
               <Loader2 className="w-8 h-8 animate-spin text-[#0B3B8C]" />

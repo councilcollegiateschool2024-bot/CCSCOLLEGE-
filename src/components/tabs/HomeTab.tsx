@@ -90,8 +90,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     pullActiveRef.current = false;
   };
 
+  const isInteractiveOrModalTarget = (target: EventTarget | null) => {
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(
+      target.closest(
+        '[role="dialog"], [aria-modal="true"], input, textarea, select, canvas, [contenteditable="true"]'
+      )
+    );
+  };
+
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isRefreshingAppData || e.touches.length !== 1) return;
+    if (isRefreshingAppData || e.touches.length !== 1 || isInteractiveOrModalTarget(e.target)) {
+      resetPullTracking();
+      return;
+    }
     if (!isAtPageTop()) {
       resetPullTracking();
       return;

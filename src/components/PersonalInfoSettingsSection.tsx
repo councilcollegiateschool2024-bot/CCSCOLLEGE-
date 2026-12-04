@@ -301,7 +301,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       {mode !== 'profile' && activeSubTab === 'password' ? (
         <ChangePasswordSection />
       ) : (
-        <form onSubmit={handleSaveProfile} className="px-4 pb-5 pt-3.5 space-y-5">
+        <form onSubmit={handleSaveProfile} className="px-4 pb-16 pt-3.5 space-y-5">
           {/* Profile Photo Controls (Moved here from My Profile) */}
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
             <p className="text-xs font-bold text-[#050505]">

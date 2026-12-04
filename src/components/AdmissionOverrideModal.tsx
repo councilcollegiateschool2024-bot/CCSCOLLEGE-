@@ -44,14 +44,16 @@ export const AdmissionOverrideModal: React.FC<AdmissionOverrideModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={() => !busy && onCancel()}
+      role="dialog"
+      aria-modal="true"
     >
       <div
-        className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border-2 border-rose-300 overflow-hidden"
+        className="w-full max-w-lg max-h-[100dvh] sm:max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl border-2 border-rose-300 my-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 bg-rose-600 text-white flex items-center justify-between gap-3">
+        <div className="px-5 py-4 bg-rose-600 text-white rounded-t-2xl flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <ShieldAlert className="w-6 h-6 shrink-0" />
             <div className="min-w-0">
@@ -78,7 +80,7 @@ export const AdmissionOverrideModal: React.FC<AdmissionOverrideModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4">
           <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2">
             <div className="flex items-start gap-2 font-bold text-rose-800">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />

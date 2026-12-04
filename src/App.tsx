@@ -616,7 +616,7 @@ const PortalShell: React.FC = () => {
   // Loading state
   if (authLoading) {
     return (
-      <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F0F2F5] flex flex-col items-center justify-center p-6 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
+      <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col items-center justify-center p-6 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
         <div className="w-20 h-20 rounded-full bg-white p-0.5 shadow-md border-2 border-[#D4A017] overflow-hidden">
           <img
             src={schoolLogoUrl}
@@ -639,7 +639,7 @@ const PortalShell: React.FC = () => {
   // Signed-out Mobile Number & Password Login / Register Screen
   if (!authUser) {
     return (
-      <div className="min-h-screen w-full max-w-full overflow-y-auto overflow-x-clip [-webkit-overflow-scrolling:touch] bg-[#F0F2F5] flex flex-col items-center justify-start sm:justify-center px-4 pb-24 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
+      <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col items-center justify-start sm:justify-center px-4 pb-[120px] pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
         <div className="w-full max-w-md bg-white rounded-2xl shadow-sm p-5 sm:p-7 space-y-5">
           {/* Top-right Strict Language Switcher (EN / বাংলা) */}
           <div className="flex justify-end -mb-2">
@@ -1713,7 +1713,7 @@ const PortalShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F0F2F5] flex flex-col">
+    <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col">
       {activeSubPage ? (
         <header className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)] px-3 sm:px-5">
           <div className="max-w-7xl w-full mx-auto h-14 flex items-center justify-between gap-2.5">
@@ -1948,7 +1948,7 @@ const PortalShell: React.FC = () => {
       {/* ====================================================================
           MAIN CONTENT WORKSPACE (Mobile-first + Full 1440px Desktop Presence)
          ==================================================================== */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-24 overflow-y-auto overflow-x-clip [-webkit-overflow-scrolling:touch]">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-[120px]">
         <div
           className={
             activeSubPage

@@ -830,11 +830,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       {/* Interactive Full Details View Modal */}
       {selectedNotif && linkedDetails && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-[#E4E6EB]">
+          <div className="w-full max-w-xl max-h-[100dvh] sm:max-h-[92dvh] flex flex-col rounded-2xl bg-white shadow-2xl border border-[#E4E6EB] my-auto">
             {/* Modal Header */}
             <div className="px-5 py-4 border-b border-[#E4E6EB] flex items-start justify-between gap-3 bg-[#FAFBFD]">
               <div className="flex items-start gap-3 min-w-0">
@@ -867,7 +867,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-4 text-xs text-[#050505]">
+            <div className="flex-1 min-h-0 p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4 text-xs text-[#050505]">
               {/* Linked Admission Details with Red-Marked Mismatch Highlighting & Inline Fix */}
               {linkedDetails.kind === 'admission' &&
                 (() => {

@@ -892,11 +892,13 @@ export const AdmissionPage: React.FC = () => {
       {/* Review & Fix Red-Marked Errors Modal (Admin / Headteacher) */}
       {reviewTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           onClick={() => !savingReview && setReviewTarget(null)}
+          role="dialog"
+          aria-modal="true"
         >
           <div
-            className="w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-[#E4E6EB]"
+            className="w-full max-w-2xl max-h-[100dvh] sm:max-h-[92dvh] flex flex-col rounded-2xl bg-white shadow-2xl border border-[#E4E6EB] my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-[#E4E6EB] flex items-center justify-between gap-3 bg-[#FAFBFD]">
@@ -926,7 +928,7 @@ export const AdmissionPage: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveResolved} className="p-5 overflow-y-auto space-y-4">
+            <form onSubmit={handleSaveResolved} className="flex-1 min-h-0 p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4">
               {reviewMismatches.length > 0 && (
                 <div className="rounded-xl border-2 border-rose-500 bg-rose-50 p-3.5 space-y-2">
                   <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">

@@ -228,8 +228,10 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-slate-950/95 overflow-y-auto flex items-start sm:items-center justify-center p-1 sm:p-4"
+      className="fixed inset-0 z-[100] bg-slate-950/95 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain flex items-start sm:items-center justify-center p-1 sm:p-4 pb-[120px]"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
     >
       <div className="w-full max-w-[920px] my-auto flex items-center justify-center">
         {body}

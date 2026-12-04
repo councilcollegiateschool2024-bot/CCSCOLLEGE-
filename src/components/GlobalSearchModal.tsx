@@ -301,7 +301,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4"
+      className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label={tx(language, 'Global School Search', 'বিদ্যালয় অনুসন্ধান')}
@@ -309,7 +309,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-[#E4E6EB] overflow-hidden flex flex-col max-h-[86vh]">
+      <div className="w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-[#E4E6EB] flex flex-col max-h-[92dvh]">
         {/* Expanded Instant Search Input Header */}
         <div className="p-3 sm:p-3.5 border-b border-[#E4E6EB] space-y-2">
           <div className="flex items-center gap-2">
@@ -362,7 +362,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         </div>
 
         {/* Instant Categorized Search Results */}
-        <div className="flex-1 overflow-y-auto divide-y divide-[#E4E6EB]">
+        <div className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain pb-[120px] divide-y divide-[#E4E6EB]">
           {totalResults === 0 ? (
             <div className="px-6 py-10 text-center space-y-1.5">
               <Search className="w-8 h-8 text-[#CED0D4] mx-auto" />
