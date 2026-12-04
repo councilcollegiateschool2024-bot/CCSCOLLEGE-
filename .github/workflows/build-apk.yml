@@ -46,7 +46,7 @@ jobs:
             fi
           fi
           # Remove deprecated kotlin-android / kotlin-gradle-plugin (AGP 9+ has built-in Kotlin)
-          # and explicitly enforce compileSdk = 35 + ACCESS_NETWORK_STATE permission
+          # and explicitly enforce compileSdk = 37 + ACCESS_NETWORK_STATE permission
           node -e '
             const fs = require("fs");
 
@@ -74,7 +74,7 @@ jobs:
               if (/^\s*compileSdk(Version)?\s*[=\s]/m.test(ag)) {
                 ag = ag.replace(/^\s*compileSdk(Version)?\s*[=\s][^\n]*/m, "    compileSdk = 35");
               } else {
-                ag = ag.replace(/(android\s*\{)/, "$1\n    compileSdk = 35");
+                ag = ag.replace(/(android\s*\{)/, "$1\n    compileSdk = 37");
               }
               fs.writeFileSync(appGradle, ag);
             }
