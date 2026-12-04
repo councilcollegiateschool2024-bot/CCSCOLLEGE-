@@ -94,6 +94,7 @@ export const AdmissionPage: React.FC = () => {
     effectiveRole,
     language,
     settings,
+    schoolLogoUrl,
     students,
     admissions,
     submitAdmission,
@@ -976,8 +977,13 @@ export const AdmissionPage: React.FC = () => {
           {/* Top Header */}
           <div className="flex items-start justify-between gap-3 flex-wrap mb-4 pb-3 border-b border-[#E4E6EB]">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
-                <UserPlus className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden flex items-center justify-center shrink-0">
+                <img
+                  src={schoolLogoUrl}
+                  alt={settings.schoolName || 'Council Collegiate School and College'}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full rounded-full object-contain"
+                />
               </div>
               <div>
                 <h2 className="text-base sm:text-lg font-extrabold text-[#050505]">

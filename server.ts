@@ -253,7 +253,7 @@ function runDeterministicAdmissionChecks(input: {
   return issues;
 }
 const SCHOOL_ID = 'ccs_main';
-const DEFAULT_LOGO_URL = '';
+const DEFAULT_LOGO_URL = '/logo.png';
 const SESSION_COOKIE_NAME = 'ccs_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
@@ -2641,9 +2641,13 @@ function buildApiRouter(): express.Router {
   router.get('/auth/session', (req: Request, res: Response) => {
     const authCtx = getAuthenticatedUser(req);
     const hasAnyUsers = dbState.users.length > 0;
+    const rawServerLogo =
+      typeof dbState.settings.schoolLogoUrl === 'string' ? dbState.settings.schoolLogoUrl.trim() : '';
     const schoolLogoUrl =
-      typeof dbState.settings.schoolLogoUrl === 'string' && dbState.settings.schoolLogoUrl
-        ? dbState.settings.schoolLogoUrl
+      rawServerLogo &&
+      !rawServerLogo.includes('ccs_official_crest_') &&
+      !rawServerLogo.includes('ccs_school_logo_')
+        ? rawServerLogo
         : DEFAULT_LOGO_URL;
     res.json({
       authenticated: Boolean(authCtx),

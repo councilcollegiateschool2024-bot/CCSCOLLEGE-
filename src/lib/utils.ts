@@ -27,21 +27,31 @@ import {
 const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
   ? import.meta.env.BASE_URL || '/'
   : `${import.meta.env.BASE_URL}/`;
-const DEFAULT_CREST_REL = 'src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg';
+const DEFAULT_CREST_REL = 'logo.png';
 
 export const SCHOOL_LOGO_URL = `${BASE_URL}${DEFAULT_CREST_REL}`;
 export const LEGACY_DEFAULT_SCHOOL_LOGO_URLS = [
   '/src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg',
+  'src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg',
   '/src/assets/images/ccs_official_crest_2024_1795963897214.jpg',
+  'src/assets/images/ccs_official_crest_2024_1795963897214.jpg',
+  '/src/assets/images/ccs_school_logo_1795961114523.jpg',
+  'src/assets/images/ccs_school_logo_1795961114523.jpg',
 ];
-export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v3';
+export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v4';
 export const SCHOOL_ID = 'ccs_main';
 export const BOOTSTRAPPED_HEADTEACHER_EMAIL = 'councilcollegiateschool2024@gmail.com';
 
 export function resolveSchoolLogoUrl(raw?: string | null): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return SCHOOL_LOGO_URL;
-  if (LEGACY_DEFAULT_SCHOOL_LOGO_URLS.includes(trimmed)) return SCHOOL_LOGO_URL;
+  if (
+    LEGACY_DEFAULT_SCHOOL_LOGO_URLS.includes(trimmed) ||
+    trimmed.includes('ccs_official_crest_') ||
+    trimmed.includes('ccs_school_logo_')
+  ) {
+    return SCHOOL_LOGO_URL;
+  }
   return trimmed;
 }
 
