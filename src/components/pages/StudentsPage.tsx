@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowUpRight,
   Camera,
   Download,
   Eye,
@@ -12,7 +11,6 @@ import {
   Plus,
   Search,
   Trash2,
-  Users,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import {
@@ -34,7 +32,6 @@ import {
   CLASS_LIST,
   COUNTRY_CODES,
   GRADUATED_CLASS_LABEL,
-  getNextPromotionTarget,
   type IdentityDocType,
   type StructuredAddress,
   type StudentRecord,
@@ -63,12 +60,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     addStudent,
     updateStudent,
     deleteStudent,
-    promoteStudents,
     pushToast,
     openEntityProfile,
   } = useSchool();
 
-  const [tab, setTab] = useState<'directory' | 'promotion'>('directory');
   const [classFilter, setClassFilter] = useState<string>(
     initialClassFilter && CLASS_LIST.includes(initialClassFilter as (typeof CLASS_LIST)[number])
       ? initialClassFilter
@@ -80,7 +75,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       initialClassFilter &&
       CLASS_LIST.includes(initialClassFilter as (typeof CLASS_LIST)[number])
     ) {
-      setTab('directory');
       setClassFilter(initialClassFilter);
     }
   }, [initialClassFilter, initialClassNonce]);
@@ -127,12 +121,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     customMonthlyFee: '',
   });
 
-  // Promotion controls (Sequential: Play -> Nursery -> One -> Two -> Three -> Four -> Five -> Graduated/Passed Out)
-  const [fromClass, setFromClass] = useState<string>(CLASS_LIST[0]);
-  const [toClass, setToClass] = useState<string>(getNextPromotionTarget(CLASS_LIST[0]));
-  const [toSession, setToSession] = useState(String(Number(settings.academicSession || 2026) + 1));
-  const [selectedPromoIds, setSelectedPromoIds] = useState<string[]>([]);
-
   const canEdit = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
   const canDelete = ['headteacher', 'admin'].includes(effectiveRole);
   const canManageCustomFee = ['headteacher', 'admin'].includes(effectiveRole);
@@ -168,14 +156,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           compareRollAsc(a.rollNumber, b.rollNumber)
       );
   }, [classFilter, searchText, students]);
-
-  const promoCandidates = useMemo(
-    () =>
-      students
-        .filter((s) => s.className === fromClass && s.status !== 'alumni')
-        .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber)),
-    [fromClass, students]
-  );
 
   const resetForm = () => {
     setEditingId(null);
@@ -367,36 +347,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     setShowForm(true);
   };
 
-  const nextPromoTarget = getNextPromotionTarget(fromClass);
-
   return (
     <div className="space-y-4 pb-6">
-      {/* Sub-mode switch */}
-      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex gap-1.5">
-        <button
-          type="button"
-          onClick={() => setTab('directory')}
-          className={`flex-1 min-h-[40px] rounded-xl text-sm font-semibold transition-colors ${
-            tab === 'directory' ? 'bg-[#1877F2] text-white' : 'text-[#65676B] hover:bg-[#F0F2F5]'
-          }`}
-        >
-          {tx(language, 'Student Directory', 'শিক্ষার্থী তালিকা')} ({fmtDigits(students.length, language)})
-        </button>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => setTab('promotion')}
-            className={`flex-1 min-h-[40px] rounded-xl text-sm font-semibold transition-colors ${
-              tab === 'promotion' ? 'bg-[#1877F2] text-white' : 'text-[#65676B] hover:bg-[#F0F2F5]'
-            }`}
-          >
-            {tx(language, 'Class Promotion', 'শ্রেণি উত্তীর্ণকরণ')}
-          </button>
-        )}
-      </div>
-
-      {tab === 'directory' ? (
-        <>
           {/* Class Dropdown + Search + Add Bar */}
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-2.5">
             <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
@@ -1106,134 +1058,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
               })
             )}
           </div>
-        </>
-      ) : (
-        /* Class Promotion Tool */
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <Users className="w-5 h-5 text-[#1877F2]" />
-            <h3 className="text-base font-bold text-[#050505]">
-              {tx(language, 'Batch Student Class Promotion', 'একসাথে শ্রেণি উত্তীর্ণকরণ')}
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'Current Class', 'বর্তমান শ্রেণি')}
-              </label>
-              <select
-                value={fromClass}
-                onChange={(e) => {
-                  const nextFrom = e.target.value;
-                  setFromClass(nextFrom);
-                  setToClass(getNextPromotionTarget(nextFrom));
-                  setSelectedPromoIds([]);
-                }}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-              >
-                {CLASS_LIST.map((c) => (
-                  <option key={c} value={c}>
-                    {localizeClassName(c, language)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'Promote To Class', 'পরবর্তী শ্রেণি')}
-              </label>
-              <select
-                value={toClass}
-                onChange={(e) => setToClass(e.target.value)}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-              >
-                <option value={nextPromoTarget}>
-                  {localizeClassName(nextPromoTarget, language)}
-                </option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'New Session', 'নতুন শিক্ষাবর্ষ')}
-              </label>
-              <input
-                type="text"
-                value={toSession}
-                onChange={(e) => setToSession(e.target.value)}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-              />
-            </div>
-          </div>
-
-          <div className="border border-[#E4E6EB] rounded-xl divide-y divide-[#E4E6EB]">
-            {promoCandidates.length === 0 ? (
-              <p className="p-4 text-sm text-[#65676B]">
-                {tx(
-                  language,
-                  `No students in ${fromClass}.`,
-                  `${localizeClassName(fromClass, 'bn')} শ্রেণিতে কোনো শিক্ষার্থী নেই।`
-                )}
-              </p>
-            ) : (
-              promoCandidates.map((s) => {
-                const checked = selectedPromoIds.includes(s.id);
-                const displayName =
-                  language === 'bn' ? s.fullNameBn || s.fullName : s.fullName;
-                return (
-                  <label
-                    key={s.id}
-                    className="px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-[#F7F8FA]"
-                  >
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedPromoIds((prev) =>
-                            checked ? prev.filter((id) => id !== s.id) : [...prev, s.id]
-                          )
-                        }
-                      />
-                      <div>
-                        <p className="text-sm font-bold text-[#050505]">{displayName}</p>
-                        <p className="text-xs text-[#65676B]">
-                          {tx(language, 'Roll', 'রোল')} {fmtDigits(s.rollNumber, language)}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-xs text-[#1877F2] font-semibold">
-                      {localizeClassName(fromClass, language)} → {localizeClassName(toClass, language)}
-                    </span>
-                  </label>
-                );
-              })
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={selectedPromoIds.length === 0 || busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await promoteStudents(selectedPromoIds, toClass, toSession);
-                setSelectedPromoIds([]);
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2"
-          >
-            <ArrowUpRight className="w-4 h-4" />
-            {tx(
-              language,
-              `Promote ${selectedPromoIds.length} Selected Student(s) to ${toClass}`,
-              `নির্বাচিত ${fmtDigits(selectedPromoIds.length, 'bn')} জন শিক্ষার্থীকে ${localizeClassName(toClass, 'bn')} শ্রেণিতে উত্তীর্ণ করুন`
-            )}
-          </button>
-        </div>
-      )}
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
 

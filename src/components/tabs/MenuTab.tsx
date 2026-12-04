@@ -518,37 +518,34 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     });
   };
 
-  // Single Unified Menu Grid — ALL options merged together, zero duplicates, strictly role-filtered
+  // Single Unified Menu Grid — ordered by daily usage frequency (top to bottom), zero duplicates, strictly role-filtered
   const unifiedMenuItems: Array<{
     id: string;
     label: string;
     icon: React.ReactNode;
-    iconBg: string;
     onClick: () => void;
     visible: boolean;
     active?: boolean;
     badgeCount?: number;
   }> = [
+    // Top Rows — Daily Frequent Tasks
     {
       id: 'attendance',
       label:
         effectiveRole === 'student'
           ? tx(language, 'My Attendance', 'আমার হাজিরা')
           : t.takeAttendance,
-      icon: <CalendarCheck className="w-4 h-4 text-[#1877F2]" />,
-      iconBg: 'bg-[#E7F3FF]',
+      icon: <CalendarCheck className="w-5 h-5 text-[#1877F2] shrink-0" />,
       onClick: () => onNavigateTab?.('attendance'),
       visible: true,
     },
     {
-      id: 'notices',
-      label: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole)
-        ? t.postNotice
-        : tx(language, 'Notice Board', 'নোটিশ বোর্ড'),
-      icon: <Megaphone className="w-4 h-4 text-amber-600" />,
-      iconBg: 'bg-amber-50',
-      onClick: () => onOpenSubPage('notices'),
-      visible: canAccessShortcut(effectiveRole, 'notices'),
+      id: 'qr_scanner',
+      label: tx(language, 'QR Scanner', 'QR স্ক্যানার'),
+      icon: <QrCode className="w-5 h-5 text-sky-600 shrink-0" />,
+      onClick: () =>
+        onNavigateTab ? onNavigateTab('qr_scanner') : onOpenSubPage('qr_scanner'),
+      visible: canAccessShortcut(effectiveRole, 'qr_scanner'),
     },
     {
       id: 'fees',
@@ -557,59 +554,24 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           ? t.collectFee
           : effectiveRole === 'student'
             ? tx(language, 'My Fees & Dues', 'আমার ফি ও বকেয়া')
-            : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
-      icon: <Banknote className="w-4 h-4 text-emerald-600" />,
-      iconBg: 'bg-emerald-50',
+            : tx(language, 'Collect Fee', 'ফি সংগ্রহ'),
+      icon: <Banknote className="w-5 h-5 text-emerald-600 shrink-0" />,
       onClick: () => onOpenSubPage('fees'),
       visible: canAccessShortcut(effectiveRole, 'fees'),
     },
     {
-      id: 'admit_card',
-      label:
-        effectiveRole === 'student'
-          ? tx(language, 'My Admit Card', 'আমার প্রবেশপত্র')
-          : t.admitCard,
-      icon: <FileBadge className="w-4 h-4 text-indigo-600" />,
-      iconBg: 'bg-indigo-50',
-      onClick: () => onOpenSubPage('admit_card'),
-      visible: canAccessShortcut(effectiveRole, 'admit_card'),
-    },
-    {
-      id: 'exam_routine',
-      label:
-        effectiveRole === 'student'
-          ? tx(language, 'Exam Routine', 'পরীক্ষার রুটিন')
-          : tx(language, 'Exam Schedule', 'পরীক্ষার সময়সূচি'),
-      icon: <CalendarDays className="w-4 h-4 text-violet-600" />,
-      iconBg: 'bg-violet-50',
-      onClick: () => onOpenSubPage('exam_routine'),
-      visible: canAccessShortcut(effectiveRole, 'exam_routine'),
-    },
-    {
-      id: 'admission',
-      label:
-        effectiveRole === 'student'
-          ? tx(language, 'New Admission', 'নতুন ভর্তি')
-          : tx(language, 'Admission', 'ভর্তি'),
-      icon: <UserPlus className="w-4 h-4 text-rose-600" />,
-      iconBg: 'bg-rose-50',
-      onClick: () => onOpenSubPage('admission'),
-      visible: canAccessShortcut(effectiveRole, 'admission'),
-    },
-    {
-      id: 'qr_scanner',
-      label: tx(language, 'QR Scanner', 'QR স্ক্যানার'),
-      icon: <QrCode className="w-4 h-4 text-sky-600" />,
-      iconBg: 'bg-sky-50',
-      onClick: () =>
-        onNavigateTab ? onNavigateTab('qr_scanner') : onOpenSubPage('qr_scanner'),
-      visible: canAccessShortcut(effectiveRole, 'qr_scanner'),
+      id: 'notices',
+      label: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole)
+        ? t.postNotice
+        : tx(language, 'Notice Board', 'নোটিশ বোর্ড'),
+      icon: <Megaphone className="w-5 h-5 text-amber-600 shrink-0" />,
+      onClick: () => onOpenSubPage('notices'),
+      visible: canAccessShortcut(effectiveRole, 'notices'),
     },
     {
       id: 'leaves',
       label: tx(language, 'Leave Applications', 'ছুটির আবেদন'),
-      icon: <CalendarClock className="w-4 h-4 text-pink-600" />,
-      iconBg: 'bg-pink-50',
+      icon: <CalendarClock className="w-5 h-5 text-pink-600 shrink-0" />,
       onClick: () => onOpenSubPage('leaves'),
       visible: canAccessShortcut(effectiveRole, 'leaves'),
     },
@@ -618,25 +580,54 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       label:
         effectiveRole === 'student'
           ? tx(language, 'My Results', 'আমার ফলাফল')
-          : tx(language, 'Results & Marks', 'ফলাফল ও নম্বর'),
-      icon: <FileSpreadsheet className="w-4 h-4 text-amber-600" />,
-      iconBg: 'bg-amber-50',
+          : tx(language, 'Results & Marksheet', 'ফলাফল ও মার্কশিট'),
+      icon: <FileSpreadsheet className="w-5 h-5 text-amber-600 shrink-0" />,
       onClick: () => onOpenSubPage('results'),
       visible: canAccessShortcut(effectiveRole, 'results'),
+    },
+
+    // Middle & Lower Rows — Occasional & Setup Tasks
+    {
+      id: 'admission',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'New Admission', 'নতুন ভর্তি')
+          : tx(language, 'Admission', 'ভর্তি'),
+      icon: <UserPlus className="w-5 h-5 text-rose-600 shrink-0" />,
+      onClick: () => onOpenSubPage('admission'),
+      visible: canAccessShortcut(effectiveRole, 'admission'),
+    },
+    {
+      id: 'exam_routine',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'Exam Routine', 'পরীক্ষার রুটিন')
+          : tx(language, 'Exam Schedule', 'পরীক্ষার সময়সূচি'),
+      icon: <CalendarDays className="w-5 h-5 text-violet-600 shrink-0" />,
+      onClick: () => onOpenSubPage('exam_routine'),
+      visible: canAccessShortcut(effectiveRole, 'exam_routine'),
+    },
+    {
+      id: 'admit_card',
+      label:
+        effectiveRole === 'student'
+          ? tx(language, 'My Admit Card', 'আমার প্রবেশপত্র')
+          : t.admitCard,
+      icon: <FileBadge className="w-5 h-5 text-indigo-600 shrink-0" />,
+      onClick: () => onOpenSubPage('admit_card'),
+      visible: canAccessShortcut(effectiveRole, 'admit_card'),
     },
     {
       id: 'students',
       label: tx(language, 'Students', 'শিক্ষার্থী'),
-      icon: <GraduationCap className="w-4 h-4 text-[#1877F2]" />,
-      iconBg: 'bg-[#E7F3FF]',
+      icon: <GraduationCap className="w-5 h-5 text-[#1877F2] shrink-0" />,
       onClick: () => onOpenSubPage('students'),
       visible: canAccessShortcut(effectiveRole, 'students'),
     },
     {
       id: 'staff',
       label: tx(language, 'Teachers & Staff', 'শিক্ষক ও কর্মচারী'),
-      icon: <Users className="w-4 h-4 text-emerald-600" />,
-      iconBg: 'bg-emerald-50',
+      icon: <Users className="w-5 h-5 text-emerald-600 shrink-0" />,
       onClick: () => onOpenSubPage('staff'),
       visible: canAccessShortcut(effectiveRole, 'staff'),
     },
@@ -646,24 +637,21 @@ export const MenuTab: React.FC<MenuTabProps> = ({
         effectiveRole === 'admin' || effectiveRole === 'headteacher'
           ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন')
           : tx(language, 'My Salary', 'আমার বেতন'),
-      icon: <Wallet className="w-4 h-4 text-teal-600" />,
-      iconBg: 'bg-teal-50',
+      icon: <Wallet className="w-5 h-5 text-teal-600 shrink-0" />,
       onClick: () => onOpenSubPage('teacher_salary'),
       visible: canAccessShortcut(effectiveRole, 'teacher_salary'),
     },
     {
       id: 'certificates',
       label: tx(language, 'Certificates', 'সনদপত্র'),
-      icon: <Award className="w-4 h-4 text-orange-600" />,
-      iconBg: 'bg-orange-50',
+      icon: <Award className="w-5 h-5 text-orange-600 shrink-0" />,
       onClick: () => onOpenSubPage('certificates'),
       visible: canAccessShortcut(effectiveRole, 'certificates'),
     },
     {
       id: 'about_school',
       label: tx(language, 'About School', 'প্রতিষ্ঠানের তথ্য'),
-      icon: <Building2 className="w-4 h-4 text-amber-700" />,
-      iconBg: 'bg-amber-50',
+      icon: <Building2 className="w-5 h-5 text-amber-700 shrink-0" />,
       onClick: handleToggleAboutSchool,
       visible: true,
       active: aboutSchoolOpen,
@@ -671,28 +659,19 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     {
       id: 'settings',
       label: tx(language, 'Settings', 'সেটিংস'),
-      icon: <Settings className="w-4 h-4 text-[#1877F2]" />,
-      iconBg: 'bg-[#E7F3FF]',
+      icon: <Settings className="w-5 h-5 text-[#1877F2] shrink-0" />,
       onClick: handleToggleSettings,
       visible: true,
       active: settingsOpen,
       badgeCount: canEditSettings && pendingUsersCount > 0 ? pendingUsersCount : 0,
     },
-    {
-      id: 'logout',
-      label: t.logOut,
-      icon: <LogOut className="w-4 h-4 text-[#E41E3F]" />,
-      iconBg: 'bg-rose-50',
-      onClick: () => setLogoutConfirmOpen(true),
-      visible: Boolean(authUser),
-    },
   ].filter((item) => item.visible);
 
   return (
     <div className="space-y-4 pb-4 w-full max-w-full overflow-x-hidden">
-      {/* Single Unified 2-Column Menu Grid (All Options Together, Zero Sub-Sections, Zero Duplicates) */}
+      {/* Single Unified 2-Column Menu Grid (Prioritized by Daily Usage, Zero Sub-Sections, Zero Duplicates) */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           {unifiedMenuItems.map((item) => (
             <button
               key={item.id}
@@ -705,18 +684,14 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                     ? aboutSchoolOpen
                     : undefined
               }
-              className={`w-full min-w-0 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl active:scale-[0.98] transition-all flex items-center gap-2 text-left ${
+              className={`w-full min-w-0 min-h-[52px] px-3.5 py-3 rounded-xl border active:scale-[0.98] transition-all flex items-center gap-2.5 text-left ${
                 item.active
-                  ? 'bg-[#E7F3FF] ring-1 ring-[#1877F2]'
-                  : 'bg-[#F3F4F6] hover:bg-[#E5E7EB]'
+                  ? 'bg-[#E7F3FF] border-[#1877F2]/40 ring-1 ring-[#1877F2]'
+                  : 'bg-gray-100/90 border-gray-200/80 hover:bg-gray-200/70'
               }`}
             >
-              <span
-                className={`w-7 h-7 rounded-full ${item.iconBg} flex items-center justify-center shrink-0`}
-              >
-                {item.icon}
-              </span>
-              <span className="text-xs sm:text-sm font-semibold text-[#050505] leading-tight truncate flex-1">
+              {item.icon}
+              <span className="text-[13.5px] sm:text-[14px] font-semibold text-[#050505] leading-snug break-words flex-1">
                 {item.label}
               </span>
               {item.badgeCount ? (
@@ -768,8 +743,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 <Settings className="w-4 h-4" />
               </span>
               <div className="flex items-center gap-2 flex-wrap min-w-0">
-                <p className="text-sm font-bold text-[#050505]">
-                  {tx(language, 'Settings', 'সেটিংস')}
+                <p className="text-sm font-extrabold text-[#050505]">
+                  {tx(language, 'Settings & Privacy', 'সেটিংস ও প্রাইভেসি')}
                 </p>
                 {canEditSettings && pendingUsersCount > 0 && (
                   <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
@@ -787,142 +762,321 @@ export const MenuTab: React.FC<MenuTabProps> = ({
             </button>
           </div>
 
-          <div className="p-3 space-y-2.5 bg-[#F0F2F5]/60">
-              {/* Drop-down 1: My Personal Information (Visible to ALL roles) */}
-              <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-                <button
-                  type="button"
-                  aria-expanded={openAccordion === 'personal_info'}
-                  onClick={() => toggleAccordion('personal_info')}
-                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
-                      <UserCog className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <span className="block text-sm font-bold text-[#050505] leading-snug">
-                        {tx(language, 'My Personal Information', 'আমার ব্যক্তিগত তথ্য')}
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronDown
-                    className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                      openAccordion === 'personal_info' ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {openAccordion === 'personal_info' && (
-                  <PersonalInfoSettingsSection mode="profile" />
-                )}
-              </div>
-
-              {/* Drop-down 2: Change Password (Visible to ALL roles) */}
-              <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-                <button
-                  type="button"
-                  aria-expanded={openAccordion === 'change_password'}
-                  onClick={() => toggleAccordion('change_password')}
-                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                      <KeyRound className="w-4 h-4" />
-                    </span>
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <span className="text-sm font-bold text-[#050505] leading-snug">
-                        {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
-                      </span>
-                      {currentProfile?.usingDefaultPassword && (
-                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                          {tx(language, 'Action Needed', 'আপডেট করুন')}
+          <div className="p-3 sm:p-4 space-y-4 bg-[#F0F2F5]/70">
+              {/* Group 1: Account */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
+                  {tx(language, 'Account', 'অ্যাকাউন্ট')}
+                </h4>
+                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+                  {/* Row: My Personal Information */}
+                  <div>
+                    <button
+                      type="button"
+                      aria-expanded={openAccordion === 'personal_info'}
+                      onClick={() => toggleAccordion('personal_info')}
+                      className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                          <UserCog className="w-5 h-5" />
                         </span>
-                      )}
-                    </div>
-                  </div>
-                  <ChevronDown
-                    className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                      openAccordion === 'change_password' ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
+                        <div className="min-w-0">
+                          <span className="block text-sm font-bold text-[#050505] leading-snug">
+                            {tx(language, 'My Personal Information', 'আমার ব্যক্তিগত তথ্য')}
+                          </span>
+                          <span className="block text-xs text-[#65676B] truncate">
+                            {tx(
+                              language,
+                              'Profile photo, Bangla & English name, qualification & phone',
+                              'প্রোফাইল ছবি, নাম, শিক্ষাগত যোগ্যতা ও মোবাইল নম্বর'
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronRight
+                        className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
+                          openAccordion === 'personal_info' ? 'rotate-90 text-[#1877F2]' : ''
+                        }`}
+                      />
+                    </button>
 
-                {openAccordion === 'change_password' && (
-                  <div className="border-t border-[#E4E6EB] bg-[#F7F8FA]">
-                    <ChangePasswordSection />
+                    {openAccordion === 'personal_info' && (
+                      <PersonalInfoSettingsSection mode="profile" />
+                    )}
                   </div>
-                )}
+
+                  {/* Row: Change Password */}
+                  <div>
+                    <button
+                      type="button"
+                      aria-expanded={openAccordion === 'change_password'}
+                      onClick={() => toggleAccordion('change_password')}
+                      className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                          <KeyRound className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-[#050505] leading-snug">
+                              {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
+                            </span>
+                            {currentProfile?.usingDefaultPassword && (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                                {tx(language, 'Action Needed', 'আপডেট করুন')}
+                              </span>
+                            )}
+                          </div>
+                          <span className="block text-xs text-[#65676B] truncate">
+                            {tx(
+                              language,
+                              'Update your login password or reset via OTP',
+                              'লগইন পাসওয়ার্ড পরিবর্তন বা OTP দিয়ে রিসেট করুন'
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronRight
+                        className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
+                          openAccordion === 'change_password' ? 'rotate-90 text-[#1877F2]' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {openAccordion === 'change_password' && (
+                      <div className="border-t border-gray-100 bg-[#F7F8FA]">
+                        <ChangePasswordSection />
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* Drop-down 3: Language / ভাষা (Visible to ALL roles) */}
-              <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-                <button
-                  type="button"
-                  aria-expanded={openAccordion === 'language'}
-                  onClick={() => toggleAccordion('language')}
-                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
-                      <Languages className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <span className="block text-sm font-bold text-[#050505] leading-snug">
-                        {tx(language, 'Language / ভাষা', 'ভাষা / Language')}
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronDown
-                    className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                      openAccordion === 'language' ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
+              {/* Group 2: Preferences */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
+                  {tx(language, 'Preferences', 'পছন্দসমূহ')}
+                </h4>
+                <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+                  {/* Row: Language / ভাষা */}
+                  <div>
+                    <button
+                      type="button"
+                      aria-expanded={openAccordion === 'language'}
+                      onClick={() => toggleAccordion('language')}
+                      className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-full bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
+                          <Languages className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <span className="block text-sm font-bold text-[#050505] leading-snug">
+                            {tx(language, 'Language / ভাষা', 'ভাষা / Language')}
+                          </span>
+                          <span className="block text-xs text-[#65676B] truncate">
+                            {language === 'bn'
+                              ? 'বর্তমান ভাষা: বাংলা (ইংরেজি বা বাংলা নির্বাচন করুন)'
+                              : 'Current: English (Switch between English and Bangla)'}
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronRight
+                        className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
+                          openAccordion === 'language' ? 'rotate-90 text-[#1877F2]' : ''
+                        }`}
+                      />
+                    </button>
 
-                {openAccordion === 'language' && (
-                  <div className="px-4 py-3.5 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-2.5">
-                    <p className="text-xs text-[#65676B]">
-                      {tx(
-                        language,
-                        'Choose your preferred display language across the entire app.',
-                        'অ্যাপের সকল পাতায় ব্যবহারের জন্য আপনার পছন্দের ভাষা নির্বাচন করুন।'
-                      )}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setLanguage('en')}
-                        className={`min-h-[44px] px-3.5 rounded-xl border text-sm font-bold flex items-center justify-between gap-2 transition-colors ${
-                          language === 'en'
-                            ? 'bg-[#E7F3FF] border-[#1877F2] text-[#1877F2]'
-                            : 'bg-white border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5]'
-                        }`}
-                      >
-                        <span>English</span>
-                        {language === 'en' && <Check className="w-4 h-4 shrink-0" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLanguage('bn')}
-                        className={`min-h-[44px] px-3.5 rounded-xl border text-sm font-bold flex items-center justify-between gap-2 transition-colors ${
-                          language === 'bn'
-                            ? 'bg-[#E7F3FF] border-[#1877F2] text-[#1877F2]'
-                            : 'bg-white border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5]'
-                        }`}
-                      >
-                        <span>বাংলা</span>
-                        {language === 'bn' && <Check className="w-4 h-4 shrink-0" />}
-                      </button>
-                    </div>
+                    {openAccordion === 'language' && (
+                      <div className="px-4 py-3.5 border-t border-gray-100 bg-[#F7F8FA] space-y-2.5">
+                        <p className="text-xs text-[#65676B]">
+                          {tx(
+                            language,
+                            'Choose your preferred display language across the entire app.',
+                            'অ্যাপের সকল পাতায় ব্যবহারের জন্য আপনার পছন্দের ভাষা নির্বাচন করুন।'
+                          )}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setLanguage('en')}
+                            className={`min-h-[44px] px-3.5 rounded-xl border text-sm font-bold flex items-center justify-between gap-2 transition-colors ${
+                              language === 'en'
+                                ? 'bg-[#E7F3FF] border-[#1877F2] text-[#1877F2]'
+                                : 'bg-white border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5]'
+                            }`}
+                          >
+                            <span>English</span>
+                            {language === 'en' && <Check className="w-4 h-4 shrink-0" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLanguage('bn')}
+                            className={`min-h-[44px] px-3.5 rounded-xl border text-sm font-bold flex items-center justify-between gap-2 transition-colors ${
+                              language === 'bn'
+                                ? 'bg-[#E7F3FF] border-[#1877F2] text-[#1877F2]'
+                                : 'bg-white border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5]'
+                            }`}
+                          >
+                            <span>বাংলা</span>
+                            {language === 'bn' && <Check className="w-4 h-4 shrink-0" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
+
+                  {/* Row: Notification Preferences & SMS (Admin/Headteacher only) */}
+                  {canEditSettings && (
+                    <div>
+                      <button
+                        type="button"
+                        aria-expanded={openAccordion === 'sms'}
+                        onClick={() => toggleAccordion('sms')}
+                        className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                            <MessageSquareCode className="w-5 h-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="block text-sm font-bold text-[#050505] leading-snug">
+                              {tx(language, 'Notification Preferences & SMS', 'বিজ্ঞপ্তি ও এসএমএস সেটিংস')}
+                            </span>
+                            <span className="block text-xs text-[#65676B] truncate">
+                              {tx(
+                                language,
+                                'SMS gateway, attendance, fee & urgent notice alerts',
+                                'এসএমএস গেটওয়ে, উপস্থিতি, ফি ও জরুরি নোটিশ সতর্কতা'
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                        <ChevronRight
+                          className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
+                            openAccordion === 'sms' ? 'rotate-90 text-[#1877F2]' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {openAccordion === 'sms' && (
+                        <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="text-xs font-semibold text-[#65676B]">
+                                {tx(language, 'Gateway Provider', 'গেটওয়ে প্রোভাইডার')}
+                              </label>
+                              <input
+                                type="text"
+                                value={smsForm.smsProvider}
+                                onChange={(e) => setSmsForm((p) => ({ ...p, smsProvider: e.target.value }))}
+                                className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-xs font-semibold text-[#65676B]">
+                                {tx(language, 'Sender ID', 'সেন্ডার আইডি')}
+                              </label>
+                              <input
+                                type="text"
+                                value={smsForm.smsSenderId}
+                                onChange={(e) => setSmsForm((p) => ({ ...p, smsSenderId: e.target.value }))}
+                                className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num font-semibold"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="text-xs font-semibold text-[#65676B]">
+                              {tx(language, 'SMS Endpoint URL', 'এসএমএস এন্ডপয়েন্ট লিংক')}
+                            </label>
+                            <input
+                              type="url"
+                              value={smsForm.smsApiUrl}
+                              onChange={(e) => setSmsForm((p) => ({ ...p, smsApiUrl: e.target.value }))}
+                              className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
+                            />
+                          </div>
+                          <div className="space-y-2 text-xs font-semibold text-[#050505]">
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={smsForm.smsAutoAttendance}
+                                onChange={(e) =>
+                                  setSmsForm((p) => ({ ...p, smsAutoAttendance: e.target.checked }))
+                                }
+                              />
+                              {tx(
+                                language,
+                                'Auto-SMS Guardians on Student Absence',
+                                'শিক্ষার্থী অনুপস্থিত থাকলে অভিভাবককে স্বয়ংক্রিয় এসএমএস পাঠান'
+                              )}
+                            </label>
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={smsForm.smsAutoFees}
+                                onChange={(e) =>
+                                  setSmsForm((p) => ({ ...p, smsAutoFees: e.target.checked }))
+                                }
+                              />
+                              {tx(
+                                language,
+                                'Auto-SMS Receipt Confirmation on Fee Payment',
+                                'ফি পরিশোধে স্বয়ংক্রিয় রসিদ নিশ্চিতকরণ এসএমএস পাঠান'
+                              )}
+                            </label>
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={smsForm.smsAutoNotice}
+                                onChange={(e) =>
+                                  setSmsForm((p) => ({ ...p, smsAutoNotice: e.target.checked }))
+                                }
+                              />
+                              {tx(
+                                language,
+                                `Auto-SMS Urgent Notices from Sender ID "${smsForm.smsSenderId}"`,
+                                `"${smsForm.smsSenderId}" সেন্ডার আইডি থেকে জরুরি নোটিশ স্বয়ংক্রিয় এসএমএস পাঠান`
+                              )}
+                            </label>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingSection === 'sms'}
+                            onClick={async () => {
+                              setSavingSection('sms');
+                              try {
+                                await saveSettings(smsForm);
+                              } finally {
+                                setSavingSection(null);
+                              }
+                            }}
+                            className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                          >
+                            <Save className="w-4 h-4" />
+                            {savingSection === 'sms'
+                              ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                              : tx(language, 'Save SMS Gateway Settings', 'এসএমএস গেটওয়ে সেটিংস সংরক্ষণ করুন')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
+              {/* Group 3: School & System (Admin & Headteacher Only) */}
               {canEditSettings && (
-                <>
-            {/* Drop-down 4: Role & Account Control */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#65676B] px-1">
+                    {tx(language, 'School & System', 'বিদ্যালয় ও সিস্টেম')}
+                  </h4>
+                  <div className="bg-white rounded-xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.05)] overflow-hidden divide-y divide-gray-100">
+            {/* Row: Role & Account Control */}
+            <div>
               <button
                 type="button"
                 aria-expanded={openAccordion === 'roles'}
@@ -930,29 +1084,38 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-4 h-4" />
+                  <span className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
                   </span>
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <span className="text-sm font-bold text-[#050505] leading-snug">
-                      {tx(language, 'Role & Account Control', 'পদ ও অ্যাকাউন্ট নিয়ন্ত্রণ')}
-                    </span>
-                    {pendingUsersCount > 0 && (
-                      <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                        {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold text-[#050505] leading-snug">
+                        {tx(language, 'Role & Account Control', 'পদ ও অ্যাকাউন্ট নিয়ন্ত্রণ')}
                       </span>
-                    )}
+                      {pendingUsersCount > 0 && (
+                        <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                          {fmtDigits(pendingUsersCount, language)} {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                        </span>
+                      )}
+                    </div>
+                    <span className="block text-xs text-[#65676B] truncate">
+                      {tx(
+                        language,
+                        'Approve accounts, manage roles & leadership transfer',
+                        'অ্যাকাউন্ট অনুমোদন, পদ পরিচালনা ও দায়িত্ব হস্তান্তর'
+                      )}
+                    </span>
                   </div>
                 </div>
-                <ChevronDown
+                <ChevronRight
                   className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'roles' ? 'rotate-180' : ''
+                    openAccordion === 'roles' ? 'rotate-90 text-[#1877F2]' : ''
                   }`}
                 />
               </button>
 
               {openAccordion === 'roles' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-4">
+                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-4">
                   {/* Headteacher Role Preview Switcher */}
                   {isActualHeadteacher && (
                     <div className="bg-white rounded-xl p-3 border border-[#E4E6EB] space-y-2">
@@ -1242,8 +1405,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
               )}
             </div>
 
-            {/* Drop-down 5: School & Attendance Settings (1000m Geofence + School Info + Official Logo + Fees) */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+            {/* Row: School & Geofence Settings */}
+            <div>
               <button
                 type="button"
                 aria-expanded={openAccordion === 'school_attendance'}
@@ -1251,26 +1414,31 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-                    <MapPin className="w-4 h-4" />
+                  <span className="w-10 h-10 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                    <MapPin className="w-5 h-5" />
                   </span>
-                  <span className="text-sm font-bold text-[#050505] leading-snug">
-                    {tx(
-                      language,
-                      'School & Geofence Settings',
-                      'বিদ্যালয় ও জিওফেন্স সেটিংস'
-                    )}
-                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold text-[#050505] leading-snug">
+                      {tx(language, 'School & Geofence Settings', 'বিদ্যালয় ও জিওফেন্স সেটিংস')}
+                    </span>
+                    <span className="block text-xs text-[#65676B] truncate">
+                      {tx(
+                        language,
+                        'School info, official logo, fees & 1000m campus geofence',
+                        'বিদ্যালয়ের তথ্য, লোগো, ফি ও ১০০০ মিটার জিওফেন্স'
+                      )}
+                    </span>
+                  </div>
                 </div>
-                <ChevronDown
+                <ChevronRight
                   className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'school_attendance' ? 'rotate-180' : ''
+                    openAccordion === 'school_attendance' ? 'rotate-90 text-[#1877F2]' : ''
                   }`}
                 />
               </button>
 
               {openAccordion === 'school_attendance' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-5">
+                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-5">
                   <div className="space-y-3">
                     <p className="text-xs font-extrabold text-[#050505] uppercase tracking-wide flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
@@ -2092,8 +2260,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
               )}
             </div>
 
-            {/* Drop-down 6: Class Teacher Assignment (Headteacher & Admin) */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+            {/* Row: Class Teacher Assignment */}
+            <div>
               <button
                 type="button"
                 aria-expanded={openAccordion === 'class_teachers'}
@@ -2101,22 +2269,31 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
-                    <GraduationCap className="w-4 h-4" />
+                  <span className="w-10 h-10 rounded-full bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+                    <GraduationCap className="w-5 h-5" />
                   </span>
-                  <span className="text-sm font-bold text-[#050505] leading-snug">
-                    {tx(language, 'Class Teacher Assignment', 'শ্রেণি শিক্ষক নির্ধারণ')}
-                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold text-[#050505] leading-snug">
+                      {tx(language, 'Class Teacher Assignment', 'শ্রেণি শিক্ষক নির্ধারণ')}
+                    </span>
+                    <span className="block text-xs text-[#65676B] truncate">
+                      {tx(
+                        language,
+                        'Assign class teachers for marksheets & attendance alerts',
+                        'নম্বরপত্র ও উপস্থিতি সতর্কতার জন্য শ্রেণি শিক্ষক নির্ধারণ'
+                      )}
+                    </span>
+                  </div>
                 </div>
-                <ChevronDown
+                <ChevronRight
                   className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'class_teachers' ? 'rotate-180' : ''
+                    openAccordion === 'class_teachers' ? 'rotate-90 text-[#1877F2]' : ''
                   }`}
                 />
               </button>
 
               {openAccordion === 'class_teachers' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-3">
+                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {CLASS_LIST.map((clsName) => {
                       const currentAssign = classTeachersDraft[clsName];
@@ -2238,8 +2415,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
               )}
             </div>
 
-            {/* Drop-down 7: Exam & Results / Mark System Configuration (Headteacher & Admin) */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+            {/* Row: Exam & Mark System Settings */}
+            <div>
               <button
                 type="button"
                 aria-expanded={openAccordion === 'mark_system'}
@@ -2247,159 +2424,38 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
-                    <Sliders className="w-4 h-4" />
+                  <span className="w-10 h-10 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+                    <Sliders className="w-5 h-5" />
                   </span>
-                  <span className="text-sm font-bold text-[#050505] leading-snug">
-                    {tx(
-                      language,
-                      'Exam & Mark System Settings',
-                      'পরীক্ষা ও নম্বর পদ্ধতি সেটিংস'
-                    )}
-                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold text-[#050505] leading-snug">
+                      {tx(language, 'Exam & Mark System Settings', 'পরীক্ষা ও নম্বর পদ্ধতি সেটিংস')}
+                    </span>
+                    <span className="block text-xs text-[#65676B] truncate">
+                      {tx(
+                        language,
+                        'Configure full marks, pass marks & grading scale',
+                        'পূর্ণমান, পাশ নম্বর ও গ্রেডিং নিয়ম নির্ধারণ'
+                      )}
+                    </span>
+                  </div>
                 </div>
-                <ChevronDown
+                <ChevronRight
                   className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'mark_system' ? 'rotate-180' : ''
+                    openAccordion === 'mark_system' ? 'rotate-90 text-[#1877F2]' : ''
                   }`}
                 />
               </button>
 
               {openAccordion === 'mark_system' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA]">
+                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA]">
                   <MarkSystemEditor compact />
                 </div>
               )}
             </div>
 
-            {/* Drop-down 8: Notification & SMS Preferences */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-              <button
-                type="button"
-                aria-expanded={openAccordion === 'sms'}
-                onClick={() => toggleAccordion('sms')}
-                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                    <MessageSquareCode className="w-4 h-4" />
-                  </span>
-                  <span className="text-sm font-bold text-[#050505] leading-snug">
-                    {tx(language, 'Notification Preferences & SMS', 'বিজ্ঞপ্তি ও এসএমএস সেটিংস')}
-                  </span>
-                </div>
-                <ChevronDown
-                  className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'sms' ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {openAccordion === 'sms' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Gateway Provider', 'গেটওয়ে প্রোভাইডার')}
-                      </label>
-                      <input
-                        type="text"
-                        value={smsForm.smsProvider}
-                        onChange={(e) => setSmsForm((p) => ({ ...p, smsProvider: e.target.value }))}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Sender ID', 'সেন্ডার আইডি')}
-                      </label>
-                      <input
-                        type="text"
-                        value={smsForm.smsSenderId}
-                        onChange={(e) => setSmsForm((p) => ({ ...p, smsSenderId: e.target.value }))}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num font-semibold"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-[#65676B]">
-                      {tx(language, 'SMS Endpoint URL', 'এসএমএস এন্ডপয়েন্ট লিংক')}
-                    </label>
-                    <input
-                      type="url"
-                      value={smsForm.smsApiUrl}
-                      onChange={(e) => setSmsForm((p) => ({ ...p, smsApiUrl: e.target.value }))}
-                      className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
-                    />
-                  </div>
-                  <div className="space-y-2 text-xs font-semibold text-[#050505]">
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={smsForm.smsAutoAttendance}
-                        onChange={(e) =>
-                          setSmsForm((p) => ({ ...p, smsAutoAttendance: e.target.checked }))
-                        }
-                      />
-                      {tx(
-                        language,
-                        'Auto-SMS Guardians on Student Absence',
-                        'শিক্ষার্থী অনুপস্থিত থাকলে অভিভাবককে স্বয়ংক্রিয় এসএমএস পাঠান'
-                      )}
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={smsForm.smsAutoFees}
-                        onChange={(e) =>
-                          setSmsForm((p) => ({ ...p, smsAutoFees: e.target.checked }))
-                        }
-                      />
-                      {tx(
-                        language,
-                        'Auto-SMS Receipt Confirmation on Fee Payment',
-                        'ফি পরিশোধে স্বয়ংক্রিয় রসিদ নিশ্চিতকরণ এসএমএস পাঠান'
-                      )}
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={smsForm.smsAutoNotice}
-                        onChange={(e) =>
-                          setSmsForm((p) => ({ ...p, smsAutoNotice: e.target.checked }))
-                        }
-                      />
-                      {tx(
-                        language,
-                        `Auto-SMS Urgent Notices from Sender ID "${smsForm.smsSenderId}"`,
-                        `"${smsForm.smsSenderId}" সেন্ডার আইডি থেকে জরুরি নোটিশ স্বয়ংক্রিয় এসএমএস পাঠান`
-                      )}
-                    </label>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={savingSection === 'sms'}
-                    onClick={async () => {
-                      setSavingSection('sms');
-                      try {
-                        await saveSettings(smsForm);
-                      } finally {
-                        setSavingSection(null);
-                      }
-                    }}
-                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingSection === 'sms'
-                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                      : tx(language, 'Save SMS Gateway Settings', 'এসএমএস গেটওয়ে সেটিংস সংরক্ষণ করুন')}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Drop-down 9: Google Drive Backup & Sync */}
-            <div className="bg-white rounded-xl border border-[#E4E6EB] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+            {/* Row: Google Drive Backup & Sync */}
+            <div>
               <button
                 type="button"
                 aria-expanded={openAccordion === 'backup'}
@@ -2407,14 +2463,14 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                    <DatabaseBackup className="w-4 h-4" />
+                  <span className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                    <DatabaseBackup className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
                     <span className="block text-sm font-bold text-[#050505] leading-snug">
                       {tx(language, 'Google Drive Backup & Sync', 'গুগল ড্রাইভ ব্যাকআপ ও সিঙ্ক')}
                     </span>
-                    <span className="block text-[11px] font-semibold text-[#65676B] truncate">
+                    <span className="block text-xs text-[#65676B] truncate">
                       {cloudSyncStatus === 'synced'
                         ? tx(
                             language,
@@ -2433,21 +2489,21 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                               ? tx(language, 'Sync Error — Click to review', 'সিঙ্ক ত্রুটি — যাচাই করুন')
                               : tx(
                                   language,
-                                  'Auto-Backup & Data Sync Controls',
-                                  'অটো-ব্যাকআপ ও ডাটা সিঙ্ক নিয়ন্ত্রণ'
+                                  'Auto-backup, cloud restore & JSON export',
+                                  'অটো-ব্যাকআপ, ক্লাউড পুনরুদ্ধার ও ডাটা সিঙ্ক'
                                 )}
                     </span>
                   </div>
                 </div>
-                <ChevronDown
+                <ChevronRight
                   className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
-                    openAccordion === 'backup' ? 'rotate-180' : ''
+                    openAccordion === 'backup' ? 'rotate-90 text-[#1877F2]' : ''
                   }`}
                 />
               </button>
 
               {openAccordion === 'backup' && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#E4E6EB] bg-[#F7F8FA] space-y-3.5">
+                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-3.5">
                   {/* Live Sync Status Card */}
                   <div className="rounded-xl bg-white border border-[#E4E6EB] p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2675,9 +2731,24 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 </div>
               )}
             </div>
-                </>
+                  </div>
+                </div>
               )}
           </div>
+        </div>
+      )}
+
+      {/* Full-Width Logout Button at the Very Bottom */}
+      {authUser && (
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setLogoutConfirmOpen(true)}
+            className="w-full min-h-[52px] px-4 py-3 rounded-xl bg-red-50 hover:bg-red-100/80 active:scale-[0.99] text-red-600 border border-red-100 font-semibold text-[14px] flex items-center justify-center gap-2 transition-all shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+          >
+            <LogOut className="w-5 h-5 shrink-0" />
+            <span>{t.logOut}</span>
+          </button>
         </div>
       )}
 
