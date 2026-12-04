@@ -35,11 +35,13 @@ import { SignaturePad } from './SignaturePad';
 interface PersonalInfoSettingsSectionProps {
   initialTab?: 'profile' | 'password';
   tabNonce?: number;
+  mode?: 'profile' | 'both';
 }
 
 export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionProps> = ({
   initialTab = 'profile',
   tabNonce = 0,
+  mode = 'both',
 }) => {
   const {
     authUser,
@@ -235,63 +237,71 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     }
   };
 
-  // Student accounts: profile fields are strictly read-only; Change Password lives here
+  // Student accounts: profile fields are strictly read-only
   if (isStudentAccount) {
     return (
       <div className="bg-[#F7F8FA] border-t border-[#E4E6EB]">
-        <div className="px-4 pt-3.5 pb-1">
+        <div className="px-4 py-3.5">
           <div className="rounded-xl border border-blue-200 bg-[#E7F3FF]/70 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#050505]">
             <Lock className="w-4 h-4 text-[#1877F2] shrink-0 mt-0.5" />
             <p className="text-[#65676B] leading-relaxed">
-              {tx(
-                language,
-                'Student personal records are managed by the Headteacher/Admin. You can update your login password below.',
-                'শিক্ষার্থীর ব্যক্তিগত তথ্য প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক পরিচালিত হয়। আপনি নিচে থেকে আপনার লগইন পাসওয়ার্ড পরিবর্তন করতে পারবেন।'
-              )}
+              {mode === 'profile'
+                ? tx(
+                    language,
+                    'Student personal records are managed by the Headteacher/Admin. To update your password, open the "Change Password" drop-down below.',
+                    'শিক্ষার্থীর ব্যক্তিগত তথ্য প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক পরিচালিত হয়। পাসওয়ার্ড পরিবর্তন করতে নিচের "পাসওয়ার্ড পরিবর্তন" ড্রপ-ডাউনটি খুলুন।'
+                  )
+                : tx(
+                    language,
+                    'Student personal records are managed by the Headteacher/Admin. You can update your login password below.',
+                    'শিক্ষার্থীর ব্যক্তিগত তথ্য প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক পরিচালিত হয়। আপনি নিচে থেকে আপনার লগইন পাসওয়ার্ড পরিবর্তন করতে পারবেন।'
+                  )}
             </p>
           </div>
         </div>
-        <ChangePasswordSection />
+        {mode !== 'profile' && <ChangePasswordSection />}
       </div>
     );
   }
 
   return (
     <div className="bg-[#F7F8FA] border-t border-[#E4E6EB]">
-      {/* Segmented Switcher: Edit Profile | Change Password */}
-      <div className="px-4 pt-3.5 pb-2">
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#E4E6EB]/70">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('profile')}
-            className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeSubTab === 'profile'
-                ? 'bg-white text-[#1877F2] shadow-xs'
-                : 'text-[#65676B] hover:text-[#050505]'
-            }`}
-          >
-            <User className="w-3.5 h-3.5 shrink-0" />
-            {tx(language, 'Edit Profile', 'প্রোফাইল সম্পাদনা')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('password')}
-            className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeSubTab === 'password'
-                ? 'bg-white text-[#1877F2] shadow-xs'
-                : 'text-[#65676B] hover:text-[#050505]'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5 shrink-0" />
-            {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
-          </button>
+      {/* Optional Segmented Switcher when used in combined mode */}
+      {mode !== 'profile' && (
+        <div className="px-4 pt-3.5 pb-2">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#E4E6EB]/70">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('profile')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeSubTab === 'profile'
+                  ? 'bg-white text-[#1877F2] shadow-xs'
+                  : 'text-[#65676B] hover:text-[#050505]'
+              }`}
+            >
+              <User className="w-3.5 h-3.5 shrink-0" />
+              {tx(language, 'Edit Profile', 'প্রোফাইল সম্পাদনা')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('password')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeSubTab === 'password'
+                  ? 'bg-white text-[#1877F2] shadow-xs'
+                  : 'text-[#65676B] hover:text-[#050505]'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              {tx(language, 'Change Password', 'পাসওয়ার্ড পরিবর্তন')}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {activeSubTab === 'password' ? (
+      {mode !== 'profile' && activeSubTab === 'password' ? (
         <ChangePasswordSection />
       ) : (
-        <form onSubmit={handleSaveProfile} className="px-4 pb-5 pt-2 space-y-5">
+        <form onSubmit={handleSaveProfile} className="px-4 pb-5 pt-3.5 space-y-5">
           {/* Profile Photo Controls (Moved here from My Profile) */}
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
             <p className="text-xs font-bold text-[#050505]">
