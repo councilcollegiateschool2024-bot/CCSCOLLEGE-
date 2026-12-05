@@ -2,7 +2,9 @@ import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
 import {
   formatDateDMY,
+  isSameExamBucket,
   localizeExamName,
+  mergeAndRecalculateTabulationResults,
   resolveSchoolLogoUrl,
   stripRangpurFromAddress,
 } from './utils';
@@ -74,40 +76,44 @@ export function buildMarksheetRecordFromLocal(
   allResults: ExamResultRecord[],
   classTeacher?: { name: string; nameBn?: string; signatureDataUrl?: string } | null
 ): MarksheetVerificationRecord {
-  const peers = allResults
-    .filter(
-      (r) =>
-        r.examName.trim().toLowerCase() === result.examName.trim().toLowerCase() &&
-        r.className === result.className
-    )
-    .sort(
-      (a, b) =>
-        b.gpa - a.gpa ||
-        b.obtainedTotal - a.obtainedTotal ||
-        Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
-    );
-  const rankIdx = peers.findIndex((p) => p.id === result.id);
+  const matchingPeers = allResults.filter((r) =>
+    isSameExamBucket(r, result, settings.academicSession)
+  );
+  const mergedPeers = mergeAndRecalculateTabulationResults(
+    matchingPeers.length > 0 ? matchingPeers : [result],
+    settings.markSystem?.gradeScale
+  );
+  const peers = [...mergedPeers].sort(
+    (a, b) =>
+      b.obtainedTotal - a.obtainedTotal ||
+      b.gpa - a.gpa ||
+      Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
+  );
+  const rankIdx = peers.findIndex(
+    (p) => p.id === result.id || (p.studentId && p.studentId === result.studentId)
+  );
+  const resolvedResult = rankIdx >= 0 ? peers[rankIdx] : result;
 
   return {
-    id: result.id,
-    examName: result.examName,
-    session: result.session || settings.academicSession || '2026',
-    className: result.className,
-    studentId: result.studentId,
-    studentName: student?.fullName || result.studentName,
+    id: resolvedResult.id,
+    examName: resolvedResult.examName,
+    session: resolvedResult.session || settings.academicSession || '2026',
+    className: resolvedResult.className,
+    studentId: resolvedResult.studentId,
+    studentName: student?.fullName || resolvedResult.studentName,
     studentNameBn: student?.fullNameBn || '',
     fatherName: student?.fatherName || '',
     fatherNameBn: student?.fatherNameBn || '',
     motherName: student?.motherName || '',
     motherNameBn: student?.motherNameBn || '',
-    rollNumber: result.rollNumber || student?.rollNumber || '',
+    rollNumber: resolvedResult.rollNumber || student?.rollNumber || '',
     section: student?.section || 'A',
     studentAvatarUrl: student?.avatarUrl || '',
-    subjects: result.subjects || [],
-    totalMarks: Number(result.totalMarks || 0),
-    obtainedTotal: Number(result.obtainedTotal || 0),
-    gpa: Number(result.gpa || 0),
-    letterGrade: result.letterGrade || 'F',
+    subjects: resolvedResult.subjects || [],
+    totalMarks: Number(resolvedResult.totalMarks || 0),
+    obtainedTotal: Number(resolvedResult.obtainedTotal || 0),
+    gpa: Number(resolvedResult.gpa || 0),
+    letterGrade: resolvedResult.letterGrade || 'F',
     meritRank: rankIdx >= 0 ? rankIdx + 1 : undefined,
     classTotalStudents: peers.length > 0 ? peers.length : undefined,
     schoolName: settings.schoolName || 'Council Collegiate School and College',

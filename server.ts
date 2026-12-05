@@ -7227,12 +7227,49 @@ function buildApiRouter(): express.Router {
               gpa,
             };
 
-            const existingIdx = dbState.results.findIndex(
-              (r) =>
-                r.studentId === studentId &&
-                r.className === requestedClass &&
-                String(r.examName || '').trim().toLowerCase() === examName.toLowerCase()
-            );
+            const normClassKey = (v: unknown) =>
+              String(v || '')
+                .trim()
+                .toLowerCase()
+                .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+                .replace(/\s+/g, ' ');
+            const normExamKey = (v: unknown) => {
+              const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+              if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+              if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+              if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+              if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+              if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+              return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+            };
+            const extractYearKey = (ex: unknown, sess: unknown) => {
+              const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+              if (m1) return m1[1];
+              const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+              if (m2) return m2[1];
+              return '';
+            };
+            const extractDateKey = (ex: unknown) => {
+              const m = String(ex || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+              return m ? m[1] : '';
+            };
+
+            const targetCls = normClassKey(requestedClass);
+            const targetEx = normExamKey(examName);
+            const targetYr = extractYearKey(examName, session);
+            const targetDt = targetEx === 'tutorial' ? extractDateKey(examName) : '';
+
+            const existingIdx = dbState.results.findIndex((r) => {
+              if (r.studentId !== studentId) return false;
+              if (normClassKey(r.className) !== targetCls) return false;
+              if (normExamKey(r.examName) !== targetEx) return false;
+              if (targetYr) {
+                const rYr = extractYearKey(r.examName, r.session);
+                if (rYr && rYr !== targetYr) return false;
+              }
+              if (targetEx === 'tutorial' && extractDateKey(r.examName) !== targetDt) return false;
+              return true;
+            });
 
             const existingSubjects: Array<Record<string, unknown>> =
               existingIdx >= 0 && Array.isArray(dbState.results[existingIdx].subjects)
@@ -7241,8 +7278,8 @@ function buildApiRouter(): express.Router {
 
             const subIdx = existingSubjects.findIndex(
               (s) =>
-                String(s.subject || '').toLowerCase() === resolvedSub.name.toLowerCase() ||
-                (subjectCode && String(s.subjectCode || '') === subjectCode)
+                String(s.subject || '').trim().toLowerCase() === resolvedSub.name.trim().toLowerCase() ||
+                (subjectCode && String(s.subjectCode || '').trim() === subjectCode)
             );
             if (subIdx >= 0) existingSubjects[subIdx] = subjectEntry;
             else existingSubjects.push(subjectEntry);

@@ -11,6 +11,7 @@ import {
   type ClassFeeStructure,
   type ClassSubjectMarkRule,
   type ExamFeeKey,
+  type ExamResultRecord,
   type ExamSubjectMarkOverride,
   type FeeReceiptRecord,
   type FeeStructureByYear,
@@ -726,9 +727,428 @@ export function isTutorialExamName(examName: string): boolean {
 export function extractTutorialExamDate(examName: string): string {
   const isoMatch = String(examName || '').match(/\((\d{4}-\d{2}-\d{2})\)/);
   if (isoMatch) return isoMatch[1];
-  const dmyMatch = String(examName || '').match(/\((\d{2})\/(\d{2})\/(\d{4})\)/);
-  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+  const dmyMatch = String(examName || '').match(/\((\d{1,2})[/-](\d{1,2})[/-](\d{4})\)/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
+  const bareIso = String(examName || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (bareIso) return bareIso[1];
   return '';
+}
+
+/**
+ * Canonical class key normalizer so "One", " one ", "Class One", "1", or "১ম" all match cleanly.
+ */
+export function normalizeClassNameKey(raw?: string | null): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const aliases: Record<string, string> = {
+    play: 'play',
+    'play group': 'play',
+    playgroup: 'play',
+    প্লে: 'play',
+    nursery: 'nursery',
+    নার্সারি: 'nursery',
+    kg: 'kg',
+    'k.g': 'kg',
+    'k.g.': 'kg',
+    কেজি: 'kg',
+    one: 'one',
+    '1': 'one',
+    '1st': 'one',
+    i: 'one',
+    '১': 'one',
+    '১ম': 'one',
+    প্রথম: 'one',
+    two: 'two',
+    '2': 'two',
+    '2nd': 'two',
+    ii: 'two',
+    '২': 'two',
+    '২য়': 'two',
+    '২য়': 'two',
+    দ্বিতীয়: 'two',
+    দ্বিতীয়: 'two',
+    three: 'three',
+    '3': 'three',
+    '3rd': 'three',
+    iii: 'three',
+    '৩': 'three',
+    '৩য়': 'three',
+    '৩য়': 'three',
+    তৃতীয়: 'three',
+    তৃতীয়: 'three',
+    four: 'four',
+    '4': 'four',
+    '4th': 'four',
+    iv: 'four',
+    '৪': 'four',
+    '৪র্থ': 'four',
+    চতুর্থ: 'four',
+    five: 'five',
+    '5': 'five',
+    '5th': 'five',
+    v: 'five',
+    '৫': 'five',
+    '৫ম': 'five',
+    পঞ্চম: 'five',
+  };
+  return aliases[cleaned] || cleaned;
+}
+
+/**
+ * Canonical exam key normalizer so minor casing, spacing, or naming variants
+ * ("First Term", "1st Terminal Exam 2026", "First Terminal Examination 2026") always match.
+ */
+export function normalizeExamKey(examName?: string | null): string {
+  const raw = String(examName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!raw) return '';
+  if (raw === 'tutorial' || raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) {
+    return 'tutorial';
+  }
+  if (
+    raw === 'first_terminal' ||
+    /\b(1st|first)\b/.test(raw) ||
+    raw.includes('প্রথম সাময়িক') ||
+    raw.includes('প্রথম সাময়িক')
+  ) {
+    return 'first_terminal';
+  }
+  if (
+    raw === 'second_terminal' ||
+    /\b(2nd|second)\b/.test(raw) ||
+    raw.includes('দ্বিতীয় সাময়িক') ||
+    raw.includes('দ্বিতীয় সাময়িক')
+  ) {
+    return 'second_terminal';
+  }
+  if (
+    raw === 'pre_test' ||
+    raw.includes('pre-test') ||
+    raw.includes('pre test') ||
+    raw.includes('pretest') ||
+    raw.includes('pre-annual') ||
+    raw.includes('pre annual') ||
+    raw.includes('প্রাক-বার্ষিক') ||
+    raw.includes('প্রাক বার্ষিক')
+  ) {
+    return 'pre_test';
+  }
+  if (
+    raw === 'annual' ||
+    raw.includes('annual') ||
+    raw.includes('final') ||
+    raw.includes('বার্ষিক')
+  ) {
+    return 'annual';
+  }
+  // Strip trailing 4-digit year and parenthesized dates for generic custom exams
+  return raw
+    .replace(/\(\d{4}-\d{2}-\d{2}\)/g, '')
+    .replace(/\(\d{1,2}[/-]\d{1,2}[/-]\d{4}\)/g, '')
+    .replace(/\b20\d{2}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractResultYear(
+  record: { session?: string; examName?: string; updatedAt?: unknown; createdAt?: unknown },
+  fallbackYear?: string
+): string {
+  const fromExam = String(record.examName || '').match(/\b(20\d{2})\b/);
+  if (fromExam) return fromExam[1];
+  const fromSession = String(record.session || '').match(/\b(20\d{2})\b/);
+  if (fromSession) return fromSession[1];
+  return extractEducationYear(fallbackYear);
+}
+
+export function normalizeSubjectKey(subject?: string | null, subjectCode?: string | null): string {
+  const rawCode = String(subjectCode || '').trim();
+  const rawName = String(subject || '').trim();
+  if (rawCode) {
+    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === rawCode);
+    if (byCode) return `${byCode.code}:${byCode.name.toLowerCase()}`;
+  }
+  if (rawName) {
+    const lower = rawName.toLowerCase().replace(/\s+/g, ' ');
+    const codePrefix = lower.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
+    if (codePrefix) {
+      const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefix[1]);
+      if (byCode) return `${byCode.code}:${byCode.name.toLowerCase()}`;
+    }
+    const exact = OFFICIAL_SUBJECTS.find(
+      (s) => s.code === rawName || s.name.toLowerCase() === lower
+    );
+    if (exact) return `${exact.code}:${exact.name.toLowerCase()}`;
+    const resolved = resolveOfficialSubject(rawName, rawCode);
+    // Only use resolved official subject if the raw name genuinely matched one of the official subjects
+    if (
+      resolved &&
+      (lower.includes('bangla') ||
+        lower.includes('english') ||
+        lower.includes('math') ||
+        lower.includes('science') ||
+        lower.includes('global') ||
+        lower.includes('bgs') ||
+        lower.includes('islam') ||
+        lower.includes('moral') ||
+        lower.includes('hindu') ||
+        lower.includes('general') ||
+        lower === 'gk' ||
+        lower.includes('arabic') ||
+        lower.includes('draw') ||
+        lower.includes('art') ||
+        lower.includes('comp') ||
+        lower.includes('ict'))
+    ) {
+      return `${resolved.code}:${resolved.name.toLowerCase()}`;
+    }
+    return rawCode ? `${rawCode}:${lower}` : lower;
+  }
+  return rawCode;
+}
+
+export function matchesExamFilter(
+  record: Pick<ExamResultRecord, 'className' | 'examName' | 'session' | 'updatedAt' | 'createdAt'>,
+  target: {
+    className?: string;
+    examKey?: string;
+    examName?: string;
+    educationYear?: string;
+    tutorialDate?: string;
+    fallbackYear?: string;
+  }
+): boolean {
+  if (target.className) {
+    if (normalizeClassNameKey(record.className) !== normalizeClassNameKey(target.className)) {
+      return false;
+    }
+  }
+  const targetYear = target.educationYear ? extractEducationYear(target.educationYear) : '';
+  if (targetYear) {
+    const recYear = extractResultYear(record, target.fallbackYear || targetYear);
+    if (recYear !== targetYear) return false;
+  }
+  const targetExamKey = target.examKey
+    ? normalizeExamKey(target.examKey)
+    : target.examName
+      ? normalizeExamKey(target.examName)
+      : '';
+  const recExamKey = normalizeExamKey(record.examName);
+  if (targetExamKey && recExamKey !== targetExamKey) {
+    return false;
+  }
+  if (targetExamKey === 'tutorial') {
+    const targetDate = String(target.tutorialDate || '').trim() || extractTutorialExamDate(target.examName || '');
+    if (targetDate) {
+      const recDate = extractTutorialExamDate(record.examName);
+      if (recDate !== targetDate) return false;
+    }
+  }
+  return true;
+}
+
+export function isSameExamBucket(
+  a: Pick<ExamResultRecord, 'className' | 'examName' | 'session'>,
+  b: Pick<ExamResultRecord, 'className' | 'examName' | 'session'>,
+  fallbackYear?: string
+): boolean {
+  if (normalizeClassNameKey(a.className) !== normalizeClassNameKey(b.className)) return false;
+  const keyA = normalizeExamKey(a.examName);
+  const keyB = normalizeExamKey(b.examName);
+  if (keyA !== keyB) return false;
+  const yearA = extractResultYear(a, fallbackYear);
+  const yearB = extractResultYear(b, fallbackYear);
+  if (yearA !== yearB) return false;
+  if (keyA === 'tutorial') {
+    const dateA = extractTutorialExamDate(a.examName);
+    const dateB = extractTutorialExamDate(b.examName);
+    if (dateA !== dateB) return false;
+  }
+  return true;
+}
+
+function toEpochMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'string') {
+    const n = Date.parse(ts);
+    return Number.isNaN(n) ? 0 : n;
+  }
+  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+function normalizeSubjectMarkEntry(sub: SubjectMark, gradeScale?: GradeBandRule[]): SubjectMark {
+  const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
+  const passMarks =
+    sub.passMarks !== undefined && Number.isFinite(Number(sub.passMarks))
+      ? Math.max(0, Number(sub.passMarks))
+      : Math.round((fullMarks * 33) / 100);
+  const w = Number(sub.writtenMarks ?? 0) || 0;
+  const o = Number(sub.oralMarks ?? 0) || 0;
+  const p = Number(sub.practicalMarks ?? 0) || 0;
+  const hasBreakdown =
+    sub.writtenMarks !== undefined ||
+    sub.oralMarks !== undefined ||
+    sub.practicalMarks !== undefined;
+  const rawObtained = Number(sub.obtainedMarks);
+  const obtainedMarks =
+    Number.isFinite(rawObtained) && (rawObtained > 0 || !hasBreakdown)
+      ? Math.max(0, Math.min(fullMarks, rawObtained))
+      : Math.max(0, Math.min(fullMarks, w + o + p));
+  const computed = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
+  const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
+  return {
+    ...sub,
+    subjectCode: String(sub.subjectCode || official.code || '').trim(),
+    subject: String(sub.subject || official.name || '').trim(),
+    fullMarks,
+    passMarks,
+    obtainedMarks,
+    grade: sub.grade && sub.grade.trim() ? computed.grade : computed.grade,
+    gpa: computed.gpa,
+  };
+}
+
+export function mergeSubjectMarksList(
+  lists: SubjectMark[][],
+  gradeScale?: GradeBandRule[]
+): SubjectMark[] {
+  const map = new Map<string, SubjectMark>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const rawSub of list) {
+      if (!rawSub || (!rawSub.subject && !rawSub.subjectCode)) continue;
+      const key = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode);
+      if (!key) continue;
+      map.set(key, normalizeSubjectMarkEntry(rawSub, gradeScale));
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const codeA = parseInt(String(a.subjectCode || '9999'), 10);
+    const codeB = parseInt(String(b.subjectCode || '9999'), 10);
+    if (Number.isFinite(codeA) && Number.isFinite(codeB) && codeA !== codeB) {
+      return codeA - codeB;
+    }
+    return String(a.subject || '').localeCompare(String(b.subject || ''));
+  });
+}
+
+/**
+ * Merges any duplicate/split ExamResultRecord rows for the same student within the same
+ * (class, exam, year[, tutorialDate]) bucket and live-recalculates every student's
+ * Subject-wise Marks, Grand Total, GPA, and Letter Grade.
+ */
+export function mergeAndRecalculateTabulationResults(
+  records: ExamResultRecord[],
+  gradeScale?: GradeBandRule[],
+  studentsList?: StudentRecord[],
+  groupByExamToo = false
+): ExamResultRecord[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const studentById = new Map<string, StudentRecord>();
+  if (Array.isArray(studentsList)) {
+    for (const st of studentsList) {
+      if (st?.id) studentById.set(st.id, st);
+    }
+  }
+
+  const buckets = new Map<string, ExamResultRecord[]>();
+  for (const rec of records) {
+    if (!rec) continue;
+    const stuKey = rec.studentId
+      ? `id:${rec.studentId}`
+      : `fallback:${normalizeClassNameKey(rec.className)}:${String(rec.rollNumber || '').trim()}:${String(rec.studentName || '').trim().toLowerCase()}`;
+    const examPart = groupByExamToo
+      ? `|${normalizeClassNameKey(rec.className)}|${normalizeExamKey(rec.examName)}|${extractResultYear(rec)}|${extractTutorialExamDate(rec.examName)}`
+      : '';
+    const bucketKey = `${stuKey}${examPart}`;
+    const arr = buckets.get(bucketKey);
+    if (arr) arr.push(rec);
+    else buckets.set(bucketKey, [rec]);
+  }
+
+  const merged: ExamResultRecord[] = [];
+  for (const group of buckets.values()) {
+    // Oldest first so newer subject marks override older ones in mergeSubjectMarksList
+    const sortedAsc = [...group].sort(
+      (a, b) => toEpochMs(a.updatedAt || a.createdAt) - toEpochMs(b.updatedAt || b.createdAt)
+    );
+    const latest = sortedAsc[sortedAsc.length - 1];
+    const subjects = mergeSubjectMarksList(
+      sortedAsc.map((r) => (Array.isArray(r.subjects) ? r.subjects : [])),
+      gradeScale
+    );
+    const summary = calculateOverallResult(subjects, gradeScale);
+    const matchedStudent = latest.studentId ? studentById.get(latest.studentId) : undefined;
+    merged.push({
+      ...latest,
+      studentName: matchedStudent?.fullName || latest.studentName,
+      rollNumber: matchedStudent?.rollNumber || latest.rollNumber,
+      subjects,
+      totalMarks: summary.totalMarks,
+      obtainedTotal: summary.obtainedTotal,
+      gpa: summary.gpa,
+      letterGrade: summary.letterGrade,
+    });
+  }
+  return merged;
+}
+
+/**
+ * Merges two ExamResultRecord arrays (e.g., server state + localStorage cache) without losing
+ * recently saved subjects or overwriting newer local marks with stale data.
+ */
+export function mergeExamResultLists(
+  primary: ExamResultRecord[],
+  secondary?: ExamResultRecord[] | null,
+  gradeScale?: GradeBandRule[],
+  deletedIds?: Set<string>
+): ExamResultRecord[] {
+  const byId = new Map<string, ExamResultRecord>();
+  const addList = (list?: ExamResultRecord[] | null) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item?.id) continue;
+      if (deletedIds && deletedIds.has(item.id)) continue;
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, item);
+        continue;
+      }
+      const existingTs = toEpochMs(existing.updatedAt || existing.createdAt);
+      const incomingTs = toEpochMs(item.updatedAt || item.createdAt);
+      const older = incomingTs >= existingTs ? existing : item;
+      const newer = incomingTs >= existingTs ? item : existing;
+      const mergedSubjects = mergeSubjectMarksList(
+        [older.subjects || [], newer.subjects || []],
+        gradeScale
+      );
+      const summary = calculateOverallResult(mergedSubjects, gradeScale);
+      byId.set(item.id, {
+        ...older,
+        ...newer,
+        subjects: mergedSubjects,
+        totalMarks: summary.totalMarks,
+        obtainedTotal: summary.obtainedTotal,
+        gpa: summary.gpa,
+        letterGrade: summary.letterGrade,
+      });
+    }
+  };
+  addList(secondary);
+  addList(primary);
+  return Array.from(byId.values());
 }
 
 /**

@@ -37,9 +37,13 @@ import {
   getCachedSchoolLogo,
   getCurrentHHMM,
   getTodayISO,
+  isSameExamBucket,
   makeExamSubjectKey,
+  mergeExamResultLists,
+  mergeSubjectMarksList,
   normalizeMarkSystemConfig,
   normalizePhone,
+  normalizeSubjectKey,
   phoneToRegistryId,
   resolveAssignedClassTeacher,
   resolveOfficialSubject,
@@ -876,6 +880,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cachedSnap?.examRoutineSheets
     );
     const schedulesMerge = mergeProtected(data.examSchedules || [], cachedSnap?.examSchedules);
+    const localResultsCached = getLocalResultsSync();
     const resultsMerge = mergeProtected(data.results || [], cachedSnap?.results);
     const leavesMerge = mergeProtected(data.leaves || [], cachedSnap?.leaves);
     const certsMerge = mergeProtected(data.certificates || [], cachedSnap?.certificates);
@@ -886,7 +891,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const hydratedExamRoutines = routinesMerge.merged;
     const hydratedExamRoutineSheets = routineSheetsMerge.merged;
     const hydratedExamSchedules = schedulesMerge.merged;
-    const incomingResults = resultsMerge.merged;
+    const incomingResults = mergeExamResultLists(
+      resultsMerge.merged,
+      localResultsCached,
+      resolvedMarkSystem.gradeScale,
+      deletedSet
+    );
     const hydratedFees = data.fees || [];
     const hydratedTeacherSalaries = data.teacherSalaries || [];
     const hydratedLeaves = leavesMerge.merged;
@@ -4765,16 +4775,41 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (input) => {
       if (!authUser) return;
       const summary = calculateOverallResult(input.subjects, markSystem.gradeScale);
+      const nowIso = new Date().toISOString();
+      const id = input.id || generateSafeId('res');
+      const localRecord: ExamResultRecord = {
+        id,
+        examName: input.examName.trim().slice(0, 120),
+        session: (input.session || settings.academicSession).slice(0, 32),
+        className: input.className.slice(0, 40),
+        studentId: input.studentId,
+        studentName: input.studentName.slice(0, 120),
+        rollNumber: input.rollNumber.slice(0, 30),
+        subjects: input.subjects.slice(0, 15),
+        ...summary,
+        published: input.published,
+        enteredBy: authUser.uid,
+        schoolId: SCHOOL_ID,
+        updatedAt: nowIso,
+      };
       if (isMobileMode) {
-        await runSchoolActionApi('saveExamResult', {
-          ...input,
-          ...summary,
-        });
+        const res = await runSchoolActionApi<{ ok?: boolean; id?: string; record?: ExamResultRecord }>(
+          'saveExamResult',
+          {
+            ...input,
+            ...summary,
+          }
+        );
+        const persistedRec: ExamResultRecord = res?.record
+          ? res.record
+          : { ...localRecord, id: res?.id || id };
+        const nextList = mergeExamResultLists([persistedRec], results, markSystem.gradeScale);
+        setResults(nextList);
+        await persistResultsLocally(nextList);
         await refreshServerState();
         pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
         return;
       }
-      const id = input.id || generateSafeId('res');
       if (input.id) {
         try {
           await updateDoc(doc(db, 'results', id), {
@@ -4783,6 +4818,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             published: input.published,
             updatedAt: serverTimestamp(),
           });
+          const nextList = mergeExamResultLists([localRecord], results, markSystem.gradeScale);
+          setResults(nextList);
+          await persistResultsLocally(nextList);
           pushToast('success', `Result updated for ${input.studentName} (GPA ${summary.gpa.toFixed(2)})`);
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `results/${id}`);
@@ -4805,12 +4843,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        const nextList = mergeExamResultLists([localRecord], results, markSystem.gradeScale);
+        setResults(nextList);
+        await persistResultsLocally(nextList);
         pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `results/${id}`);
       }
     },
-    [authUser, isMobileMode, markSystem.gradeScale, pushToast, refreshServerState, settings.academicSession]
+    [authUser, isMobileMode, markSystem.gradeScale, pushToast, refreshServerState, results, settings.academicSession]
   );
 
   const saveSubjectMarksBatch: SchoolContextValue['saveSubjectMarksBatch'] = useCallback(
@@ -4820,20 +4861,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const session = (input.session || settings.academicSession || '2026').slice(0, 32);
       const official = resolveOfficialSubject(input.subject, input.subjectCode);
       const subjectCode = (input.subjectCode || official.code).trim().slice(0, 12);
+      const targetSubjectKey = normalizeSubjectKey(official.name, subjectCode);
+      const targetBucket = {
+        className: input.className,
+        examName: cleanExam,
+        session,
+      };
 
       // Compute updated records locally for immediate optimistic + localStorage/IndexedDB persistence
       const updatedMap = new Map<string, ExamResultRecord>();
       results.forEach((r) => updatedMap.set(r.id, r));
 
       const recordsToPersist: Array<{ record: ExamResultRecord; isUpdate: boolean }> = [];
+      const nowIso = new Date().toISOString();
 
       for (const entry of input.entries) {
-        const existing = results.find(
+        // Match any existing record(s) for this student in the same normalized (class, exam, year) bucket
+        const matchingRecords = results.filter(
           (r) =>
             r.studentId === entry.studentId &&
-            r.className === input.className &&
-            r.examName.trim().toLowerCase() === cleanExam.toLowerCase()
+            isSameExamBucket(r, targetBucket, session)
         );
+        const existing = matchingRecords[0];
         const subjectMark: SubjectMark = {
           subjectCode,
           subject: official.name,
@@ -4849,16 +4898,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           grade: entry.grade,
           gpa: entry.gpa,
         };
-        const mergedSubjects = existing ? [...existing.subjects] : [];
-        const sIdx = mergedSubjects.findIndex(
-          (s) =>
-            s.subject.toLowerCase() === official.name.toLowerCase() ||
-            (subjectCode && s.subjectCode === subjectCode)
+        const baseSubjects = mergeSubjectMarksList(
+          matchingRecords.map((m) => m.subjects || []),
+          markSystem.gradeScale
         );
-        if (sIdx >= 0) mergedSubjects[sIdx] = subjectMark;
-        else mergedSubjects.push(subjectMark);
+        const sIdx = baseSubjects.findIndex(
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubjectKey
+        );
+        if (sIdx >= 0) baseSubjects[sIdx] = subjectMark;
+        else baseSubjects.push(subjectMark);
 
-        const summary = calculateOverallResult(mergedSubjects, markSystem.gradeScale);
+        const summary = calculateOverallResult(baseSubjects, markSystem.gradeScale);
         const id = existing?.id || generateSafeId('res');
         const nextRec: ExamResultRecord = {
           id,
@@ -4868,7 +4918,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentId: entry.studentId,
           studentName: entry.studentName,
           rollNumber: entry.rollNumber,
-          subjects: mergedSubjects.slice(0, 15),
+          subjects: baseSubjects.slice(0, 15),
           totalMarks: summary.totalMarks,
           obtainedTotal: summary.obtainedTotal,
           gpa: summary.gpa,
@@ -4876,13 +4926,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           published: true,
           enteredBy: authUser.uid,
           schoolId: SCHOOL_ID,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         updatedMap.set(id, nextRec);
         recordsToPersist.push({ record: nextRec, isUpdate: Boolean(existing) });
       }
 
+      const optimisticList = Array.from(updatedMap.values());
+
       if (isMobileMode) {
+        // Immediately reflect saved marks in shared React state + unified localStorage/IndexedDB cache
+        setResults(optimisticList);
+        await persistResultsLocally(optimisticList);
+
         const res = await runSchoolActionApi<{
           ok: boolean;
           updatedCount: number;
@@ -4900,6 +4956,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           practicalFull: input.practicalFull,
           entries: input.entries,
         });
+
+        const mergedAfterServer =
+          Array.isArray(res.records) && res.records.length > 0
+            ? mergeExamResultLists(res.records, optimisticList, markSystem.gradeScale)
+            : optimisticList;
+        setResults(mergedAfterServer);
+        await persistResultsLocally(mergedAfterServer);
+
+        const existingSnap = getLocalSchoolSnapshotSync();
+        if (existingSnap) {
+          const { savedAt: _savedAt, ...snapRest } = existingSnap;
+          void persistSchoolSnapshotLocally({
+            ...snapRest,
+            results: mergedAfterServer,
+          });
+        }
+
         await refreshServerState();
         const savedCount = res.updatedCount || input.entries.length;
         pushToast(
@@ -4909,11 +4982,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return savedCount;
       }
 
-      // Firestore mode: persist every updated student transcript + localStorage & IndexedDB
+      // Firestore mode: update local state + cache immediately, then persist every student transcript
+      setResults(optimisticList);
+      await persistResultsLocally(optimisticList);
+
       for (const { record, isUpdate } of recordsToPersist) {
         try {
           if (isUpdate) {
             await updateDoc(doc(db, 'results', record.id), {
+              examName: record.examName,
+              session: record.session,
+              className: record.className,
+              studentName: record.studentName,
+              rollNumber: record.rollNumber,
               subjects: record.subjects,
               totalMarks: record.totalMarks,
               obtainedTotal: record.obtainedTotal,
@@ -4953,15 +5034,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const nextList = Array.from(updatedMap.values());
       setResults(nextList);
       await persistResultsLocally(nextList);
+      const existingSnap = getLocalSchoolSnapshotSync();
+      if (existingSnap) {
+        const { savedAt: _savedAt, ...snapRest } = existingSnap;
+        void persistSchoolSnapshotLocally({
+          ...snapRest,
+          results: nextList,
+        });
+      }
       // Sync verifiable marksheet snapshots to Firestore so QR scans work publicly
       for (const { record } of recordsToPersist) {
         const student = students.find((s) => s.id === record.studentId);
         const peers = nextList
-          .filter(
-            (r) =>
-              r.examName.trim().toLowerCase() === record.examName.trim().toLowerCase() &&
-              r.className === record.className
-          )
+          .filter((r) => isSameExamBucket(r, record, session))
           .sort((a, b) => b.gpa - a.gpa || b.obtainedTotal - a.obtainedTotal || Number(a.rollNumber) - Number(b.rollNumber));
         const rankIdx = peers.findIndex((p) => p.id === record.id);
         try {
