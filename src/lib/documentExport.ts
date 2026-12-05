@@ -8,6 +8,7 @@ import {
   stripRangpurFromAddress,
   toBanglaDigits,
 } from './utils';
+import { downloadUniversalBlob, downloadUniversalDataUrl } from './universalDownload';
 
 export interface CertificatePronouns {
   gender: 'Male' | 'Female';
@@ -523,12 +524,7 @@ function drawPassportPhotoBox(
 }
 
 export function downloadDataUrl(dataUrl: string, filename: string): void {
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  void downloadUniversalDataUrl(dataUrl, filename);
 }
 
 export interface RenderedLandscapeCertificate {
@@ -628,14 +624,7 @@ export function downloadLandscapeCertificatePdf(
     rendered.width,
     rendered.height
   );
-  const url = URL.createObjectURL(pdfBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = safeName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  void downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
 }
 
 /**

@@ -2686,5 +2686,61 @@ export function formatDateTimeDMY(
   return `${datePart} · ${timePart}`;
 }
 
+/**
+ * Formats a 1-based rank integer as an ordinal string (1st, 2nd, 3rd, 4th... in EN; ১ম, ২য়, ৩য়, ৪র্থ... in BN).
+ */
+export function formatOrdinalRank(rank: number | undefined | null, lang: 'en' | 'bn' = 'en'): string {
+  const n = Math.floor(Number(rank) || 0);
+  if (n <= 0) return '—';
+  if (lang === 'bn') {
+    if (n === 1) return '১ম';
+    if (n === 2) return '২য়';
+    if (n === 3) return '৩য়';
+    if (n === 4) return '৪র্থ';
+    if (n === 5) return '৫ম';
+    if (n === 6) return '৬ষ্ঠ';
+    if (n === 7) return '৭ম';
+    if (n === 8) return '৮ম';
+    if (n === 9) return '৯ম';
+    if (n === 10) return '১০ম';
+    return `${toBanglaDigits(n)}তম`;
+  }
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  const mod10 = n % 10;
+  if (mod10 === 1) return `${n}st`;
+  if (mod10 === 2) return `${n}nd`;
+  if (mod10 === 3) return `${n}rd`;
+  return `${n}th`;
+}
+
+/**
+ * Sorts a class exam's results strictly by Grand Total Marks descending
+ * (breaking ties by GPA descending, then Roll Number ascending)
+ * and returns a map of record.id -> 1-based merit position.
+ */
+export function computeClassMeritRanks(
+  records: Array<Pick<ExamResultRecord, 'id' | 'obtainedTotal' | 'gpa' | 'rollNumber'>>
+): Map<string, number> {
+  const sorted = [...records].sort((a, b) => {
+    const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
+    if (totalDiff !== 0) return totalDiff;
+    const gpaDiff = (Number(b.gpa) || 0) - (Number(a.gpa) || 0);
+    if (gpaDiff !== 0) return gpaDiff;
+    const rollA = parseInt(String(a.rollNumber || '0').replace(/\D/g, ''), 10);
+    const rollB = parseInt(String(b.rollNumber || '0').replace(/\D/g, ''), 10);
+    if (Number.isFinite(rollA) && Number.isFinite(rollB) && rollA !== rollB) {
+      return rollA - rollB;
+    }
+    return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''));
+  });
+  const rankMap = new Map<string, number>();
+  sorted.forEach((rec, index) => {
+    rankMap.set(rec.id, index + 1);
+  });
+  return rankMap;
+}
+
+
 
 

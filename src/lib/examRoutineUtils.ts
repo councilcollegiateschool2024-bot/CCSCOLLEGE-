@@ -15,6 +15,7 @@ import {
   getOfficialPrintableMeta,
   resolveOfficialSubject,
 } from './utils';
+import { downloadUniversalBlob, downloadUniversalDataUrl } from './universalDownload';
 
 const WEEKDAYS_EN = [
   'Sunday',
@@ -558,11 +559,8 @@ export async function downloadTeachersCopyPng(params: {
 }): Promise<void> {
   const dataUrl = await renderTeachersCopyToPngDataUrl(params);
   if (!dataUrl) return;
-  const link = document.createElement('a');
   const safeSlug = params.sheet.examName.replace(/[^a-zA-Z0-9]+/g, '_');
-  link.download = `CCSC_Teachers_Copy_${safeSlug}.png`;
-  link.href = dataUrl;
-  link.click();
+  await downloadUniversalDataUrl(dataUrl, `CCSC_Teachers_Copy_${safeSlug}.png`, 'image/png');
 }
 
 export async function downloadStudentsCopyPng(params: {
@@ -574,22 +572,12 @@ export async function downloadStudentsCopyPng(params: {
 }): Promise<void> {
   const dataUrl = await renderStudentsCopyToPngDataUrl(params);
   if (!dataUrl) return;
-  const link = document.createElement('a');
   const safeSlug = params.sheet.examName.replace(/[^a-zA-Z0-9]+/g, '_');
-  link.download = `CCSC_Students_Copy_${safeSlug}.png`;
-  link.href = dataUrl;
-  link.click();
+  await downloadUniversalDataUrl(dataUrl, `CCSC_Students_Copy_${safeSlug}.png`, 'image/png');
 }
 
-function triggerPdfBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+function triggerPdfBlobDownload(blob: Blob, filename: string): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  return downloadUniversalBlob(blob, filename, 'application/pdf');
 }
 
 export async function downloadTeachersCopyA4Pdf(params: {

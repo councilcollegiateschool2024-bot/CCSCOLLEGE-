@@ -25,13 +25,19 @@ import {
   buildStudentQrPayload,
   downloadEntityQrPng,
 } from '../../lib/qrDownload';
-import { parseMarksheetVerifyIdFromQr } from '../../lib/marksheetImage';
+import {
+  buildMarksheetRecordFromLocalQuery,
+  parseMarksheetVerifyQueryFromQr,
+  type MarksheetVerifyQuery,
+} from '../../lib/marksheetImage';
 import {
   getCurrentHHMM,
   getOfficialPrintableMeta,
   getTodayISO,
 } from '../../lib/utils';
+import type { MarksheetVerificationRecord } from '../../types';
 import { BypassPresentModal } from '../BypassPresentModal';
+import { MarksheetVerifyView } from '../MarksheetVerifyView';
 
 interface QrScannerPageProps {
   defaultMode?: 'generator' | 'scanner';
@@ -89,6 +95,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     linkedStudent,
     staff,
     users,
+    results,
     attendance,
     markStudentAttendance,
     markStaffCheckIn,
@@ -125,9 +132,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const processingScanRef = useRef(false);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [marksheetVerifyCameraMode, setMarksheetVerifyCameraMode] = useState(false);
   const [requestingCamera, setRequestingCamera] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanFeedback, setScanFeedback] = useState<QrScanFeedback | null>(null);
+  const [verifiedMarksheetModal, setVerifiedMarksheetModal] = useState<{
+    query: MarksheetVerifyQuery;
+    initialRecord: MarksheetVerificationRecord | null;
+  } | null>(null);
   const [liveHHMM, setLiveHHMM] = useState<string>(() => getCurrentHHMM());
 
   useEffect(() => {
@@ -172,6 +184,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     }).then(setQrImageUrl);
   }, [qrPayload]);
 
+  const validateAndProcessQrRef = useRef<(rawInput: string) => Promise<void>>(async () => {});
+
   const stopCamera = () => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
@@ -180,6 +194,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) {
+      videoRef.current.pause();
       videoRef.current.srcObject = null;
     }
     setCameraActive(false);
@@ -187,12 +202,80 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
 
   useEffect(() => () => stopCamera(), []);
 
-  // Automatically turn OFF the live camera for attendance the instant cutoff time passes
+  // Attach MediaStream cleanly AFTER <video> mounts and run jsQR frame decoding loop
   useEffect(() => {
-    if (isTimeUpNow && cameraActive) {
+    if (!cameraActive) return;
+    let cancelled = false;
+    const stream = streamRef.current;
+    const video = videoRef.current;
+    if (!stream || !video) return;
+
+    video.muted = true;
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.srcObject = stream;
+
+    const startPlayback = async () => {
+      try {
+        await video.play();
+      } catch {
+        // Retry once metadata finishes loading (needed on some Android WebViews)
+        video.onloadedmetadata = () => {
+          void video.play().catch(() => undefined);
+        };
+      }
+    };
+    void startPlayback();
+
+    const scanFrame = () => {
+      if (cancelled || !streamRef.current) return;
+      const vid = videoRef.current;
+      const canvas = canvasRef.current;
+      if (
+        !processingScanRef.current &&
+        vid &&
+        canvas &&
+        vid.readyState >= vid.HAVE_CURRENT_DATA &&
+        vid.videoWidth > 0 &&
+        vid.videoHeight > 0
+      ) {
+        if (canvas.width !== vid.videoWidth) canvas.width = vid.videoWidth;
+        if (canvas.height !== vid.videoHeight) canvas.height = vid.videoHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = jsQR(imgData.data, imgData.width, imgData.height, {
+            inversionAttempts: 'attemptBoth',
+          });
+          if (code?.data) {
+            processingScanRef.current = true;
+            stopCamera();
+            void validateAndProcessQrRef.current(code.data);
+            return;
+          }
+        }
+      }
+      rafRef.current = requestAnimationFrame(scanFrame);
+    };
+
+    rafRef.current = requestAnimationFrame(scanFrame);
+
+    return () => {
+      cancelled = true;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [cameraActive]);
+
+  // Automatically turn OFF the live attendance camera the instant cutoff time passes (unless scanning for Marksheet verification)
+  useEffect(() => {
+    if (isTimeUpNow && cameraActive && !marksheetVerifyCameraMode) {
       stopCamera();
     }
-  }, [isTimeUpNow, cameraActive]);
+  }, [isTimeUpNow, cameraActive, marksheetVerifyCameraMode]);
 
   /**
    * Strict Attendance-Only QR validation.
@@ -208,36 +291,73 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       second: '2-digit',
     });
 
-    // 0. Explicitly REJECT MarkSheet QR codes in the in-app Attendance QR Scanner
-    const marksheetId = parseMarksheetVerifyIdFromQr(raw);
+    // 0. Official MarkSheet QR Code — immediately open the FULL verified visual MarkSheet replica
+    const marksheetQuery = parseMarksheetVerifyQueryFromQr(raw);
     const isMarksheetQr =
-      Boolean(marksheetId) ||
+      Boolean(marksheetQuery) ||
       raw.startsWith('CCS|MARKSHEET|') ||
-      /verifyMarksheet=/i.test(raw);
-    if (isMarksheetQr) {
+      /verify_?marksheet=/i.test(raw);
+    if (isMarksheetQr && marksheetQuery) {
       stopCamera();
+      setMarksheetVerifyCameraMode(false);
+      const localRecord = buildMarksheetRecordFromLocalQuery(
+        marksheetQuery,
+        results,
+        students,
+        settings,
+        staff,
+        users
+      );
+      setVerifiedMarksheetModal({
+        query: marksheetQuery,
+        initialRecord: localRecord,
+      });
       setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'MARKSHEET_QR_REJECTED',
-        headlineEn:
-          "This is a MarkSheet QR Code — Please scan it using your phone's normal camera or external QR scanner",
-        headlineBn:
-          'এটি মার্কশিটের QR কোড, ফোনের সাধারণ ক্যামেরা বা বাইরের স্ক্যানার দিয়ে স্ক্যান করুন',
-        detailEn:
-          "The in-app Attendance QR Scanner only accepts official Attendance ID QR codes. Use your phone's normal camera, Google Lens, or any external QR scanner to open and view this MarkSheet.",
-        detailBn:
-          'অ্যাপের হাজিরা QR স্ক্যানারটি শুধুমাত্র অফিসিয়াল হাজিরা আইডি QR কোডের জন্য। এই মার্কশিট দেখতে আপনার ফোনের সাধারণ ক্যামেরা, গুগল লেন্স বা বাইরের যেকোনো QR স্ক্যানার ব্যবহার করুন।',
+        outcome: 'verified_readonly',
+        headlineEn: 'Verified Official MarkSheet Detected',
+        headlineBn: 'অফিসিয়াল যাচাইকৃত মার্কশিট পাওয়া গেছে',
+        detailEn: localRecord
+          ? `Showing full verified MarkSheet for ${localRecord.studentName} (Class ${localRecord.className}, Roll ${localRecord.rollNumber}).`
+          : 'Opening full official verified MarkSheet preview.',
+        detailBn: localRecord
+          ? `${localRecord.studentName} (${localizeClassName(localRecord.className, 'bn')}, রোল ${fmtDigits(localRecord.rollNumber, 'bn')})-এর পূর্ণ যাচাইকৃত মার্কশিট প্রদর্শিত হচ্ছে।`
+          : 'পূর্ণ অফিসিয়াল যাচাইকৃত মার্কশিট প্রিভিউ খোলা হচ্ছে।',
+        personName: localRecord?.studentName,
+        personIdOrRoll: localRecord ? `Roll ${localRecord.rollNumber}` : undefined,
+        classOrRole: localRecord
+          ? `${localizeClassName(localRecord.className, language)} · ${localRecord.examName}`
+          : undefined,
+        statusLabelEn: 'VERIFIED OFFICIAL COPY',
+        statusLabelBn: 'যাচাইকৃত অফিসিয়াল কপি',
         rawCode: raw,
         scanTime: nowTimeDisplay,
       });
       pushToast(
-        'error',
+        'success',
         tx(
           language,
-          "This is a MarkSheet QR Code — Please scan it using your phone's normal camera or external QR scanner",
-          'এটি মার্কশিটের QR কোড, ফোনের সাধারণ ক্যামেরা বা বাইরের স্ক্যানার দিয়ে স্ক্যান করুন'
+          'Verified Official MarkSheet opened ✓',
+          'যাচাইকৃত অফিসিয়াল মার্কশিট খোলা হয়েছে ✓'
         )
       );
+      return;
+    }
+
+    // If opened after attendance cutoff strictly for MarkSheet verification, do not process attendance IDs
+    if (isTimeUpNow && marksheetVerifyCameraMode) {
+      setMarksheetVerifyCameraMode(false);
+      setScanFeedback({
+        outcome: 'error',
+        reasonCode: 'TIME_UP',
+        headlineEn: 'Attendance Cutoff Passed — MarkSheet QR Only',
+        headlineBn: 'হাজিরার সময় শেষ — এখন শুধুমাত্র মার্কশিট QR যাচাই করা যাবে',
+        detailEn:
+          'Daily attendance cutoff time has passed. Please scan an official MarkSheet QR code to verify results.',
+        detailBn:
+          'দৈনিক হাজিরার নির্ধারিত সময় শেষ হয়ে গেছে। ফলাফল যাচাই করতে অফিসিয়াল মার্কশিট QR কোড স্ক্যান করুন।',
+        rawCode: raw,
+        scanTime: nowTimeDisplay,
+      });
       return;
     }
 
@@ -665,8 +785,50 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     }
   };
 
-  const handleConfirmCameraPermission = async () => {
-    if (isTimeUpNow) {
+  validateAndProcessQrRef.current = validateAndProcessQr;
+
+  const acquireCameraStream = async (): Promise<MediaStream> => {
+    const constraintAttempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      },
+      {
+        video: { facingMode: 'environment' },
+        audio: false,
+      },
+      {
+        video: true,
+        audio: false,
+      },
+    ];
+
+    let lastErr: unknown = null;
+    for (let i = 0; i < constraintAttempts.length; i++) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraintAttempts[i]);
+      } catch (err) {
+        lastErr = err;
+        const name = err instanceof DOMException || err instanceof Error ? err.name : '';
+        // Permission denied or security error won't be solved by loosening video constraints
+        if (
+          name === 'NotAllowedError' ||
+          name === 'PermissionDeniedError' ||
+          name === 'SecurityError'
+        ) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error('Unable to access camera');
+  };
+
+  const handleConfirmCameraPermission = async (forMarksheetVerification = false) => {
+    if (isTimeUpNow && !forMarksheetVerification) {
       stopCamera();
       pushToast(
         'error',
@@ -678,76 +840,77 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       );
       return;
     }
+    setMarksheetVerifyCameraMode(forMarksheetVerification);
     setCameraError(null);
     setScanFeedback(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+
+    if (
+      typeof window !== 'undefined' &&
+      window.isSecureContext === false &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1'
+    ) {
       const msg = tx(
         language,
-        'Camera is not supported in this browser. Please upload a QR code image below.',
-        'এই ব্রাউজারে ক্যামেরা সমর্থিত নয়। অনুগ্রহ করে নিচে QR কোডের ছবি আপলোড করুন।'
+        'Live camera requires a secure HTTPS connection. Please upload a QR code image from your Gallery below.',
+        'লাইভ ক্যামেরার জন্য নিরাপদ HTTPS সংযোগ প্রয়োজন। অনুগ্রহ করে নিচে গ্যালারি থেকে QR কোডের ছবি আপলোড করুন।'
       );
       setCameraError(msg);
       pushToast('error', msg);
       return;
     }
 
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const msg = tx(
+        language,
+        'Camera API is unavailable in this browser/WebView. Use "Upload / Scan QR from Gallery Image" below instead.',
+        'এই ব্রাউজার বা ওয়েবভিউতে ক্যামেরা সমর্থিত নয়। অনুগ্রহ করে নিচে "গ্যালারি ছবি থেকে QR স্ক্যান করুন" ব্যবহার করুন।'
+      );
+      setCameraError(msg);
+      pushToast('error', msg);
+      return;
+    }
+
+    // Release any stale camera tracks before opening a fresh stream
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
     setRequestingCamera(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
+      const stream = await acquireCameraStream();
       streamRef.current = stream;
       processingScanRef.current = false;
       setCameraActive(true);
-
-      // Attach stream once video element is rendered
-      requestAnimationFrame(async () => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          try {
-            await videoRef.current.play();
-          } catch {
-            // ignore autoplay edge case
-          }
-        }
-
-        const scanFrame = () => {
-          const video = videoRef.current;
-          const canvas = canvasRef.current;
-          if (
-            !processingScanRef.current &&
-            video &&
-            canvas &&
-            video.readyState === video.HAVE_ENOUGH_DATA &&
-            video.videoWidth > 0
-          ) {
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-              const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-              const code = jsQR(imgData.data, imgData.width, imgData.height);
-              if (code?.data) {
-                processingScanRef.current = true;
-                stopCamera();
-                void validateAndProcessQr(code.data);
-                return;
-              }
-            }
-          }
-          if (streamRef.current) {
-            rafRef.current = requestAnimationFrame(scanFrame);
-          }
-        };
-        rafRef.current = requestAnimationFrame(scanFrame);
-      });
-    } catch {
-      const msg = tx(
-        language,
-        'Camera permission was denied or no camera was detected. Allow camera access in your browser or upload a QR image below.',
-        'ক্যামেরার অনুমতি পাওয়া যায়নি বা ক্যামেরা শনাক্ত হয়নি। ব্রাউজার সেটিংস থেকে ক্যামেরা চালু করুন অথবা নিচে QR ছবি আপলোড করুন।'
-      );
+    } catch (err) {
+      const errName = err instanceof DOMException || err instanceof Error ? err.name : '';
+      let msg: string;
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        msg = tx(
+          language,
+          'Camera permission was denied. Please enable Camera permission for this app/browser in your phone Settings, or upload a QR image from Gallery below.',
+          'ক্যামেরার অনুমতি বাতিল করা হয়েছে। ফোনের সেটিংস থেকে এই অ্যাপ/ব্রাউজারের ক্যামেরা অনুমতি চালু করুন অথবা নিচে গ্যালারি থেকে QR ছবি আপলোড করুন।'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        msg = tx(
+          language,
+          'No camera was detected on this device. Please use "Upload / Scan QR from Gallery Image" below.',
+          'এই ডিভাইসে কোনো ক্যামেরা পাওয়া যায়নি। অনুগ্রহ করে নিচে গ্যালারি থেকে QR ছবি আপলোড করুন।'
+        );
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        msg = tx(
+          language,
+          'Camera is currently in use by another app. Close other camera apps and tap "Open QR Scanner" again, or upload a QR image below.',
+          'ক্যামেরাটি বর্তমানে অন্য একটি অ্যাপে ব্যবহৃত হচ্ছে। অন্য অ্যাপ বন্ধ করে আবার চেষ্টা করুন অথবা নিচে QR ছবি আপলোড করুন।'
+        );
+      } else {
+        msg = tx(
+          language,
+          'Could not start the camera right now. Please allow camera access in browser/app Settings or upload a QR image from Gallery below.',
+          'এই মুহূর্তে ক্যামেরা চালু করা যায়নি। অ্যাপ/ব্রাউজার সেটিংস থেকে ক্যামেরা চালু করুন অথবা নিচে গ্যালারি থেকে QR ছবি আপলোড করুন।'
+        );
+      }
       setCameraError(msg);
       pushToast('error', msg);
     } finally {
@@ -1149,9 +1312,30 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     )}
                   </p>
                 )}
+                <div className="pt-2 border-t border-rose-200/80 flex flex-col sm:flex-row items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={requestingCamera}
+                    onClick={() => void handleConfirmCameraPermission(true)}
+                    className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-xs"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    {tx(language, 'Verify MarkSheet QR (Camera)', 'মার্কশিট QR যাচাই করুন (ক্যামেরা)')}
+                  </button>
+                  <label className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                    <Upload className="w-4 h-4 text-[#1877F2]" />
+                    {tx(language, 'Verify MarkSheet QR Image', 'ছবি থেকে মার্কশিট যাচাই')}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleImageUploadScan}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
             ) : !cameraActive ? (
-              <div className="rounded-2xl border border-[#D8E5FA] bg-[#F4F8FF] p-5 text-center space-y-3">
+              <div className="rounded-2xl border border-[#D8E5FA] bg-[#F4F8FF] p-5 text-center space-y-3.5">
                 <div className="w-14 h-14 rounded-2xl bg-[#1877F2] text-white flex items-center justify-center mx-auto shadow-sm">
                   <Camera className="w-7 h-7" />
                 </div>
@@ -1159,15 +1343,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                   <h3 className="text-base font-extrabold text-[#050505]">
                     {tx(
                       language,
-                      'Camera Permission Required for QR Scanning',
-                      'QR স্ক্যান করার জন্য ক্যামেরার অনুমতি প্রয়োজন'
+                      'Ready to Scan QR Code',
+                      'QR কোড স্ক্যান করতে প্রস্তুত'
                     )}
                   </h3>
                   <p className="text-xs text-[#65676B] leading-relaxed">
                     {tx(
                       language,
-                      'Click OK below to allow camera access and scan official Council Collegiate School and College student or teacher/staff QR ID cards for instant attendance.',
-                      'অফিসিয়াল শিক্ষার্থী ও শিক্ষক/কর্মচারী QR আইডি কার্ড স্ক্যান করে তাৎক্ষণিক হাজিরা নিতে নিচের "ঠিক আছে" বাটনে ক্লিক করে ক্যামেরার অনুমতি দিন।'
+                      'Tap "Open QR Scanner" to start the rear camera and scan official Council Collegiate School and College Attendance ID cards or MarkSheet Verification QR codes.',
+                      'অফিসিয়াল শিক্ষার্থী ও শিক্ষক/কর্মচারী হাজিরা QR আইডি কার্ড অথবা মার্কশিট যাচাই QR কোড স্ক্যান করতে নিচের "QR স্ক্যানার চালু করুন" বাটনে ক্লিক করে ক্যামেরা চালু করুন।'
                     )}
                   </p>
                 </div>
@@ -1177,17 +1361,21 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     type="button"
                     disabled={requestingCamera}
                     onClick={() => void handleConfirmCameraPermission()}
-                    className="w-full sm:w-auto min-w-[160px] min-h-[44px] px-6 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
+                    className="w-full sm:w-auto min-w-[180px] min-h-[44px] px-6 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
                   >
                     <Camera className="w-4 h-4" />
                     {requestingCamera
                       ? tx(language, 'Opening Camera...', 'ক্যামেরা চালু হচ্ছে...')
-                      : tx(language, 'OK', 'ঠিক আছে')}
+                      : tx(language, 'Open QR Scanner', 'QR স্ক্যানার চালু করুন')}
                   </button>
 
                   <label className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
                     <Upload className="w-4 h-4 text-[#1877F2]" />
-                    {tx(language, 'Scan From QR Image', 'ছবি থেকে QR স্ক্যান করুন')}
+                    {tx(
+                      language,
+                      'Upload / Scan QR from Gallery Image',
+                      'গ্যালারি ছবি থেকে QR স্ক্যান করুন'
+                    )}
                     <input
                       type="file"
                       accept="image/*"
@@ -1198,9 +1386,32 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                 </div>
 
                 {cameraError && (
-                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700 flex items-center justify-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{cameraError}</span>
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-semibold text-rose-800 space-y-2.5 text-left">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                      <span className="leading-relaxed">{cameraError}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pl-6">
+                      <button
+                        type="button"
+                        disabled={requestingCamera}
+                        onClick={() => void handleConfirmCameraPermission(marksheetVerifyCameraMode)}
+                        className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        {tx(language, 'Retry Camera', 'আবার চেষ্টা করুন')}
+                      </button>
+                      <label className="min-h-[34px] px-3 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        {tx(language, 'Upload QR from Gallery', 'গ্যালারি থেকে QR ছবি দিন')}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleImageUploadScan}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1211,23 +1422,36 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                     {tx(
                       language,
-                      'Live Camera Active — Point at a CCS&C QR ID Card',
-                      'লাইভ ক্যামেরা চালু আছে — CCS&C QR আইডি কার্ডটি সামনে ধরুন'
+                      'Live Camera Active — Point at a CCS&C QR Code',
+                      'লাইভ ক্যামেরা চালু আছে — CCS&C QR কোডটি সামনে ধরুন'
                     )}
                   </span>
-                  <button
-                    type="button"
-                    onClick={stopCamera}
-                    className="min-h-[36px] px-3.5 rounded-xl bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5"
-                  >
-                    <StopCircle className="w-4 h-4" />
-                    {tx(language, 'Stop Camera', 'ক্যামেরা বন্ধ করুন')}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <label className="min-h-[36px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {tx(language, 'Gallery QR', 'গ্যালারি QR')}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleImageUploadScan}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <StopCircle className="w-4 h-4" />
+                      {tx(language, 'Stop Camera', 'ক্যামেরা বন্ধ করুন')}
+                    </button>
+                  </div>
                 </div>
-                <div className="relative rounded-xl overflow-hidden bg-black">
+                <div className="relative rounded-xl overflow-hidden bg-black min-h-[260px]">
                   <video
                     ref={videoRef}
-                    className="w-full max-h-80 object-cover"
+                    className="w-full max-h-80 min-h-[260px] object-cover"
+                    autoPlay
                     muted
                     playsInline
                   />
@@ -1349,6 +1573,16 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         onClose={() => setBypassModalOpen(false)}
         date={getTodayISO()}
       />
+
+      {verifiedMarksheetModal && (
+        <MarksheetVerifyView
+          resultId={verifiedMarksheetModal.query.resultId || verifiedMarksheetModal.query.studentId || ''}
+          verifyQuery={verifiedMarksheetModal.query}
+          initialRecord={verifiedMarksheetModal.initialRecord}
+          language={language}
+          onClose={() => setVerifiedMarksheetModal(null)}
+        />
+      )}
     </div>
   );
 };

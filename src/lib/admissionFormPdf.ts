@@ -8,6 +8,7 @@ import {
 } from '../types';
 import { formatStructuredAddress } from './bdLocations';
 import { formatDateDMY, resolveSchoolLogoUrl, stripRangpurFromAddress } from './utils';
+import { downloadUniversalBlob } from './universalDownload';
 
 function loadCanvasImage(src?: string | null): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -928,12 +929,5 @@ export function downloadAdmissionFormPdf(
     rendered.width,
     rendered.height
   );
-  const url = URL.createObjectURL(pdfBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = safeName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  void downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
 }

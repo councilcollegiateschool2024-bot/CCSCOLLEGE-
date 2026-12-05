@@ -3987,7 +3987,170 @@ function buildApiRouter(): express.Router {
     });
   });
 
-  // 6B. Public Verifiable MarkSheet Lookup by exact Result ID (For QR Code Scanning)
+  // 6B. Public Verifiable MarkSheet Lookup (Supports both ?verify_marksheet=<studentId>&exam=<exam>&year=<year> and /:id)
+  const buildSanitizedMarksheetPayload = (result: Record<string, unknown>) => {
+    const normClassKey = (v: unknown) =>
+      String(v || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+        .replace(/\s+/g, ' ');
+    const normExamKey = (v: unknown) => {
+      const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+      if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+      if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+      if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+      if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+      return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+    };
+    const extractYr = (ex: unknown, sess: unknown) => {
+      const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+      if (m1) return m1[1];
+      const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+      if (m2) return m2[1];
+      return '';
+    };
+
+    const targetCls = normClassKey(result.className);
+    const targetEx = normExamKey(result.examName);
+    const targetYr = extractYr(result.examName, result.session);
+
+    const student = dbState.students.find((s) => String(s.id) === String(result.studentId));
+    const peers = dbState.results
+      .filter((r) => {
+        if (normClassKey(r.className) !== targetCls) return false;
+        if (normExamKey(r.examName) !== targetEx) return false;
+        if (targetYr) {
+          const rYr = extractYr(r.examName, r.session);
+          if (rYr && rYr !== targetYr) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
+        if (totDiff !== 0) return totDiff;
+        const gpaDiff = Number(b.gpa || 0) - Number(a.gpa || 0);
+        if (gpaDiff !== 0) return gpaDiff;
+        return Number(a.rollNumber || 0) - Number(b.rollNumber || 0);
+      });
+    const meritIdx = peers.findIndex(
+      (p) => String(p.id) === String(result.id) || String(p.studentId) === String(result.studentId)
+    );
+    const settingsObj = dbState.settings as Record<string, unknown>;
+    const assignedCt = resolveAssignedClassTeacherServer(String(result.className || ''));
+    const rawAddr = String(settingsObj.address || 'Council Bazar, Ranishankail, Thakurgaon')
+      .replace(/,?\s*Rangpur\b/gi, '')
+      .replace(/,?\s*রংপুর/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    return {
+      id: String(result.id),
+      examName: String(result.examName || ''),
+      session: String(result.session || settingsObj.academicSession || '2026'),
+      className: String(result.className || ''),
+      studentId: String(result.studentId || ''),
+      studentName: String(student?.fullName || result.studentName || ''),
+      studentNameBn: String(student?.fullNameBn || ''),
+      fatherName: String(student?.fatherName || ''),
+      fatherNameBn: String(student?.fatherNameBn || ''),
+      motherName: String(student?.motherName || ''),
+      motherNameBn: String(student?.motherNameBn || ''),
+      rollNumber: String(result.rollNumber || student?.rollNumber || ''),
+      section: String(student?.section || 'A'),
+      studentAvatarUrl: String(student?.avatarUrl || ''),
+      subjects: Array.isArray(result.subjects) ? result.subjects : [],
+      totalMarks: Number(result.totalMarks || 0),
+      obtainedTotal: Number(result.obtainedTotal || 0),
+      gpa: Number(result.gpa || 0),
+      letterGrade: String(result.letterGrade || 'F'),
+      meritRank: meritIdx >= 0 ? meritIdx + 1 : undefined,
+      classTotalStudents: peers.length > 0 ? peers.length : undefined,
+      schoolName: String(settingsObj.schoolName || 'Council Collegiate School and College'),
+      schoolNameBn: String(settingsObj.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
+      eiin: String(settingsObj.eiin || '108452'),
+      schoolCode: String(settingsObj.schoolCode || '491957'),
+      emisCode: String(settingsObj.emisCode || '0070240143'),
+      establishedYear: String(settingsObj.establishedYear || '2024'),
+      address: rawAddr || 'Council Bazar, Ranishankail, Thakurgaon',
+      schoolLogoUrl: String(settingsObj.schoolLogoUrl || ''),
+      headteacherName: String(settingsObj.headteacherName || ''),
+      headteacherNameBn: String(settingsObj.headteacherNameBn || ''),
+      headteacherSignature: String(settingsObj.headteacherSignature || ''),
+      ...(assignedCt?.name ? { classTeacherName: assignedCt.name } : {}),
+      ...(assignedCt?.nameBn ? { classTeacherNameBn: assignedCt.nameBn } : {}),
+      ...(assignedCt?.signatureDataUrl ? { classTeacherSignature: assignedCt.signatureDataUrl } : {}),
+      issuedAt: String(result.updatedAt || result.createdAt || new Date().toISOString()),
+      schoolId: SCHOOL_ID,
+    };
+  };
+
+  router.get('/marksheets/verify', (req: Request, res: Response) => {
+    const rid = String(req.query.rid || req.query.id || '').trim();
+    const studentId = String(req.query.verify_marksheet || req.query.studentId || '').trim();
+    const exam = String(req.query.exam || req.query.examId || '').trim();
+    const year = String(req.query.year || req.query.session || '').trim();
+
+    if (!rid && !studentId) {
+      res.status(400).json({ error: 'Missing marksheet verification parameters.' });
+      return;
+    }
+
+    let matched = rid ? dbState.results.find((r) => String(r.id) === rid) : undefined;
+
+    if (!matched && studentId) {
+      const normExamKey = (v: unknown) => {
+        const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+        if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+        if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+        if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+        if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+        return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+      };
+      const extractYr = (ex: unknown, sess: unknown) => {
+        const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+        if (m1) return m1[1];
+        const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+        if (m2) return m2[1];
+        return '';
+      };
+
+      const targetExamKey = exam ? normExamKey(exam) : '';
+      const targetYr = year ? (year.match(/\b(20\d{2})\b/)?.[1] || year) : '';
+
+      const stuMatch = dbState.students.find(
+        (s) => String(s.id) === studentId || String(s.studentId || '') === studentId
+      );
+      const resolvedStuId = stuMatch ? String(stuMatch.id) : studentId;
+
+      const candidates = dbState.results.filter((r) => {
+        if (String(r.studentId) !== resolvedStuId && String(r.studentId) !== studentId) return false;
+        if (targetExamKey && normExamKey(r.examName) !== targetExamKey) {
+          const rawLower = String(r.examName || '').trim().toLowerCase();
+          if (!rawLower.includes(exam.toLowerCase())) return false;
+        }
+        if (targetYr) {
+          const rYr = extractYr(r.examName, r.session);
+          if (rYr && rYr !== targetYr) return false;
+        }
+        return true;
+      });
+      matched = candidates[0];
+    }
+
+    if (!matched) {
+      res.status(404).json({ error: 'Official MarkSheet record not found.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      marksheet: buildSanitizedMarksheetPayload(matched as Record<string, unknown>),
+    });
+  });
+
   router.get('/marksheets/verify/:id', (req: Request, res: Response) => {
     const rawId = String(req.params.id || '').trim();
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rawId)) {
@@ -3999,63 +4162,10 @@ function buildApiRouter(): express.Router {
       res.status(404).json({ error: 'Official MarkSheet record not found.' });
       return;
     }
-    const student = dbState.students.find((s) => String(s.id) === String(result.studentId));
-    const peers = dbState.results
-      .filter(
-        (r) =>
-          String(r.examName || '').toLowerCase() === String(result.examName || '').toLowerCase() &&
-          String(r.className || '').toLowerCase() === String(result.className || '').toLowerCase()
-      )
-      .sort((a, b) => {
-        const gpaDiff = Number(b.gpa || 0) - Number(a.gpa || 0);
-        if (gpaDiff !== 0) return gpaDiff;
-        const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
-        if (totDiff !== 0) return totDiff;
-        return Number(a.rollNumber || 0) - Number(b.rollNumber || 0);
-      });
-    const meritIdx = peers.findIndex((p) => String(p.id) === rawId);
-    const settingsObj = dbState.settings as Record<string, unknown>;
-    const assignedCt = resolveAssignedClassTeacherServer(String(result.className || ''));
 
-    // Return strictly sanitized official marksheet display fields (no PII like phone/address/NID)
     res.json({
       ok: true,
-      marksheet: {
-        id: String(result.id),
-        examName: String(result.examName || ''),
-        session: String(result.session || settingsObj.academicSession || '2026'),
-        className: String(result.className || ''),
-        studentId: String(result.studentId || ''),
-        studentName: String(student?.fullName || result.studentName || ''),
-        studentNameBn: String(student?.fullNameBn || ''),
-        fatherName: String(student?.fatherName || ''),
-        fatherNameBn: String(student?.fatherNameBn || ''),
-        motherName: String(student?.motherName || ''),
-        motherNameBn: String(student?.motherNameBn || ''),
-        rollNumber: String(result.rollNumber || student?.rollNumber || ''),
-        section: String(student?.section || 'A'),
-        studentAvatarUrl: String(student?.avatarUrl || ''),
-        subjects: Array.isArray(result.subjects) ? result.subjects : [],
-        totalMarks: Number(result.totalMarks || 0),
-        obtainedTotal: Number(result.obtainedTotal || 0),
-        gpa: Number(result.gpa || 0),
-        letterGrade: String(result.letterGrade || 'F'),
-        meritRank: meritIdx >= 0 ? meritIdx + 1 : undefined,
-        classTotalStudents: peers.length > 0 ? peers.length : undefined,
-        schoolName: String(settingsObj.schoolName || 'Council Collegiate School and College'),
-        schoolNameBn: String(settingsObj.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
-        eiin: String(settingsObj.eiin || ''),
-        address: String(settingsObj.address || ''),
-        schoolLogoUrl: String(settingsObj.schoolLogoUrl || ''),
-        headteacherName: String(settingsObj.headteacherName || ''),
-        headteacherNameBn: String(settingsObj.headteacherNameBn || ''),
-        headteacherSignature: String(settingsObj.headteacherSignature || ''),
-        ...(assignedCt?.name ? { classTeacherName: assignedCt.name } : {}),
-        ...(assignedCt?.nameBn ? { classTeacherNameBn: assignedCt.nameBn } : {}),
-        ...(assignedCt?.signatureDataUrl ? { classTeacherSignature: assignedCt.signatureDataUrl } : {}),
-        issuedAt: String(result.updatedAt || result.createdAt || new Date().toISOString()),
-        schoolId: SCHOOL_ID,
-      },
+      marksheet: buildSanitizedMarksheetPayload(result as Record<string, unknown>),
     });
   });
 

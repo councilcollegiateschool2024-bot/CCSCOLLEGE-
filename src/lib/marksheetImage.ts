@@ -1,14 +1,27 @@
 import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
 import {
+  extractEducationYear,
+  extractResultYear,
   formatDateDMY,
+  formatOrdinalRank,
   isSameExamBucket,
   localizeExamName,
   mergeAndRecalculateTabulationResults,
+  normalizeExamKey,
+  resolveAssignedClassTeacher,
   resolveSchoolLogoUrl,
   stripRangpurFromAddress,
 } from './utils';
-import type { ExamResultRecord, MarksheetVerificationRecord, SchoolSettings, StudentRecord } from '../types';
+import { downloadUniversalDataUrl } from './universalDownload';
+import type {
+  ExamResultRecord,
+  MarksheetVerificationRecord,
+  SchoolSettings,
+  StaffMember,
+  StudentRecord,
+  UserProfile,
+} from '../types';
 
 const SUBJECT_BN_MAP: Record<string, string> = {
   Bangla: 'বাংলা',
@@ -37,15 +50,87 @@ function localizeSubjectName(subject: string, lang: AppLang): string {
   return SUBJECT_BN_MAP[subject] || subject;
 }
 
-export function buildMarksheetVerifyUrl(resultId: string): string {
+export interface MarksheetVerifyQuery {
+  resultId?: string;
+  studentId?: string;
+  exam?: string;
+  year?: string;
+}
+
+export interface MarksheetVerifyUrlInput {
+  resultId?: string;
+  studentId?: string;
+  examName?: string;
+  exam?: string;
+  session?: string;
+  year?: string;
+}
+
+export function buildMarksheetVerifyUrl(input: string | MarksheetVerifyUrlInput): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://ccs-school.local';
+
+  if (typeof input === 'string') {
+    return `${origin}/?verifyMarksheet=${encodeURIComponent(input)}`;
+  }
+
+  const studentId = String(input.studentId || '').trim();
+  const resultId = String(input.resultId || '').trim();
+  const rawExam = String(input.exam || input.examName || '').trim();
+  const examSlug = rawExam ? normalizeExamKey(rawExam) || rawExam : '';
+  const year = String(
+    input.year || extractResultYear({ examName: rawExam, session: input.session }) || extractEducationYear(input.session)
+  ).trim();
+
+  if (studentId) {
+    const params = new URLSearchParams();
+    params.set('verify_marksheet', studentId);
+    if (examSlug) params.set('exam', examSlug);
+    if (year) params.set('year', year);
+    if (resultId) params.set('rid', resultId);
+    return `${origin}/?${params.toString()}`;
+  }
+
   return `${origin}/?verifyMarksheet=${encodeURIComponent(resultId)}`;
 }
 
-export function parseMarksheetVerifyIdFromQr(raw: string): string | null {
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function buildMarksheetVerifyQueryFromSearch(search: string): MarksheetVerifyQuery | null {
+  try {
+    const params = new URLSearchParams(search);
+    const verifyMarksheetSnake = (params.get('verify_marksheet') || '').trim();
+    const verifyMarksheetCamel = (params.get('verifyMarksheet') || '').trim();
+    const rid = (params.get('rid') || params.get('resultId') || '').trim();
+    const exam = (params.get('exam') || params.get('examId') || '').trim();
+    const year = (params.get('year') || params.get('session') || '').trim();
+
+    if (params.has('verify_marksheet')) {
+      return {
+        studentId: verifyMarksheetSnake || undefined,
+        exam: exam || undefined,
+        year: year || undefined,
+        resultId: rid && SAFE_ID_RE.test(rid) ? rid : undefined,
+      };
+    }
+
+    if (params.has('verifyMarksheet')) {
+      return {
+        resultId: verifyMarksheetCamel || undefined,
+        studentId: (params.get('studentId') || '').trim() || undefined,
+        exam: exam || undefined,
+        year: year || undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function parseMarksheetVerifyQueryFromQr(raw: string): MarksheetVerifyQuery | null {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return null;
 
@@ -53,20 +138,109 @@ export function parseMarksheetVerifyIdFromQr(raw: string): string | null {
   if (trimmed.startsWith('CCS|MARKSHEET|')) {
     const parts = trimmed.split('|');
     const id = String(parts[2] || '').trim();
-    if (/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return id;
+    if (SAFE_ID_RE.test(id)) return { resultId: id };
   }
 
-  // Format 2: Full verification URL .../?verifyMarksheet=<resultId>
+  // Format 2: Full verification URL .../?verify_marksheet=<studentId>&exam=<examId>&year=<year> or ?verifyMarksheet=<resultId>
   try {
     const url = new URL(trimmed);
-    const id = String(url.searchParams.get('verifyMarksheet') || '').trim();
-    if (/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return id;
+    const parsed = buildMarksheetVerifyQueryFromSearch(url.search);
+    if (parsed && (parsed.studentId || parsed.resultId)) return parsed;
   } catch {
     // Also match query string fragment if scanned without protocol
-    const match = trimmed.match(/verifyMarksheet=([a-zA-Z0-9_-]{1,128})/);
-    if (match && match[1]) return match[1];
+    const qIdx = trimmed.indexOf('?');
+    if (qIdx >= 0) {
+      const parsed = buildMarksheetVerifyQueryFromSearch(trimmed.slice(qIdx));
+      if (parsed && (parsed.studentId || parsed.resultId)) return parsed;
+    }
+    const camelMatch = trimmed.match(/verifyMarksheet=([a-zA-Z0-9_-]{1,128})/);
+    if (camelMatch && camelMatch[1]) return { resultId: camelMatch[1] };
+    const snakeMatch = trimmed.match(/verify_marksheet=([a-zA-Z0-9_-]{1,128})/);
+    if (snakeMatch && snakeMatch[1]) {
+      const examMatch = trimmed.match(/[?&](?:exam|examId)=([^&#]+)/);
+      const yearMatch = trimmed.match(/[?&](?:year|session)=([^&#]+)/);
+      const ridMatch = trimmed.match(/[?&](?:rid|resultId)=([a-zA-Z0-9_-]{1,128})/);
+      return {
+        studentId: snakeMatch[1],
+        exam: examMatch ? decodeURIComponent(examMatch[1]) : undefined,
+        year: yearMatch ? decodeURIComponent(yearMatch[1]) : undefined,
+        resultId: ridMatch ? ridMatch[1] : undefined,
+      };
+    }
   }
   return null;
+}
+
+export function parseMarksheetVerifyIdFromQr(raw: string): string | null {
+  const query = parseMarksheetVerifyQueryFromQr(raw);
+  if (!query) return null;
+  return query.resultId || query.studentId || null;
+}
+
+export function buildMarksheetRecordFromLocalQuery(
+  query: MarksheetVerifyQuery,
+  allResults: ExamResultRecord[],
+  allStudents: StudentRecord[],
+  settings: SchoolSettings,
+  allStaff: StaffMember[] = [],
+  allUsers: UserProfile[] = []
+): MarksheetVerificationRecord | null {
+  if (!Array.isArray(allResults) || allResults.length === 0) return null;
+
+  let matched: ExamResultRecord | undefined;
+
+  if (query.resultId) {
+    matched = allResults.find((r) => r.id === query.resultId);
+  }
+
+  if (!matched && query.studentId) {
+    const cleanStuId = query.studentId.trim();
+    const targetExamKey = query.exam ? normalizeExamKey(query.exam) : '';
+    const targetYear = query.year ? extractEducationYear(query.year) : '';
+
+    const studentResults = allResults.filter((r) => {
+      if (r.studentId === cleanStuId) return true;
+      // Also allow matching by studentId code (e.g. CCS-STU-001) via students list
+      const stu = allStudents.find((s) => s.id === r.studentId);
+      return Boolean(stu && (stu.id === cleanStuId || stu.rollNumber === cleanStuId));
+    });
+
+    const filtered = studentResults.filter((r) => {
+      if (targetExamKey && normalizeExamKey(r.examName) !== targetExamKey) {
+        const rawLower = String(r.examName || '').trim().toLowerCase();
+        const qLower = String(query.exam || '').trim().toLowerCase();
+        if (rawLower !== qLower && !rawLower.includes(qLower)) return false;
+      }
+      if (targetYear) {
+        const recYear = extractResultYear(r, settings.academicSession);
+        if (recYear && recYear !== targetYear) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length > 0) {
+      const merged = mergeAndRecalculateTabulationResults(
+        filtered,
+        settings.markSystem?.gradeScale,
+        allStudents,
+        false
+      );
+      matched = merged[0] || filtered[0];
+    } else if (studentResults.length > 0 && !targetExamKey) {
+      matched = studentResults[0];
+    }
+  }
+
+  if (!matched) return null;
+
+  const student = allStudents.find((s) => s.id === matched!.studentId);
+  const assignedCt = resolveAssignedClassTeacher(
+    settings,
+    matched.className,
+    allStaff,
+    allUsers
+  );
+  return buildMarksheetRecordFromLocal(matched, student, settings, allResults, assignedCt);
 }
 
 export function buildMarksheetRecordFromLocal(
@@ -203,7 +377,12 @@ export async function renderMarksheetToPngDataUrl(
       ? '"Hind Siliguri", "Noto Sans Bengali", Georgia, serif'
       : 'Georgia, "Times New Roman", serif';
 
-  const verifyUrl = buildMarksheetVerifyUrl(record.id);
+  const verifyUrl = buildMarksheetVerifyUrl({
+    resultId: record.id,
+    studentId: record.studentId,
+    examName: record.examName,
+    session: record.session,
+  });
   const [logoImg, sigImg, classTeacherSigImg, studentPhotoImg, qrDataUrl] = await Promise.all([
     loadImageSafe(resolveSchoolLogoUrl(record.schoolLogoUrl)),
     loadImageSafe(record.headteacherSignature),
@@ -392,10 +571,14 @@ export async function renderMarksheetToPngDataUrl(
       `${localizeClassName(record.className, language)} (${record.section || 'A'})  •  ${tx(language, 'Roll', 'রোল')}: ${fmtDigits(record.rollNumber, language)}`,
     ],
     [
-      tx(language, 'Merit & Year', 'মেধাক্রম ও বর্ষ'),
+      tx(language, 'Merit Position', 'মেধাক্রম'),
       `${
         record.meritRank
-          ? `${fmtDigits(record.meritRank, language)} / ${fmtDigits(record.classTotalStudents || record.meritRank, language)}`
+          ? `${formatOrdinalRank(record.meritRank, language)}${
+              record.classTotalStudents
+                ? ` (${tx(language, 'of', 'মোট')} ${fmtDigits(record.classTotalStudents, language)})`
+                : ''
+            }`
           : '—'
       }  •  ${fmtDigits(record.session, language)}`,
     ],
@@ -825,11 +1008,7 @@ export async function renderMarksheetToPngDataUrl(
   return canvas.toDataURL('image/png');
 }
 
-export function downloadMarksheetPng(dataUrl: string, fileName: string): void {
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = fileName.endsWith('.png') ? fileName : `${fileName}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+export function downloadMarksheetPng(dataUrl: string, fileName: string): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const safeName = fileName.toLowerCase().endsWith('.png') ? fileName : `${fileName}.png`;
+  return downloadUniversalDataUrl(dataUrl, safeName, 'image/png');
 }

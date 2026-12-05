@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Download,
   FileSpreadsheet,
+  FileText,
   Lock,
   Printer,
   QrCode,
@@ -27,11 +28,16 @@ import {
   renderMarksheetToPngDataUrl,
 } from '../../lib/marksheetImage';
 import {
+  downloadUniversalBlob,
+  renderImageDataUrlToA4PdfBlob,
+} from '../../lib/universalDownload';
+import {
   buildExaminationOptions,
   compareRollAsc,
   extractEducationYear,
   extractTutorialExamDate,
   formatDateDMY,
+  formatOrdinalRank,
   formatSubjectLabel,
   formatTutorialExamName,
   getLocalizedHeadteacherName,
@@ -94,6 +100,7 @@ export const ResultsPage: React.FC = () => {
 
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
   const [downloadingMsImage, setDownloadingMsImage] = useState(false);
+  const [downloadingMsPdf, setDownloadingMsPdf] = useState(false);
   const [previewVerifyOpen, setPreviewVerifyOpen] = useState(false);
 
   const isStudent = effectiveRole === 'student';
@@ -209,7 +216,12 @@ export const ResultsPage: React.FC = () => {
       return;
     }
     let cancelled = false;
-    const verifyUrl = buildMarksheetVerifyUrl(activeMarksheet.id);
+    const verifyUrl = buildMarksheetVerifyUrl({
+      resultId: activeMarksheet.id,
+      studentId: activeMarksheet.studentId,
+      examName: activeMarksheet.examName,
+      session: activeMarksheet.session,
+    });
     QRCode.toDataURL(verifyUrl, {
       width: 240,
       margin: 2,
@@ -2136,7 +2148,7 @@ export const ResultsPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={downloadingMsImage}
+                disabled={downloadingMsImage || downloadingMsPdf}
                 onClick={async () => {
                   setDownloadingMsImage(true);
                   try {
@@ -2159,11 +2171,13 @@ export const ResultsPage: React.FC = () => {
                       /[^a-zA-Z0-9._-]+/g,
                       '_'
                     );
-                    downloadMarksheetPng(png, safeFile);
-                    pushToast(
-                      'success',
-                      tx(language, 'MarkSheet PNG downloaded', 'নম্বরপত্রের ছবি ডাউনলোড হয়েছে')
-                    );
+                    const outcome = await downloadMarksheetPng(png, safeFile);
+                    if (outcome !== 'cancelled') {
+                      pushToast(
+                        'success',
+                        tx(language, 'MarkSheet PNG downloaded', 'নম্বরপত্রের ছবি ডাউনলোড হয়েছে')
+                      );
+                    }
                   } catch {
                     pushToast(
                       'error',
@@ -2178,7 +2192,56 @@ export const ResultsPage: React.FC = () => {
                 <Download className="w-4 h-4" />
                 {downloadingMsImage
                   ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
-                  : tx(language, 'Download', 'ডাউনলোড')}
+                  : tx(language, 'Download PNG', 'PNG ডাউনলোড')}
+              </button>
+              <button
+                type="button"
+                disabled={downloadingMsPdf || downloadingMsImage}
+                onClick={async () => {
+                  setDownloadingMsPdf(true);
+                  try {
+                    const stu = students.find((s) => s.id === activeMarksheet.studentId);
+                    const assignedCt = resolveAssignedClassTeacher(
+                      settings,
+                      activeMarksheet.className,
+                      staff,
+                      users
+                    );
+                    const payload = buildMarksheetRecordFromLocal(
+                      activeMarksheet,
+                      stu,
+                      settings,
+                      results,
+                      assignedCt
+                    );
+                    const png = await renderMarksheetToPngDataUrl(payload, language);
+                    const pdfBlob = await renderImageDataUrlToA4PdfBlob(png, 'portrait');
+                    const safeFile = `${activeMarksheet.studentName}_${activeMarksheet.className}_Roll_${activeMarksheet.rollNumber}_MarkSheet_A4.pdf`.replace(
+                      /[^a-zA-Z0-9._-]+/g,
+                      '_'
+                    );
+                    const outcome = await downloadUniversalBlob(pdfBlob, safeFile, 'application/pdf');
+                    if (outcome !== 'cancelled') {
+                      pushToast(
+                        'success',
+                        tx(language, 'MarkSheet PDF downloaded', 'নম্বরপত্রের PDF ডাউনলোড হয়েছে')
+                      );
+                    }
+                  } catch {
+                    pushToast(
+                      'error',
+                      tx(language, 'Failed to generate MarkSheet PDF', 'নম্বরপত্রের PDF তৈরি করা যায়নি')
+                    );
+                  } finally {
+                    setDownloadingMsPdf(false);
+                  }
+                }}
+                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <FileText className="w-4 h-4" />
+                {downloadingMsPdf
+                  ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
+                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
               </button>
               <button
                 type="button"
@@ -2306,8 +2369,8 @@ export const ResultsPage: React.FC = () => {
                         <td className="px-3 py-3 font-mono-num font-extrabold text-[#050505] whitespace-nowrap">
                           {fmtDigits(res.rollNumber, language)}
                         </td>
-                        <td className="px-3 py-3 font-mono-num font-bold text-[#1877F2] whitespace-nowrap">
-                          #{fmtDigits(meritRank, language)}
+                        <td className="px-3 py-3 font-mono-num font-extrabold text-[#1877F2] whitespace-nowrap">
+                          {formatOrdinalRank(meritRank, language)}
                         </td>
                         <td className="px-3 py-3">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -2504,6 +2567,17 @@ export const ResultsPage: React.FC = () => {
                   staff,
                   users
                 );
+                const msLocalSnapshot = buildMarksheetRecordFromLocal(
+                  activeMarksheet,
+                  msStudent,
+                  settings,
+                  results,
+                  msClassTeacher
+                );
+                const activeMeritRank =
+                  msLocalSnapshot.meritRank ?? meritRankById.get(activeMarksheet.id);
+                const activeClassTotal =
+                  msLocalSnapshot.classTotalStudents ?? (classResults.length || undefined);
                 const rawGradeScale =
                   markSystem.gradeScale && markSystem.gradeScale.length > 0
                     ? [...markSystem.gradeScale].sort((a, b) => b.minPercent - a.minPercent)
@@ -2591,6 +2665,20 @@ export const ResultsPage: React.FC = () => {
                           </p>
                         </div>
                         <div>
+                          <span className="text-[#65676B]">
+                            {tx(language, 'Merit Position', 'মেধাক্রম')}
+                          </span>
+                          <p className="font-extrabold font-mono-num text-[#0B3B8C]">
+                            {activeMeritRank
+                              ? `${formatOrdinalRank(activeMeritRank, language)}${
+                                  activeClassTotal
+                                    ? ` (${tx(language, 'of', 'মোট')} ${fmtDigits(activeClassTotal, language)})`
+                                    : ''
+                                }`
+                              : '—'}
+                          </p>
+                        </div>
+                        <div className="col-span-2">
                           <span className="text-[#65676B]">
                             {tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক')}
                           </span>
@@ -2919,6 +3007,12 @@ export const ResultsPage: React.FC = () => {
       {previewVerifyOpen && activeMarksheet && (
         <MarksheetVerifyView
           resultId={activeMarksheet.id}
+          verifyQuery={{
+            resultId: activeMarksheet.id,
+            studentId: activeMarksheet.studentId,
+            exam: activeMarksheet.examName,
+            year: activeMarksheet.session,
+          }}
           initialRecord={buildMarksheetRecordFromLocal(
             activeMarksheet,
             students.find((s) => s.id === activeMarksheet.studentId),

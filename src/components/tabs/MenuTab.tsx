@@ -53,6 +53,7 @@ import {
   localizeStatus,
   tx,
 } from '../../lib/i18n';
+import { downloadUniversalBlob } from '../../lib/universalDownload';
 import {
   canAccessShortcut,
   getRoleLabel,
@@ -427,19 +428,20 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     );
   };
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     const data = exportSchoolBackup();
     const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ccs-school-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast(
-      'success',
-      tx(language, 'Full school database backup downloaded', 'বিদ্যালয়ের সম্পূর্ণ ডাটাবেজ ব্যাকআপ ডাউনলোড হয়েছে')
+    const outcome = await downloadUniversalBlob(
+      blob,
+      `ccs-school-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json'
     );
+    if (outcome !== 'cancelled') {
+      pushToast(
+        'success',
+        tx(language, 'Full school database backup downloaded', 'বিদ্যালয়ের সম্পূর্ণ ডাটাবেজ ব্যাকআপ ডাউনলোড হয়েছে')
+      );
+    }
   };
 
   const handleSelectRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {

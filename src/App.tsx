@@ -88,6 +88,10 @@ import { AddressFieldsGroup } from './components/AddressFieldsGroup';
 import { DocumentUploadSection } from './components/DocumentUploadSection';
 import { EntityProfileModal } from './components/EntityProfileModal';
 import { MarksheetVerifyView } from './components/MarksheetVerifyView';
+import {
+  buildMarksheetVerifyQueryFromSearch,
+  type MarksheetVerifyQuery,
+} from './lib/marksheetImage';
 import { OfficialSchoolProfileCard } from './components/OfficialSchoolProfileCard';
 
 const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
@@ -2188,11 +2192,19 @@ const PortalShell: React.FC = () => {
 };
 
 export default function App() {
-  const [verifyMarksheetParam] = useState<{ active: boolean; id: string }>(() => {
-    if (typeof window === 'undefined') return { active: false, id: '' };
-    const params = new URLSearchParams(window.location.search);
-    if (!params.has('verifyMarksheet')) return { active: false, id: '' };
-    return { active: true, id: (params.get('verifyMarksheet') || '').trim() };
+  const [verifyMarksheetParam] = useState<{
+    active: boolean;
+    id: string;
+    query: MarksheetVerifyQuery | null;
+  }>(() => {
+    if (typeof window === 'undefined') return { active: false, id: '', query: null };
+    const parsed = buildMarksheetVerifyQueryFromSearch(window.location.search);
+    if (!parsed) return { active: false, id: '', query: null };
+    return {
+      active: true,
+      id: parsed.resultId || parsed.studentId || '',
+      query: parsed,
+    };
   });
 
   const standaloneLanguage = useMemo<'en' | 'bn'>(() => {
@@ -2209,6 +2221,7 @@ export default function App() {
       <ErrorBoundary>
         <MarksheetVerifyView
           resultId={verifyMarksheetParam.id}
+          verifyQuery={verifyMarksheetParam.query}
           language={standaloneLanguage}
           isStandalone
         />

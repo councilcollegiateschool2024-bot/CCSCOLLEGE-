@@ -12,6 +12,7 @@ import {
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, tx } from '../lib/i18n';
 import { formatDateDMY, generateSafeId } from '../lib/utils';
+import { downloadUniversalDataUrl } from '../lib/universalDownload';
 import {
   ACADEMIC_CERTIFICATE_TYPES,
   NID_CATEGORY_TYPES,
@@ -162,24 +163,7 @@ export function formatFileSize(bytes?: number, lang: 'en' | 'bn' = 'en'): string
 export function triggerDocumentDownload(doc: UploadedDocumentFile) {
   if (!doc.dataUrl) return;
   const filename = resolveDownloadFileName(doc);
-  const blob = dataUrlToBlob(doc.dataUrl, doc.mimeType);
-  if (blob) {
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
-    return;
-  }
-  const link = document.createElement('a');
-  link.href = doc.dataUrl;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  void downloadUniversalDataUrl(doc.dataUrl, filename, doc.mimeType);
 }
 
 /**

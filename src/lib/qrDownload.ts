@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import type { SchoolSettings, StaffMember, StudentRecord, UserProfile } from '../types';
 import { type AppLang, fmtDigits, localizeClassName, localizeRole } from './i18n';
+import { downloadUniversalDataUrl } from './universalDownload';
 
 export interface QrDownloadEntity {
   qrValue: string;
@@ -206,10 +207,9 @@ export async function downloadEntityQrPng(
   ctx.fillText(codeLine, width / 2, height - 54, width - 100);
 
   const dataUrl = canvas.toDataURL('image/png', 1.0);
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = `${sanitizeFilename(entity.filePrefix)}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  await downloadUniversalDataUrl(
+    dataUrl,
+    `${sanitizeFilename(entity.filePrefix)}.png`,
+    'image/png'
+  );
 }

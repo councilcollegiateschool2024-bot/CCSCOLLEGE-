@@ -47,6 +47,7 @@ import {
   phoneToRegistryId,
   resolveAssignedClassTeacher,
   resolveOfficialSubject,
+  mergeAndRecalculateTabulationResults,
   resolveSchoolLogoUrl,
   SCHOOL_ID,
   SCHOOL_LOGO_URL,
@@ -5045,10 +5046,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Sync verifiable marksheet snapshots to Firestore so QR scans work publicly
       for (const { record } of recordsToPersist) {
         const student = students.find((s) => s.id === record.studentId);
-        const peers = nextList
-          .filter((r) => isSameExamBucket(r, record, session))
-          .sort((a, b) => b.gpa - a.gpa || b.obtainedTotal - a.obtainedTotal || Number(a.rollNumber) - Number(b.rollNumber));
-        const rankIdx = peers.findIndex((p) => p.id === record.id);
+        const matchingPeers = nextList.filter((r) => isSameExamBucket(r, record, session));
+        const mergedPeers = mergeAndRecalculateTabulationResults(
+          matchingPeers.length > 0 ? matchingPeers : [record],
+          markSystem.gradeScale,
+          students
+        );
+        const peers = [...mergedPeers].sort(
+          (a, b) =>
+            (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0) ||
+            (Number(b.gpa) || 0) - (Number(a.gpa) || 0) ||
+            Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
+        );
+        const rankIdx = peers.findIndex(
+          (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
+        );
         try {
           await setDoc(doc(db, 'marksheetSnapshots', record.id), {
             examName: record.examName.slice(0, 120),
@@ -5126,14 +5138,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       const student = students.find((s) => s.id === record.studentId);
       const assignedCt = resolveAssignedClassTeacher(settings, record.className, staff, users);
-      const peers = results
-        .filter(
-          (r) =>
-            r.examName.trim().toLowerCase() === record.examName.trim().toLowerCase() &&
-            r.className === record.className
-        )
-        .sort((a, b) => b.gpa - a.gpa || b.obtainedTotal - a.obtainedTotal || Number(a.rollNumber) - Number(b.rollNumber));
-      const rankIdx = peers.findIndex((p) => p.id === record.id);
+      const matchingPeers = results.filter((r) =>
+        isSameExamBucket(r, record, settings.academicSession)
+      );
+      const mergedPeers = mergeAndRecalculateTabulationResults(
+        matchingPeers.length > 0 ? matchingPeers : [record],
+        markSystem.gradeScale,
+        students
+      );
+      const peers = [...mergedPeers].sort(
+        (a, b) =>
+          (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0) ||
+          (Number(b.gpa) || 0) - (Number(a.gpa) || 0) ||
+          Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
+      );
+      const rankIdx = peers.findIndex(
+        (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
+      );
       try {
         await setDoc(doc(db, 'marksheetSnapshots', record.id), {
           examName: record.examName.slice(0, 120),
