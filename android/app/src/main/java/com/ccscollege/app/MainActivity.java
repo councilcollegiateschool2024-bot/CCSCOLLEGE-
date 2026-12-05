@@ -1,30 +1,47 @@
 package com.ccscollege.app;
 
+import android.Manifest;
+import android.app.DownloadManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.util.Base64;
+import android.webkit.DownloadListener;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public class MainActivity extends BridgeActivity {
 
     private static final String ONLINE_URL =
         "https://councilcollegiateschool2024-bot.github.io/CCSCOLLEGE-/";
     private static final String LOCAL_FALLBACK_URL = "https://localhost/";
+    private static final int CAMERA_PERMISSION_REQUEST_CODE = 1001;
 
     private boolean usingLocalFallback = false;
+    private PermissionRequest pendingWebPermissionRequest = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -40,6 +57,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         configureWebViewSettings(webView);
+        setupCameraAndDownloadHandlers(webView);
 
         webView.setWebViewClient(new BridgeWebViewClient(currentBridge) {
             @Override
@@ -114,13 +132,121 @@ public class MainActivity extends BridgeActivity {
         loadLatestPortal(webView);
     }
 
+    private void setupCameraAndDownloadHandlers(WebView webView) {
+        // 1. WebView ক্যামেরা (QR Scanner) পারমিশন হ্যান্ডলার
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ContextCompat.checkSelfPermission(
+                                MainActivity.this,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED) {
+                            request.grant(request.getResources());
+                        } else {
+                            pendingWebPermissionRequest = request;
+                            ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{Manifest.permission.CAMERA},
+                                CAMERA_PERMISSION_REQUEST_CODE
+                            );
+                        }
+                    }
+                });
+            }
+        });
+
+        // 2. WebView PDF এবং QR Image ডাউনলোড হ্যান্ডলার
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(
+                String url,
+                String userAgent,
+                String contentDisposition,
+                String mimeType,
+                long contentLength
+            ) {
+                try {
+                    if (url != null && url.startsWith("data:")) {
+                        String base64Data = url.substring(url.indexOf(",") + 1);
+                        byte[] fileBytes = Base64.decode(base64Data, Base64.DEFAULT);
+                        String ext = (mimeType != null && mimeType.contains("pdf")) ? ".pdf" : ".png";
+                        String fileName = "CCSC_" + System.currentTimeMillis() + ext;
+
+                        File downloadsDir = Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS
+                        );
+                        if (!downloadsDir.exists()) {
+                            downloadsDir.mkdirs();
+                        }
+                        File file = new File(downloadsDir, fileName);
+                        FileOutputStream fos = new FileOutputStream(file);
+                        fos.write(fileBytes);
+                        fos.close();
+
+                        Toast.makeText(
+                            MainActivity.this,
+                            "Saved to Downloads: " + fileName,
+                            Toast.LENGTH_LONG
+                        ).show();
+                    } else if (url != null) {
+                        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                        request.setMimeType(mimeType);
+                        request.allowScanningByMediaScanner();
+                        request.setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                        );
+                        request.setDestinationInExternalPublicDir(
+                            Environment.DIRECTORY_DOWNLOADS,
+                            "CCSC_Document_" + System.currentTimeMillis()
+                        );
+                        DownloadManager dm =
+                            (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                        if (dm != null) {
+                            dm.enqueue(request);
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Downloading file...",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                        }
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Download error: " + e.getMessage(),
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode,
+        @NonNull String[] permissions,
+        @NonNull int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CAMERA_PERMISSION_REQUEST_CODE && pendingWebPermissionRequest != null) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
+            } else {
+                pendingWebPermissionRequest.deny();
+            }
+            pendingWebPermissionRequest = null;
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
         Bridge currentBridge = getBridge();
         if (currentBridge != null && currentBridge.getWebView() != null) {
             WebView webView = currentBridge.getWebView();
-            // অ্যাপ ব্যাকগ্রাউন্ড থেকে আবার ওপেন করলেও যেন নতুন আপডেট চেক করে
             if (isNetworkAvailable() && usingLocalFallback) {
                 loadLatestPortal(webView);
             }
@@ -135,10 +261,7 @@ public class MainActivity extends BridgeActivity {
             usingLocalFallback = false;
             webView.stopLoading();
             webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
-            // শুধু HTTP ক্যাশ মুছবে, localStorage ও লগইন ডেটা সম্পূর্ণ অক্ষত থাকবে
             webView.clearCache(true);
-
-            // প্রতিবার নতুন index.html লোড করার জন্য টাইমস্ট্যাম্প যোগ করা হলো
             String freshUrl = ONLINE_URL + "?v=" + System.currentTimeMillis();
             webView.loadUrl(freshUrl);
         } else {
@@ -154,6 +277,7 @@ public class MainActivity extends BridgeActivity {
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setCacheMode(
             isNetworkAvailable()
                 ? WebSettings.LOAD_NO_CACHE
