@@ -54,10 +54,10 @@ jobs:
             -alias ccs_release \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass ccs2024school -keypass ccs2024school \
-            -dname "CN=Council Collegiate School and College, OU=IT, O=CCS, L=Lalmonirhat, S=Rangpur, C=BD"
+            -dname "CN=Council Collegiate School and College, OU=IT, O=CCS, L=Thakurgaon, S=Rangpur, C=BD"
 
           # Configure SDK versions (compileSdk=37, targetSdk=35, minSdk=24), release signing,
-          # strip deprecated kotlin-android plugin (AGP 9+ has built-in Kotlin), and add ACCESS_NETWORK_STATE
+          # strip deprecated kotlin-android plugin, and add ACCESS_NETWORK_STATE + CAMERA permissions
           node -e '
             const fs = require("fs");
 
@@ -180,8 +180,14 @@ jobs:
                   /(android\.permission\.INTERNET[^\n]*\n)/,
                   "$1    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n"
                 );
-                fs.writeFileSync(manifest, mf);
               }
+              if (!mf.includes("android.permission.CAMERA")) {
+                mf = mf.replace(
+                  /(android\.permission\.INTERNET[^\n]*\n)/,
+                  "$1    <uses-permission android:name=\"android.permission.CAMERA\" />\n"
+                );
+              }
+              fs.writeFileSync(manifest, mf);
             }
           '
 
