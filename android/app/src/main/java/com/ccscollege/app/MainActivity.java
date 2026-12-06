@@ -2,6 +2,8 @@ package com.ccscollege.app;
 
 import android.Manifest;
 import android.app.DownloadManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -13,11 +15,13 @@ import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
-import android.webkit.WebChromeClient;
+import android.webkit.URLUtil;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -29,9 +33,11 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.OutputStream;
 
 public class MainActivity extends BridgeActivity {
 
@@ -57,7 +63,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         configureWebViewSettings(webView);
-        setupCameraAndDownloadHandlers(webView);
+        setupCameraAndDownloadHandlers(currentBridge, webView);
 
         webView.setWebViewClient(new BridgeWebViewClient(currentBridge) {
             @Override
@@ -132,9 +138,139 @@ public class MainActivity extends BridgeActivity {
         loadLatestPortal(webView);
     }
 
-    private void setupCameraAndDownloadHandlers(WebView webView) {
-        // 1. WebView ক্যামেরা (QR Scanner) পারমিশন হ্যান্ডলার
-        webView.setWebChromeClient(new WebChromeClient() {
+    private class AndroidDownloadBridge {
+        @JavascriptInterface
+        public void downloadBase64(String base64Data, String fileName, String mimeType) {
+            handleBase64Save(base64Data, fileName, mimeType);
+        }
+
+        @JavascriptInterface
+        public void saveBase64File(String base64Data, String fileName, String mimeType) {
+            handleBase64Save(base64Data, fileName, mimeType);
+        }
+
+        @JavascriptInterface
+        public void downloadFile(String dataUrl, String fileName, String mimeType) {
+            handleBase64Save(dataUrl, fileName, mimeType);
+        }
+    }
+
+    private void handleBase64Save(String rawData, String requestedName, String requestedMime) {
+        try {
+            if (rawData == null || rawData.trim().isEmpty()) {
+                return;
+            }
+            String mime = requestedMime != null ? requestedMime.trim() : "";
+            String payload = rawData;
+            if (rawData.startsWith("data:")) {
+                int commaIdx = rawData.indexOf(",");
+                if (commaIdx > 5) {
+                    String header = rawData.substring(5, commaIdx);
+                    int semiIdx = header.indexOf(";");
+                    String headerMime = semiIdx > 0 ? header.substring(0, semiIdx) : header;
+                    if (mime.isEmpty() && !headerMime.isEmpty()) {
+                        mime = headerMime;
+                    }
+                    payload = rawData.substring(commaIdx + 1);
+                }
+            }
+            if (mime.isEmpty()) {
+                mime = (requestedName != null && requestedName.toLowerCase().endsWith(".pdf"))
+                    ? "application/pdf"
+                    : "image/png";
+            }
+
+            String ext = mime.contains("pdf")
+                ? ".pdf"
+                : mime.contains("jpeg") || mime.contains("jpg")
+                    ? ".jpg"
+                    : mime.contains("json")
+                        ? ".json"
+                        : ".png";
+
+            String safeName = requestedName != null
+                ? requestedName.trim().replaceAll("[\\\\/:*?\"<>|]+", "_")
+                : "";
+            if (safeName.isEmpty()) {
+                safeName = "CCSC_" + System.currentTimeMillis() + ext;
+            } else if (!safeName.contains(".")) {
+                safeName = safeName + ext;
+            }
+
+            byte[] fileBytes = Base64.decode(payload, Base64.DEFAULT);
+            saveBytesToDownloads(fileBytes, safeName, mime);
+        } catch (Exception e) {
+            final String errMsg = e.getMessage() != null ? e.getMessage() : "Unable to save file";
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Download error: " + errMsg,
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
+            });
+        }
+    }
+
+    private void saveBytesToDownloads(byte[] fileBytes, final String fileName, String mimeType)
+        throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+            values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            ContentResolver resolver = getContentResolver();
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                throw new IllegalStateException("Failed to create download entry");
+            }
+            try (OutputStream os = resolver.openOutputStream(uri)) {
+                if (os == null) {
+                    throw new IllegalStateException("Failed to open download output stream");
+                }
+                os.write(fileBytes);
+                os.flush();
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+        } else {
+            File downloadsDir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS
+            );
+            if (!downloadsDir.exists()) {
+                downloadsDir.mkdirs();
+            }
+            File file = new File(downloadsDir, fileName);
+            try (FileOutputStream fos = new FileOutputStream(file)) {
+                fos.write(fileBytes);
+                fos.flush();
+            }
+        }
+
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(
+                    MainActivity.this,
+                    "Saved to Downloads: " + fileName,
+                    Toast.LENGTH_LONG
+                ).show();
+            }
+        });
+    }
+
+    private void setupCameraAndDownloadHandlers(Bridge currentBridge, WebView webView) {
+        // Expose native Android Base64 Download bridge so filenames are preserved cleanly
+        webView.addJavascriptInterface(new AndroidDownloadBridge(), "Android");
+
+        // 1. Extend Capacitor BridgeWebChromeClient so BOTH <input type="file"> (Gallery QR upload)
+        //    AND live camera (QR Scanner) permissions work reliably inside the APK
+        webView.setWebChromeClient(new BridgeWebChromeClient(currentBridge) {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(new Runnable() {
@@ -158,7 +294,7 @@ public class MainActivity extends BridgeActivity {
             }
         });
 
-        // 2. WebView PDF এবং QR Image ডাউনলোড হ্যান্ডলার
+        // 2. WebView Base64 Data URI & HTTP PDF/Image Download Handler
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(
@@ -170,27 +306,18 @@ public class MainActivity extends BridgeActivity {
             ) {
                 try {
                     if (url != null && url.startsWith("data:")) {
-                        String base64Data = url.substring(url.indexOf(",") + 1);
-                        byte[] fileBytes = Base64.decode(base64Data, Base64.DEFAULT);
-                        String ext = (mimeType != null && mimeType.contains("pdf")) ? ".pdf" : ".png";
-                        String fileName = "CCSC_" + System.currentTimeMillis() + ext;
-
-                        File downloadsDir = Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOADS
-                        );
-                        if (!downloadsDir.exists()) {
-                            downloadsDir.mkdirs();
+                        String detectedMime = mimeType != null ? mimeType : "";
+                        int commaIdx = url.indexOf(",");
+                        if (commaIdx > 5 && (detectedMime.isEmpty() || detectedMime.contains("octet-stream"))) {
+                            String header = url.substring(5, commaIdx);
+                            int semiIdx = header.indexOf(";");
+                            detectedMime = semiIdx > 0 ? header.substring(0, semiIdx) : header;
                         }
-                        File file = new File(downloadsDir, fileName);
-                        FileOutputStream fos = new FileOutputStream(file);
-                        fos.write(fileBytes);
-                        fos.close();
-
-                        Toast.makeText(
-                            MainActivity.this,
-                            "Saved to Downloads: " + fileName,
-                            Toast.LENGTH_LONG
-                        ).show();
+                        String guessedName = "";
+                        if (contentDisposition != null && !contentDisposition.isEmpty()) {
+                            guessedName = URLUtil.guessFileName(url, contentDisposition, detectedMime);
+                        }
+                        handleBase64Save(url, guessedName, detectedMime);
                     } else if (url != null) {
                         DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
                         request.setMimeType(mimeType);
@@ -198,9 +325,13 @@ public class MainActivity extends BridgeActivity {
                         request.setNotificationVisibility(
                             DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
                         );
+                        String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                        if (fileName == null || fileName.isEmpty()) {
+                            fileName = "CCSC_Document_" + System.currentTimeMillis();
+                        }
                         request.setDestinationInExternalPublicDir(
                             Environment.DIRECTORY_DOWNLOADS,
-                            "CCSC_Document_" + System.currentTimeMillis()
+                            fileName
                         );
                         DownloadManager dm =
                             (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
@@ -208,7 +339,7 @@ public class MainActivity extends BridgeActivity {
                             dm.enqueue(request);
                             Toast.makeText(
                                 MainActivity.this,
-                                "Downloading file...",
+                                "Downloading " + fileName + "...",
                                 Toast.LENGTH_SHORT
                             ).show();
                         }

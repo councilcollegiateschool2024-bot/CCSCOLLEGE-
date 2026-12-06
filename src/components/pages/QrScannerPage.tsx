@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Loader2,
   Printer,
   QrCode,
   RefreshCw,
@@ -127,6 +128,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   // Camera Permission & Scanner state — NEVER auto-starts camera on mount
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const processingScanRef = useRef(false);
@@ -134,6 +136,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const [cameraActive, setCameraActive] = useState(false);
   const [marksheetVerifyCameraMode, setMarksheetVerifyCameraMode] = useState(false);
   const [requestingCamera, setRequestingCamera] = useState(false);
+  const [scanningGallery, setScanningGallery] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanFeedback, setScanFeedback] = useState<QrScanFeedback | null>(null);
   const [verifiedMarksheetModal, setVerifiedMarksheetModal] = useState<{
@@ -918,38 +921,127 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     }
   };
 
+  const decodeQrFromImageElement = (img: HTMLImageElement): string | null => {
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) return null;
+
+    const tryPass = (
+      maxDim: number,
+      cropRatio = 1,
+      highContrast = false
+    ): string | null => {
+      const cropW = Math.max(1, Math.round(srcW * cropRatio));
+      const cropH = Math.max(1, Math.round(srcH * cropRatio));
+      const cropX = Math.round((srcW - cropW) / 2);
+      const cropY = Math.round((srcH - cropH) / 2);
+
+      const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
+      const targetW = Math.max(1, Math.round(cropW * scale));
+      const targetH = Math.max(1, Math.round(cropH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      // White background fill ensures transparent PNG QR codes decode cleanly
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
+
+      const imgData = ctx.getImageData(0, 0, targetW, targetH);
+      if (highContrast) {
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+          const v = gray > 135 ? 255 : 0;
+          d[i] = v;
+          d[i + 1] = v;
+          d[i + 2] = v;
+        }
+      }
+      const code = jsQR(imgData.data, imgData.width, imgData.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+      return code?.data?.trim() || null;
+    };
+
+    // Pass 1: Fast, accurate downscaled decode (max 1000px) — ideal for phone camera photos & screenshots
+    // Pass 2: Higher resolution (1600px) for dense/small QR codes on full-page marksheets
+    // Pass 3: Center-cropped 70% at 1000px for photos with wide margins
+    // Pass 4: High-contrast binarized pass at 1000px for dim/low-contrast photos
+    return (
+      tryPass(1000, 1, false) ||
+      tryPass(1600, 1, false) ||
+      tryPass(1000, 0.72, false) ||
+      tryPass(1000, 1, true)
+    );
+  };
+
+  const triggerGalleryUpload = () => {
+    const input = galleryInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  };
+
   const handleImageUploadScan = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setScanFeedback(null);
+    setScanningGallery(true);
+
+    const showUnreadableError = () => {
+      setScanningGallery(false);
+      setScanFeedback({
+        outcome: 'error',
+        reasonCode: 'UNRECOGNIZED_FORMAT',
+        headlineEn: 'No Readable QR Code Found in Image',
+        headlineBn: 'ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি',
+        detailEn:
+          'Could not detect a clear QR code in the selected image. Please select a sharper or closer photo of the ID Card or MarkSheet QR code.',
+        detailBn:
+          'নির্বাচিত ছবিতে স্পষ্ট কোনো QR কোড শনাক্ত করা যায়নি। অনুগ্রহ করে আইডি কার্ড বা মার্কশিটের QR কোডের আরও স্পষ্ট ছবি নির্বাচন করুন।',
+      });
+      pushToast(
+        'error',
+        tx(
+          language,
+          'No readable QR code found in the uploaded image',
+          'আপলোড করা ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি'
+        )
+      );
+    };
+
     const reader = new FileReader();
+    reader.onerror = () => showUnreadableError();
     reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        showUnreadableError();
+        return;
+      }
       const img = new Image();
+      img.onerror = () => showUnreadableError();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const code = jsQR(imgData.data, imgData.width, imgData.height);
-        if (code?.data) {
-          void validateAndProcessQr(code.data);
-        } else {
-          setScanFeedback({
-            outcome: 'error',
-            reasonCode: 'UNRECOGNIZED_FORMAT',
-            headlineEn: 'Unrecognized QR Format / Not a CCS&C QR Code',
-            headlineBn: 'অ্যাপের বাইরের বা ভুল ফরম্যাটের QR কোড',
-            detailEn: 'No readable QR code was detected in the uploaded image.',
-            detailBn: 'আপলোড করা ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি।',
-          });
-          pushToast('error', 'No QR code found in the uploaded image');
+        try {
+          const decoded = decodeQrFromImageElement(img);
+          setScanningGallery(false);
+          if (decoded) {
+            void validateAndProcessQr(decoded);
+          } else {
+            showUnreadableError();
+          }
+        } catch {
+          showUnreadableError();
         }
       };
-      img.src = String(reader.result || '');
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -1266,6 +1358,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
             </span>
           </div>
 
+          {/* Hidden single file input triggered directly by Gallery QR buttons (100% reliable on mobile & Android WebView) */}
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleImageUploadScan}
+            className="hidden"
+          />
+
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4">
             {isTimeUpNow && !cameraActive ? (
               <div className="rounded-2xl border-2 border-rose-200 bg-rose-50/90 p-6 text-center space-y-3.5">
@@ -1322,16 +1423,21 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     <QrCode className="w-4 h-4" />
                     {tx(language, 'Verify MarkSheet QR (Camera)', 'মার্কশিট QR যাচাই করুন (ক্যামেরা)')}
                   </button>
-                  <label className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Upload className="w-4 h-4 text-[#1877F2]" />
-                    {tx(language, 'Verify MarkSheet QR Image', 'ছবি থেকে মার্কশিট যাচাই')}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageUploadScan}
-                      className="hidden"
-                    />
-                  </label>
+                  <button
+                    type="button"
+                    disabled={scanningGallery}
+                    onClick={triggerGalleryUpload}
+                    className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] disabled:opacity-60 text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
+                  >
+                    {scanningGallery ? (
+                      <Loader2 className="w-4 h-4 text-[#1877F2] animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4 text-[#1877F2]" />
+                    )}
+                    {scanningGallery
+                      ? tx(language, 'Scanning Image...', 'ছবি স্ক্যান হচ্ছে...')
+                      : tx(language, 'Verify MarkSheet QR Image', 'ছবি থেকে মার্কশিট যাচাই')}
+                  </button>
                 </div>
               </div>
             ) : !cameraActive ? (
@@ -1369,20 +1475,25 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                       : tx(language, 'Open QR Scanner', 'QR স্ক্যানার চালু করুন')}
                   </button>
 
-                  <label className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-[#050505] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
-                    <Upload className="w-4 h-4 text-[#1877F2]" />
-                    {tx(
-                      language,
-                      'Upload / Scan QR from Gallery Image',
-                      'গ্যালারি ছবি থেকে QR স্ক্যান করুন'
+                  <button
+                    type="button"
+                    disabled={scanningGallery}
+                    onClick={triggerGalleryUpload}
+                    className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] disabled:opacity-60 text-[#050505] text-sm font-bold inline-flex items-center justify-center gap-2"
+                  >
+                    {scanningGallery ? (
+                      <Loader2 className="w-4 h-4 text-[#1877F2] animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4 text-[#1877F2]" />
                     )}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageUploadScan}
-                      className="hidden"
-                    />
-                  </label>
+                    {scanningGallery
+                      ? tx(language, 'Scanning QR Image...', 'QR ছবি স্ক্যান হচ্ছে...')
+                      : tx(
+                          language,
+                          'Upload / Scan QR from Gallery Image',
+                          'গ্যালারি ছবি থেকে QR স্ক্যান করুন'
+                        )}
+                  </button>
                 </div>
 
                 {cameraError && (
@@ -1401,16 +1512,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                         <RefreshCw className="w-3.5 h-3.5" />
                         {tx(language, 'Retry Camera', 'আবার চেষ্টা করুন')}
                       </button>
-                      <label className="min-h-[34px] px-3 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                      <button
+                        type="button"
+                        disabled={scanningGallery}
+                        onClick={triggerGalleryUpload}
+                        className="min-h-[34px] px-3 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 disabled:opacity-60 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5"
+                      >
                         <Upload className="w-3.5 h-3.5" />
                         {tx(language, 'Upload QR from Gallery', 'গ্যালারি থেকে QR ছবি দিন')}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleImageUploadScan}
-                          className="hidden"
-                        />
-                      </label>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1427,16 +1537,19 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     )}
                   </span>
                   <div className="flex items-center gap-2">
-                    <label className="min-h-[36px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5 text-[#1877F2]" />
+                    <button
+                      type="button"
+                      disabled={scanningGallery}
+                      onClick={triggerGalleryUpload}
+                      className="min-h-[36px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-60 text-[#050505] text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      {scanningGallery ? (
+                        <Loader2 className="w-3.5 h-3.5 text-[#1877F2] animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-[#1877F2]" />
+                      )}
                       {tx(language, 'Gallery QR', 'গ্যালারি QR')}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleImageUploadScan}
-                        className="hidden"
-                      />
-                    </label>
+                    </button>
                     <button
                       type="button"
                       onClick={stopCamera}

@@ -184,56 +184,40 @@ export async function downloadUniversalFile({
     workingBlob = dataUrlToBlob(workingDataUrl, resolvedMime);
   }
 
-  const inAndroidWebView = isAndroidWebView();
-  const onMobile = isMobileDevice();
-
-  // Always prepare base64 Data URI when inside Android WebView or mobile (so blob: URLs are never relied upon alone)
-  if (!workingDataUrl && workingBlob && (inAndroidWebView || onMobile || workingBlob.size <= 14 * 1024 * 1024)) {
+  // Always convert Blob into a pure Base64 data: URI (e.g. data:application/pdf;base64,... or data:image/png;base64,...)
+  // so Android WebView DownloadListener & native bridges never receive unreachable blob: URLs.
+  if (!workingDataUrl && workingBlob && workingBlob.size <= 24 * 1024 * 1024) {
     try {
       workingDataUrl = await blobToBase64DataUrl(workingBlob);
     } catch {
-      // Fallback below
+      // Fall back below if browser cannot encode
     }
   }
 
-  // 1. Native Android WebView JS bridge (when present in wrapped APK)
+  // Normalize data: URI header MIME if needed (e.g. ensure application/pdf is explicit)
+  if (workingDataUrl && workingDataUrl.startsWith('data:')) {
+    const commaIdx = workingDataUrl.indexOf(',');
+    if (commaIdx > 5) {
+      const header = workingDataUrl.slice(0, commaIdx);
+      if (/data:(?:application\/octet-stream)?;base64/i.test(header) && resolvedMime) {
+        workingDataUrl = `data:${resolvedMime};base64,${workingDataUrl.slice(commaIdx + 1)}`;
+      }
+    }
+  }
+
+  // 1. Native Android WebView JS bridge (saves directly to Downloads folder with exact filename)
   if (workingDataUrl && tryNativeAndroidBridge(workingDataUrl, safeName, resolvedMime)) {
     return 'downloaded';
   }
 
-  // 2. Inside Android WebView, prefer Web Share API with File when supported
-  //    so users can immediately save to Files/Downloads or share without silent WebView blob failures
-  if (
-    inAndroidWebView &&
-    workingBlob &&
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof File !== 'undefined'
-  ) {
-    try {
-      const shareFile = new File([workingBlob], safeName, { type: resolvedMime });
-      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [shareFile] })) {
-        await navigator.share({
-          files: [shareFile],
-          title: safeName,
-        });
-        return 'shared';
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return 'cancelled';
-      }
-      // Otherwise fall through to base64 Data URI download
-    }
-  }
-
-  // 3. Base64 Data URI download (primary path for Android WebView & mobile browsers; avoids unreachable blob: URLs)
-  if ((inAndroidWebView || onMobile) && workingDataUrl) {
+  // 2. Pure Base64 Data URI <a href="data:...;base64,..." download={safeName}> trigger
+  //    Triggers Android WebView DownloadListener directly and works across mobile & desktop browsers.
+  if (workingDataUrl && workingDataUrl.startsWith('data:')) {
     triggerAnchorClick(workingDataUrl, safeName);
     return 'downloaded';
   }
 
-  // 4. Desktop browser: standard Blob Object URL (or Data URI if no Blob)
+  // 3. Fallback for huge files (>24MB) on desktop browsers only
   if (workingBlob) {
     const objectUrl = URL.createObjectURL(workingBlob);
     triggerAnchorClick(objectUrl, safeName);
@@ -247,6 +231,70 @@ export async function downloadUniversalFile({
   }
 
   throw new Error('No file data available to download');
+}
+
+export function canShareUniversalFiles(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File !== 'undefined'
+  );
+}
+
+/**
+ * Secondary "Share / Open PDF" action using Web Share API ({ files: [File] })
+ * with graceful fallback to Base64 data URI download if the device doesn't support file sharing.
+ */
+export async function shareUniversalFile({
+  blob,
+  dataUrl,
+  filename,
+  mimeType,
+}: UniversalDownloadParams): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const safeName = sanitizeDownloadFilename(filename, 'document');
+  const resolvedMime =
+    mimeType ||
+    blob?.type ||
+    inferMimeTypeFromFilename(safeName, 'application/pdf');
+
+  let workingBlob: Blob | undefined = blob;
+  if (!workingBlob && dataUrl) {
+    if (dataUrl.startsWith('data:')) {
+      workingBlob = dataUrlToBlob(dataUrl, resolvedMime);
+    } else {
+      try {
+        const resp = await fetch(dataUrl);
+        if (resp.ok) workingBlob = await resp.blob();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (
+    workingBlob &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File !== 'undefined'
+  ) {
+    try {
+      const shareFile = new File([workingBlob], safeName, { type: resolvedMime });
+      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [shareFile] })) {
+        await navigator.share({
+          files: [shareFile],
+          title: safeName,
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to direct Base64 download if native share sheet rejects
+    }
+  }
+
+  return downloadUniversalFile({ blob: workingBlob, dataUrl, filename: safeName, mimeType: resolvedMime });
 }
 
 export function downloadUniversalDataUrl(

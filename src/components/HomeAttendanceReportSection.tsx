@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Calendar as CalendarIcon,
@@ -22,6 +22,7 @@ import {
   formatDateDMY,
   formatDaysHoursMinutes,
   formatHoursMinutes,
+  getCurrentHHMM,
   getTodayISO,
   isUserAssignedClassTeacherForClass,
   parseTimeToMinutes,
@@ -35,10 +36,45 @@ import {
   findLinkedUserForStaff,
   getPerformanceTierBadgeClass,
 } from '../lib/performance';
-import { CLASS_LIST, type LeaveRecord } from '../types';
+import { CLASS_LIST, type AttendanceRecord, type LeaveRecord, type SchoolSettings } from '../types';
 
 type ReportPeriod = 'daily' | 'monthly' | 'yearly';
 type ReportCategory = 'teacher' | 'student';
+type ReportBrowseMode = 'calendar' | 'directory';
+
+/**
+ * Classifies an attendance record strictly by check-in time vs school time rules:
+ * - On Time (present): inTime <= lateThresholdTime (or authorized Bypass Present)
+ * - Late (late): lateThresholdTime < inTime <= attendanceCutoffTime
+ * - Absent (absent): inTime > attendanceCutoffTime (without Bypass Present) or explicitly absent
+ */
+export function classifyAttendanceByTime(
+  rec: Pick<AttendanceRecord, 'status' | 'inTime' | 'isBypassPresent'>,
+  settings: Pick<
+    SchoolSettings,
+    'attendanceStartTime' | 'lateThresholdTime' | 'attendanceCutoffTime' | 'attendanceCutoffEnabled'
+  >
+): 'present' | 'late' | 'absent' | 'leave' {
+  if (rec.status === 'leave') return 'leave';
+  if (rec.status === 'absent') return 'absent';
+  if (rec.isBypassPresent) return rec.status === 'late' ? 'late' : 'present';
+
+  const inMin = parseTimeToMinutes(rec.inTime || '');
+  if (inMin !== null) {
+    const lateThresholdMin = parseTimeToMinutes(settings.lateThresholdTime || '08:30') ?? 8 * 60 + 30;
+    const cutoffMin = parseTimeToMinutes(settings.attendanceCutoffTime || '10:00') ?? 10 * 60;
+    const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
+    if (cutoffEnabled && inMin > cutoffMin) return 'absent';
+    if (inMin > lateThresholdMin) return 'late';
+    return 'present';
+  }
+  return rec.status;
+}
+
+function isFridayISO(dateISO: string): boolean {
+  const dt = new Date(`${dateISO}T00:00:00`);
+  return !Number.isNaN(dt.getTime()) && dt.getDay() === 5;
+}
 
 const WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEKDAYS_BN = ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'];
@@ -130,7 +166,8 @@ interface DayDetailsItem {
   inTime?: string;
   outTime?: string;
   absenceLeaveMinutes: number;
-  source: 'attendance' | 'leave';
+  source: 'attendance' | 'leave' | 'auto_absent';
+  autoAbsentReason?: 'cutoff_missed' | 'after_cutoff_checkin';
   isBypassPresent?: boolean;
   bypassReason?: string;
   bypassMarkedByName?: string;
@@ -180,6 +217,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
   const [category, setCategory] = useState<ReportCategory>(isStudent ? 'student' : 'teacher');
+  const [browseMode, setBrowseMode] = useState<ReportBrowseMode>('calendar');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [selectedStudentClass, setSelectedStudentClass] = useState<string>(CLASS_LIST[0]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -189,6 +227,31 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<string>(todayISO.slice(0, 7)); // YYYY-MM
   const [selectedYear, setSelectedYear] = useState<string>(todayISO.slice(0, 4)); // YYYY
   const [calendarClickedDate, setCalendarClickedDate] = useState<string>(todayISO);
+  const [liveHHMM, setLiveHHMM] = useState<string>(() => getCurrentHHMM());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLiveHHMM(getCurrentHHMM());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
+  const startTimeStr = settings.attendanceStartTime || '08:00';
+  const lateThresholdStr = settings.lateThresholdTime || '08:30';
+  const cutoffTimeStr = settings.attendanceCutoffTime || '10:00';
+  const cutoffMinutes = parseTimeToMinutes(cutoffTimeStr) ?? 10 * 60;
+  const liveNowMinutes = parseTimeToMinutes(liveHHMM) ?? 9 * 60;
+  const isTodayPastCutoff = cutoffEnabled && liveNowMinutes > cutoffMinutes;
+
+  // Track all dates on which the school recorded any attendance (so holidays aren't falsely marked absent)
+  const schoolActiveDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const rec of attendance) {
+      if (rec.date) set.add(rec.date);
+    }
+    return set;
+  }, [attendance]);
 
   const fmtNum = (n: number | string) => fmtDigits(n, language);
 
@@ -255,8 +318,9 @@ export const HomeAttendanceReportSection: React.FC = () => {
     [classStudentsSorted, selectedStudentId]
   );
 
-  const isIndividualDetailOpen =
+  const isIndividualSelected =
     isStudent || (category === 'teacher' ? Boolean(activeTeacher) : Boolean(activeStudent));
+  const showCalendarReportView = isStudent || browseMode === 'calendar' || isIndividualSelected;
 
   // School scheduled daily duration (e.g. 08:00 to 14:00 = 360 mins = 6 hours)
   const minutesPerSchoolDay = useMemo(() => {
@@ -409,18 +473,117 @@ export const HomeAttendanceReportSection: React.FC = () => {
     staff,
   ]);
 
-  // Overall KPI counts for the active period (Late is counted inside Total Present AND tracked separately)
+  // Target roster for current scope (used for cutoff-time Auto-Absent calculation)
+  const scopedRoster = useMemo(() => {
+    if (isStudent) {
+      return linkedStudent
+        ? [{ kind: 'student' as const, student: linkedStudent }]
+        : [];
+    }
+    if (category === 'teacher') {
+      const list = activeTeacher
+        ? [activeTeacher]
+        : orderedStaff.filter((m) => m.status !== 'inactive');
+      return list.map((member) => ({ kind: 'staff' as const, member }));
+    }
+    const list = activeStudent ? [activeStudent] : classStudentsSorted;
+    return list.map((student) => ({ kind: 'student' as const, student }));
+  }, [activeStudent, activeTeacher, category, classStudentsSorted, isStudent, linkedStudent, orderedStaff]);
+
+  // Helper: should missing check-ins on dateISO be automatically counted as Absent?
+  const shouldAutoMarkAbsentOnDate = (dateISO: string): boolean => {
+    if (!dateISO || dateISO > todayISO) return false;
+    if (dateISO === todayISO) {
+      return !isFridayISO(dateISO) && isTodayPastCutoff;
+    }
+    // Past date: auto-mark missing check-ins as absent whenever school recorded attendance on that date
+    return schoolActiveDates.has(dateISO);
+  };
+
+  // Helper: check if a staff member has approved leave covering dateISO
+  const hasApprovedStaffLeaveOnDate = (
+    memberId: string,
+    ownerId: string | undefined,
+    fullNameLower: string,
+    dateISO: string
+  ): boolean => {
+    return approvedStaffLeaves.some((lv) => {
+      const matchesPerson =
+        lv.applicantId === memberId ||
+        (ownerId && lv.applicantId === ownerId) ||
+        lv.applicantName.trim().toLowerCase() === fullNameLower;
+      if (!matchesPerson) return false;
+      const end = lv.endDate || lv.startDate;
+      return dateISO >= lv.startDate && dateISO <= end;
+    });
+  };
+
+  // Auto-absent count across the active Daily/Monthly/Yearly window for anyone in scopedRoster
+  // who failed to check in on an active school day or today after cutoff time
+  const periodAutoAbsentCount = useMemo(() => {
+    if (scopedRoster.length === 0) return 0;
+    const candidateDates = new Set<string>();
+    for (const d of schoolActiveDates) {
+      if (matchesActivePeriod(d) && d <= todayISO) candidateDates.add(d);
+    }
+    if (matchesActivePeriod(todayISO) && shouldAutoMarkAbsentOnDate(todayISO)) {
+      candidateDates.add(todayISO);
+    }
+
+    let missingCount = 0;
+    for (const d of candidateDates) {
+      if (!shouldAutoMarkAbsentOnDate(d)) continue;
+      const dayRecs = periodAttendance.filter((r) => r.date === d);
+      for (const target of scopedRoster) {
+        if (target.kind === 'student') {
+          const stu = target.student;
+          const hasRec = dayRecs.some(
+            (r) => r.targetType === 'student' && r.targetId === stu.id
+          );
+          if (!hasRec) missingCount += 1;
+        } else {
+          const m = target.member;
+          const nameLower = m.fullName.trim().toLowerCase();
+          const hasRec = dayRecs.some(
+            (r) =>
+              r.targetType === 'staff' &&
+              (r.targetId === m.id ||
+                (m.ownerId && r.targetId === m.ownerId) ||
+                r.targetName.trim().toLowerCase() === nameLower)
+          );
+          if (hasRec) continue;
+          if (hasApprovedStaffLeaveOnDate(m.id, m.ownerId, nameLower, d)) continue;
+          missingCount += 1;
+        }
+      }
+    }
+    return missingCount;
+  }, [
+    approvedStaffLeaves,
+    isTodayPastCutoff,
+    period,
+    periodAttendance,
+    schoolActiveDates,
+    scopedRoster,
+    selectedDate,
+    selectedMonth,
+    selectedYear,
+    todayISO,
+  ]);
+
+  // Overall KPI counts for the active period using strict On-Time / Late / Cutoff-Absent classification
   const kpiSummary = useMemo(() => {
     let rightTime = 0;
     let late = 0;
-    let absent = 0;
+    let absent = periodAutoAbsentCount;
     let leave = periodLeaveDayEntries.length;
 
     for (const rec of periodAttendance) {
-      if (rec.status === 'present') rightTime += 1;
-      else if (rec.status === 'late') late += 1;
-      else if (rec.status === 'absent') absent += 1;
-      else if (rec.status === 'leave') leave += 1;
+      const effectiveStatus = classifyAttendanceByTime(rec, settings);
+      if (effectiveStatus === 'present') rightTime += 1;
+      else if (effectiveStatus === 'late') late += 1;
+      else if (effectiveStatus === 'absent') absent += 1;
+      else if (effectiveStatus === 'leave') leave += 1;
     }
 
     const present = rightTime + late;
@@ -432,7 +595,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
       leave,
       total: present + absent + leave,
     };
-  }, [periodAttendance, periodLeaveDayEntries.length]);
+  }, [periodAttendance, periodAutoAbsentCount, periodLeaveDayEntries.length, settings]);
 
   // Teacher & Staff Attendance + Absence/Leave Duration Breakdown (NO overtime / extra work)
   const staffWorkBreakdown = useMemo(() => {
@@ -489,13 +652,14 @@ export const HomeAttendanceReportSection: React.FC = () => {
         matched?.designation || localizeRole(rec.roleType || 'teacher', language),
         matched?.id || rec.targetId
       );
-      if (rec.status === 'present') row.presentDays += 1;
-      if (rec.status === 'late') row.lateDays += 1;
-      if (rec.status === 'absent') {
+      const effectiveStatus = classifyAttendanceByTime(rec, settings);
+      if (effectiveStatus === 'present') row.presentDays += 1;
+      if (effectiveStatus === 'late') row.lateDays += 1;
+      if (effectiveStatus === 'absent') {
         row.absentCount += 1;
         row.absenceLeaveMinutes += minutesPerSchoolDay;
       }
-      if (rec.status === 'leave') {
+      if (effectiveStatus === 'leave') {
         row.leaveCount += 1;
         row.absenceLeaveMinutes += minutesPerSchoolDay;
       }
@@ -566,26 +730,47 @@ export const HomeAttendanceReportSection: React.FC = () => {
     };
 
     const staffLeaveSeen = new Set<string>();
+    const coveredByDate = new Map<string, Set<string>>();
+    const markCovered = (d: string, id: string) => {
+      let set = coveredByDate.get(d);
+      if (!set) {
+        set = new Set<string>();
+        coveredByDate.set(d, set);
+      }
+      set.add(id);
+    };
 
     for (const rec of scopedAttendance) {
       if (!rec.date || !rec.date.startsWith(monthPrefix)) continue;
       const day = ensureDay(rec.date);
-      if (rec.status === 'present') {
+      const effectiveStatus = classifyAttendanceByTime(rec, settings);
+      const inMin = parseTimeToMinutes(rec.inTime || '');
+      const afterCutoffCheckin =
+        effectiveStatus === 'absent' &&
+        rec.status !== 'absent' &&
+        inMin !== null &&
+        cutoffEnabled &&
+        inMin > cutoffMinutes;
+
+      if (effectiveStatus === 'present') {
         day.rightTime += 1;
         day.present += 1;
-      } else if (rec.status === 'late') {
+      } else if (effectiveStatus === 'late') {
         day.late += 1;
         day.present += 1;
-      } else if (rec.status === 'absent') day.absent += 1;
-      else if (rec.status === 'leave') day.leave += 1;
+      } else if (effectiveStatus === 'absent') {
+        day.absent += 1;
+      } else if (effectiveStatus === 'leave') {
+        day.leave += 1;
+      }
 
-      if (rec.targetType === 'staff' && (rec.status === 'leave' || rec.status === 'absent')) {
+      if (rec.targetType === 'staff' && (effectiveStatus === 'leave' || effectiveStatus === 'absent')) {
         staffLeaveSeen.add(`${rec.targetId}|${rec.date}`);
         staffLeaveSeen.add(`${rec.targetName.toLowerCase()}|${rec.date}`);
       }
 
       const absenceLeaveMinutes =
-        rec.targetType === 'staff' && (rec.status === 'absent' || rec.status === 'leave')
+        rec.targetType === 'staff' && (effectiveStatus === 'absent' || effectiveStatus === 'leave')
           ? minutesPerSchoolDay
           : 0;
 
@@ -600,6 +785,14 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 m.fullName.trim().toLowerCase() === rec.targetName.trim().toLowerCase()
             )
           : undefined;
+
+      if (rec.targetType === 'student') {
+        markCovered(rec.date, `stu:${matchedStu?.id || rec.targetId}`);
+      } else {
+        markCovered(rec.date, `stf:${matchedStf?.id || rec.targetId}`);
+        if (matchedStf?.ownerId) markCovered(rec.date, `stf:${matchedStf.ownerId}`);
+        markCovered(rec.date, `stf_name:${(matchedStf?.fullName || rec.targetName).trim().toLowerCase()}`);
+      }
 
       const itemDisplayName =
         rec.targetType === 'student'
@@ -633,11 +826,12 @@ export const HomeAttendanceReportSection: React.FC = () => {
         name: itemDisplayName,
         subtitle: itemSubtitle,
         targetType: rec.targetType,
-        status: rec.status,
+        status: effectiveStatus,
         inTime: rec.inTime,
         outTime: rec.outTime,
         absenceLeaveMinutes,
         source: 'attendance',
+        autoAbsentReason: afterCutoffCheckin ? 'after_cutoff_checkin' : undefined,
         isBypassPresent: Boolean(rec.isBypassPresent),
         bypassReason: rec.bypassReason,
         bypassMarkedByName: rec.bypassMarkedByName,
@@ -664,6 +858,9 @@ export const HomeAttendanceReportSection: React.FC = () => {
         ) {
           continue;
         }
+        markCovered(d, `stf:${key}`);
+        markCovered(d, `stf_name:${(matchedStaff?.fullName || lv.applicantName).trim().toLowerCase()}`);
+
         const day = ensureDay(d);
         day.leave += 1;
         const leaveModeLabel =
@@ -688,17 +885,82 @@ export const HomeAttendanceReportSection: React.FC = () => {
       }
     }
 
+    // Auto-Absent synthesis: on any active school day in this month (and Today once past cutoff time),
+    // every person in scopedRoster without a check-in or approved leave is marked Absent (Red).
+    const daysInMonth = new Date(calYear, calMonthIndex + 1, 0).getDate();
+    for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+      const dateISO = `${monthPrefix}-${pad2(dayNum)}`;
+      if (!shouldAutoMarkAbsentOnDate(dateISO)) continue;
+      const covered = coveredByDate.get(dateISO) || new Set<string>();
+
+      for (const target of scopedRoster) {
+        if (target.kind === 'student') {
+          const stu = target.student;
+          if (covered.has(`stu:${stu.id}`)) continue;
+          const day = ensureDay(dateISO);
+          day.absent += 1;
+          day.items.push({
+            id: `auto_abs_stu_${stu.id}_${dateISO}`,
+            entityId: stu.id,
+            name: isBn ? stu.fullNameBn || stu.fullName : stu.fullName,
+            subtitle: `${localizeClassName(stu.className, language)} · ${tx(language, 'Roll', 'রোল')} ${fmtNum(stu.rollNumber)}`,
+            targetType: 'student',
+            status: 'absent',
+            absenceLeaveMinutes: 0,
+            source: 'auto_absent',
+            autoAbsentReason: 'cutoff_missed',
+            className: stu.className,
+            phone: stu.normalizedPhone || stu.phoneNumber || '',
+          });
+        } else {
+          const member = target.member;
+          const nameLower = member.fullName.trim().toLowerCase();
+          if (
+            covered.has(`stf:${member.id}`) ||
+            (member.ownerId && covered.has(`stf:${member.ownerId}`)) ||
+            covered.has(`stf_name:${nameLower}`)
+          ) {
+            continue;
+          }
+          if (hasApprovedStaffLeaveOnDate(member.id, member.ownerId, nameLower, dateISO)) {
+            continue;
+          }
+          const day = ensureDay(dateISO);
+          day.absent += 1;
+          day.items.push({
+            id: `auto_abs_stf_${member.id}_${dateISO}`,
+            entityId: member.id,
+            name: isBn ? member.fullNameBn || member.fullName : member.fullName,
+            subtitle: member.designation || localizeRole(member.roleType, language),
+            targetType: 'staff',
+            status: 'absent',
+            absenceLeaveMinutes: minutesPerSchoolDay,
+            source: 'auto_absent',
+            autoAbsentReason: 'cutoff_missed',
+            phone: member.normalizedPhone || member.phoneNumber || '',
+          });
+        }
+      }
+    }
+
     return byDate;
   }, [
     approvedStaffLeaves,
     calMonthIndex,
     calYear,
+    cutoffEnabled,
+    cutoffMinutes,
     isBn,
+    isTodayPastCutoff,
     language,
     minutesPerSchoolDay,
+    schoolActiveDates,
     scopedAttendance,
+    scopedRoster,
+    settings,
     staff,
     students,
+    todayISO,
   ]);
 
   // Build calendar grid cells
@@ -778,7 +1040,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
       const targetStudents = activeStudent ? [activeStudent] : classStudentsSorted;
       for (const stu of targetStudents) {
         const rec = dayRecs.find((a) => a.targetType === 'student' && a.targetId === stu.id);
-        if (rec && (rec.status === 'present' || rec.status === 'late' || rec.status === 'leave')) {
+        const eff = rec ? classifyAttendanceByTime(rec, settings) : null;
+        if (eff === 'present' || eff === 'late' || eff === 'leave') {
           continue;
         }
         const stuName = isBn ? stu.fullNameBn || stu.fullName : stu.fullName;
@@ -793,7 +1056,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
           targetType: 'student',
           className: stu.className,
           phone: stu.normalizedPhone || stu.phoneNumber || '',
-          markedAbsentExplicitly: rec?.status === 'absent',
+          markedAbsentExplicitly: eff === 'absent',
         });
       }
     } else {
@@ -808,7 +1071,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
               (member.ownerId && a.targetId === member.ownerId) ||
               a.targetName.trim().toLowerCase() === memberNameLower)
         );
-        if (rec && (rec.status === 'present' || rec.status === 'late' || rec.status === 'leave')) {
+        const eff = rec ? classifyAttendanceByTime(rec, settings) : null;
+        if (eff === 'present' || eff === 'late' || eff === 'leave') {
           continue;
         }
         const onApprovedLeave = approvedStaffLeaves.some((lv) => {
@@ -830,7 +1094,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
           subtitle: member.designation || localizeRole(member.roleType, language),
           targetType: 'staff',
           phone: member.normalizedPhone || member.phoneNumber || '',
-          markedAbsentExplicitly: rec?.status === 'absent',
+          markedAbsentExplicitly: eff === 'absent',
         });
       }
     }
@@ -847,6 +1111,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
     isStudent,
     language,
     orderedStaff,
+    settings,
   ]);
   const activePeriodLabel =
     period === 'daily'
@@ -927,41 +1192,76 @@ export const HomeAttendanceReportSection: React.FC = () => {
           </div>
         </div>
 
-        {/* Category Switcher (Teacher Attendance | Student Attendance) for Non-student roles */}
+        {/* Category + Browse Mode Switchers for Non-student roles */}
         {!isStudent ? (
-          <div className="inline-flex rounded-xl bg-[#F0F2F5] p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setCategory('teacher');
-                setSelectedTeacherId('');
-                setListSearch('');
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
-                category === 'teacher'
-                  ? 'bg-[#1877F2] text-white shadow-xs'
-                  : 'text-[#65676B] hover:text-[#050505]'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              {tx(language, 'Teacher Attendance', 'শিক্ষক উপস্থিতি')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCategory('student');
-                setSelectedStudentId('');
-                setListSearch('');
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
-                category === 'student'
-                  ? 'bg-[#1877F2] text-white shadow-xs'
-                  : 'text-[#65676B] hover:text-[#050505]'
-              }`}
-            >
-              <GraduationCap className="w-3.5 h-3.5" />
-              {tx(language, 'Student Attendance', 'শিক্ষার্থী উপস্থিতি')}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-[#F0F2F5] p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('teacher');
+                  setSelectedTeacherId('');
+                  setListSearch('');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+                  category === 'teacher'
+                    ? 'bg-[#1877F2] text-white shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                {tx(language, 'Teacher Attendance', 'শিক্ষক উপস্থিতি')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('student');
+                  setSelectedStudentId('');
+                  setListSearch('');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+                  category === 'student'
+                    ? 'bg-[#1877F2] text-white shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                {tx(language, 'Student Attendance', 'শিক্ষার্থী উপস্থিতি')}
+              </button>
+            </div>
+
+            <div className="inline-flex rounded-xl bg-[#F0F2F5] p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setBrowseMode('calendar');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+                  browseMode === 'calendar' && !isIndividualSelected
+                    ? 'bg-[#0B3B8C] text-white shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                <CalendarIcon className="w-3.5 h-3.5" />
+                {tx(language, 'Calendar', 'ক্যালেন্ডার')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTeacherId('');
+                  setSelectedStudentId('');
+                  setBrowseMode('directory');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+                  browseMode === 'directory' && !isIndividualSelected
+                    ? 'bg-[#0B3B8C] text-white shadow-xs'
+                    : 'text-[#65676B] hover:text-[#050505]'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                {tx(language, 'By Person', 'ব্যক্তিগত তালিকা')}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="inline-flex rounded-xl bg-[#F0F2F5] p-1 gap-1">
@@ -997,8 +1297,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
         )}
       </div>
 
-      {/* STEP 1: CLICKABLE NAME LIST VIEW (When no individual teacher/student is selected yet) */}
-      {!isIndividualDetailOpen ? (
+      {/* DIRECTORY VIEW: CLICKABLE NAME LIST VIEW (When "By Person" is active and no individual is selected) */}
+      {!showCalendarReportView ? (
         <div className="p-4 space-y-3.5">
           {category === 'teacher' ? (
             <>
@@ -1257,65 +1557,93 @@ export const HomeAttendanceReportSection: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* STEP 2: INDIVIDUAL PERSON REPORT HEADER WITH BACK BUTTON + DAILY / MONTHLY / YEARLY SWITCHER */}
+          {/* REPORT & CALENDAR SUB-HEADER (Shows Overview Scope + Class selector OR Individual Back Button + Period Switcher) */}
           {!isStudent && (
             <div className="px-4 py-3 bg-[#F7F8FA] border-b border-[#E4E6EB] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (category === 'teacher') {
-                      setSelectedTeacherId('');
-                    } else {
+              <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                {isIndividualSelected ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (category === 'teacher') {
+                        setSelectedTeacherId('');
+                      } else {
+                        setSelectedStudentId('');
+                      }
+                    }}
+                    className="min-h-[36px] px-3 rounded-xl bg-white hover:bg-[#E4E6EB] border border-[#CED0D4] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    {category === 'teacher'
+                      ? tx(language, 'All Teachers', 'সকল শিক্ষক')
+                      : tx(
+                          language,
+                          `All ${selectedStudentClass}`,
+                          `${localizeClassName(selectedStudentClass, 'bn')} সকল`
+                        )}
+                  </button>
+                ) : category === 'student' ? (
+                  <select
+                    value={selectedStudentClass}
+                    onChange={(e) => {
+                      setSelectedStudentClass(e.target.value);
                       setSelectedStudentId('');
-                    }
-                  }}
-                  className="min-h-[36px] px-3 rounded-xl bg-white hover:bg-[#E4E6EB] border border-[#CED0D4] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 shrink-0"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  {category === 'teacher'
-                    ? tx(language, 'Back to Teachers', 'শিক্ষক তালিকায় ফিরুন')
-                    : tx(
-                        language,
-                        `Back to ${selectedStudentClass}`,
-                        `${localizeClassName(selectedStudentClass, 'bn')} তালিকায় ফিরুন`
-                      )}
-                </button>
+                    }}
+                    aria-label={tx(language, 'Select Class', 'শ্রেণি নির্বাচন করুন')}
+                    className="h-9 px-3 rounded-xl bg-white border border-[#CED0D4] text-xs font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  >
+                    {CLASS_LIST.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {localizeClassName(cls, language)}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
 
                 <div className="min-w-0">
                   <p className="text-sm font-extrabold text-[#050505] truncate">
                     {activeFilterSummaryLabel}
                   </p>
-                  {activeTeacher && (
+                  {activeTeacher ? (
                     <p className="text-[11px] text-[#65676B] truncate">
                       {activeTeacher.designation || localizeRole(activeTeacher.roleType, language)}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-[#65676B] font-mono-num">
+                      {tx(
+                        language,
+                        `On Time ≤ ${lateThresholdStr} · Late ≤ ${cutoffTimeStr} · Absent > ${cutoffTimeStr}`,
+                        `সঠিক সময় ≤ ${fmtNum(lateThresholdStr)} · বিলম্ব ≤ ${fmtNum(cutoffTimeStr)} · অনুপস্থিত > ${fmtNum(cutoffTimeStr)}`
+                      )}
                     </p>
                   )}
                 </div>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (category === 'teacher' && activeTeacher) {
-                      openEntityProfile({
-                        kind: 'staff',
-                        staffId: activeTeacher.id,
-                        userId: findLinkedUserForStaff(activeTeacher, users)?.uid,
-                      });
-                    } else if (category === 'student' && activeStudent) {
-                      openEntityProfile({
-                        kind: 'student',
-                        studentId: activeStudent.id,
-                      });
-                    }
-                  }}
-                  className="min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-[#E7F3FF] border border-[#CED0D4] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  {tx(language, 'Full Profile', 'পূর্ণ প্রোফাইল')}
-                </button>
+                {isIndividualSelected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (category === 'teacher' && activeTeacher) {
+                        openEntityProfile({
+                          kind: 'staff',
+                          staffId: activeTeacher.id,
+                          userId: findLinkedUserForStaff(activeTeacher, users)?.uid,
+                        });
+                      } else if (category === 'student' && activeStudent) {
+                        openEntityProfile({
+                          kind: 'student',
+                          studentId: activeStudent.id,
+                        });
+                      }
+                    }}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-[#E7F3FF] border border-[#CED0D4] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {tx(language, 'Full Profile', 'পূর্ণ প্রোফাইল')}
+                  </button>
+                )}
 
                 {/* Daily / Monthly / Yearly Switcher */}
                 <div className="inline-flex rounded-xl bg-white border border-[#E4E6EB] p-1 gap-1">
@@ -1865,27 +2193,46 @@ export const HomeAttendanceReportSection: React.FC = () => {
               </div>
             </div>
 
-            {/* Color Legend */}
+            {/* Color Legend + Active Time Rule Strip */}
             <div className="flex items-center gap-3 flex-wrap text-[11px] font-semibold text-[#65676B]">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                {tx(language, 'Present', 'উপস্থিত')}
+                {tx(language, `On Time (≤${lateThresholdStr})`, `সঠিক সময় (≤${fmtNum(lateThresholdStr)})`)}
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-400 text-amber-950 text-[9px] font-black">
-                  {tx(language, 'L', 'বি')}
-                </span>
-                {tx(language, 'Late Sign', 'বিলম্ব চিহ্ন')}
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                {tx(language, `Late (≤${cutoffTimeStr})`, `বিলম্ব (≤${fmtNum(cutoffTimeStr)})`)}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                {tx(language, 'Absent', 'অনুপস্থিত')}
+                {tx(language, `Absent (>${cutoffTimeStr})`, `অনুপস্থিত (>${fmtNum(cutoffTimeStr)})`)}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
                 {tx(language, 'Leave', 'ছুটি')}
               </span>
             </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F8FF] border border-[#D8E5FA] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-bold text-[#0B3B8C] font-mono-num">
+              {tx(
+                language,
+                `Start: ${startTimeStr} · Grace (On Time): ≤ ${lateThresholdStr} · Cutoff (Absent after): ${cutoffTimeStr}`,
+                `শুরু: ${fmtNum(startTimeStr)} · সঠিক সময়: ≤ ${fmtNum(lateThresholdStr)} · শেষ সময় (এরপর অনুপস্থিত): ${fmtNum(cutoffTimeStr)}`
+              )}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${
+                isTodayPastCutoff
+                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                  : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+              }`}
+            >
+              {isTodayPastCutoff
+                ? tx(language, 'Cutoff Passed · Unchecked Marked Absent', 'সময় শেষ · অনুপস্থিত গণ্য হয়েছে')
+                : tx(language, `Live Clock: ${liveHHMM}`, `বর্তমান সময়: ${fmtNum(liveHHMM)}`)}
+            </span>
           </div>
 
           {/* Weekday Headers */}
@@ -1913,14 +2260,16 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
               let cellBg = 'bg-white border-[#E4E6EB] hover:bg-[#F7F8FA]';
               if (bucket) {
-                if (bucket.absent > 0 && bucket.present === 0) {
+                if (bucket.absent > 0 && bucket.rightTime === 0 && bucket.late === 0) {
                   cellBg = 'bg-rose-50 border-rose-300 hover:bg-rose-100/70';
-                } else if (bucket.late > 0 && bucket.rightTime === 0) {
+                } else if (bucket.late > 0 && bucket.rightTime === 0 && bucket.absent === 0) {
                   cellBg = 'bg-amber-50 border-amber-300 hover:bg-amber-100/70';
-                } else if (bucket.present > 0) {
+                } else if (bucket.rightTime > 0 && bucket.late === 0 && bucket.absent === 0) {
                   cellBg = 'bg-emerald-50 border-emerald-300 hover:bg-emerald-100/70';
-                } else if (bucket.leave > 0) {
+                } else if (bucket.leave > 0 && bucket.present === 0 && bucket.absent === 0) {
                   cellBg = 'bg-sky-50 border-sky-300 hover:bg-sky-100/70';
+                } else if (bucket.present > 0 || bucket.absent > 0) {
+                  cellBg = 'bg-emerald-50/50 border-emerald-200 hover:bg-emerald-50';
                 }
               }
 
@@ -1929,7 +2278,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                   key={cell.dateISO}
                   type="button"
                   onClick={() => setCalendarClickedDate(cell.dateISO!)}
-                  className={`min-h-[60px] p-1.5 rounded-xl border text-left flex flex-col justify-between transition-all ${cellBg} ${
+                  className={`min-h-[62px] p-1.5 rounded-xl border text-left flex flex-col justify-between transition-all ${cellBg} ${
                     isSelected
                       ? 'ring-2 ring-[#1877F2] ring-offset-1'
                       : isToday
@@ -1959,12 +2308,12 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
                   {bucket ? (
                     <div className="flex items-center gap-0.5 flex-wrap mt-1">
-                      {bucket.present > 0 && (
+                      {bucket.rightTime > 0 && (
                         <span
-                          title={`${tx(language, 'Total Present', 'মোট উপস্থিত')}: ${fmtNum(bucket.present)}`}
-                          className="px-1 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-bold font-mono-num leading-none"
+                          title={`${tx(language, 'On Time', 'সঠিক সময়')}: ${fmtNum(bucket.rightTime)}`}
+                          className="px-1 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold font-mono-num leading-none"
                         >
-                          {fmtNum(bucket.present)}
+                          {fmtNum(bucket.rightTime)}
                         </span>
                       )}
                       {bucket.late > 0 && (
@@ -1978,9 +2327,9 @@ export const HomeAttendanceReportSection: React.FC = () => {
                       {bucket.absent > 0 && (
                         <span
                           title={`${tx(language, 'Absent', 'অনুপস্থিত')}: ${fmtNum(bucket.absent)}`}
-                          className="px-1 py-0.5 rounded bg-rose-500 text-white text-[9px] font-bold font-mono-num leading-none"
+                          className="px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold font-mono-num leading-none"
                         >
-                          {fmtNum(bucket.absent)}
+                          {tx(language, 'A', 'অনু')}:{fmtNum(bucket.absent)}
                         </span>
                       )}
                       {bucket.leave > 0 && (
@@ -2000,27 +2349,27 @@ export const HomeAttendanceReportSection: React.FC = () => {
             })}
           </div>
 
-          {/* Click-to-Inspect Selected Date Details */}
-          <div className="rounded-xl border border-[#E4E6EB] bg-[#FAFBFD] p-3 space-y-2.5">
+          {/* Click-to-Inspect Selected Date Details — Grouped into On Time, Late, Absent & On Leave */}
+          <div className="rounded-xl border border-[#E4E6EB] bg-[#FAFBFD] p-3 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <p className="text-xs font-bold text-[#050505] font-mono-num">
+              <p className="text-xs font-extrabold text-[#050505] font-mono-num">
                 {tx(language, 'Selected Date Details:', 'তারিখের বিস্তারিত:')}{' '}
                 {formatDateDMY(calendarClickedDate, language)}
               </p>
               {clickedDayBucket && (
-                <div className="flex items-center gap-1.5 text-[11px] font-bold font-mono-num">
-                  <span className="text-emerald-700">
-                    {tx(language, 'P:', 'উপস্থিত:')} {fmtNum(clickedDayBucket.present)}
+                <div className="flex items-center gap-2 text-[11px] font-extrabold font-mono-num flex-wrap">
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
+                    {tx(language, 'On Time:', 'সঠিক সময়:')} {fmtNum(clickedDayBucket.rightTime)}
                   </span>
-                  <span className="text-amber-700">
-                    {tx(language, 'L:', 'বিলম্ব:')} {fmtNum(clickedDayBucket.late)}
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
+                    {tx(language, 'Late:', 'বিলম্ব:')} {fmtNum(clickedDayBucket.late)}
                   </span>
-                  <span className="text-rose-700">
-                    {tx(language, 'A:', 'অনুপস্থিত:')} {fmtNum(clickedDayBucket.absent)}
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800">
+                    {tx(language, 'Absent:', 'অনুপস্থিত:')} {fmtNum(clickedDayBucket.absent)}
                   </span>
                   {clickedDayBucket.leave > 0 && (
-                    <span className="text-sky-700">
-                      {tx(language, 'Lv:', 'ছুটি:')} {fmtNum(clickedDayBucket.leave)}
+                    <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-800">
+                      {tx(language, 'Leave:', 'ছুটি:')} {fmtNum(clickedDayBucket.leave)}
                     </span>
                   )}
                 </div>
@@ -2028,85 +2377,156 @@ export const HomeAttendanceReportSection: React.FC = () => {
             </div>
 
             {clickedDayBucket && clickedDayBucket.items.length > 0 ? (
-              <div className="divide-y divide-[#E4E6EB] bg-white rounded-lg border border-[#E4E6EB]">
-                {clickedDayBucket.items.map((item) => {
-                  const showItemCall =
-                    item.status === 'absent' && canCallAbsentPerson(item.targetType, item.className);
-                  const itemTelHref = showItemCall ? sanitizeTelHref(item.phone) : null;
+              <div className="space-y-3">
+                {(
+                  [
+                    {
+                      key: 'present' as const,
+                      title: tx(language, 'On Time (Present)', 'সঠিক সময়ে উপস্থিত'),
+                      headerCls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+                      dotCls: 'bg-emerald-500',
+                    },
+                    {
+                      key: 'late' as const,
+                      title: tx(language, 'Late Arrivals', 'বিলম্বে উপস্থিত'),
+                      headerCls: 'bg-amber-50 text-amber-800 border-amber-200',
+                      dotCls: 'bg-amber-500',
+                    },
+                    {
+                      key: 'absent' as const,
+                      title: tx(language, 'Absent (Cutoff / No Check-In)', 'অনুপস্থিত (সময় অতিক্রান্ত / হাজিরা দেয়নি)'),
+                      headerCls: 'bg-rose-50 text-rose-800 border-rose-200',
+                      dotCls: 'bg-rose-500',
+                    },
+                    {
+                      key: 'leave' as const,
+                      title: tx(language, 'Approved Leave', 'অনুমোদিত ছুটি'),
+                      headerCls: 'bg-sky-50 text-sky-800 border-sky-200',
+                      dotCls: 'bg-sky-500',
+                    },
+                  ] as const
+                ).map((group) => {
+                  const groupItems = clickedDayBucket.items.filter(
+                    (it) => it.status === group.key
+                  );
+                  if (groupItems.length === 0) return null;
                   return (
                     <div
-                      key={item.id}
-                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs flex-wrap"
+                      key={group.key}
+                      className="rounded-xl border border-[#E4E6EB] bg-white overflow-hidden"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!item.entityId) return;
-                              if (item.targetType === 'student') {
-                                openEntityProfile({ kind: 'student', studentId: item.entityId });
-                              } else {
-                                openEntityProfile({ kind: 'staff', staffId: item.entityId });
-                              }
-                            }}
-                            className="font-bold text-[#050505] hover:text-[#1877F2] hover:underline text-left cursor-pointer"
-                          >
-                            {item.name}
-                          </button>
-                          {itemTelHref && (
-                            <a
-                              href={itemTelHref}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors"
-                              title={tx(
-                                language,
-                                `Call ${item.phone || ''}`,
-                                `কল করুন ${fmtNum(item.phone || '')}`
-                              )}
-                            >
-                              <Phone className="w-3 h-3" />
-                              {tx(language, 'Call', 'কল')}
-                            </a>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[#65676B]">
-                          {item.subtitle}
-                          {item.inTime
-                            ? ` · ${tx(language, 'In', 'আগমন')} ${fmtNum(item.inTime)}`
-                            : ''}
-                          {item.outTime
-                            ? ` · ${tx(language, 'Out', 'প্রস্থান')} ${fmtNum(item.outTime)}`
-                            : ''}
-                        </p>
-                        {item.isBypassPresent && item.bypassReason && (
-                          <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
-                            {tx(language, 'Reason:', 'কারণ:')} {item.bypassReason}
-                            {item.bypassMarkedByName ? ` (${item.bypassMarkedByName})` : ''}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {item.isBypassPresent && (
-                          <span className="px-2 py-0.5 rounded-full border border-amber-300 bg-amber-100 text-amber-900 text-[10px] font-bold">
-                            {tx(language, 'Bypass Present', 'বিশেষ উপস্থিতি')}
-                          </span>
-                        )}
-                        {item.absenceLeaveMinutes > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold font-mono-num text-[11px]">
-                            {formatDaysHoursMinutes(
-                              item.absenceLeaveMinutes,
-                              minutesPerSchoolDay,
-                              language
-                            )}
-                          </span>
-                        )}
-                        <span
-                          className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${statusBadgeClass(
-                            item.status
-                          )}`}
-                        >
-                          {statusLabel(item.status)}
+                      <div
+                        className={`px-3 py-1.5 border-b text-[11px] font-extrabold flex items-center justify-between ${group.headerCls}`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className={`w-2 h-2 rounded-full ${group.dotCls}`} />
+                          {group.title}
                         </span>
+                        <span className="font-mono-num">{fmtNum(groupItems.length)}</span>
+                      </div>
+                      <div className="divide-y divide-[#E4E6EB]">
+                        {groupItems.map((item) => {
+                          const showItemCall =
+                            item.status === 'absent' &&
+                            canCallAbsentPerson(item.targetType, item.className);
+                          const itemTelHref = showItemCall ? sanitizeTelHref(item.phone) : null;
+                          return (
+                            <div
+                              key={item.id}
+                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs flex-wrap"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!item.entityId) return;
+                                      if (item.targetType === 'student') {
+                                        openEntityProfile({
+                                          kind: 'student',
+                                          studentId: item.entityId,
+                                        });
+                                      } else {
+                                        openEntityProfile({
+                                          kind: 'staff',
+                                          staffId: item.entityId,
+                                        });
+                                      }
+                                    }}
+                                    className="font-bold text-[#050505] hover:text-[#1877F2] hover:underline text-left cursor-pointer"
+                                  >
+                                    {item.name}
+                                  </button>
+                                  {itemTelHref && (
+                                    <a
+                                      href={itemTelHref}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors"
+                                      title={tx(
+                                        language,
+                                        `Call ${item.phone || ''}`,
+                                        `কল করুন ${fmtNum(item.phone || '')}`
+                                      )}
+                                    >
+                                      <Phone className="w-3 h-3" />
+                                      {tx(language, 'Call', 'কল')}
+                                    </a>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-[#65676B]">
+                                  {item.subtitle}
+                                  {item.inTime
+                                    ? ` · ${tx(language, 'Check-in', 'আগমন')} ${fmtNum(item.inTime)}`
+                                    : item.autoAbsentReason === 'cutoff_missed'
+                                      ? ` · ${tx(language, `No check-in by ${cutoffTimeStr}`, `${fmtNum(cutoffTimeStr)}-এর মধ্যে হাজিরা দেয়নি`)}`
+                                      : ''}
+                                  {item.outTime
+                                    ? ` · ${tx(language, 'Out', 'প্রস্থান')} ${fmtNum(item.outTime)}`
+                                    : ''}
+                                </p>
+                                {item.autoAbsentReason === 'after_cutoff_checkin' && (
+                                  <p className="text-[10px] font-bold text-rose-700 mt-0.5">
+                                    {tx(
+                                      language,
+                                      `Checked in after cutoff time (${cutoffTimeStr}) — Counted Absent`,
+                                      `নির্ধারিত শেষ সময় (${fmtNum(cutoffTimeStr)}) অতিক্রান্ত হওয়ায় অনুপস্থিত হিসেবে গণ্য`
+                                    )}
+                                  </p>
+                                )}
+                                {item.isBypassPresent && item.bypassReason && (
+                                  <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
+                                    {tx(language, 'Reason:', 'কারণ:')} {item.bypassReason}
+                                    {item.bypassMarkedByName
+                                      ? ` (${item.bypassMarkedByName})`
+                                      : ''}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {item.isBypassPresent && (
+                                  <span className="px-2 py-0.5 rounded-full border border-amber-300 bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                    {tx(language, 'Bypass Present', 'বিশেষ উপস্থিতি')}
+                                  </span>
+                                )}
+                                {item.absenceLeaveMinutes > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold font-mono-num text-[11px]">
+                                    {formatDaysHoursMinutes(
+                                      item.absenceLeaveMinutes,
+                                      minutesPerSchoolDay,
+                                      language
+                                    )}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${statusBadgeClass(
+                                    item.status
+                                  )}`}
+                                >
+                                  {statusLabel(item.status)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   );

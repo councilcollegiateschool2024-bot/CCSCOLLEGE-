@@ -1,8 +1,12 @@
-import React from 'react';
-import { Download, Loader2, Printer, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, Loader2, Printer, Share2, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
 import { downloadDataUrl } from '../lib/documentExport';
+import {
+  renderImageDataUrlToA4PdfBlob,
+  shareUniversalFile,
+} from '../lib/universalDownload';
 
 interface UniversalDocumentPreviewModalProps {
   open: boolean;
@@ -32,6 +36,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   onClose,
 }) => {
   const { language, pushToast } = useSchool();
+  const [sharingPdf, setSharingPdf] = useState(false);
 
   if (!open) return null;
 
@@ -42,6 +47,42 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       'success',
       tx(language, 'Document downloaded successfully', 'ডকুমেন্ট সফলভাবে ডাউনলোড হয়েছে')
     );
+  };
+
+  const handleSharePdf = async () => {
+    if (!imageDataUrl || sharingPdf) return;
+    setSharingPdf(true);
+    try {
+      const isLandscape = /landscape/i.test(orientationBadge || '');
+      const pdfBlob = await renderImageDataUrlToA4PdfBlob(
+        imageDataUrl,
+        isLandscape ? 'landscape' : 'portrait'
+      );
+      const pdfFilename = filename.replace(/\.(png|jpe?g|webp)$/i, '') + '.pdf';
+      const outcome = await shareUniversalFile({
+        blob: pdfBlob,
+        filename: pdfFilename,
+        mimeType: 'application/pdf',
+      });
+      if (outcome === 'shared') {
+        pushToast(
+          'success',
+          tx(language, 'PDF ready to share or open ✓', 'PDF শেয়ার বা খোলার জন্য প্রস্তুত ✓')
+        );
+      } else if (outcome === 'downloaded') {
+        pushToast(
+          'success',
+          tx(language, 'PDF saved to Downloads ✓', 'PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+        );
+      }
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Unable to share PDF right now.', 'এই মুহূর্তে PDF শেয়ার করা যায়নি।')
+      );
+    } finally {
+      setSharingPdf(false);
+    }
   };
 
   return (
@@ -80,6 +121,23 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloadPdfLabel || tx(language, 'Download A4 PDF', 'A4 PDF ডাউনলোড')}
+              </button>
+            )}
+            {imageDataUrl && !loading && (
+              <button
+                type="button"
+                disabled={sharingPdf}
+                onClick={() => void handleSharePdf()}
+                className="min-h-[36px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+              >
+                {sharingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                {sharingPdf
+                  ? tx(language, 'Preparing...', 'প্রস্তুত হচ্ছে...')
+                  : tx(language, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
               </button>
             )}
             {imageDataUrl && !loading && (

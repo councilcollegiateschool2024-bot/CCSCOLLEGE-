@@ -171,37 +171,67 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
   const [approveAdmissionTarget, setApproveAdmissionTarget] = useState<AdmissionRecord | null>(null);
 
+  const getNotifTimeMs = (value: unknown): number => {
+    if (!value) return 0;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (typeof value === 'string') {
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    if (value instanceof Date) return value.getTime();
+    if (typeof value === 'object') {
+      const maybeTs = value as { toMillis?: () => number; seconds?: number; _seconds?: number };
+      if (typeof maybeTs.toMillis === 'function') {
+        try {
+          return maybeTs.toMillis();
+        } catch {
+          return 0;
+        }
+      }
+      if (typeof maybeTs.seconds === 'number') return maybeTs.seconds * 1000;
+      if (typeof maybeTs._seconds === 'number') return maybeTs._seconds * 1000;
+    }
+    return 0;
+  };
+
   const relevant = useMemo(
     () =>
-      notifications.filter((n) => {
-        if (!canSeeFees && n.category === 'fee') return false;
-        if (n.targetUid === 'all' || n.targetUid === authUser?.uid) return true;
-        if (n.targetUid === 'headteacher' && effectiveRole === 'headteacher') return true;
-        if (n.targetUid === 'admin_only' && effectiveRole === 'admin') return true;
-        if (n.targetUid === 'admins' && isLeadership) return true;
-        if (
-          n.alarmType === 'consecutive_late_person' &&
-          n.lateTargetPhone &&
-          currentProfile?.normalizedPhone &&
-          n.lateTargetPhone === currentProfile.normalizedPhone
-        ) {
-          return true;
-        }
-        if (n.targetUid === 'late_managers') {
-          return (
-            isLeadership ||
-            n.assignedClassTeacherUid === authUser?.uid ||
-            isUserAssignedClassTeacherForClass(
-              settings,
-              n.lateTargetClass,
-              authUser?.uid,
-              currentProfile,
-              staff
-            )
-          );
-        }
-        return false;
-      }),
+      notifications
+        .filter((n) => {
+          if (!canSeeFees && n.category === 'fee') return false;
+          if (n.targetUid === 'all' || n.targetUid === authUser?.uid) return true;
+          if (n.targetUid === 'headteacher' && effectiveRole === 'headteacher') return true;
+          if (n.targetUid === 'admin_only' && effectiveRole === 'admin') return true;
+          if (n.targetUid === 'admins' && isLeadership) return true;
+          if (
+            n.alarmType === 'consecutive_late_person' &&
+            n.lateTargetPhone &&
+            currentProfile?.normalizedPhone &&
+            n.lateTargetPhone === currentProfile.normalizedPhone
+          ) {
+            return true;
+          }
+          if (n.targetUid === 'late_managers') {
+            return (
+              isLeadership ||
+              n.assignedClassTeacherUid === authUser?.uid ||
+              isUserAssignedClassTeacherForClass(
+                settings,
+                n.lateTargetClass,
+                authUser?.uid,
+                currentProfile,
+                staff
+              )
+            );
+          }
+          return false;
+        })
+        .sort((a, b) => {
+          const aRead = a.isRead ? 1 : 0;
+          const bRead = b.isRead ? 1 : 0;
+          if (aRead !== bRead) return aRead - bRead; // Unread always stays on top; seen moves below
+          return getNotifTimeMs(b.createdAt) - getNotifTimeMs(a.createdAt); // Newest first within group
+        }),
     [
       authUser?.uid,
       canSeeFees,
@@ -214,13 +244,22 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     ]
   );
 
+  const unreadNotifications = useMemo(
+    () => relevant.filter((n) => !n.isRead),
+    [relevant]
+  );
+  const seenNotifications = useMemo(
+    () => relevant.filter((n) => n.isRead),
+    [relevant]
+  );
+
   // Always read the latest synced version of the open notification (for live reply updates)
   const liveSelectedNotif = useMemo(() => {
     if (!selectedNotif) return null;
     return notifications.find((n) => n.id === selectedNotif.id) || selectedNotif;
   }, [notifications, selectedNotif]);
 
-  const unreadCount = relevant.filter((n) => !n.isRead).length;
+  const unreadCount = unreadNotifications.length;
 
   const getUnresolvedMismatches = (adm: AdmissionRecord): AdmissionFieldMismatch[] =>
     (adm.verificationMismatches || []).filter((m) => !m.resolved);
@@ -414,9 +453,9 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       }
     }
     setLateReasonDraft(n.lateReasonReply || '');
-    setSelectedNotif(n);
+    setSelectedNotif({ ...n, isRead: true });
     if (!n.isRead) {
-      await markNotificationRead(n.id);
+      void markNotificationRead(n.id);
     }
   };
 
@@ -654,175 +693,236 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-[#E4E6EB]">
-            {relevant.map((n) => {
-              const { icon, bg } = getIcon(n.category);
-              const linkedAdm =
-                n.category === 'admission' && n.relatedEntityId
-                  ? admissions.find((a) => a.id === n.relatedEntityId)
-                  : undefined;
-              const linkedSch =
-                n.category === 'exam_schedule' && n.relatedEntityId
-                  ? examSchedules.find((s) => s.id === n.relatedEntityId)
-                  : undefined;
-              const isScheduleAdminAlert =
-                n.category === 'exam_schedule' &&
-                (n.targetUid === 'admin_only' || linkedSch?.status === 'pending_admin');
-              const isScheduleHtAlert =
-                n.category === 'exam_schedule' &&
-                (n.targetUid === 'headteacher' || linkedSch?.status === 'pending_headteacher');
-              const isMismatchAlert =
-                n.title.toLowerCase().includes('mismatch') ||
-                n.title.includes('অমিল') ||
-                (linkedAdm ? hasUnresolvedAdmissionMismatches(linkedAdm) : false);
-              const isLatePersonAlarm = n.alarmType === 'consecutive_late_person';
-              const isLateMgmtAlarm = n.alarmType === 'consecutive_late_management';
-              const isLateAlarm = isLatePersonAlarm || isLateMgmtAlarm;
-              const lateCallHref = isLateMgmtAlarm ? sanitizeTelHref(n.lateTargetPhone) : null;
-              const isActionableHint =
-                (canReviewActions &&
-                  (n.category === 'admission' || n.category === 'leave' || n.category === 'account')) ||
-                (isScheduleHtAlert && effectiveRole === 'headteacher') ||
-                (isScheduleAdminAlert && effectiveRole === 'admin');
-              return (
-                <div
-                  key={n.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => void handleSelectNotification(n)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      void handleSelectNotification(n);
-                    }
-                  }}
-                  className={`w-full px-4 py-3.5 flex items-start gap-3 text-left transition-colors cursor-pointer ${
-                    isMismatchAlert
-                      ? n.isRead
-                        ? 'bg-rose-50/40 hover:bg-rose-50/80 border-l-4 border-l-rose-600'
-                        : 'bg-rose-50 hover:bg-rose-100/80 border-l-4 border-l-rose-600'
-                      : isLateAlarm
-                        ? n.isRead
-                          ? 'bg-amber-50/50 hover:bg-amber-50 border-l-4 border-l-amber-500'
-                          : 'bg-amber-50 hover:bg-amber-100/70 border-l-4 border-l-amber-600'
-                        : n.isRead
-                          ? 'bg-white hover:bg-[#F7F8FA]'
-                          : 'bg-[#E7F3FF]/60 hover:bg-[#E7F3FF]'
-                  }`}
-                >
+          <div>
+            {(() => {
+              const renderNotificationRow = (n: NotificationRecord) => {
+                const { icon, bg } = getIcon(n.category);
+                const linkedAdm =
+                  n.category === 'admission' && n.relatedEntityId
+                    ? admissions.find((a) => a.id === n.relatedEntityId)
+                    : undefined;
+                const linkedSch =
+                  n.category === 'exam_schedule' && n.relatedEntityId
+                    ? examSchedules.find((s) => s.id === n.relatedEntityId)
+                    : undefined;
+                const isScheduleAdminAlert =
+                  n.category === 'exam_schedule' &&
+                  (n.targetUid === 'admin_only' || linkedSch?.status === 'pending_admin');
+                const isScheduleHtAlert =
+                  n.category === 'exam_schedule' &&
+                  (n.targetUid === 'headteacher' || linkedSch?.status === 'pending_headteacher');
+                const isMismatchAlert =
+                  n.title.toLowerCase().includes('mismatch') ||
+                  n.title.includes('অমিল') ||
+                  (linkedAdm ? hasUnresolvedAdmissionMismatches(linkedAdm) : false);
+                const isLatePersonAlarm = n.alarmType === 'consecutive_late_person';
+                const isLateMgmtAlarm = n.alarmType === 'consecutive_late_management';
+                const isLateAlarm = isLatePersonAlarm || isLateMgmtAlarm;
+                const lateCallHref = isLateMgmtAlarm ? sanitizeTelHref(n.lateTargetPhone) : null;
+                const isActionableHint =
+                  (canReviewActions &&
+                    (n.category === 'admission' || n.category === 'leave' || n.category === 'account')) ||
+                  (isScheduleHtAlert && effectiveRole === 'headteacher') ||
+                  (isScheduleAdminAlert && effectiveRole === 'admin');
+                return (
                   <div
-                    className={`w-11 h-11 rounded-full ${
+                    key={n.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => void handleSelectNotification(n)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleSelectNotification(n);
+                      }
+                    }}
+                    className={`w-full px-4 py-3.5 flex items-start gap-3 text-left transition-colors cursor-pointer ${
                       isMismatchAlert
-                        ? 'bg-rose-100 text-rose-600'
+                        ? n.isRead
+                          ? 'bg-rose-50/35 hover:bg-rose-50/75 border-l-4 border-l-rose-400'
+                          : 'bg-rose-50 hover:bg-rose-100/80 border-l-4 border-l-rose-600'
                         : isLateAlarm
-                          ? 'bg-amber-100 text-amber-700'
-                          : bg
-                    } flex items-center justify-center shrink-0`}
+                          ? n.isRead
+                            ? 'bg-amber-50/40 hover:bg-amber-50/80 border-l-4 border-l-amber-400'
+                            : 'bg-amber-50 hover:bg-amber-100/70 border-l-4 border-l-amber-600'
+                          : n.isRead
+                            ? 'bg-white hover:bg-[#F7F8FA]'
+                            : 'bg-[#E7F3FF]/70 hover:bg-[#E7F3FF]'
+                    }`}
                   >
-                    {isMismatchAlert ? (
-                      <AlertTriangle className="w-5 h-5 text-rose-600" />
-                    ) : isLateAlarm ? (
-                      <ShieldAlert className="w-5 h-5 text-amber-700" />
-                    ) : (
-                      icon
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p
-                        className={`text-sm font-bold leading-snug ${
-                          isMismatchAlert
-                            ? 'text-rose-800'
-                            : isLateAlarm
-                              ? 'text-amber-950'
-                              : 'text-[#050505]'
-                        }`}
-                      >
-                        {n.title}
-                      </p>
-                      {isMismatchAlert && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
-                          {tx(language, 'Fix Errors First', 'আগে ত্রুটি সমাধান করুন')}
-                        </span>
+                    <div
+                      className={`w-11 h-11 rounded-full ${
+                        isMismatchAlert
+                          ? 'bg-rose-100 text-rose-600'
+                          : isLateAlarm
+                            ? 'bg-amber-100 text-amber-700'
+                            : bg
+                      } flex items-center justify-center shrink-0 ${n.isRead ? 'opacity-85' : ''}`}
+                    >
+                      {isMismatchAlert ? (
+                        <AlertTriangle className="w-5 h-5 text-rose-600" />
+                      ) : isLateAlarm ? (
+                        <ShieldAlert className="w-5 h-5 text-amber-700" />
+                      ) : (
+                        icon
                       )}
-                      {isLateAlarm && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-600 text-white">
-                          {tx(language, '3-Day Late Alarm', '৩ দিন বিলম্ব সতর্কতা')}
-                        </span>
-                      )}
-                      {isLatePersonAlarm && !n.lateReasonReply && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                          {tx(language, 'Reply Required', 'কারণ জানানো আবশ্যক')}
-                        </span>
-                      )}
-                      {isLateAlarm && n.lateReasonReply && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          {tx(language, 'Reason Submitted', 'কারণ জমা হয়েছে')}
-                        </span>
-                      )}
-                      {isScheduleAdminAlert && linkedSch?.status === 'pending_admin' && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
-                          {tx(language, 'Admin Approval Required', 'অ্যাডমিন অনুমোদন আবশ্যক')}
-                        </span>
-                      )}
-                      {isScheduleHtAlert && linkedSch?.status === 'pending_headteacher' && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-violet-600 text-white">
-                          {tx(language, 'Headteacher Publish', 'প্রধান শিক্ষক অনুমোদন')}
-                        </span>
-                      )}
-                      {!isMismatchAlert &&
-                        !isLateAlarm &&
-                        !(isScheduleAdminAlert && linkedSch?.status === 'pending_admin') &&
-                        !(isScheduleHtAlert && linkedSch?.status === 'pending_headteacher') &&
-                        isActionableHint && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F0F2F5] text-[#1877F2]">
-                            {tx(language, 'Tap to Review', 'পর্যালোচনা করুন')}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p
+                          className={`text-sm leading-snug ${
+                            n.isRead ? 'font-semibold' : 'font-extrabold'
+                          } ${
+                            isMismatchAlert
+                              ? 'text-rose-800'
+                              : isLateAlarm
+                                ? 'text-amber-950'
+                                : n.isRead
+                                  ? 'text-slate-700'
+                                  : 'text-[#050505]'
+                          }`}
+                        >
+                          {n.title}
+                        </p>
+                        {isMismatchAlert && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
+                            {tx(language, 'Fix Errors First', 'আগে ত্রুটি সমাধান করুন')}
                           </span>
                         )}
-                    </div>
+                        {isLateAlarm && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-600 text-white">
+                            {tx(language, '3-Day Late Alarm', '৩ দিন বিলম্ব সতর্কতা')}
+                          </span>
+                        )}
+                        {isLatePersonAlarm && !n.lateReasonReply && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                            {tx(language, 'Reply Required', 'কারণ জানানো আবশ্যক')}
+                          </span>
+                        )}
+                        {isLateAlarm && n.lateReasonReply && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            {tx(language, 'Reason Submitted', 'কারণ জমা হয়েছে')}
+                          </span>
+                        )}
+                        {isScheduleAdminAlert && linkedSch?.status === 'pending_admin' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
+                            {tx(language, 'Admin Approval Required', 'অ্যাডমিন অনুমোদন আবশ্যক')}
+                          </span>
+                        )}
+                        {isScheduleHtAlert && linkedSch?.status === 'pending_headteacher' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-violet-600 text-white">
+                            {tx(language, 'Headteacher Publish', 'প্রধান শিক্ষক অনুমোদন')}
+                          </span>
+                        )}
+                        {!isMismatchAlert &&
+                          !isLateAlarm &&
+                          !(isScheduleAdminAlert && linkedSch?.status === 'pending_admin') &&
+                          !(isScheduleHtAlert && linkedSch?.status === 'pending_headteacher') &&
+                          isActionableHint && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F0F2F5] text-[#1877F2]">
+                              {tx(language, 'Tap to Review', 'পর্যালোচনা করুন')}
+                            </span>
+                          )}
+                      </div>
 
-                    {isLateAlarm && (n.senderName || n.senderNameBn) && (
-                      <p className="text-[11px] font-bold text-[#0B3B8C] mt-0.5">
-                        {tx(language, 'From:', 'প্রেরক:')}{' '}
-                        {language === 'bn' ? n.senderNameBn || n.senderName : n.senderName}
-                      </p>
-                    )}
-
-                    <p className="text-xs text-[#050505]/80 mt-0.5 leading-relaxed">
-                      {formatDatesInTextDMY(n.message, language)}
-                    </p>
-
-                    <div className="flex items-center justify-between gap-2 flex-wrap mt-1.5">
-                      <p className="text-[11px] font-semibold text-[#1877F2]">
-                        {formatTimestamp(n.createdAt, language)}
-                      </p>
-                      {lateCallHref && (
-                        <a
-                          href={lateCallHref}
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
-                        >
-                          <Phone className="w-3 h-3" />
-                          {tx(language, 'Call Now', 'সরাসরি কল করুন')}
-                        </a>
+                      {isLateAlarm && (n.senderName || n.senderNameBn) && (
+                        <p className="text-[11px] font-bold text-[#0B3B8C] mt-0.5">
+                          {tx(language, 'From:', 'প্রেরক:')}{' '}
+                          {language === 'bn' ? n.senderNameBn || n.senderName : n.senderName}
+                        </p>
                       )}
+
+                      <p
+                        className={`text-xs mt-0.5 leading-relaxed ${
+                          n.isRead ? 'text-slate-600' : 'text-[#050505]/90 font-medium'
+                        }`}
+                      >
+                        {formatDatesInTextDMY(n.message, language)}
+                      </p>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap mt-1.5">
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            n.isRead ? 'text-slate-500' : 'text-[#1877F2]'
+                          }`}
+                        >
+                          {formatTimestamp(n.createdAt, language)}
+                        </p>
+                        {lateCallHref && (
+                          <a
+                            href={lateCallHref}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
+                          >
+                            <Phone className="w-3 h-3" />
+                            {tx(language, 'Call Now', 'সরাসরি কল করুন')}
+                          </a>
+                        )}
+                      </div>
                     </div>
+                    {!n.isRead ? (
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${
+                          isMismatchAlert
+                            ? 'bg-rose-600'
+                            : isLateAlarm
+                              ? 'bg-amber-600'
+                              : 'bg-[#1877F2]'
+                        }`}
+                        aria-label={tx(language, 'Unread notification', 'অপঠিত নোটিফিকেশন')}
+                      />
+                    ) : (
+                      <span
+                        className="text-[10px] font-semibold text-slate-400 shrink-0 mt-1"
+                        aria-label={tx(language, 'Seen notification', 'দেখা হয়েছে')}
+                      >
+                        {tx(language, 'Seen', 'পঠিত')}
+                      </span>
+                    )}
                   </div>
-                  {!n.isRead && (
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${
-                        isMismatchAlert
-                          ? 'bg-rose-600'
-                          : isLateAlarm
-                            ? 'bg-amber-600'
-                            : 'bg-[#1877F2]'
-                      }`}
-                      aria-label={tx(language, 'Unread notification', 'অপঠিত নোটিফিকেশন')}
-                    />
+                );
+              };
+
+              return (
+                <>
+                  {unreadNotifications.length > 0 && (
+                    <div>
+                      <div className="px-4 py-2 bg-[#F0F7FF] border-b border-[#D8E7FF] flex items-center justify-between">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-[#1877F2]">
+                          {tx(language, 'New / Unread', 'নতুন / অপঠিত')}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-[#1877F2] text-white">
+                          {unreadNotifications.length}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-[#E4E6EB]">
+                        {unreadNotifications.map(renderNotificationRow)}
+                      </div>
+                    </div>
                   )}
-                </div>
+
+                  {seenNotifications.length > 0 && (
+                    <div>
+                      <div
+                        className={`px-4 py-2 bg-[#F7F8FA] border-b border-[#E4E6EB] flex items-center justify-between ${
+                          unreadNotifications.length > 0 ? 'border-t-2 border-t-[#E4E6EB]' : ''
+                        }`}
+                      >
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                          {tx(language, 'Earlier / Seen', 'পূর্ববর্তী / পঠিত')}
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-400">
+                          {seenNotifications.length}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-[#E4E6EB]">
+                        {seenNotifications.map(renderNotificationRow)}
+                      </div>
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
         )}
       </div>

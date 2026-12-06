@@ -169,6 +169,44 @@ export interface ToastItem {
   message: string;
 }
 
+const SEEN_NOTIFICATIONS_STORAGE_KEY = 'ccs_seen_notif_ids_v1';
+
+function readSeenNotifMap(): Record<string, string[]> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(SEEN_NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocallySeenNotifIds(userKey: string): Set<string> {
+  const map = readSeenNotifMap();
+  const list = map[userKey];
+  return new Set(Array.isArray(list) ? list.filter((id) => typeof id === 'string') : []);
+}
+
+function addLocallySeenNotifIds(userKey: string, ids: string[]): Set<string> {
+  const cleaned = ids.map((id) => String(id || '').trim()).filter(Boolean);
+  const existing = readLocallySeenNotifIds(userKey);
+  if (cleaned.length === 0) return existing;
+  cleaned.forEach((id) => existing.add(id));
+  const merged = Array.from(existing).slice(-500);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const map = readSeenNotifMap();
+      map[userKey] = merged;
+      window.localStorage.setItem(SEEN_NOTIFICATIONS_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage quota errors in restricted webviews
+  }
+  return new Set(merged);
+}
+
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   schoolName: 'Council Collegiate School and College',
   schoolNameBn: 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
@@ -705,6 +743,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return null;
   }, [firebaseUser, mobileUser]);
 
+  const authUserUidRef = useRef<string>(authUser?.uid || 'anon');
+  authUserUidRef.current = authUser?.uid || 'anon';
+
+  const applyLocalSeenOverlay = useCallback((list: NotificationRecord[]): NotificationRecord[] => {
+    const seenIds = readLocallySeenNotifIds(authUserUidRef.current);
+    if (seenIds.size === 0) return list;
+    let changed = false;
+    const next = list.map((n) => {
+      if (!n.isRead && seenIds.has(n.id)) {
+        changed = true;
+        return { ...n, isRead: true };
+      }
+      return n;
+    });
+    return changed ? next : list;
+  }, []);
+
+  useEffect(() => {
+    authUserUidRef.current = authUser?.uid || 'anon';
+    setNotifications((prev) => applyLocalSeenOverlay(prev));
+  }, [authUser?.uid, applyLocalSeenOverlay]);
+
   const [uiLanguage, setUiLanguageState] = useState<AppLang>(() =>
     getSavedUiLanguage(settings.language || 'en')
   );
@@ -952,7 +1012,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setTeacherSalaries(hydratedTeacherSalaries);
     setLeaves(hydratedLeaves);
     setCertificates(hydratedCertificates);
-    setNotifications(hydratedNotifications);
+    setNotifications(applyLocalSeenOverlay(hydratedNotifications));
     setPhoneRegistry(data.phoneRegistry || []);
 
     // Persist complete snapshot to both localStorage and IndexedDB for permanent survival
@@ -1573,7 +1633,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
     bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
-    bindSchoolCollection<NotificationRecord>('notifications', setNotifications);
+    bindSchoolCollection<NotificationRecord>('notifications', (next) =>
+      setNotifications((prev) =>
+        applyLocalSeenOverlay(typeof next === 'function' ? next(prev) : next)
+      )
+    );
     bindSchoolCollection<PhoneRegistryRecord>('phoneRegistry', setPhoneRegistry);
 
     return () => {
@@ -5807,36 +5871,57 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const markNotificationRead = useCallback(
     async (id: string) => {
+      const cleanId = String(id || '').trim();
+      if (!cleanId) return;
+      // Persist locally and optimistically update immediately so unread count drops & item moves down instantly
+      addLocallySeenNotifIds(authUserUidRef.current, [cleanId]);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === cleanId && !n.isRead ? { ...n, isRead: true } : n))
+      );
+
       if (isMobileMode) {
-        await runSchoolActionApi('markNotificationRead', { id });
-        await refreshServerState();
+        try {
+          await runSchoolActionApi('markNotificationRead', { id: cleanId });
+          await refreshServerState();
+        } catch {
+          // Local seen state is already persisted per user
+        }
         return;
       }
       try {
-        await updateDoc(doc(db, 'notifications', id), { isRead: true });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+        await updateDoc(doc(db, 'notifications', cleanId), { isRead: true });
+      } catch {
+        // Shared broadcast notices may be read-only in Firestore for non-admin roles; local per-user seen state persists
       }
     },
     [isMobileMode, refreshServerState]
   );
 
   const markAllNotificationsRead = useCallback(async () => {
+    const unread = notifications.filter((n) => !n.isRead);
+    const unreadIds = unread.map((n) => n.id);
+    if (unreadIds.length > 0) {
+      addLocallySeenNotifIds(authUserUidRef.current, unreadIds);
+      setNotifications((prev) => prev.map((n) => (n.isRead ? n : { ...n, isRead: true })));
+    }
+    pushToast('info', 'All notifications marked as read');
+
     if (isMobileMode) {
-      await runSchoolActionApi('markAllNotificationsRead', {});
-      await refreshServerState();
-      pushToast('info', 'All notifications marked as read');
+      try {
+        await runSchoolActionApi('markAllNotificationsRead', {});
+        await refreshServerState();
+      } catch {
+        // Local seen state is already persisted per user
+      }
       return;
     }
-    const unread = notifications.filter((n) => !n.isRead);
     for (const n of unread) {
       try {
         await updateDoc(doc(db, 'notifications', n.id), { isRead: true });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `notifications/${n.id}`);
+      } catch {
+        // Shared broadcast notices may be read-only for non-admin roles; local per-user seen state persists
       }
     }
-    pushToast('info', 'All notifications marked as read');
   }, [isMobileMode, notifications, pushToast, refreshServerState]);
 
   const submitLateAlarmReason = useCallback(
@@ -6387,7 +6472,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setTeacherSalaries(nextTeacherSalaries);
                 setLeaves(nextLeaves);
                 setCertificates(nextCertificates);
-                setNotifications(nextNotifications);
+                setNotifications(applyLocalSeenOverlay(nextNotifications));
                 setPhoneRegistry(nextPhoneRegistry);
 
                 void persistSchoolSettingsLocally(nextSettings);

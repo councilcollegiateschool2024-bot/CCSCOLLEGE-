@@ -8,6 +8,7 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  Share2,
   ShieldCheck,
   User,
   X,
@@ -36,7 +37,7 @@ import {
   resolveSchoolLogoUrl,
   stripRangpurFromAddress,
 } from '../lib/utils';
-import { downloadUniversalBlob } from '../lib/universalDownload';
+import { downloadUniversalBlob, shareUniversalFile } from '../lib/universalDownload';
 import {
   DEFAULT_GRADE_SCALE,
   type MarksheetVerificationRecord,
@@ -133,6 +134,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
   const [error, setError] = useState<string>('');
   const [downloadingPng, setDownloadingPng] = useState<boolean>(false);
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [sharingPdf, setSharingPdf] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<string>('');
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -402,55 +404,60 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
     }
   };
 
+  const buildOfficialA4PdfBlob = async (): Promise<Blob> => {
+    if (!record) throw new Error('Marksheet not ready');
+    let sourceCanvas: HTMLCanvasElement;
+    try {
+      sourceCanvas = await captureOfficialSheetCanvas();
+    } catch {
+      const fallbackPng = await renderMarksheetToPngDataUrl(record, viewLang);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error('Fallback image load failed'));
+        i.src = fallbackPng;
+      });
+      sourceCanvas = document.createElement('canvas');
+      sourceCanvas.width = img.width;
+      sourceCanvas.height = img.height;
+      const fCtx = sourceCanvas.getContext('2d');
+      if (!fCtx) throw new Error('Canvas unavailable');
+      fCtx.drawImage(img, 0, 0);
+    }
+
+    // Composite onto crisp A4 Portrait canvas (1240 x 1754 px @ ~150 DPI)
+    const a4W = 1240;
+    const a4H = 1754;
+    const margin = 36;
+    const a4Canvas = document.createElement('canvas');
+    a4Canvas.width = a4W;
+    a4Canvas.height = a4H;
+    const ctx = a4Canvas.getContext('2d');
+    if (!ctx) throw new Error('A4 canvas unavailable');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, a4W, a4H);
+
+    const availW = a4W - margin * 2;
+    const availH = a4H - margin * 2;
+    const ratio = Math.min(availW / sourceCanvas.width, availH / sourceCanvas.height);
+    const drawW = Math.round(sourceCanvas.width * ratio);
+    const drawH = Math.round(sourceCanvas.height * ratio);
+    const offsetX = Math.round((a4W - drawW) / 2);
+    const offsetY = Math.round((a4H - drawH) / 2);
+
+    ctx.drawImage(sourceCanvas, offsetX, offsetY, drawW, drawH);
+    const jpegDataUrl = a4Canvas.toDataURL('image/jpeg', 0.95);
+    return createA4PdfBlobFromJpegDataUrl(jpegDataUrl, a4W, a4H);
+  };
+
   const handleDownloadPdf = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!record || downloadingPdf) return;
     setDownloadingPdf(true);
     setActionMessage('');
     try {
-      let sourceCanvas: HTMLCanvasElement;
-      try {
-        sourceCanvas = await captureOfficialSheetCanvas();
-      } catch {
-        const fallbackPng = await renderMarksheetToPngDataUrl(record, viewLang);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const i = new Image();
-          i.onload = () => resolve(i);
-          i.onerror = () => reject(new Error('Fallback image load failed'));
-          i.src = fallbackPng;
-        });
-        sourceCanvas = document.createElement('canvas');
-        sourceCanvas.width = img.width;
-        sourceCanvas.height = img.height;
-        const fCtx = sourceCanvas.getContext('2d');
-        if (!fCtx) throw new Error('Canvas unavailable');
-        fCtx.drawImage(img, 0, 0);
-      }
-
-      // Composite onto crisp A4 Portrait canvas (1240 x 1754 px @ ~150 DPI)
-      const a4W = 1240;
-      const a4H = 1754;
-      const margin = 36;
-      const a4Canvas = document.createElement('canvas');
-      a4Canvas.width = a4W;
-      a4Canvas.height = a4H;
-      const ctx = a4Canvas.getContext('2d');
-      if (!ctx) throw new Error('A4 canvas unavailable');
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, a4W, a4H);
-
-      const availW = a4W - margin * 2;
-      const availH = a4H - margin * 2;
-      const ratio = Math.min(availW / sourceCanvas.width, availH / sourceCanvas.height);
-      const drawW = Math.round(sourceCanvas.width * ratio);
-      const drawH = Math.round(sourceCanvas.height * ratio);
-      const offsetX = Math.round((a4W - drawW) / 2);
-      const offsetY = Math.round((a4H - drawH) / 2);
-
-      ctx.drawImage(sourceCanvas, offsetX, offsetY, drawW, drawH);
-      const jpegDataUrl = a4Canvas.toDataURL('image/jpeg', 0.95);
-      const pdfBlob = createA4PdfBlobFromJpegDataUrl(jpegDataUrl, a4W, a4H);
+      const pdfBlob = await buildOfficialA4PdfBlob();
       const outcome = await triggerBlobDownload(pdfBlob, `${safeFilenameBase}_A4.pdf`);
       if (outcome !== 'cancelled') {
         setActionMessage(
@@ -463,6 +470,36 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
       );
     } finally {
       setDownloadingPdf(false);
+    }
+  };
+
+  const handleSharePdf = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!record || sharingPdf) return;
+    setSharingPdf(true);
+    setActionMessage('');
+    try {
+      const pdfBlob = await buildOfficialA4PdfBlob();
+      const outcome = await shareUniversalFile({
+        blob: pdfBlob,
+        filename: `${safeFilenameBase}_A4.pdf`,
+        mimeType: 'application/pdf',
+      });
+      if (outcome === 'shared') {
+        setActionMessage(
+          tx(viewLang, 'Verified PDF ready to share / open ✓', 'যাচাইকৃত PDF শেয়ার / খোলার জন্য প্রস্তুত ✓')
+        );
+      } else if (outcome === 'downloaded') {
+        setActionMessage(
+          tx(viewLang, 'Verified A4 PDF saved to Downloads ✓', 'যাচাইকৃত A4 PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+        );
+      }
+    } catch {
+      setActionMessage(
+        tx(viewLang, 'Unable to share A4 PDF right now.', 'এই মুহূর্তে A4 PDF শেয়ার করা যায়নি।')
+      );
+    } finally {
+      setSharingPdf(false);
     }
   };
 
@@ -620,6 +657,24 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               {downloadingPdf
                 ? tx(viewLang, 'Building PDF...', 'PDF তৈরি হচ্ছে...')
                 : tx(viewLang, 'Download PDF (A4)', 'PDF ডাউনলোড (A4)')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={sharingPdf || downloadingPdf}
+            onClick={(e) => void handleSharePdf(e)}
+            className="flex-1 sm:flex-none min-h-[40px] px-3.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+          >
+            {sharingPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Share2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {sharingPdf
+                ? tx(viewLang, 'Preparing...', 'প্রস্তুত হচ্ছে...')
+                : tx(viewLang, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
             </span>
           </button>
 

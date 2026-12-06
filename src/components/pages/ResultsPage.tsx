@@ -14,6 +14,7 @@ import {
   Printer,
   QrCode,
   Save,
+  Share2,
   ShieldCheck,
   Sliders,
   User,
@@ -30,6 +31,7 @@ import {
 import {
   downloadUniversalBlob,
   renderImageDataUrlToA4PdfBlob,
+  shareUniversalFile,
 } from '../../lib/universalDownload';
 import {
   buildExaminationOptions,
@@ -101,6 +103,7 @@ export const ResultsPage: React.FC = () => {
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
   const [downloadingMsImage, setDownloadingMsImage] = useState(false);
   const [downloadingMsPdf, setDownloadingMsPdf] = useState(false);
+  const [sharingMsPdf, setSharingMsPdf] = useState(false);
   const [previewVerifyOpen, setPreviewVerifyOpen] = useState(false);
 
   const isStudent = effectiveRole === 'student';
@@ -2242,6 +2245,64 @@ export const ResultsPage: React.FC = () => {
                 {downloadingMsPdf
                   ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
                   : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+              </button>
+              <button
+                type="button"
+                disabled={sharingMsPdf || downloadingMsPdf || downloadingMsImage}
+                onClick={async () => {
+                  setSharingMsPdf(true);
+                  try {
+                    const stu = students.find((s) => s.id === activeMarksheet.studentId);
+                    const assignedCt = resolveAssignedClassTeacher(
+                      settings,
+                      activeMarksheet.className,
+                      staff,
+                      users
+                    );
+                    const payload = buildMarksheetRecordFromLocal(
+                      activeMarksheet,
+                      stu,
+                      settings,
+                      results,
+                      assignedCt
+                    );
+                    const png = await renderMarksheetToPngDataUrl(payload, language);
+                    const pdfBlob = await renderImageDataUrlToA4PdfBlob(png, 'portrait');
+                    const safeFile = `${activeMarksheet.studentName}_${activeMarksheet.className}_Roll_${activeMarksheet.rollNumber}_MarkSheet_A4.pdf`.replace(
+                      /[^a-zA-Z0-9._-]+/g,
+                      '_'
+                    );
+                    const outcome = await shareUniversalFile({
+                      blob: pdfBlob,
+                      filename: safeFile,
+                      mimeType: 'application/pdf',
+                    });
+                    if (outcome === 'shared') {
+                      pushToast(
+                        'success',
+                        tx(language, 'MarkSheet PDF ready to share / open ✓', 'নম্বরপত্র PDF শেয়ার / খোলার জন্য প্রস্তুত ✓')
+                      );
+                    } else if (outcome === 'downloaded') {
+                      pushToast(
+                        'success',
+                        tx(language, 'MarkSheet PDF saved to Downloads ✓', 'নম্বরপত্র PDF ডাউনলোডে সংরক্ষিত হয়েছে ✓')
+                      );
+                    }
+                  } catch {
+                    pushToast(
+                      'error',
+                      tx(language, 'Failed to share MarkSheet PDF', 'নম্বরপত্র PDF শেয়ার করা যায়নি')
+                    );
+                  } finally {
+                    setSharingMsPdf(false);
+                  }
+                }}
+                className="min-h-[40px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Share2 className="w-4 h-4" />
+                {sharingMsPdf
+                  ? tx(language, 'Preparing...', 'প্রস্তুত হচ্ছে...')
+                  : tx(language, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
               </button>
               <button
                 type="button"

@@ -10,7 +10,10 @@ import {
   parseTimeToMinutes,
 } from '../../lib/utils';
 import { BypassPresentModal, type BypassTargetPreset } from '../BypassPresentModal';
-import { HomeAttendanceReportSection } from '../HomeAttendanceReportSection';
+import {
+  classifyAttendanceByTime,
+  HomeAttendanceReportSection,
+} from '../HomeAttendanceReportSection';
 import { QrScannerPage } from '../pages/QrScannerPage';
 
 export type AttendanceSubView = 'qr' | 'report';
@@ -85,12 +88,16 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
 
   // Student / Guardian Personal Attendance View (Strictly No QR Scanner / No QR Code)
   if (effectiveRole === 'student') {
-    const myPresent = filteredPersonalAttendance.filter((r) => r.status === 'present').length;
-    const myLate = filteredPersonalAttendance.filter((r) => r.status === 'late').length;
-    const myAbsent = filteredPersonalAttendance.filter((r) => r.status === 'absent').length;
+    const classifiedRecords = filteredPersonalAttendance.map((r) => ({
+      rec: r,
+      effectiveStatus: classifyAttendanceByTime(r, settings),
+    }));
+    const myPresent = classifiedRecords.filter((x) => x.effectiveStatus === 'present').length;
+    const myLate = classifiedRecords.filter((x) => x.effectiveStatus === 'late').length;
+    const myAbsent = classifiedRecords.filter((x) => x.effectiveStatus === 'absent').length;
     const myRate =
-      filteredPersonalAttendance.length > 0
-        ? Math.round(((myPresent + myLate) / filteredPersonalAttendance.length) * 100)
+      classifiedRecords.length > 0
+        ? Math.round(((myPresent + myLate) / classifiedRecords.length) * 100)
         : 0;
     const studentName =
       language === 'bn'
@@ -184,7 +191,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-[#E4E6EB]">
-              {filteredPersonalAttendance.map((rec) => (
+              {classifiedRecords.map(({ rec, effectiveStatus }) => (
                 <div
                   key={rec.id}
                   className="px-4 py-3 flex items-center justify-between gap-3"
@@ -197,6 +204,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
                       {localizeClassName(rec.className || linkedStudent?.className, language)} ·{' '}
                       {tx(language, 'Roll', 'রোল')}{' '}
                       {fmtDigits(rec.rollNumber || linkedStudent?.rollNumber || '', language)}
+                      {rec.inTime ? ` · ${tx(language, 'In', 'আগমন')} ${fmtDigits(rec.inTime, language)}` : ''}
                     </p>
                     {rec.isBypassPresent && rec.bypassReason && (
                       <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
@@ -213,14 +221,14 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
                     )}
                     <span
                       className={`px-3 py-1 rounded-full text-xs font-bold ${
-                        rec.status === 'present'
+                        effectiveStatus === 'present'
                           ? 'bg-emerald-50 text-emerald-700'
-                          : rec.status === 'late'
+                          : effectiveStatus === 'late'
                             ? 'bg-amber-50 text-amber-800'
                             : 'bg-rose-50 text-[#E41E3F]'
                       }`}
                     >
-                      {localizeStatus(rec.status, language)}
+                      {localizeStatus(effectiveStatus, language)}
                     </span>
                   </div>
                 </div>
