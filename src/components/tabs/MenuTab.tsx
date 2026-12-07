@@ -218,8 +218,6 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     establishedYear: settings.establishedYear || '2024',
     address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
     schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
-    defaultMonthlyFee: settings.defaultMonthlyFee,
-    defaultExamFee: settings.defaultExamFee,
   });
   const [processingLogo, setProcessingLogo] = useState(false);
 
@@ -365,8 +363,6 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           establishedYear: settings.establishedYear || '2024',
           address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
           schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
-          defaultMonthlyFee: settings.defaultMonthlyFee,
-          defaultExamFee: settings.defaultExamFee,
         });
       } else if (next === 'sms') {
         setSmsForm({
@@ -1770,22 +1766,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                     </div>
                     <div>
                       <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'EIIN Number (Code 1)', 'ইআইআইএন নম্বর (কোড ১)')}
-                      </label>
-                      <input
-                        type="text"
-                        value={academicForm.eiin}
-                        onChange={(e) =>
-                          setAcademicForm((p) => ({ ...p, eiin: e.target.value }))
-                        }
-                        placeholder="108452"
-                        maxLength={32}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'School Code (Code 2)', 'স্কুল কোড (কোড ২)')}
+                        {tx(language, 'School Code', 'স্কুল কোড')}
                       </label>
                       <input
                         type="text"
@@ -1808,7 +1789,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                         onChange={(e) =>
                           setAcademicForm((p) => ({ ...p, emisCode: e.target.value }))
                         }
-                        placeholder="00702040143"
+                        placeholder="0070240143"
                         maxLength={32}
                         className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
                       />
@@ -2195,41 +2176,6 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                       />
                       <span>{tx(language, 'Model School', 'মডেল বিদ্যালয়')}</span>
                     </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Default Monthly Tuition Fee (৳)', 'ডিফল্ট মাসিক বেতন (৳)')}
-                      </label>
-                      <input
-                        type="number"
-                        value={academicForm.defaultMonthlyFee}
-                        onChange={(e) =>
-                          setAcademicForm((p) => ({
-                            ...p,
-                            defaultMonthlyFee: Number(e.target.value),
-                          }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Default Exam Fee (৳)', 'ডিফল্ট পরীক্ষার ফি (৳)')}
-                      </label>
-                      <input
-                        type="number"
-                        value={academicForm.defaultExamFee}
-                        onChange={(e) =>
-                          setAcademicForm((p) => ({
-                            ...p,
-                            defaultExamFee: Number(e.target.value),
-                          }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num"
-                      />
-                    </div>
                   </div>
 
                   <button

@@ -43,6 +43,7 @@ import {
   resolveNotificationActionTab,
   sortNotificationsForUser,
 } from '../../lib/notificationEngine';
+import { getAdminApprovalActionLabel } from '../../lib/adminApproval';
 import {
   createEmptySubjectsMap,
   formatExamTimeRange,
@@ -97,6 +98,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     students,
     staff,
     notifications,
+    adminApprovalRequests,
     admissions,
     leaves,
     users,
@@ -107,6 +109,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     markNotificationRead,
     markAllNotificationsRead,
     submitLateAlarmReason,
+    approveAdminApprovalRequest,
+    rejectAdminApprovalRequest,
     updateAdmission,
     approveAdmission,
     rejectAndDeleteAdmission,
@@ -132,9 +136,53 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [selectedNotif, setSelectedNotif] = useState<NotificationRecord | null>(null);
   const [confirmReject, setConfirmReject] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [showApprovalHistory, setShowApprovalHistory] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
   const [lateReasonDraft, setLateReasonDraft] = useState('');
   const [submittingLateReason, setSubmittingLateReason] = useState(false);
+
+  const pendingAdminApprovals = useMemo(
+    () => adminApprovalRequests.filter((r) => r.status === 'PENDING'),
+    [adminApprovalRequests]
+  );
+
+  const processedAdminApprovals = useMemo(
+    () => adminApprovalRequests.filter((r) => r.status !== 'PENDING').slice(0, 10),
+    [adminApprovalRequests]
+  );
+
+  const handleApproveAdminRequest = async (requestId: string) => {
+    setApprovalBusyId(requestId);
+    try {
+      await approveAdminApprovalRequest(requestId);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to approve request', 'অনুরোধ অনুমোদন করা যায়নি')
+      );
+    } finally {
+      setApprovalBusyId(null);
+    }
+  };
+
+  const handleRejectAdminRequest = async (requestId: string) => {
+    setApprovalBusyId(requestId);
+    try {
+      await rejectAdminApprovalRequest(requestId);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to reject request', 'অনুরোধ বাতিল করা যায়নি')
+      );
+    } finally {
+      setApprovalBusyId(null);
+    }
+  };
 
   // Inline Fix & Resolve editor for red-marked admission mismatches inside notification modal
   const [editingAdmission, setEditingAdmission] = useState(false);
@@ -641,6 +689,160 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {canReviewActions && (pendingAdminApprovals.length > 0 || processedAdminApprovals.length > 0) && (
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden border border-[#E4E6EB]">
+          <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[#050505] truncate">
+                  {tx(language, 'Pending Admin Approvals', 'অ্যাডমিন অনুমোদনের অপেক্ষায়')}
+                </h2>
+                <p className="text-xs text-[#65676B]">
+                  {pendingAdminApprovals.length > 0
+                    ? tx(
+                        language,
+                        `${pendingAdminApprovals.length} pending request${pendingAdminApprovals.length === 1 ? '' : 's'} requiring action`,
+                        `${fmtDigits(pendingAdminApprovals.length, 'bn')}টি অনুরোধ অনুমোদনের অপেক্ষায় রয়েছে`
+                      )
+                    : tx(
+                        language,
+                        'All approval requests have been reviewed',
+                        'সকল অনুমোদন অনুরোধ পর্যালোচনা করা হয়েছে'
+                      )}
+                </p>
+              </div>
+            </div>
+            {processedAdminApprovals.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowApprovalHistory((prev) => !prev)}
+                className="min-h-[38px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                {showApprovalHistory
+                  ? tx(language, 'Hide History', 'ইতিহাস লুকান')
+                  : tx(
+                      language,
+                      `History (${processedAdminApprovals.length})`,
+                      `ইতিহাস (${fmtDigits(processedAdminApprovals.length, 'bn')})`
+                    )}
+              </button>
+            )}
+          </div>
+
+          {pendingAdminApprovals.length > 0 && (
+            <div className="divide-y divide-[#E4E6EB]">
+              {pendingAdminApprovals.map((req) => {
+                const isBusy = approvalBusyId === req.id;
+                const isFee = req.type === 'FEE_COLLECTION';
+                return (
+                  <div key={req.id} className="p-4 flex flex-col gap-3">
+                    <div className="flex items-start gap-3">
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                          isFee ? 'bg-[#E7F3FF] text-[#1877F2]' : 'bg-red-50 text-[#E41E3F]'
+                        }`}
+                      >
+                        {isFee ? (
+                          <Banknote className="w-5 h-5" />
+                        ) : (
+                          <Trash2 className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-[#050505]">
+                            {getAdminApprovalActionLabel(req.type, language)}
+                          </span>
+                          <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md whitespace-nowrap">
+                            {isFee
+                              ? tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')
+                              : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
+                          </span>
+                        </div>
+                        <p className="text-sm text-[#050505] leading-relaxed">{req.details}</p>
+                        <p className="text-xs text-[#65676B]">
+                          {tx(language, 'Requested by', 'অনুরোধকারী')}:{' '}
+                          <span className="font-semibold text-[#050505]">{req.requestedBy}</span>
+                          {' · '}
+                          <span className="font-mono-num">{formatTimestamp(req.createdAt)}</span>
+                          {' · '}
+                          <span className="font-mono-num text-[11px]">{req.id}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRejectAdminRequest(req.id)}
+                        className="min-h-[42px] px-4 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                      >
+                        <XCircle className="w-4 h-4 text-[#65676B]" />
+                        {tx(language, 'Reject', 'বাতিল করুন')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleApproveAdminRequest(req.id)}
+                        className={`min-h-[42px] px-4 rounded-lg text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          isFee
+                            ? 'bg-[#1877F2] hover:bg-[#166FE5]'
+                            : 'bg-[#E41E3F] hover:bg-[#C81936]'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        {isBusy
+                          ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
+                          : isFee
+                            ? tx(language, 'Approve', 'অনুমোদন করুন')
+                            : tx(language, 'Approve Delete', 'ডিলিট অনুমোদন')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {showApprovalHistory && processedAdminApprovals.length > 0 && (
+            <div className="border-t border-[#E4E6EB] bg-[#F7F8FA] divide-y divide-[#E4E6EB]">
+              {processedAdminApprovals.map((req) => (
+                <div key={req.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#050505]">
+                      {getAdminApprovalActionLabel(req.type, language)}
+                    </p>
+                    <p className="text-xs text-[#65676B] line-clamp-2 mt-0.5">{req.details}</p>
+                    <p className="text-[11px] text-[#65676B] mt-1">
+                      {req.requestedBy}
+                      {req.reviewedBy
+                        ? ` · ${tx(language, 'Reviewed by', 'পর্যালোচনাকারী')} ${req.reviewedBy}`
+                        : ''}
+                      {req.reviewedAt ? ` · ${formatTimestamp(req.reviewedAt)}` : ''}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 ${
+                      req.status === 'APPROVED'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {req.status === 'APPROVED'
+                      ? tx(language, 'Approved', 'অনুমোদিত')
+                      : tx(language, 'Rejected', 'বাতিল')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
         <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
           <div>

@@ -292,7 +292,7 @@ export function buildMarksheetRecordFromLocal(
     classTotalStudents: peers.length > 0 ? peers.length : undefined,
     schoolName: settings.schoolName || 'Council Collegiate School and College',
     schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
-    eiin: settings.eiin || '108452',
+    eiin: '',
     schoolCode: settings.schoolCode || '491957',
     emisCode: settings.emisCode || '00702040143',
     establishedYear: settings.establishedYear || '2024',
@@ -483,12 +483,11 @@ export async function renderMarksheetToPngDataUrl(
     hasBnSubtitle ? y + 106 : y + 84
   );
 
+  const normalizedEmis =
+    !record.emisCode || record.emisCode === '00702040143' ? '0070240143' : record.emisCode;
   const codeSegments = [
-    record.eiin
-      ? `${tx(language, 'EIIN', 'ইআইআইএন')}: ${fmtDigits(record.eiin, language)}`
-      : `${tx(language, 'EIIN', 'ইআইআইএন')}: ${fmtDigits('108452', language)}`,
     `${tx(language, 'School Code', 'স্কুল কোড')}: ${fmtDigits(record.schoolCode || '491957', language)}`,
-    `${tx(language, 'EMIS', 'ইএমআইএস')}: ${fmtDigits(record.emisCode || '00702040143', language)}`,
+    `${tx(language, 'EMIS', 'ইএমআইএস')}: ${fmtDigits(normalizedEmis, language)}`,
   ];
   ctx.fillStyle = '#1B365D';
   ctx.font = `600 18px ${fontSans}`;

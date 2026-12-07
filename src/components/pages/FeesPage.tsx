@@ -34,6 +34,11 @@ import {
   renderFeeReceiptToPngDataUrl,
 } from '../../lib/documentExport';
 import { downloadUniversalDataUrl, shareUniversalFile } from '../../lib/universalDownload';
+import {
+  ADMIN_APPROVAL_ALERT_MESSAGES,
+  getAdminApprovalAlertMessage,
+  type AdminApprovalFeePayload,
+} from '../../lib/adminApproval';
 import { fmtDigits, localizeClassName, tx, type AppLang } from '../../lib/i18n';
 import {
   calculateStudentFeeSummary,
@@ -177,9 +182,12 @@ export const FeesPage: React.FC = () => {
     linkedStudents,
     linkedStudent,
     fees,
-    collectFee,
+    adminApprovalRequests,
     updateFee,
     deleteFee,
+    submitAdminApprovalRequest,
+    approveAdminApprovalRequest,
+    rejectAdminApprovalRequest,
     openEntityProfile,
     pushToast,
   } = useSchool();
@@ -200,11 +208,24 @@ export const FeesPage: React.FC = () => {
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [studentId, setStudentId] = useState<string>('');
   const [month, setMonth] = useState<string>(`${currentMonthDef.en} ${activeEduYear}`);
-  const [amount, setAmount] = useState<number>(settings.defaultMonthlyFee || 0);
+  const [amount, setAmount] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<FeeReceiptRecord['paymentMethod']>('Cash');
   const [othersReason, setOthersReason] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [busy, setBusy] = useState(false);
+  const [pendingFeeApproval, setPendingFeeApproval] = useState<{
+    payload: AdminApprovalFeePayload;
+    summary: string;
+  } | null>(null);
+  const [approvalActionId, setApprovalActionId] = useState<string | null>(null);
+
+  const pendingFeeRequests = useMemo(
+    () =>
+      adminApprovalRequests.filter(
+        (r) => r.type === 'FEE_COLLECTION' && r.status === 'PENDING'
+      ),
+    [adminApprovalRequests]
+  );
 
   // Receipt download/preview state
   const [selectedReceipt, setSelectedReceipt] = useState<FeeReceiptRecord | null>(null);
@@ -427,8 +448,17 @@ export const FeesPage: React.FC = () => {
   ): number => {
     const stu = students.find((s) => s.id === targetStudentId);
     if (!stu) {
-      if (category === 'monthly') return Number(settings.defaultMonthlyFee) || 0;
-      if (category === 'exam') return Number(settings.defaultExamFee) || 0;
+      if (collectionClassFilter !== 'all') {
+        const clsFee = resolveClassFeeStructure(settings, yearStr, collectionClassFilter);
+        if (category === 'admission') return clsFee.admissionFee;
+        if (category === 'monthly') return clsFee.monthlyFee;
+        if (category === 'exam') {
+          const opt = EXAM_FEE_OPTIONS.find((o) => o.feeType === targetExam) || EXAM_FEE_OPTIONS[0];
+          return clsFee.examFees[opt.key] || 0;
+        }
+        if (category === 'session') return clsFee.sessionFee;
+        return clsFee.othersFee;
+      }
       return 0;
     }
     const summary = calculateStudentFeeSummary(stu, fees, settings, yearStr);
@@ -454,7 +484,7 @@ export const FeesPage: React.FC = () => {
       const opt = EXAM_FEE_OPTIONS.find((o) => o.feeType === targetExam) || EXAM_FEE_OPTIONS[0];
       const row = summary.examFeeRows.find((r) => r.key === opt.key);
       if (row) return row.due > 0 ? row.due : row.payable;
-      return clsFee.examFees[opt.key] || Number(settings.defaultExamFee) || 0;
+      return clsFee.examFees[opt.key] || 0;
     }
     if (category === 'session') {
       const due = sessionRow?.due ?? clsFee.sessionFee;
@@ -619,23 +649,41 @@ export const FeesPage: React.FC = () => {
             } ${selectedEduYear}`
           : selectedEduYear;
 
+    const payload: AdminApprovalFeePayload = {
+      kind: 'FEE_COLLECTION',
+      studentId: stu.id,
+      studentName: stu.fullName,
+      className: stu.className,
+      rollNumber: stu.rollNumber,
+      feeType: activeFeeType,
+      month: resolvedMonthLabel,
+      session: selectedEduYear || settings.academicSession,
+      amount: cleanAmount,
+      discountApplied: activeCategoryCalculation.discount,
+      discountNote: activeCategoryCalculation.discountNote,
+      paymentMethod,
+      notes: composedNotes,
+    };
+
+    const summary =
+      language === 'bn'
+        ? `${stu.fullNameBn || stu.fullName} (${localizeClassName(stu.className, 'bn')}, রোল ${fmtDigits(stu.rollNumber, 'bn')}) · ${localizeFeeType(activeFeeType, 'bn')} (${resolvedMonthLabel}) · ৳${fmtDigits(cleanAmount.toLocaleString(), 'bn')} (${localizePaymentMethod(paymentMethod, 'bn')})`
+        : `${stu.fullName} (${stu.className}, Roll ${stu.rollNumber}) · ${activeFeeType} (${resolvedMonthLabel}) · ৳${cleanAmount.toLocaleString()} (${paymentMethod})`;
+
+    setPendingFeeApproval({ payload, summary });
+  };
+
+  const handleConfirmFeeApproval = async () => {
+    if (!pendingFeeApproval) return;
     setBusy(true);
     try {
-      const receipt = await collectFee({
-        studentId: stu.id,
-        studentName: stu.fullName,
-        className: stu.className,
-        rollNumber: stu.rollNumber,
-        feeType: activeFeeType,
-        month: resolvedMonthLabel,
-        session: selectedEduYear || settings.academicSession,
-        amount: cleanAmount,
-        discountApplied: activeCategoryCalculation.discount,
-        discountNote: activeCategoryCalculation.discountNote,
-        paymentMethod,
-        notes: composedNotes,
+      await submitAdminApprovalRequest({
+        actionType: 'FEE_COLLECTION',
+        targetId: pendingFeeApproval.payload.studentId,
+        details: pendingFeeApproval.summary,
+        payload: pendingFeeApproval.payload,
       });
-      setSelectedReceipt(receipt);
+      setPendingFeeApproval(null);
       setNotes('');
       if (selectedCategory === 'others') setOthersReason('');
     } catch (err) {
@@ -643,7 +691,7 @@ export const FeesPage: React.FC = () => {
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to collect fee', 'ফি সংগ্রহ করা যায়নি')
+          : tx(language, 'Unable to send fee approval request', 'ফি অনুমোদনের অনুরোধ পাঠানো যায়নি')
       );
     } finally {
       setBusy(false);
@@ -2097,6 +2145,103 @@ export const FeesPage: React.FC = () => {
           {/* Official Money Receipt Preview Card */}
           {selectedReceipt && renderReceiptPreview(selectedReceipt)}
 
+          {/* Pending Approval Fee Transactions */}
+          {pendingFeeRequests.length > 0 && (
+            <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border border-amber-200 overflow-hidden">
+              <div className="px-4 py-3 bg-amber-50/70 border-b border-amber-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <h3 className="text-sm font-extrabold text-[#050505] truncate">
+                    {tx(
+                      language,
+                      `Pending Approval Fee Transactions (${pendingFeeRequests.length})`,
+                      `অ্যাডমিন অনুমোদনের অপেক্ষায় ফি লেনদেন (${fmtDigits(pendingFeeRequests.length, 'bn')})`
+                    )}
+                  </h3>
+                </div>
+                <span className="text-[11px] font-bold text-amber-800 whitespace-nowrap shrink-0">
+                  {tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')}
+                </span>
+              </div>
+              <div className="divide-y divide-[#E4E6EB]">
+                {pendingFeeRequests.map((req) => {
+                  const feePayload =
+                    req.payload && req.payload.kind === 'FEE_COLLECTION' ? req.payload : null;
+                  const isActionBusy = approvalActionId === req.id;
+                  const canApproveHere =
+                    effectiveRole === 'admin' || effectiveRole === 'headteacher';
+                  return (
+                    <div
+                      key={req.id}
+                      className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-[#050505]">
+                            {feePayload ? feePayload.studentName : req.details}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap">
+                            {tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')}
+                          </span>
+                          {feePayload && (
+                            <span className="text-sm font-extrabold text-[#1877F2] font-mono-num tabular-nums">
+                              ৳{fmtDigits(Number(feePayload.amount).toLocaleString(), language)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#65676B] leading-relaxed">{req.details}</p>
+                        <p className="text-[11px] text-[#65676B]">
+                          {tx(language, 'Submitted by', 'প্রেরক')}: {req.requestedBy} ·{' '}
+                          <span className="font-mono-num">{formatDateTimeDMY(req.createdAt)}</span>
+                        </p>
+                      </div>
+                      {canApproveHere && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isActionBusy}
+                            onClick={async () => {
+                              setApprovalActionId(req.id);
+                              try {
+                                await rejectAdminApprovalRequest(req.id);
+                              } finally {
+                                setApprovalActionId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-50"
+                          >
+                            {tx(language, 'Reject', 'বাতিল')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isActionBusy}
+                            onClick={async () => {
+                              setApprovalActionId(req.id);
+                              try {
+                                const res = await approveAdminApprovalRequest(req.id);
+                                if (res && res.receipt) {
+                                  setSelectedReceipt(res.receipt);
+                                }
+                              } finally {
+                                setApprovalActionId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {isActionBusy
+                              ? tx(language, 'Approving...', 'অনুমোদন হচ্ছে...')
+                              : tx(language, 'Approve', 'অনুমোদন করুন')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Payment Ledger */}
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
             <div className="px-4 py-3.5 border-b border-[#E4E6EB] space-y-2.5">
@@ -2503,6 +2648,30 @@ export const FeesPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Custom Admin Approval Confirmation Modal for Fee Collection */}
+      <ConfirmModal
+        open={Boolean(pendingFeeApproval)}
+        title={tx(
+          language,
+          ADMIN_APPROVAL_ALERT_MESSAGES.FEE_COLLECTION.titleEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.FEE_COLLECTION.titleBn
+        )}
+        message={
+          pendingFeeApproval
+            ? `${getAdminApprovalAlertMessage('FEE_COLLECTION', language)}\n\n${pendingFeeApproval.summary}`
+            : ''
+        }
+        confirmLabel={tx(
+          language,
+          ADMIN_APPROVAL_ALERT_MESSAGES.FEE_COLLECTION.confirmEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.FEE_COLLECTION.confirmBn
+        )}
+        destructive={false}
+        busy={busy}
+        onConfirm={handleConfirmFeeApproval}
+        onCancel={() => !busy && setPendingFeeApproval(null)}
+      />
 
       {/* Headteacher-Only Delete Confirmation Modal */}
       {isHeadteacher && (

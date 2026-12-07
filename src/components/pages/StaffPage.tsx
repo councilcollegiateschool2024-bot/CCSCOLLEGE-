@@ -26,6 +26,10 @@ import {
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../../lib/i18n';
 import {
+  ADMIN_APPROVAL_ALERT_MESSAGES,
+  getAdminApprovalAlertMessage,
+} from '../../lib/adminApproval';
+import {
   collectPersonAcademicCertificates,
   collectPersonNidDocuments,
   computePersonAttendanceStats,
@@ -65,12 +69,23 @@ export const StaffPage: React.FC = () => {
     leaves,
     results,
     notices,
+    adminApprovalRequests,
     addStaff,
     updateStaff,
-    deleteStaff,
+    submitAdminApprovalRequest,
     pushToast,
     openEntityProfile,
   } = useSchool();
+
+  const pendingDeleteStaffIds = useMemo(
+    () =>
+      new Set(
+        adminApprovalRequests
+          .filter((r) => r.type === 'DELETE_TEACHER' && r.status === 'PENDING')
+          .map((r) => r.targetId)
+      ),
+    [adminApprovalRequests]
+  );
 
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [searchText, setSearchText] = useState('');
@@ -1105,14 +1120,21 @@ export const StaffPage: React.FC = () => {
                           {tx(language, 'Edit', 'সম্পাদনা')}
                         </button>
                         {!isSoleHeadteacher && (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(m)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            {tx(language, 'Delete', 'মুছুন')}
-                          </button>
+                          pendingDeleteStaffIds.has(m.id) ? (
+                            <span className="min-h-[36px] px-3 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(m)}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {tx(language, 'Delete', 'মুছুন')}
+                            </button>
+                          )
                         )}
                       </>
                     )}
@@ -1208,31 +1230,60 @@ export const StaffPage: React.FC = () => {
       {/* Document Preview Modal */}
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
 
-      {/* Permanent Delete Confirmation Modal */}
+      {/* Admin Approval Delete Confirmation Modal */}
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={tx(language, 'Permanently Delete Staff Member?', 'সদস্য স্থায়ীভাবে মুছে ফেলবেন?')}
-        message={tx(
+        title={tx(
           language,
-          `Are you sure you want to permanently delete ${deleteTarget?.fullName} (${deleteTarget?.designation})? This action removes the record permanently from all devices.`,
-          `আপনি কি নিশ্চিত যে ${deleteTarget?.fullNameBn || deleteTarget?.fullName} (${deleteTarget?.designation})-কে স্থায়ীভাবে মুছে ফেলতে চান? এই তথ্য সকল ডিভাইস থেকে মুছে যাবে।`
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleBn
         )}
-        confirmLabel={tx(language, 'Delete Permanently', 'স্থায়ীভাবে মুছুন')}
-        onCancel={() => setDeleteTarget(null)}
+        message={
+          deleteTarget
+            ? `${getAdminApprovalAlertMessage('DELETE_TEACHER', language)} (${
+                language === 'bn'
+                  ? deleteTarget.fullNameBn || deleteTarget.fullName
+                  : deleteTarget.fullName
+              } · ${deleteTarget.designation})`
+            : ''
+        }
+        confirmLabel={tx(
+          language,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmBn
+        )}
+        destructive
+        busy={busy}
+        onCancel={() => !busy && setDeleteTarget(null)}
         onConfirm={async () => {
-          if (deleteTarget) {
-            try {
-              await deleteStaff(deleteTarget);
-            } catch (err) {
-              pushToast(
-                'error',
-                err instanceof Error
-                  ? err.message
-                  : tx(language, 'Unable to delete staff member', 'সদস্য মুছে ফেলা যায়নি')
-              );
-            } finally {
-              setDeleteTarget(null);
-            }
+          if (!deleteTarget) return;
+          setBusy(true);
+          try {
+            const details =
+              language === 'bn'
+                ? `টিচার/স্টাফ: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${deleteTarget.designation} (ID: ${deleteTarget.id})`
+                : `Teacher/Staff: ${deleteTarget.fullName} · ${deleteTarget.designation} (ID: ${deleteTarget.id})`;
+            await submitAdminApprovalRequest({
+              actionType: 'DELETE_TEACHER',
+              targetId: deleteTarget.id,
+              details,
+              payload: {
+                kind: 'DELETE_TEACHER',
+                staffId: deleteTarget.id,
+                fullName: deleteTarget.fullName,
+                designation: deleteTarget.designation,
+              },
+            });
+            setDeleteTarget(null);
+          } catch (err) {
+            pushToast(
+              'error',
+              err instanceof Error
+                ? err.message
+                : tx(language, 'Unable to send delete request', 'ডিলিট অনুরোধ পাঠানো যায়নি')
+            );
+          } finally {
+            setBusy(false);
           }
         }}
       />

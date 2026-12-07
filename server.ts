@@ -913,9 +913,9 @@ function createInitialSeedState(): SchoolDbState {
     settings: {
       schoolName: 'Council Collegiate School and College',
       schoolNameBn: 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
-      eiin: '108452',
+      eiin: '',
       schoolCode: '491957',
-      emisCode: '00702040143',
+      emisCode: '0070240143',
       isActiveStatus: true,
       teachingApproved: true,
       division: '',
@@ -4104,9 +4104,12 @@ function buildApiRouter(): express.Router {
       classTotalStudents: peers.length > 0 ? peers.length : undefined,
       schoolName: String(settingsObj.schoolName || 'Council Collegiate School and College'),
       schoolNameBn: String(settingsObj.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
-      eiin: String(settingsObj.eiin || '108452'),
+      eiin: '',
       schoolCode: String(settingsObj.schoolCode || '491957'),
-      emisCode: String(settingsObj.emisCode || '0070240143'),
+      emisCode:
+        !settingsObj.emisCode || String(settingsObj.emisCode) === '00702040143'
+          ? '0070240143'
+          : String(settingsObj.emisCode),
       establishedYear: String(settingsObj.establishedYear || '2024'),
       address: rawAddr || 'Council Bazar, Ranishankail, Thakurgaon',
       schoolLogoUrl: String(settingsObj.schoolLogoUrl || ''),
@@ -7486,8 +7489,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'collectFee': {
-          if (!isHeadteacher(user)) {
-            res.status(403).json({ error: 'Fee collection is restricted strictly to the Headteacher.' });
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Fee collection requires Headteacher or Admin authorization.' });
             return;
           }
           const amount = Number(payload.amount || 0);

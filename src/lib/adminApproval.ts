@@ -1,0 +1,241 @@
+import type { FeeReceiptRecord, UserRole } from '../types';
+import type { AppLang } from './i18n';
+
+export const ADMIN_APPROVAL_STORAGE_KEY = 'admin_approval_requests';
+export const ADMIN_APPROVAL_EVENT_NAME = 'ccs:admin-approval-updated';
+
+export type AdminApprovalActionType =
+  | 'FEE_COLLECTION'
+  | 'DELETE_STUDENT'
+  | 'DELETE_TEACHER';
+
+export type AdminApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface AdminApprovalFeePayload {
+  kind: 'FEE_COLLECTION';
+  studentId: string;
+  studentName: string;
+  className: string;
+  rollNumber?: string;
+  feeType: string;
+  month?: string;
+  session?: string;
+  amount: number;
+  discountApplied?: number;
+  discountNote?: string;
+  paymentMethod: FeeReceiptRecord['paymentMethod'];
+  notes?: string;
+}
+
+export interface AdminApprovalDeleteStudentPayload {
+  kind: 'DELETE_STUDENT';
+  studentId: string;
+  fullName: string;
+  className: string;
+  rollNumber?: string;
+  studentCode?: string;
+}
+
+export interface AdminApprovalDeleteTeacherPayload {
+  kind: 'DELETE_TEACHER';
+  staffId: string;
+  fullName: string;
+  designation?: string;
+  staffCode?: string;
+}
+
+export type AdminApprovalPayload =
+  | AdminApprovalFeePayload
+  | AdminApprovalDeleteStudentPayload
+  | AdminApprovalDeleteTeacherPayload;
+
+export interface AdminApprovalRequest {
+  id: string;
+  type: AdminApprovalActionType;
+  targetId: string;
+  details: string;
+  requestedBy: string;
+  requestedByUid?: string;
+  requestedByRole?: UserRole;
+  status: AdminApprovalStatus;
+  createdAt: string;
+  isRead: boolean;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  payload?: AdminApprovalPayload;
+}
+
+export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
+  AdminApprovalActionType,
+  { bn: string; en: string; titleBn: string; titleEn: string; confirmBn: string; confirmEn: string }
+> = {
+  FEE_COLLECTION: {
+    bn: 'আপনি কি এই ফি রিসিভ করতে নিশ্চিত? এটি অ্যাডমিনের অনুমোদনের (Approval) জন্য পাঠানো হবে।',
+    en: 'Are you sure you want to receive this fee? It will be sent to the Admin for approval.',
+    titleBn: 'ফি রিসিভ অনুমোদন নিশ্চিতকরণ',
+    titleEn: 'Confirm Fee Collection',
+    confirmBn: 'অনুমোদনের জন্য পাঠান',
+    confirmEn: 'Send for Approval',
+  },
+  DELETE_STUDENT: {
+    bn: 'সতর্কতা! আপনি কি এই স্টুডেন্ট অ্যাকাউন্টটি ডিলিট করতে চান? ডিলিট করার জন্য অ্যাডমিনের অনুমতি প্রয়োজন।',
+    en: 'Warning: Are you sure you want to delete this account? A deletion request will be sent to the Admin for approval.',
+    titleBn: 'স্টুডেন্ট অ্যাকাউন্ট ডিলিট অনুমোদন',
+    titleEn: 'Confirm Account Deletion',
+    confirmBn: 'ডিলিট অনুরোধ পাঠান',
+    confirmEn: 'Request Deletion',
+  },
+  DELETE_TEACHER: {
+    bn: 'সতর্কতা! আপনি কি এই টিচার অ্যাকাউন্টটি ডিলিট করতে চান? ডিলিট করার জন্য অ্যাডমিনের অনুমতি প্রয়োজন।',
+    en: 'Warning: Are you sure you want to delete this account? A deletion request will be sent to the Admin for approval.',
+    titleBn: 'টিচার অ্যাকাউন্ট ডিলিট অনুমোদন',
+    titleEn: 'Confirm Account Deletion',
+    confirmBn: 'ডিলিট অনুরোধ পাঠান',
+    confirmEn: 'Request Deletion',
+  },
+};
+
+export function getAdminApprovalAlertMessage(
+  actionType: AdminApprovalActionType,
+  lang: AppLang
+): string {
+  const entry = ADMIN_APPROVAL_ALERT_MESSAGES[actionType];
+  return lang === 'bn' ? entry.bn : entry.en;
+}
+
+export function getAdminApprovalActionLabel(
+  actionType: AdminApprovalActionType,
+  lang: AppLang
+): string {
+  if (actionType === 'FEE_COLLECTION') {
+    return lang === 'bn' ? 'ফি কালেকশন অনুমোদন' : 'Fee Collection Approval';
+  }
+  if (actionType === 'DELETE_STUDENT') {
+    return lang === 'bn' ? 'স্টুডেন্ট ডিলিট অনুরোধ' : 'Delete Student Request';
+  }
+  return lang === 'bn' ? 'টিচার ডিলিট অনুরোধ' : 'Delete Teacher Request';
+}
+
+export function loadAdminApprovalRequests(): AdminApprovalRequest[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADMIN_APPROVAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is AdminApprovalRequest =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          typeof item.type === 'string' &&
+          typeof item.targetId === 'string'
+      )
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  } catch {
+    return [];
+  }
+}
+
+export function saveAdminApprovalRequests(requests: AdminApprovalRequest[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = requests.slice(0, 200);
+    window.localStorage.setItem(ADMIN_APPROVAL_STORAGE_KEY, JSON.stringify(trimmed));
+    window.dispatchEvent(new CustomEvent(ADMIN_APPROVAL_EVENT_NAME, { detail: trimmed }));
+  } catch {
+    // ignore storage quota errors gracefully
+  }
+}
+
+export function mergeAdminApprovalRequests(
+  localList: AdminApprovalRequest[],
+  remoteList: AdminApprovalRequest[]
+): AdminApprovalRequest[] {
+  const map = new Map<string, AdminApprovalRequest>();
+  for (const item of remoteList) {
+    if (item && item.id) map.set(item.id, item);
+  }
+  for (const item of localList) {
+    if (!item || !item.id) continue;
+    const existing = map.get(item.id);
+    if (!existing) {
+      map.set(item.id, item);
+    } else if (existing.status === 'PENDING' && item.status !== 'PENDING') {
+      map.set(item.id, item);
+    } else if (item.status === 'PENDING' && existing.status === 'PENDING') {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 200);
+}
+
+export function createAdminApprovalRequestRecord(input: {
+  actionType: AdminApprovalActionType;
+  targetId: string;
+  details: string;
+  requestedBy: string;
+  requestedByUid?: string;
+  requestedByRole?: UserRole;
+  payload?: AdminApprovalPayload;
+}): AdminApprovalRequest {
+  return {
+    id: `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    type: input.actionType,
+    targetId: input.targetId,
+    details: input.details,
+    requestedBy: input.requestedBy,
+    requestedByUid: input.requestedByUid,
+    requestedByRole: input.requestedByRole,
+    status: 'PENDING',
+    createdAt: new Date().toISOString(),
+    isRead: false,
+    payload: input.payload,
+  };
+}
+
+/**
+ * Confirmation & Admin Approval Request Generator.
+ * Always uses a custom in-app confirmation callback (never window.confirm / window.alert)
+ * so it works reliably inside iframes, mobile browsers, and Android WebViews.
+ */
+export const requestAdminApproval = async (
+  actionType: AdminApprovalActionType,
+  targetId: string,
+  details: string,
+  requestedBy: string,
+  options?: {
+    confirmAction?: (message: string) => Promise<boolean> | boolean;
+    lang?: AppLang;
+    requestedByUid?: string;
+    requestedByRole?: UserRole;
+    payload?: AdminApprovalPayload;
+    onNotify?: (request: AdminApprovalRequest) => void;
+  }
+): Promise<{ status: 'CANCELLED' | 'PENDING_APPROVAL'; request?: AdminApprovalRequest }> => {
+  const message = getAdminApprovalAlertMessage(actionType, options?.lang || 'bn');
+  if (options?.confirmAction) {
+    const isConfirmed = await options.confirmAction(message);
+    if (!isConfirmed) return { status: 'CANCELLED' };
+  }
+
+  const approvalRequest = createAdminApprovalRequestRecord({
+    actionType,
+    targetId,
+    details,
+    requestedBy,
+    requestedByUid: options?.requestedByUid,
+    requestedByRole: options?.requestedByRole,
+    payload: options?.payload,
+  });
+
+  const existing = loadAdminApprovalRequests();
+  const next = [approvalRequest, ...existing.filter((r) => r.id !== approvalRequest.id)];
+  saveAdminApprovalRequests(next);
+  options?.onNotify?.(approvalRequest);
+
+  return { status: 'PENDING_APPROVAL', request: approvalRequest };
+};

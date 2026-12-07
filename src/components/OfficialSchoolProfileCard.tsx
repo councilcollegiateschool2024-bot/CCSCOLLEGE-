@@ -37,9 +37,9 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
   const primaryName = getLocalizedSchoolName(settings);
   const officialMeta = getOfficialPrintableMeta(settings);
 
-  const eiin = settings.eiin || '108452';
   const schoolCode = settings.schoolCode || '491957';
-  const emisCode = settings.emisCode || '00702040143';
+  const rawEmis = String(settings.emisCode || '').trim();
+  const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const isActive = settings.isActiveStatus !== false;
   const teachingApproved = settings.teachingApproved !== false;
 
@@ -76,11 +76,6 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
   const headteacherDisplay = getLocalizedHeadteacherName(settings);
 
   const infoItems: Array<{ label: string; value: string; mono?: boolean }> = [
-    {
-      label: isBn ? 'ইআইআইএন (EIIN)' : 'EIIN',
-      value: fmtNum(eiin),
-      mono: true,
-    },
     {
       label: isBn ? 'স্কুল কোড' : 'School Code',
       value: fmtNum(schoolCode),

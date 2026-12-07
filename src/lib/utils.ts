@@ -1760,10 +1760,16 @@ export function resolveClassFeeStructure(
   className: string
 ): ClassFeeStructure {
   const year = extractEducationYear(educationYear || settings.academicSession);
-  const normalized = normalizeFeeStructure(settings.feeStructure, settings);
+  const normalized = normalizeFeeStructure(settings.feeStructure);
   const saved = normalized[year]?.[className];
   if (saved) return saved;
-  return createDefaultClassFeeStructure(settings);
+  // Carry forward the most recently configured class-wise fee structure if the target year isn't configured yet
+  const configuredYearsDesc = Object.keys(normalized).sort((a, b) => Number(b) - Number(a));
+  for (const fallbackYear of configuredYearsDesc) {
+    const classSaved = normalized[fallbackYear]?.[className];
+    if (classSaved) return classSaved;
+  }
+  return createDefaultClassFeeStructure();
 }
 
 export function getEducationYearOptions(
@@ -2593,9 +2599,9 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
   compactHeaderMetaLine: string;
 } {
   const isBn = settings.language === 'bn';
-  const eiin = String(settings.eiin || '108452').trim();
   const schoolCode = String(settings.schoolCode || '491957').trim();
-  const emisCode = String(settings.emisCode || '00702040143').trim();
+  const rawEmis = String(settings.emisCode || '').trim();
+  const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const estd = String(settings.establishedYear || '2024').trim();
 
   const union = stripRangpurFromAddress(
@@ -2615,12 +2621,10 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
 
   const codeParts = isBn
     ? [
-        eiin ? `ইআইআইএন: ${toBanglaDigits(eiin)}` : '',
         schoolCode ? `স্কুল কোড: ${toBanglaDigits(schoolCode)}` : '',
         emisCode ? `ইএমআইএস: ${toBanglaDigits(emisCode)}` : '',
       ]
     : [
-        eiin ? `EIIN: ${eiin}` : '',
         schoolCode ? `School Code: ${schoolCode}` : '',
         emisCode ? `EMIS: ${emisCode}` : '',
       ];
@@ -2629,13 +2633,13 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
   const compactParts = isBn
     ? [
         estdLabel,
-        eiin ? `ইআইআইএন: ${toBanglaDigits(eiin)}` : '',
         schoolCode ? `স্কুল কোড: ${toBanglaDigits(schoolCode)}` : '',
+        emisCode ? `ইএমআইএস: ${toBanglaDigits(emisCode)}` : '',
       ]
     : [
         estdLabel,
-        eiin ? `EIIN: ${eiin}` : '',
         schoolCode ? `School Code: ${schoolCode}` : '',
+        emisCode ? `EMIS: ${emisCode}` : '',
       ];
   const compactHeaderMetaLine = compactParts.filter(Boolean).join(' · ');
 

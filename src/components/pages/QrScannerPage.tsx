@@ -1287,7 +1287,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                   {tx(language, 'Session', 'শিক্ষাবর্ষ')}{' '}
                   {fmtDigits(settings.academicSession, language)} ·{' '}
                   {tx(language, 'School Code', 'স্কুল কোড')}{' '}
-                  {fmtDigits(settings.schoolCode || settings.eiin, language)}
+                  {fmtDigits(settings.schoolCode || '491957', language)}
                 </p>
               </div>
             </div>

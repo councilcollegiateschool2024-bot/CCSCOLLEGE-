@@ -72,6 +72,18 @@ import {
   type TriggerNotificationInput,
 } from '../lib/notificationEngine';
 import {
+  ADMIN_APPROVAL_EVENT_NAME,
+  ADMIN_APPROVAL_STORAGE_KEY,
+  getAdminApprovalActionLabel,
+  loadAdminApprovalRequests,
+  mergeAdminApprovalRequests,
+  requestAdminApproval,
+  saveAdminApprovalRequests,
+  type AdminApprovalActionType,
+  type AdminApprovalPayload,
+  type AdminApprovalRequest,
+} from '../lib/adminApproval';
+import {
   computeNextCertificateRefNumber,
   findExistingCertificateForStudent,
   getCertificateFixedIssueDateISO,
@@ -185,9 +197,9 @@ export interface ToastItem {
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   schoolName: 'Council Collegiate School and College',
   schoolNameBn: 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
-  eiin: '108452',
+  eiin: '',
   schoolCode: '491957',
-  emisCode: '00702040143',
+  emisCode: '0070240143',
   isActiveStatus: true,
   teachingApproved: true,
   division: '',
@@ -268,6 +280,7 @@ interface SchoolContextValue {
   leaves: LeaveRecord[];
   certificates: CertificateRecord[];
   notifications: NotificationRecord[];
+  adminApprovalRequests: AdminApprovalRequest[];
   phoneRegistry: PhoneRegistryRecord[];
   toasts: ToastItem[];
   pushToast: (type: ToastItem['type'], message: string) => void;
@@ -599,6 +612,16 @@ interface SchoolContextValue {
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: (targetIds?: string[]) => Promise<void>;
   submitLateAlarmReason: (notificationId: string, reason: string) => Promise<void>;
+  submitAdminApprovalRequest: (input: {
+    actionType: AdminApprovalActionType;
+    targetId: string;
+    details: string;
+    payload?: AdminApprovalPayload;
+  }) => Promise<AdminApprovalRequest>;
+  approveAdminApprovalRequest: (
+    requestId: string
+  ) => Promise<{ receipt?: FeeReceiptRecord } | void>;
+  rejectAdminApprovalRequest: (requestId: string) => Promise<void>;
   exportSchoolBackup: () => string;
   restoreSchoolBackup: (jsonString: string) => Promise<void>;
   cloudSyncStatus: CloudSyncStatus;
@@ -685,6 +708,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>(() =>
     readStoredNotifications()
+  );
+  const [adminApprovalRequests, setAdminApprovalRequests] = useState<AdminApprovalRequest[]>(() =>
+    loadAdminApprovalRequests()
   );
   const [phoneRegistry, setPhoneRegistry] = useState<PhoneRegistryRecord[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -1872,6 +1898,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       leaves,
       certificates,
       notifications,
+      adminApprovalRequests,
       phoneRegistry,
     };
     const fingerprint = JSON.stringify(coreSnapshotObj);
@@ -1976,6 +2003,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     leaves,
     notices,
     notifications,
+    adminApprovalRequests,
     phoneRegistry,
     results,
     settings,
@@ -5867,8 +5895,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const collectFee: SchoolContextValue['collectFee'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher is authorized to collect fees.');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher or Admin is authorized to collect fees.');
       }
       const matchedStudent = students.find((s) => s.id === input.studentId);
       const feeSession = (input.session || settings.academicSession).slice(0, 32);
@@ -6641,6 +6669,278 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [isMobileMode, notifications, pushToast]
   );
 
+  // Keep adminApprovalRequests synchronized across tabs/events
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleApprovalEvent = (event: Event) => {
+      const custom = event as CustomEvent<AdminApprovalRequest[]>;
+      if (Array.isArray(custom.detail)) {
+        setAdminApprovalRequests(custom.detail);
+      } else {
+        setAdminApprovalRequests(loadAdminApprovalRequests());
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === ADMIN_APPROVAL_STORAGE_KEY) {
+        setAdminApprovalRequests(loadAdminApprovalRequests());
+      }
+    };
+    window.addEventListener(ADMIN_APPROVAL_EVENT_NAME, handleApprovalEvent);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(ADMIN_APPROVAL_EVENT_NAME, handleApprovalEvent);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  const submitAdminApprovalRequest: SchoolContextValue['submitAdminApprovalRequest'] = useCallback(
+    async ({ actionType, targetId, details, payload }) => {
+      if (!authUser) throw new Error('Not signed in');
+      const requesterName =
+        currentProfile?.fullName || authUser.displayName || authUser.email || 'Staff Member';
+      const res = await requestAdminApproval(actionType, targetId, details, requesterName, {
+        lang: uiLanguage,
+        requestedByUid: authUser.uid,
+        requestedByRole: actualRole,
+        payload,
+      });
+      const created = res.request;
+      if (!created) {
+        throw new Error('Approval request was cancelled.');
+      }
+
+      setAdminApprovalRequests((prev) => {
+        const next = [created, ...prev.filter((r) => r.id !== created.id)];
+        saveAdminApprovalRequests(next);
+        return next;
+      });
+      setGdrivePendingSync(true);
+
+      const actionLabelEn = getAdminApprovalActionLabel(actionType, 'en');
+      const actionLabelBn = getAdminApprovalActionLabel(actionType, 'bn');
+      const notifType: 'fee' | 'account' = actionType === 'FEE_COLLECTION' ? 'fee' : 'account';
+      const notifRelatedEntity: 'fee' | 'user' = actionType === 'FEE_COLLECTION' ? 'fee' : 'user';
+      const notifActionTab =
+        actionType === 'FEE_COLLECTION'
+          ? 'fees'
+          : actionType === 'DELETE_STUDENT'
+            ? 'students'
+            : 'staff';
+
+      triggerNotification({
+        title:
+          uiLanguage === 'bn'
+            ? `অ্যাডমিন অনুমোদন প্রয়োজন: ${actionLabelBn}`
+            : `Admin Approval Required: ${actionLabelEn}`,
+        message:
+          uiLanguage === 'bn'
+            ? `${requesterName} অনুমোদনের অনুরোধ পাঠিয়েছেন — ${details}`
+            : `${requesterName} requested approval — ${details}`,
+        type: notifType,
+        targetRoles: ['admin', 'headteacher'],
+        actionTab: notifActionTab,
+        referenceId: created.id,
+        relatedEntityType: notifRelatedEntity,
+      });
+
+      pushToast(
+        'success',
+        uiLanguage === 'bn'
+          ? 'অনুরোধটি সফলভাবে Admin-এর কাছে অনুমোদনের জন্য পাঠানো হয়েছে।'
+          : 'Request successfully sent to Admin for approval.'
+      );
+      return created;
+    },
+    [actualRole, authUser, currentProfile?.fullName, pushToast, triggerNotification, uiLanguage]
+  );
+
+  const approveAdminApprovalRequest: SchoolContextValue['approveAdminApprovalRequest'] =
+    useCallback(
+      async (requestId: string) => {
+        if (!authUser) throw new Error('Not signed in');
+        if (actualRole !== 'admin' && actualRole !== 'headteacher') {
+          throw new Error('Only Admin or Headteacher can approve this request.');
+        }
+        const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
+        if (!targetReq) {
+          throw new Error('Approval request not found.');
+        }
+        if (targetReq.status !== 'PENDING') {
+          pushToast(
+            'info',
+            uiLanguage === 'bn'
+              ? 'এই অনুরোধটি ইতিমধ্যেই প্রক্রিয়াকরণ করা হয়েছে।'
+              : 'This request has already been processed.'
+          );
+          return;
+        }
+
+        let createdReceipt: FeeReceiptRecord | undefined;
+
+        if (targetReq.type === 'FEE_COLLECTION') {
+          if (!targetReq.payload || targetReq.payload.kind !== 'FEE_COLLECTION') {
+            throw new Error('Fee collection payload is missing.');
+          }
+          createdReceipt = await collectFee({
+            studentId: targetReq.payload.studentId,
+            studentName: targetReq.payload.studentName,
+            className: targetReq.payload.className,
+            rollNumber: targetReq.payload.rollNumber,
+            feeType: targetReq.payload.feeType,
+            month: targetReq.payload.month,
+            session: targetReq.payload.session,
+            amount: targetReq.payload.amount,
+            discountApplied: targetReq.payload.discountApplied,
+            discountNote: targetReq.payload.discountNote,
+            paymentMethod: targetReq.payload.paymentMethod,
+            notes: targetReq.payload.notes,
+          });
+        } else if (targetReq.type === 'DELETE_STUDENT') {
+          const targetStu = students.find((s) => s.id === targetReq.targetId);
+          if (targetStu) {
+            await deleteStudent(targetStu);
+          }
+        } else if (targetReq.type === 'DELETE_TEACHER') {
+          const targetStaff = staff.find((m) => m.id === targetReq.targetId);
+          if (targetStaff) {
+            await deleteStaff(targetStaff);
+          }
+        }
+
+        const reviewerName =
+          currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
+        const reviewedAt = new Date().toISOString();
+
+        setAdminApprovalRequests((prev) => {
+          const next = prev.map((r) =>
+            r.id === requestId
+              ? {
+                  ...r,
+                  status: 'APPROVED' as const,
+                  isRead: true,
+                  reviewedBy: reviewerName,
+                  reviewedAt,
+                }
+              : r
+          );
+          saveAdminApprovalRequests(next);
+          return next;
+        });
+        setGdrivePendingSync(true);
+
+        triggerNotification({
+          title:
+            uiLanguage === 'bn'
+              ? `অনুরোধ অনুমোদিত হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
+              : `Request Approved: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
+          message:
+            uiLanguage === 'bn'
+              ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
+              : `${reviewerName} approved & executed — ${targetReq.details}`,
+          type: targetReq.type === 'FEE_COLLECTION' ? 'fee' : 'account',
+          targetRoles: ['admin', 'headteacher'],
+          targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
+          actionTab:
+            targetReq.type === 'FEE_COLLECTION'
+              ? 'fees'
+              : targetReq.type === 'DELETE_STUDENT'
+                ? 'students'
+                : 'staff',
+          referenceId: targetReq.id,
+        });
+
+        pushToast(
+          'success',
+          uiLanguage === 'bn'
+            ? 'অনুরোধ অনুমোদিত এবং সফলভাবে কার্যকর করা হয়েছে!'
+            : 'Approval granted and action executed successfully!'
+        );
+
+        return createdReceipt ? { receipt: createdReceipt } : undefined;
+      },
+      [
+        actualRole,
+        adminApprovalRequests,
+        authUser,
+        collectFee,
+        currentProfile?.fullName,
+        deleteStaff,
+        deleteStudent,
+        pushToast,
+        staff,
+        students,
+        triggerNotification,
+        uiLanguage,
+      ]
+    );
+
+  const rejectAdminApprovalRequest: SchoolContextValue['rejectAdminApprovalRequest'] = useCallback(
+    async (requestId: string) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'admin' && actualRole !== 'headteacher') {
+        throw new Error('Only Admin or Headteacher can reject this request.');
+      }
+      const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
+      if (!targetReq) return;
+
+      const reviewerName =
+        currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
+      const reviewedAt = new Date().toISOString();
+
+      setAdminApprovalRequests((prev) => {
+        const next = prev.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: 'REJECTED' as const,
+                isRead: true,
+                reviewedBy: reviewerName,
+                reviewedAt,
+              }
+            : r
+        );
+        saveAdminApprovalRequests(next);
+        return next;
+      });
+      setGdrivePendingSync(true);
+
+      triggerNotification({
+        title:
+          uiLanguage === 'bn'
+            ? `অনুরোধ বাতিল হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
+            : `Request Rejected: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
+        message:
+          uiLanguage === 'bn'
+            ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
+            : `${reviewerName} rejected the request — ${targetReq.details}`,
+        type: targetReq.type === 'FEE_COLLECTION' ? 'fee' : 'account',
+        targetRoles: ['admin', 'headteacher'],
+        targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
+        actionTab:
+          targetReq.type === 'FEE_COLLECTION'
+            ? 'fees'
+            : targetReq.type === 'DELETE_STUDENT'
+              ? 'students'
+              : 'staff',
+        referenceId: targetReq.id,
+      });
+
+      pushToast(
+        'info',
+        uiLanguage === 'bn' ? 'অনুরোধটি বাতিল করা হয়েছে।' : 'Approval request rejected.'
+      );
+    },
+    [
+      actualRole,
+      adminApprovalRequests,
+      authUser,
+      currentProfile?.fullName,
+      pushToast,
+      triggerNotification,
+      uiLanguage,
+    ]
+  );
+
   const submitLateAlarmReason = useCallback(
     async (notificationId: string, reason: string) => {
       const cleanReason = reason.trim().slice(0, 500);
@@ -7190,6 +7490,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setLeaves(nextLeaves);
                 setCertificates(nextCertificates);
                 setNotifications(mergeIncomingNotifications(nextNotifications));
+                const remoteApprovals = (
+                  parsed as { adminApprovalRequests?: AdminApprovalRequest[] }
+                ).adminApprovalRequests;
+                if (Array.isArray(remoteApprovals)) {
+                  const mergedApprovals = mergeAdminApprovalRequests(
+                    loadAdminApprovalRequests(),
+                    remoteApprovals
+                  );
+                  saveAdminApprovalRequests(mergedApprovals);
+                  setAdminApprovalRequests(mergedApprovals);
+                }
                 setPhoneRegistry(nextPhoneRegistry);
 
                 void persistSchoolSettingsLocally(nextSettings);
@@ -7319,6 +7630,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     leaves,
     certificates,
     notifications,
+    adminApprovalRequests,
     phoneRegistry,
     toasts,
     pushToast,
@@ -7384,6 +7696,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     markNotificationRead,
     markAllNotificationsRead,
     submitLateAlarmReason,
+    submitAdminApprovalRequest,
+    approveAdminApprovalRequest,
+    rejectAdminApprovalRequest,
     exportSchoolBackup,
     restoreSchoolBackup,
     cloudSyncStatus,

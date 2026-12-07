@@ -20,6 +20,10 @@ import {
   normalizeStructuredAddress,
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
+import {
+  ADMIN_APPROVAL_ALERT_MESSAGES,
+  getAdminApprovalAlertMessage,
+} from '../../lib/adminApproval';
 import { collectPersonNidDocuments, computePersonAttendanceStats } from '../../lib/performance';
 import { buildStudentQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrDownload';
 import {
@@ -57,12 +61,23 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     students,
     attendance,
     leaves,
+    adminApprovalRequests,
     addStudent,
     updateStudent,
-    deleteStudent,
+    submitAdminApprovalRequest,
     pushToast,
     openEntityProfile,
   } = useSchool();
+
+  const pendingDeleteStudentIds = useMemo(
+    () =>
+      new Set(
+        adminApprovalRequests
+          .filter((r) => r.type === 'DELETE_STUDENT' && r.status === 'PENDING')
+          .map((r) => r.targetId)
+      ),
+    [adminApprovalRequests]
+  );
 
   const [classFilter, setClassFilter] = useState<string>(
     initialClassFilter && CLASS_LIST.includes(initialClassFilter as (typeof CLASS_LIST)[number])
@@ -1023,14 +1038,21 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                           </button>
                         )}
                         {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(s)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            {tx(language, 'Delete', 'মুছুন')}
-                          </button>
+                          pendingDeleteStudentIds.has(s.id) ? (
+                            <span className="min-h-[36px] px-3 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(s)}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {tx(language, 'Delete', 'মুছুন')}
+                            </button>
+                          )
                         )}
                       </div>
                     </div>
@@ -1063,18 +1085,62 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={tx(language, 'Permanently Delete Student?', 'শিক্ষার্থী স্থায়ীভাবে মুছে ফেলবেন?')}
-        message={tx(
+        title={tx(
           language,
-          `Are you sure you want to permanently delete "${deleteTarget?.fullName}" from the student directory?`,
-          `আপনি কি নিশ্চিত যে "${deleteTarget?.fullNameBn || deleteTarget?.fullName}"-কে শিক্ষার্থী তালিকা থেকে স্থায়ীভাবে মুছে ফেলতে চান?`
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleBn
         )}
-        confirmLabel={tx(language, 'Delete Permanently', 'স্থায়ীভাবে মুছুন')}
-        onCancel={() => setDeleteTarget(null)}
+        message={
+          deleteTarget
+            ? `${getAdminApprovalAlertMessage('DELETE_STUDENT', language)} (${
+                language === 'bn'
+                  ? deleteTarget.fullNameBn || deleteTarget.fullName
+                  : deleteTarget.fullName
+              } · ${localizeClassName(deleteTarget.className, language)} · ${tx(
+                language,
+                `Roll ${deleteTarget.rollNumber}`,
+                `রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')}`
+              )})`
+            : ''
+        }
+        confirmLabel={tx(
+          language,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmEn,
+          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmBn
+        )}
+        destructive
+        busy={busy}
+        onCancel={() => !busy && setDeleteTarget(null)}
         onConfirm={async () => {
-          if (deleteTarget) {
-            await deleteStudent(deleteTarget);
+          if (!deleteTarget) return;
+          setBusy(true);
+          try {
+            const details =
+              language === 'bn'
+                ? `শিক্ষার্থী: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${localizeClassName(deleteTarget.className, 'bn')} · রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')} (ID: ${deleteTarget.id})`
+                : `Student: ${deleteTarget.fullName} · ${deleteTarget.className} · Roll ${deleteTarget.rollNumber} (ID: ${deleteTarget.id})`;
+            await submitAdminApprovalRequest({
+              actionType: 'DELETE_STUDENT',
+              targetId: deleteTarget.id,
+              details,
+              payload: {
+                kind: 'DELETE_STUDENT',
+                studentId: deleteTarget.id,
+                fullName: deleteTarget.fullName,
+                className: deleteTarget.className,
+                rollNumber: deleteTarget.rollNumber,
+              },
+            });
             setDeleteTarget(null);
+          } catch (err) {
+            pushToast(
+              'error',
+              err instanceof Error
+                ? err.message
+                : tx(language, 'Unable to send delete request', 'ডিলিট অনুরোধ পাঠানো যায়নি')
+            );
+          } finally {
+            setBusy(false);
           }
         }}
       />

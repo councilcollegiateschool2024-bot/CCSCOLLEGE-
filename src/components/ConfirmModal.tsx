@@ -65,7 +65,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         </div>
 
         <div className="px-5 py-4">
-          <p className="text-sm text-[#050505] leading-relaxed">{message}</p>
+          <p className="text-sm text-[#050505] leading-relaxed whitespace-pre-line">{message}</p>
         </div>
 
         <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 bg-[#F7F8FA] border-t border-[#E4E6EB]">

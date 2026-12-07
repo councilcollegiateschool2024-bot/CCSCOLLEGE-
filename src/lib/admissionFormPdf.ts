@@ -377,8 +377,8 @@ export async function renderAdmissionFormA4(
   const schoolAddress =
     stripRangpurFromAddress(settings.address) || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon';
   const schoolCode = settings.schoolCode || '491957';
-  const emisCode = settings.emisCode || '00702040143';
-  const eiin = settings.eiin || '108452';
+  const rawEmis = String(settings.emisCode || '').trim();
+  const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const establishedYear = settings.establishedYear || '2024';
   const headteacherName = settings.headteacherName || '';
 
@@ -467,7 +467,6 @@ export async function renderAdmissionFormA4(
 
   const codeParts: string[] = [];
   if (establishedYear) codeParts.push(`ESTD-${establishedYear}`);
-  if (eiin) codeParts.push(`EIIN: ${eiin}`);
   if (schoolCode) codeParts.push(`School Code: ${schoolCode}`);
   if (emisCode) codeParts.push(`EMIS: ${emisCode}`);
   if (codeParts.length > 0) {

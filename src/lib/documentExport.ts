@@ -337,15 +337,11 @@ export function getDualSchoolCodes(
   eiinLabel: string;
   schoolCodeLabel: string;
 } {
-  const eiinRaw = String(settings.eiin || '108452').trim();
   const schoolCodeRaw = String(settings.schoolCode || '491957').trim();
   return {
-    eiinValue: fmtDigits(eiinRaw, language),
+    eiinValue: '',
     schoolCodeValue: fmtDigits(schoolCodeRaw, language),
-    eiinLabel:
-      language === 'bn'
-        ? `ইআইআইএন (EIIN): ${fmtDigits(eiinRaw, 'bn')}`
-        : `EIIN: ${eiinRaw}`,
+    eiinLabel: '',
     schoolCodeLabel:
       language === 'bn'
         ? `বিদ্যালয় কোড: ${fmtDigits(schoolCodeRaw, 'bn')}`
