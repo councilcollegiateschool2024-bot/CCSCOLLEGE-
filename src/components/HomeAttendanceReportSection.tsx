@@ -21,9 +21,11 @@ import {
   formatDisplayMobile,
   getCurrentHHMM,
   getTodayISO,
+  normalizeLocalDateISO,
   parseTimeToMinutes,
   sanitizeTelHref,
   sortPersonnelHeadteacherFirst,
+  toLocalDateISO,
 } from '../lib/utils';
 import { findLinkedUserForStaff } from '../lib/performance';
 import {
@@ -38,7 +40,14 @@ import {
 type ReportPeriod = 'daily' | 'monthly' | 'yearly';
 type LookupRole = '' | 'teacher' | 'student';
 type AbsentListFilter = 'all' | 'student' | 'staff';
-type DayAttendanceStatus = 'present' | 'late' | 'absent' | 'leave' | 'holiday' | 'no_record';
+type DayAttendanceStatus =
+  | 'present'
+  | 'late'
+  | 'absent'
+  | 'leave'
+  | 'pending'
+  | 'holiday'
+  | 'no_record';
 
 /**
  * Classifies an attendance record strictly by check-in time vs school time rules:
@@ -70,9 +79,18 @@ export function classifyAttendanceByTime(
   return rec.status;
 }
 
+function parseLocalDate(dateISO: string): Date | null {
+  const clean = normalizeLocalDateISO(dateISO);
+  if (!clean) return null;
+  const [y, m, d] = clean.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const dt = new Date(y, m - 1, d);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
 function isFridayISO(dateISO: string): boolean {
-  const dt = new Date(`${dateISO}T00:00:00`);
-  return !Number.isNaN(dt.getTime()) && dt.getDay() === 5;
+  const dt = parseLocalDate(dateISO);
+  return dt !== null && dt.getDay() === 5;
 }
 
 function pad2(n: number): string {
@@ -80,10 +98,10 @@ function pad2(n: number): string {
 }
 
 function addDaysISO(dateISO: string, delta: number): string {
-  const dt = new Date(`${dateISO}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return getTodayISO();
+  const dt = parseLocalDate(dateISO);
+  if (!dt) return getTodayISO();
   dt.setDate(dt.getDate() + delta);
-  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  return toLocalDateISO(dt);
 }
 
 function shiftMonthYYYYMM(ym: string, delta: number): string {
@@ -134,7 +152,7 @@ interface ResolvedDayCell {
   outTime?: string;
   isBypassPresent?: boolean;
   bypassReason?: string;
-  source: 'attendance' | 'leave' | 'auto_absent' | 'holiday' | 'none';
+  source: 'attendance' | 'leave' | 'auto_absent' | 'pending' | 'holiday' | 'none';
 }
 
 interface SelectedPersonInfo {
@@ -142,6 +160,7 @@ interface SelectedPersonInfo {
   id: string;
   name: string;
   subtitle: string;
+  className?: string;
   phoneDisplay: string;
   telHref: string | null;
   avatarUrl?: string;
@@ -166,9 +185,17 @@ interface AbsentTodayEntry {
   reasonBn: string;
 }
 
+function rankAttendanceStatus(status: 'present' | 'late' | 'absent' | 'leave'): number {
+  if (status === 'present') return 4;
+  if (status === 'late') return 3;
+  if (status === 'leave') return 2;
+  return 1;
+}
+
 function resolvePersonDayStatus(
   person: {
     kind: 'staff' | 'student';
+    className?: string;
     matchIds: Set<string>;
     matchNameLower: string;
   },
@@ -177,39 +204,54 @@ function resolvePersonDayStatus(
   approvedLeaves: LeaveRecord[],
   schoolActiveDates: Set<string>,
   todayISO: string,
+  isTodayPastCutoff: boolean,
   settings: SchoolSettings
 ): ResolvedDayCell {
   const dayRecs = recordsByDate.get(dateISO) || [];
-  const matchedRec = dayRecs.find((r) => {
-    if (r.targetType !== person.kind) return false;
-    if (person.matchIds.has(r.targetId)) return true;
-    if (
-      person.kind === 'staff' &&
-      r.targetName &&
-      r.targetName.trim().toLowerCase() === person.matchNameLower
-    ) {
-      return true;
-    }
-    return false;
-  });
+  let bestRec: AttendanceRecord | null = null;
+  let bestStatus: 'present' | 'late' | 'absent' | 'leave' = 'absent';
+  let bestRank = 0;
 
-  if (matchedRec) {
-    const classified = classifyAttendanceByTime(matchedRec, settings);
+  for (const r of dayRecs) {
+    if (r.targetType !== person.kind) continue;
+    let isMatch = person.matchIds.has(r.targetId);
+    if (!isMatch && r.targetName && r.targetName.trim().toLowerCase() === person.matchNameLower) {
+      if (person.kind === 'staff') {
+        isMatch = true;
+      } else if (
+        person.className &&
+        r.className &&
+        r.className.trim().toLowerCase() === person.className.trim().toLowerCase()
+      ) {
+        isMatch = true;
+      }
+    }
+    if (!isMatch) continue;
+    const classified = classifyAttendanceByTime(r, settings);
+    const rnk = rankAttendanceStatus(classified);
+    if (!bestRec || rnk >= bestRank) {
+      bestRec = r;
+      bestStatus = classified;
+      bestRank = rnk;
+    }
+  }
+
+  if (bestRec) {
     return {
       dateISO,
-      status: classified,
-      inTime: matchedRec.inTime,
-      outTime: matchedRec.outTime,
-      isBypassPresent: matchedRec.isBypassPresent,
-      bypassReason: matchedRec.bypassReason,
+      status: bestStatus,
+      inTime: bestRec.inTime,
+      outTime: bestRec.outTime,
+      isBypassPresent: bestRec.isBypassPresent,
+      bypassReason: bestRec.bypassReason,
       source: 'attendance',
     };
   }
 
   if (person.kind === 'staff') {
     const matchedLeave = approvedLeaves.find((lv) => {
-      const start = lv.startDate || '';
-      const end = lv.endDate || lv.startDate || '';
+      const start = normalizeLocalDateISO(lv.startDate);
+      const end = normalizeLocalDateISO(lv.endDate || lv.startDate);
       if (!start || dateISO < start || dateISO > end) return false;
       if (lv.applicantId && person.matchIds.has(lv.applicantId)) return true;
       if (
@@ -245,7 +287,24 @@ function resolvePersonDayStatus(
     };
   }
 
-  if (dateISO === todayISO || schoolActiveDates.has(dateISO)) {
+  // TODAY: NEVER mark unchecked-in persons as Absent before the configured Cutoff Time passes
+  if (dateISO === todayISO) {
+    if (!isTodayPastCutoff) {
+      return {
+        dateISO,
+        status: 'pending',
+        source: 'pending',
+      };
+    }
+    return {
+      dateISO,
+      status: 'absent',
+      source: 'auto_absent',
+    };
+  }
+
+  // PAST WORKING DAY: Only mark Absent if school actually took attendance on that date
+  if (schoolActiveDates.has(dateISO)) {
     return {
       dateISO,
       status: 'absent',
@@ -276,15 +335,20 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
   const isBn = language === 'bn';
   const isStudent = effectiveRole === 'student';
-  const todayISO = getTodayISO();
 
-  const [liveHHMM, setLiveHHMM] = useState<string>(() => getCurrentHHMM());
+  const [liveClock, setLiveClock] = useState<{ todayISO: string; hhmm: string }>(() => ({
+    todayISO: getTodayISO(),
+    hhmm: getCurrentHHMM(),
+  }));
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setLiveHHMM(getCurrentHHMM());
-    }, 30000);
+      setLiveClock({ todayISO: getTodayISO(), hhmm: getCurrentHHMM() });
+    }, 20000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const todayISO = liveClock.todayISO;
+  const liveHHMM = liveClock.hhmm;
 
   // Cascading Role-Based Lookup State (Strictly empty by default — no default individual report)
   const [lookupRole, setLookupRole] = useState<LookupRole>('');
@@ -334,14 +398,15 @@ export const HomeAttendanceReportSection: React.FC = () => {
     [students]
   );
 
-  // Pre-index attendance records by date for instant lookup across calendars & consecutive absence walks
+  // Pre-index attendance records by strict local YYYY-MM-DD date for instant lookup
   const recordsByDate = useMemo(() => {
     const map = new Map<string, AttendanceRecord[]>();
     for (const rec of attendance) {
-      if (!rec.date) continue;
-      const list = map.get(rec.date);
+      const cleanDate = normalizeLocalDateISO(rec.date);
+      if (!cleanDate) continue;
+      const list = map.get(cleanDate);
       if (list) list.push(rec);
-      else map.set(rec.date, [rec]);
+      else map.set(cleanDate, [rec]);
     }
     return map;
   }, [attendance]);
@@ -349,7 +414,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const schoolActiveDates = useMemo(() => {
     const set = new Set<string>();
     for (const rec of attendance) {
-      if (rec.date) set.add(rec.date);
+      const cleanDate = normalizeLocalDateISO(rec.date);
+      if (cleanDate) set.add(cleanDate);
     }
     return set;
   }, [attendance]);
@@ -359,19 +425,19 @@ export const HomeAttendanceReportSection: React.FC = () => {
     [leaves]
   );
 
-  // Sorted descending list of working school dates <= todayISO (for Consecutive Absence calculation)
+  // Sorted descending list of finalized working school dates <= todayISO (for Consecutive Absence calculation)
   const workingDatesDesc = useMemo(() => {
     const set = new Set<string>();
     for (const d of schoolActiveDates) {
-      if (d <= todayISO && !isFridayISO(d)) {
+      if (d < todayISO && !isFridayISO(d)) {
         set.add(d);
       }
     }
-    if (!isFridayISO(todayISO)) {
+    if (!isFridayISO(todayISO) && isTodayPastCutoff) {
       set.add(todayISO);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [schoolActiveDates, todayISO]);
+  }, [isTodayPastCutoff, schoolActiveDates, todayISO]);
 
   // Helper to construct match descriptors for any staff member or student
   const buildStaffPerson = (st: StaffMember): SelectedPersonInfo => {
@@ -379,8 +445,12 @@ export const HomeAttendanceReportSection: React.FC = () => {
     const matchIds = new Set<string>([st.id]);
     if (linked?.uid) matchIds.add(linked.uid);
     if (linked?.id) matchIds.add(linked.id);
-    const rawPhone = st.normalizedPhone || st.phoneNumber || linked?.normalizedPhone || linked?.phoneNumber || '';
-    const phoneDisplay = formatDisplayMobile(st.normalizedPhone || linked?.normalizedPhone, st.phoneNumber || linked?.phoneNumber);
+    const rawPhone =
+      st.normalizedPhone || st.phoneNumber || linked?.normalizedPhone || linked?.phoneNumber || '';
+    const phoneDisplay = formatDisplayMobile(
+      st.normalizedPhone || linked?.normalizedPhone,
+      st.phoneNumber || linked?.phoneNumber
+    );
     return {
       kind: 'staff',
       id: st.id,
@@ -411,6 +481,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
       id: stu.id,
       name: (isBn && stu.fullNameBn ? stu.fullNameBn : stu.fullName) || stu.fullName,
       subtitle: `${localizeClassName(stu.className, language)} · ${tx(language, 'Roll', 'রোল')} ${fmtNum(stu.rollNumber)}`,
+      className: stu.className,
       phoneDisplay,
       telHref: sanitizeTelHref(rawPhone),
       avatarUrl: stu.avatarUrl,
@@ -427,17 +498,21 @@ export const HomeAttendanceReportSection: React.FC = () => {
     let staffPresent = 0;
     let staffLate = 0;
     let staffAbsent = 0;
+    let staffPending = 0;
     let studentPresent = 0;
     let studentLate = 0;
     let studentAbsent = 0;
+    let studentPending = 0;
 
     const absentees: AbsentTodayEntry[] = [];
 
     const computeConsecutiveAbsentDays = (person: SelectedPersonInfo): number => {
+      const datesToWalk =
+        workingDatesDesc[0] === todayISO ? workingDatesDesc : [todayISO, ...workingDatesDesc];
       let streak = 0;
-      const limit = Math.min(workingDatesDesc.length, 60);
+      const limit = Math.min(datesToWalk.length, 60);
       for (let i = 0; i < limit; i++) {
-        const d = workingDatesDesc[i];
+        const d = datesToWalk[i];
         const cell = resolvePersonDayStatus(
           person,
           d,
@@ -445,6 +520,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
           approvedLeaves,
           schoolActiveDates,
           todayISO,
+          isTodayPastCutoff,
           settings
         );
         if (cell.status === 'absent') {
@@ -465,6 +541,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
         approvedLeaves,
         schoolActiveDates,
         todayISO,
+        isTodayPastCutoff,
         settings
       );
 
@@ -472,6 +549,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
         staffPresent += 1;
       } else if (cell.status === 'late') {
         staffLate += 1;
+      } else if (cell.status === 'pending') {
+        staffPending += 1;
       } else if (cell.status === 'absent') {
         staffAbsent += 1;
         const streak = computeConsecutiveAbsentDays(person);
@@ -480,17 +559,13 @@ export const HomeAttendanceReportSection: React.FC = () => {
             ? cell.inTime
               ? `Checked in after ${cutoffTimeStr} (${cell.inTime})`
               : 'Marked Absent'
-            : isTodayPastCutoff
-              ? `No check-in before ${cutoffTimeStr}`
-              : 'Not Checked In Today';
+            : `No check-in before ${cutoffTimeStr}`;
         const reasonBn =
           cell.source === 'attendance'
             ? cell.inTime
               ? `${fmtDigits(cutoffTimeStr, 'bn')}-এর পরে প্রবেশ (${fmtDigits(cell.inTime, 'bn')})`
               : 'অনুপস্থিত চিহ্নিত'
-            : isTodayPastCutoff
-              ? `${fmtDigits(cutoffTimeStr, 'bn')}-এর আগে হাজিরা নেই`
-              : 'আজ হাজিরা দেননি';
+            : `${fmtDigits(cutoffTimeStr, 'bn')}-এর আগে হাজিরা নেই`;
         absentees.push({
           key: `staff_${st.id}`,
           kind: 'staff',
@@ -515,6 +590,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
         approvedLeaves,
         schoolActiveDates,
         todayISO,
+        isTodayPastCutoff,
         settings
       );
 
@@ -522,6 +598,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
         studentPresent += 1;
       } else if (cell.status === 'late') {
         studentLate += 1;
+      } else if (cell.status === 'pending') {
+        studentPending += 1;
       } else if (cell.status === 'absent') {
         studentAbsent += 1;
         const streak = computeConsecutiveAbsentDays(person);
@@ -530,17 +608,13 @@ export const HomeAttendanceReportSection: React.FC = () => {
             ? cell.inTime
               ? `Checked in after ${cutoffTimeStr} (${cell.inTime})`
               : 'Marked Absent'
-            : isTodayPastCutoff
-              ? `No check-in before ${cutoffTimeStr}`
-              : 'Not Checked In Today';
+            : `No check-in before ${cutoffTimeStr}`;
         const reasonBn =
           cell.source === 'attendance'
             ? cell.inTime
               ? `${fmtDigits(cutoffTimeStr, 'bn')}-এর পরে প্রবেশ (${fmtDigits(cell.inTime, 'bn')})`
               : 'অনুপস্থিত চিহ্নিত'
-            : isTodayPastCutoff
-              ? `${fmtDigits(cutoffTimeStr, 'bn')}-এর আগে হাজিরা নেই`
-              : 'আজ হাজিরা দেননি';
+            : `${fmtDigits(cutoffTimeStr, 'bn')}-এর আগে হাজিরা নেই`;
         absentees.push({
           key: `student_${stu.id}`,
           kind: 'student',
@@ -585,6 +659,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
         totalAbsent: staffAbsent + studentAbsent,
         staffAbsent,
         studentAbsent,
+        totalPending: staffPending + studentPending,
       },
       todayAbsenceList: absentees,
     };
@@ -660,6 +735,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
       approvedLeaves,
       schoolActiveDates,
       todayISO,
+      isTodayPastCutoff,
       settings
     );
 
@@ -685,6 +761,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
         approvedLeaves,
         schoolActiveDates,
         todayISO,
+        isTodayPastCutoff,
         settings
       );
       monthCells.push(cell);
@@ -730,6 +807,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
           approvedLeaves,
           schoolActiveDates,
           todayISO,
+          isTodayPastCutoff,
           settings
         );
         if (cell.status === 'present') mp += 1;
@@ -782,6 +860,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
   }, [
     approvedLeaves,
     calendarClickedDate,
+    isTodayPastCutoff,
     recordsByDate,
     schoolActiveDates,
     selectedDate,
@@ -831,6 +910,12 @@ export const HomeAttendanceReportSection: React.FC = () => {
           text: tx(language, 'Approved Leave', 'অনুমোদিত ছুটি'),
           colorClass: 'text-[#1877F2]',
           cellBg: 'bg-[#E7F3FF] border-blue-200 text-[#0B3B8C]',
+        };
+      case 'pending':
+        return {
+          text: tx(language, 'Pending / Not Yet Checked In', 'অপেক্ষমাণ / এখনো হাজিরা দেননি'),
+          colorClass: 'text-slate-600',
+          cellBg: 'bg-slate-50 border-slate-200 text-slate-700',
         };
       case 'holiday':
         return {
@@ -1409,8 +1494,13 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 {fmtNum(todaySummary.totalAbsent)}
               </p>
               <p className="text-[11px] font-semibold text-rose-700/80 mt-1">
-                {fmtNum(todaySummary.staffAbsent)} {tx(language, 'Teachers', 'শিক্ষক')} ·{' '}
-                {fmtNum(todaySummary.studentAbsent)} {tx(language, 'Students', 'শিক্ষার্থী')}
+                {!isTodayPastCutoff && todaySummary.totalPending > 0
+                  ? tx(
+                      language,
+                      `Pending check-in: ${todaySummary.totalPending} (Cutoff ${cutoffTimeStr})`,
+                      `অপেক্ষমাণ: ${fmtNum(todaySummary.totalPending)} জন (কাট-অফ ${fmtNum(cutoffTimeStr)})`
+                    )
+                  : `${fmtNum(todaySummary.staffAbsent)} ${tx(language, 'Teachers', 'শিক্ষক')} · ${fmtNum(todaySummary.studentAbsent)} ${tx(language, 'Students', 'শিক্ষার্থী')}`}
               </p>
             </div>
             <div className="w-11 h-11 rounded-xl bg-rose-600/10 text-rose-700 flex items-center justify-center shrink-0">
@@ -1594,174 +1684,199 @@ export const HomeAttendanceReportSection: React.FC = () => {
         {selectedPerson && renderIndividualReportPanel()}
       </section>
 
-      {/* 3. TODAY'S DAILY ABSENCE LIST (আজকের অনুপস্থিত তালিকা) AT THE BOTTOM */}
-      <section className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-[#E4E6EB] space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-extrabold text-[#050505] flex items-center gap-2">
-                <Users className="w-4 h-4 text-rose-600" />
+      {/* 3. TODAY'S DAILY ABSENCE LIST (HIDDEN COMPLETELY WHEN AN INDIVIDUAL REPORT IS OPEN) */}
+      {!selectedPerson && (
+        <section className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-[#E4E6EB] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-extrabold text-[#050505] flex items-center gap-2">
+                  <Users className="w-4 h-4 text-rose-600" />
+                  {tx(
+                    language,
+                    "Today's Daily Absence List",
+                    'আজকের অনুপস্থিত তালিকা'
+                  )}
+                  <span className="text-xs font-extrabold font-mono-num tabular-nums text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-0.5">
+                    {fmtNum(todayAbsenceList.length)}
+                  </span>
+                </h3>
+                <p className="text-xs text-[#65676B] mt-0.5">
+                  {!isTodayPastCutoff
+                    ? tx(
+                        language,
+                        `Cutoff time (${cutoffTimeStr}) not reached yet — automatic absent marking starts after ${cutoffTimeStr}.`,
+                        `কাট-অফ সময় (${fmtNum(cutoffTimeStr)}) এখনো শেষ হয়নি — ${fmtNum(cutoffTimeStr)}-এর পর স্বয়ংক্রিয় অনুপস্থিত তালিকা তৈরি হবে।`
+                      )
+                    : tx(
+                        language,
+                        'Students and teachers absent today with consecutive absence alerts and direct one-tap calling.',
+                        'আজ অনুপস্থিত সকল শিক্ষার্থী ও শিক্ষকের তালিকা — ধারাবাহিক অনুপস্থিতির সতর্কতা ও সরাসরি কল করার সুবিধা সহ।'
+                      )}
+                </p>
+              </div>
+
+              {/* Category Filter Buttons */}
+              <div className="inline-flex bg-[#F0F2F5] rounded-xl p-1 gap-1 self-start sm:self-auto">
+                {(
+                  [
+                    ['all', `${tx(language, 'All', 'সকল')} (${fmtNum(todayAbsenceList.length)})`],
+                    [
+                      'student',
+                      `${tx(language, 'Students', 'শিক্ষার্থী')} (${fmtNum(todaySummary.studentAbsent)})`,
+                    ],
+                    [
+                      'staff',
+                      `${tx(language, 'Teachers', 'শিক্ষক')} (${fmtNum(todaySummary.staffAbsent)})`,
+                    ],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAbsentFilter(key)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                      absentFilter === key
+                        ? 'bg-[#0B3B8C] text-white'
+                        : 'text-[#65676B] hover:text-[#050505]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {todayAbsenceList.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#65676B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={absentSearch}
+                  onChange={(e) => setAbsentSearch(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    'Filter absent list by name, class, roll, or mobile...',
+                    'নাম, শ্রেণি, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন...'
+                  )}
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs sm:text-sm font-semibold text-[#050505] placeholder:text-[#8A8D91] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                />
+              </div>
+            )}
+          </div>
+
+          {isFridayISO(todayISO) && todayAbsenceList.length === 0 ? (
+            <div className="p-6 text-center text-xs sm:text-sm text-emerald-700 font-bold">
+              {tx(
+                language,
+                'Today is Friday — Weekly School Holiday. No absences recorded.',
+                'আজ শুক্রবার — সাপ্তাহিক বিদ্যালয় ছুটি। কোনো অনুপস্থিতি নেই।'
+              )}
+            </div>
+          ) : !isTodayPastCutoff && todayAbsenceList.length === 0 ? (
+            <div className="p-6 text-center space-y-1">
+              <p className="text-xs sm:text-sm text-[#050505] font-bold">
                 {tx(
                   language,
-                  "Today's Daily Absence List",
-                  'আজকের অনুপস্থিত তালিকা'
+                  `Cutoff time (${cutoffTimeStr}) has not been reached yet.`,
+                  `কাট-অফ সময় (${fmtNum(cutoffTimeStr)}) এখনো অতিক্রম করেনি।`
                 )}
-                <span className="text-xs font-extrabold font-mono-num tabular-nums text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-0.5">
-                  {fmtNum(todayAbsenceList.length)}
-                </span>
-              </h3>
-              <p className="text-xs text-[#65676B] mt-0.5">
+              </p>
+              <p className="text-xs text-[#65676B]">
                 {tx(
                   language,
-                  'Students and teachers absent today with consecutive absence alerts and direct one-tap calling.',
-                  'আজ অনুপস্থিত সকল শিক্ষার্থী ও শিক্ষকের তালিকা — ধারাবাহিক অনুপস্থিতির সতর্কতা ও সরাসরি কল করার সুবিধা সহ।'
+                  `${todaySummary.totalPending} student(s)/teacher(s) are currently Pending check-in and are not marked Absent yet.`,
+                  `বর্তমানে ${fmtNum(todaySummary.totalPending)} জন শিক্ষার্থী/শিক্ষকের হাজিরা অপেক্ষমাণ রয়েছে এবং এখনো অনুপস্থিত হিসেবে গণ্য করা হয়নি।`
                 )}
               </p>
             </div>
-
-            {/* Category Filter Buttons */}
-            <div className="inline-flex bg-[#F0F2F5] rounded-xl p-1 gap-1 self-start sm:self-auto">
-              {(
-                [
-                  ['all', `${tx(language, 'All', 'সকল')} (${fmtNum(todayAbsenceList.length)})`],
-                  [
-                    'student',
-                    `${tx(language, 'Students', 'শিক্ষার্থী')} (${fmtNum(todaySummary.studentAbsent)})`,
-                  ],
-                  [
-                    'staff',
-                    `${tx(language, 'Teachers', 'শিক্ষক')} (${fmtNum(todaySummary.staffAbsent)})`,
-                  ],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setAbsentFilter(key)}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
-                    absentFilter === key
-                      ? 'bg-[#0B3B8C] text-white'
-                      : 'text-[#65676B] hover:text-[#050505]'
-                  }`}
+          ) : filteredAbsenceList.length === 0 ? (
+            <div className="p-6 text-center text-xs sm:text-sm text-[#65676B] font-semibold">
+              {todayAbsenceList.length === 0
+                ? tx(
+                    language,
+                    'Everyone is present or on approved leave today.',
+                    'আজ সকল শিক্ষক ও শিক্ষার্থী উপস্থিত অথবা অনুমোদিত ছুটিতে আছেন।'
+                  )
+                : tx(
+                    language,
+                    'No absent person matches your search filter.',
+                    'আপনার অনুসন্ধানের সাথে মিলে এমন কেউ পাওয়া যায়নি।'
+                  )}
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E4E6EB]">
+              {filteredAbsenceList.map((entry) => (
+                <div
+                  key={entry.key}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F7F8FA] transition-colors"
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openEntityProfile(
+                            entry.kind === 'staff'
+                              ? { kind: 'staff', staffId: entry.entityId }
+                              : { kind: 'student', studentId: entry.entityId }
+                          )
+                        }
+                        className="text-sm font-extrabold text-[#050505] hover:text-[#1877F2] text-left truncate max-w-full"
+                      >
+                        {entry.name}
+                      </button>
 
-          {todayAbsenceList.length > 0 && (
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#65676B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={absentSearch}
-                onChange={(e) => setAbsentSearch(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'Filter absent list by name, class, roll, or mobile...',
-                  'নাম, শ্রেণি, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন...'
-                )}
-                className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs sm:text-sm font-semibold text-[#050505] placeholder:text-[#8A8D91] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-              />
-            </div>
-          )}
-        </div>
+                      {/* Prominent Red Consecutive Absence Counter Badge for >= 2 consecutive days */}
+                      {entry.consecutiveAbsentDays >= 2 && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold font-mono-num tabular-nums whitespace-nowrap shrink-0">
+                          {isBn
+                            ? `${fmtDigits(entry.consecutiveAbsentDays, 'bn')} দিন অনুপস্থিত`
+                            : `${entry.consecutiveAbsentDays} Days Absent`}
+                        </span>
+                      )}
+                    </div>
 
-        {isFridayISO(todayISO) && todayAbsenceList.length === 0 ? (
-          <div className="p-6 text-center text-xs sm:text-sm text-emerald-700 font-bold">
-            {tx(
-              language,
-              'Today is Friday — Weekly School Holiday. No absences recorded.',
-              'আজ শুক্রবার — সাপ্তাহিক বিদ্যালয় ছুটি। কোনো অনুপস্থিতি নেই।'
-            )}
-          </div>
-        ) : filteredAbsenceList.length === 0 ? (
-          <div className="p-6 text-center text-xs sm:text-sm text-[#65676B] font-semibold">
-            {todayAbsenceList.length === 0
-              ? tx(
-                  language,
-                  'Everyone is present or on approved leave today.',
-                  'আজ সকল শিক্ষক ও শিক্ষার্থী উপস্থিত অথবা অনুমোদিত ছুটিতে আছেন।'
-                )
-              : tx(
-                  language,
-                  'No absent person matches your search filter.',
-                  'আপনার অনুসন্ধানের সাথে মিলে এমন কেউ পাওয়া যায়নি।'
-                )}
-          </div>
-        ) : (
-          <div className="divide-y divide-[#E4E6EB]">
-            {filteredAbsenceList.map((entry) => (
-              <div
-                key={entry.key}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F7F8FA] transition-colors"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openEntityProfile(
-                          entry.kind === 'staff'
-                            ? { kind: 'staff', staffId: entry.entityId }
-                            : { kind: 'student', studentId: entry.entityId }
-                        )
-                      }
-                      className="text-sm font-extrabold text-[#050505] hover:text-[#1877F2] text-left truncate max-w-full"
-                    >
-                      {entry.name}
-                    </button>
+                    <p className="text-xs text-[#65676B] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="font-semibold text-[#050505]">
+                        {entry.kind === 'staff'
+                          ? tx(language, 'Teacher/Staff', 'শিক্ষক/কর্মচারী')
+                          : tx(language, 'Student', 'শিক্ষার্থী')}
+                      </span>
+                      <span>·</span>
+                      <span>{entry.subtitle}</span>
+                      <span>·</span>
+                      <span className="text-rose-700 font-medium">
+                        {isBn ? entry.reasonBn : entry.reasonEn}
+                      </span>
+                    </p>
+                  </div>
 
-                    {/* Prominent Red Consecutive Absence Counter Badge for >= 2 consecutive days */}
-                    {entry.consecutiveAbsentDays >= 2 && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold font-mono-num tabular-nums whitespace-nowrap shrink-0">
-                        {isBn
-                          ? `${fmtDigits(entry.consecutiveAbsentDays, 'bn')} দিন অনুপস্থিত`
-                          : `${entry.consecutiveAbsentDays} Days Absent`}
+                  {/* Mobile Number + Direct One-Tap Call Action */}
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                    <span className="text-xs font-mono-num tabular-nums font-bold text-[#050505]">
+                      {entry.phoneDisplay || tx(language, 'No phone', 'নম্বর নেই')}
+                    </span>
+                    {entry.telHref ? (
+                      <a
+                        href={entry.telHref}
+                        className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                      >
+                        <Phone className="w-3.5 h-3.5 shrink-0" />
+                        {tx(language, 'Call', 'কল করুন')}
+                      </a>
+                    ) : (
+                      <span className="min-h-[40px] px-3 rounded-xl bg-[#F0F2F5] text-[#8A8D91] text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0">
+                        {tx(language, 'No Phone', 'ফোন নেই')}
                       </span>
                     )}
                   </div>
-
-                  <p className="text-xs text-[#65676B] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                    <span className="font-semibold text-[#050505]">
-                      {entry.kind === 'staff'
-                        ? tx(language, 'Teacher/Staff', 'শিক্ষক/কর্মচারী')
-                        : tx(language, 'Student', 'শিক্ষার্থী')}
-                    </span>
-                    <span>·</span>
-                    <span>{entry.subtitle}</span>
-                    <span>·</span>
-                    <span className="text-rose-700 font-medium">
-                      {isBn ? entry.reasonBn : entry.reasonEn}
-                    </span>
-                  </p>
                 </div>
-
-                {/* Mobile Number + Direct One-Tap Call Action */}
-                <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                  <span className="text-xs font-mono-num tabular-nums font-bold text-[#050505]">
-                    {entry.phoneDisplay || tx(language, 'No phone', 'নম্বর নেই')}
-                  </span>
-                  {entry.telHref ? (
-                    <a
-                      href={entry.telHref}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-colors"
-                    >
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
-                      {tx(language, 'Call', 'কল করুন')}
-                    </a>
-                  ) : (
-                    <span className="min-h-[40px] px-3 rounded-xl bg-[#F0F2F5] text-[#8A8D91] text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0">
-                      {tx(language, 'No Phone', 'ফোন নেই')}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

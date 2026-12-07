@@ -57,6 +57,7 @@ import { downloadUniversalBlob } from '../../lib/universalDownload';
 import {
   canAccessShortcut,
   getRoleLabel,
+  getTodayISO,
   getUiText,
   optimizeLogoImageFile,
   SCHOOL_LOGO_URL,
@@ -433,7 +434,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     const blob = new Blob([data], { type: 'application/json' });
     const outcome = await downloadUniversalBlob(
       blob,
-      `ccs-school-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      `ccs-school-backup-${getTodayISO()}.json`,
       'application/json'
     );
     if (outcome !== 'cancelled') {

@@ -505,12 +505,21 @@ export function calculateWorkAndOvertime(
   return { workMinutes, overtimeMinutes: 0 };
 }
 
-export function getTodayISO(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+export function toLocalDateISO(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function normalizeLocalDateISO(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+export function getTodayISO(): string {
+  return toLocalDateISO(new Date());
 }
 
 export function getCurrentHHMM(): string {

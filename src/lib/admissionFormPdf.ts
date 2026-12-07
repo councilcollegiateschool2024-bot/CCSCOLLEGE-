@@ -7,7 +7,7 @@ import {
   type StructuredAddress,
 } from '../types';
 import { formatStructuredAddress } from './bdLocations';
-import { formatDateDMY, resolveSchoolLogoUrl, stripRangpurFromAddress } from './utils';
+import { formatDateDMY, getTodayISO, resolveSchoolLogoUrl, stripRangpurFromAddress } from './utils';
 import { downloadUniversalBlob } from './universalDownload';
 
 function loadCanvasImage(src?: string | null): Promise<HTMLImageElement | null> {
@@ -503,7 +503,7 @@ export async function renderAdmissionFormA4(
   const appIdText = data.id ? data.id.toUpperCase() : 'DRAFT / PREVIEW';
   const appDateText = data.createdAt
     ? formatDateDMY(data.createdAt.slice(0, 10))
-    : formatDateDMY(new Date().toISOString().slice(0, 10));
+    : formatDateDMY(getTodayISO());
 
   ctx.fillStyle = '#1E293B';
   ctx.font = '700 13px "DM Sans", "Noto Sans Bengali", sans-serif';

@@ -34,6 +34,7 @@ import {
   formatDatesInTextDMY,
   formatTimestamp,
   generateSafeId,
+  getTodayISO,
   sanitizeTelHref,
 } from '../../lib/utils';
 import {
@@ -2270,7 +2271,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const today = new Date().toISOString().slice(0, 10);
+                                  const today = getTodayISO();
                                   setRoutineRowsDraft((prev) => [
                                     ...prev,
                                     {
