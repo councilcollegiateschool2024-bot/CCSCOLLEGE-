@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   Banknote,
   Bell,
   CalendarCheck,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCheck,
+  UserCircle,
   UserPlus,
   X,
   XCircle,
@@ -32,9 +34,14 @@ import {
   formatDatesInTextDMY,
   formatTimestamp,
   generateSafeId,
-  isUserAssignedClassTeacherForClass,
   sanitizeTelHref,
 } from '../../lib/utils';
+import {
+  isNotificationSeenByUser,
+  isNotificationVisibleToUser,
+  resolveNotificationActionTab,
+  sortNotificationsForUser,
+} from '../../lib/notificationEngine';
 import {
   createEmptySubjectsMap,
   formatExamTimeRange,
@@ -171,86 +178,38 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
   const [approveAdmissionTarget, setApproveAdmissionTarget] = useState<AdmissionRecord | null>(null);
 
-  const getNotifTimeMs = (value: unknown): number => {
-    if (!value) return 0;
-    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-    if (typeof value === 'string') {
-      const parsed = Date.parse(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    }
-    if (value instanceof Date) return value.getTime();
-    if (typeof value === 'object') {
-      const maybeTs = value as { toMillis?: () => number; seconds?: number; _seconds?: number };
-      if (typeof maybeTs.toMillis === 'function') {
-        try {
-          return maybeTs.toMillis();
-        } catch {
-          return 0;
-        }
-      }
-      if (typeof maybeTs.seconds === 'number') return maybeTs.seconds * 1000;
-      if (typeof maybeTs._seconds === 'number') return maybeTs._seconds * 1000;
-    }
-    return 0;
-  };
-
-  const relevant = useMemo(
-    () =>
-      notifications
-        .filter((n) => {
-          if (!canSeeFees && n.category === 'fee') return false;
-          if (n.targetUid === 'all' || n.targetUid === authUser?.uid) return true;
-          if (n.targetUid === 'headteacher' && effectiveRole === 'headteacher') return true;
-          if (n.targetUid === 'admin_only' && effectiveRole === 'admin') return true;
-          if (n.targetUid === 'admins' && isLeadership) return true;
-          if (
-            n.alarmType === 'consecutive_late_person' &&
-            n.lateTargetPhone &&
-            currentProfile?.normalizedPhone &&
-            n.lateTargetPhone === currentProfile.normalizedPhone
-          ) {
-            return true;
-          }
-          if (n.targetUid === 'late_managers') {
-            return (
-              isLeadership ||
-              n.assignedClassTeacherUid === authUser?.uid ||
-              isUserAssignedClassTeacherForClass(
-                settings,
-                n.lateTargetClass,
-                authUser?.uid,
-                currentProfile,
-                staff
-              )
-            );
-          }
-          return false;
-        })
-        .sort((a, b) => {
-          const aRead = a.isRead ? 1 : 0;
-          const bRead = b.isRead ? 1 : 0;
-          if (aRead !== bRead) return aRead - bRead; // Unread always stays on top; seen moves below
-          return getNotifTimeMs(b.createdAt) - getNotifTimeMs(a.createdAt); // Newest first within group
-        }),
-    [
-      authUser?.uid,
-      canSeeFees,
-      currentProfile,
-      effectiveRole,
-      isLeadership,
-      notifications,
-      settings,
-      staff,
-    ]
-  );
+  const relevant = useMemo(() => {
+    const visible = notifications.filter((n) =>
+      isNotificationVisibleToUser(n, {
+        userId: authUser?.uid,
+        role: effectiveRole,
+        normalizedPhone: currentProfile?.normalizedPhone,
+        canSeeFees,
+        isLeadership,
+        currentProfile,
+        settings,
+        staff,
+      })
+    );
+    return sortNotificationsForUser(visible, authUser?.uid);
+  }, [
+    authUser?.uid,
+    canSeeFees,
+    currentProfile,
+    effectiveRole,
+    isLeadership,
+    notifications,
+    settings,
+    staff,
+  ]);
 
   const unreadNotifications = useMemo(
-    () => relevant.filter((n) => !n.isRead),
-    [relevant]
+    () => relevant.filter((n) => !isNotificationSeenByUser(n, authUser?.uid)),
+    [authUser?.uid, relevant]
   );
   const seenNotifications = useMemo(
-    () => relevant.filter((n) => n.isRead),
-    [relevant]
+    () => relevant.filter((n) => isNotificationSeenByUser(n, authUser?.uid)),
+    [authUser?.uid, relevant]
   );
 
   // Always read the latest synced version of the open notification (for live reply updates)
@@ -285,6 +244,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         return { icon: <CalendarDays className="w-5 h-5 text-violet-600" />, bg: 'bg-violet-50' };
       case 'exam_routine':
         return { icon: <CalendarDays className="w-5 h-5 text-[#0B3B8C]" />, bg: 'bg-[#E7F3FF]' };
+      case 'result':
+        return { icon: <Award className="w-5 h-5 text-indigo-600" />, bg: 'bg-indigo-50' };
+      case 'profile':
+        return { icon: <UserCircle className="w-5 h-5 text-teal-600" />, bg: 'bg-teal-50' };
       default:
         return { icon: <ShieldCheck className="w-5 h-5 text-indigo-600" />, bg: 'bg-indigo-50' };
     }
@@ -419,7 +382,33 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     }
   };
 
-  const handleSelectNotification = async (n: NotificationRecord) => {
+  const navigateToActionTab = (n: NotificationRecord) => {
+    setSelectedNotif(null);
+    const target = resolveNotificationActionTab(n);
+    if (target === 'home') {
+      onNavigateTab('home');
+      return;
+    }
+    if (target === 'attendance') {
+      onNavigateTab('attendance');
+      return;
+    }
+    if (target === 'profile') {
+      onOpenSubPage('profile');
+      return;
+    }
+    if (target === 'notices') {
+      onOpenSubPage('notices');
+      return;
+    }
+    if (canAccessShortcut(effectiveRole, target)) {
+      onOpenSubPage(target as SubPageId);
+      return;
+    }
+    onNavigateTab('home');
+  };
+
+  const openNotificationDetailsModal = (n: NotificationRecord) => {
     setConfirmReject(false);
     setEditingAdmission(false);
     setEditingSchedule(false);
@@ -453,10 +442,30 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       }
     }
     setLateReasonDraft(n.lateReasonReply || '');
-    setSelectedNotif({ ...n, isRead: true });
-    if (!n.isRead) {
+    const uid = authUser?.uid;
+    const prevSeen = Array.isArray(n.seenByUserIds) ? n.seenByUserIds : [];
+    const nextSeen = uid && !prevSeen.includes(uid) ? [...prevSeen, uid] : prevSeen;
+    setSelectedNotif({ ...n, seenByUserIds: nextSeen });
+    if (!isNotificationSeenByUser(n, authUser?.uid)) {
       void markNotificationRead(n.id);
     }
+  };
+
+  const handleSelectNotification = async (n: NotificationRecord) => {
+    // 1. Immediately mark as seen for this user & persist so unseen badge drops and item moves down
+    if (!isNotificationSeenByUser(n, authUser?.uid)) {
+      void markNotificationRead(n.id);
+    }
+    // 2. For 3-day consecutive late alarms (which require inline reason reply), open the inline detail modal
+    if (
+      n.alarmType === 'consecutive_late_person' ||
+      n.alarmType === 'consecutive_late_management'
+    ) {
+      openNotificationDetailsModal(n);
+      return;
+    }
+    // 3. Navigate directly to the relevant screen (actionTab)
+    navigateToActionTab(n);
   };
 
   const handleSubmitLateReason = async (e: React.FormEvent) => {
@@ -490,20 +499,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   };
 
   const handleNavigateRelatedSection = (n: NotificationRecord) => {
-    setSelectedNotif(null);
-    if (n.category === 'notice') onOpenSubPage('notices');
-    else if (n.category === 'attendance') onNavigateTab('attendance');
-    else if (n.category === 'exam_schedule' || n.category === 'exam_routine') {
-      onOpenSubPage('exam_routine');
-    } else if (n.category === 'admission' && canAccessShortcut(effectiveRole, 'admission')) {
-      onOpenSubPage('admission');
-    } else if (n.category === 'leave' && canAccessShortcut(effectiveRole, 'leaves')) {
-      onOpenSubPage('leaves');
-    } else if (n.category === 'fee' && canSeeFees) {
-      onOpenSubPage('fees');
-    } else {
-      onNavigateTab('menu');
-    }
+    navigateToActionTab(n);
   };
 
   const handleApproveLinked = async () => {
@@ -654,24 +650,24 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
               {unreadCount > 0
                 ? tx(
                     language,
-                    `${unreadCount} unread updates · Tap any item for full details`,
-                    `${fmtDigits(unreadCount, 'bn')}টি অপঠিত বার্তা · বিস্তারিত দেখতে ক্লিক করুন`
+                    `${unreadCount} unread updates · Tap any item to open`,
+                    `${fmtDigits(unreadCount, 'bn')}টি অপঠিত বার্তা · খুলতে যেকোনোটিতে ট্যাপ করুন`
                   )
                 : tx(
                     language,
-                    'Tap any notification to open full details',
-                    'বিস্তারিত দেখতে যেকোনো নোটিফিকেশনে ক্লিক করুন'
+                    'Tap any notification to open the related section',
+                    'সংশ্লিষ্ট পাতায় যেতে যেকোনো নোটিফিকেশনে ট্যাপ করুন'
                   )}
             </p>
           </div>
           {unreadCount > 0 && (
             <button
               type="button"
-              onClick={() => void markAllNotificationsRead()}
-              className="min-h-[38px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              onClick={() => void markAllNotificationsRead(unreadNotifications.map((n) => n.id))}
+              className="min-h-[38px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0"
             >
               <CheckCheck className="w-4 h-4" />
-              {tx(language, 'Mark all read', 'সব পঠিত চিহ্নিত করুন')}
+              {tx(language, 'Mark All as Read', 'সব পঠিত চিহ্নিত করুন')}
             </button>
           )}
         </div>
@@ -687,8 +683,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             <p className="text-xs text-[#65676B]">
               {tx(
                 language,
-                'School notices, admission applications, leave requests, and attendance alerts appear here.',
-                'বিদ্যালয়ের নোটিশ, ভর্তি আবেদন, ছুটির আবেদন ও হাজিরা বার্তা এখানে প্রদর্শিত হবে।'
+                'School notices, admission applications, fee payments, exam routines, results, and attendance alerts appear here.',
+                'বিদ্যালয়ের নোটিশ, ভর্তি আবেদন, ফি পরিশোধ, পরীক্ষার রুটিন, ফলাফল ও হাজিরা বার্তা এখানে প্রদর্শিত হবে।'
               )}
             </p>
           </div>
@@ -696,7 +692,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
           <div>
             {(() => {
               const renderNotificationRow = (n: NotificationRecord) => {
-                const { icon, bg } = getIcon(n.category);
+                const isSeen = isNotificationSeenByUser(n, authUser?.uid);
+                const { icon, bg } = getIcon(n.type || n.category);
                 const linkedAdm =
                   n.category === 'admission' && n.relatedEntityId
                     ? admissions.find((a) => a.id === n.relatedEntityId)
@@ -705,12 +702,20 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                   n.category === 'exam_schedule' && n.relatedEntityId
                     ? examSchedules.find((s) => s.id === n.relatedEntityId)
                     : undefined;
+                const linkedRoutine =
+                  n.category === 'exam_routine' && n.relatedEntityId
+                    ? examRoutineSheets.find((s) => s.id === n.relatedEntityId)
+                    : undefined;
                 const isScheduleAdminAlert =
                   n.category === 'exam_schedule' &&
                   (n.targetUid === 'admin_only' || linkedSch?.status === 'pending_admin');
                 const isScheduleHtAlert =
                   n.category === 'exam_schedule' &&
                   (n.targetUid === 'headteacher' || linkedSch?.status === 'pending_headteacher');
+                const isRoutineHtAlert =
+                  n.category === 'exam_routine' &&
+                  linkedRoutine?.status === 'pending_headteacher' &&
+                  effectiveRole === 'headteacher';
                 const isMismatchAlert =
                   n.title.toLowerCase().includes('mismatch') ||
                   n.title.includes('অমিল') ||
@@ -723,7 +728,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                   (canReviewActions &&
                     (n.category === 'admission' || n.category === 'leave' || n.category === 'account')) ||
                   (isScheduleHtAlert && effectiveRole === 'headteacher') ||
-                  (isScheduleAdminAlert && effectiveRole === 'admin');
+                  (isScheduleAdminAlert && effectiveRole === 'admin') ||
+                  isRoutineHtAlert;
                 return (
                   <div
                     key={n.id}
@@ -738,14 +744,14 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                     }}
                     className={`w-full px-4 py-3.5 flex items-start gap-3 text-left transition-colors cursor-pointer ${
                       isMismatchAlert
-                        ? n.isRead
+                        ? isSeen
                           ? 'bg-rose-50/35 hover:bg-rose-50/75 border-l-4 border-l-rose-400'
                           : 'bg-rose-50 hover:bg-rose-100/80 border-l-4 border-l-rose-600'
                         : isLateAlarm
-                          ? n.isRead
+                          ? isSeen
                             ? 'bg-amber-50/40 hover:bg-amber-50/80 border-l-4 border-l-amber-400'
                             : 'bg-amber-50 hover:bg-amber-100/70 border-l-4 border-l-amber-600'
-                          : n.isRead
+                          : isSeen
                             ? 'bg-white hover:bg-[#F7F8FA]'
                             : 'bg-[#E7F3FF]/70 hover:bg-[#E7F3FF]'
                     }`}
@@ -757,7 +763,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                           : isLateAlarm
                             ? 'bg-amber-100 text-amber-700'
                             : bg
-                      } flex items-center justify-center shrink-0 ${n.isRead ? 'opacity-85' : ''}`}
+                      } flex items-center justify-center shrink-0 ${isSeen ? 'opacity-85' : ''}`}
                     >
                       {isMismatchAlert ? (
                         <AlertTriangle className="w-5 h-5 text-rose-600" />
@@ -771,13 +777,13 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                       <div className="flex items-center gap-2 flex-wrap">
                         <p
                           className={`text-sm leading-snug ${
-                            n.isRead ? 'font-semibold' : 'font-extrabold'
+                            isSeen ? 'font-semibold' : 'font-extrabold'
                           } ${
                             isMismatchAlert
                               ? 'text-rose-800'
                               : isLateAlarm
                                 ? 'text-amber-950'
-                                : n.isRead
+                                : isSeen
                                   ? 'text-slate-700'
                                   : 'text-[#050505]'
                           }`}
@@ -814,15 +820,6 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                             {tx(language, 'Headteacher Publish', 'প্রধান শিক্ষক অনুমোদন')}
                           </span>
                         )}
-                        {!isMismatchAlert &&
-                          !isLateAlarm &&
-                          !(isScheduleAdminAlert && linkedSch?.status === 'pending_admin') &&
-                          !(isScheduleHtAlert && linkedSch?.status === 'pending_headteacher') &&
-                          isActionableHint && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F0F2F5] text-[#1877F2]">
-                              {tx(language, 'Tap to Review', 'পর্যালোচনা করুন')}
-                            </span>
-                          )}
                       </div>
 
                       {isLateAlarm && (n.senderName || n.senderNameBn) && (
@@ -834,7 +831,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
 
                       <p
                         className={`text-xs mt-0.5 leading-relaxed ${
-                          n.isRead ? 'text-slate-600' : 'text-[#050505]/90 font-medium'
+                          isSeen ? 'text-slate-600' : 'text-[#050505]/90 font-medium'
                         }`}
                       >
                         {formatDatesInTextDMY(n.message, language)}
@@ -843,24 +840,38 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                       <div className="flex items-center justify-between gap-2 flex-wrap mt-1.5">
                         <p
                           className={`text-[11px] font-semibold ${
-                            n.isRead ? 'text-slate-500' : 'text-[#1877F2]'
+                            isSeen ? 'text-slate-500' : 'text-[#1877F2]'
                           }`}
                         >
                           {formatTimestamp(n.createdAt, language)}
                         </p>
-                        {lateCallHref && (
-                          <a
-                            href={lateCallHref}
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
-                          >
-                            <Phone className="w-3 h-3" />
-                            {tx(language, 'Call Now', 'সরাসরি কল করুন')}
-                          </a>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {isActionableHint && !isLateAlarm && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openNotificationDetailsModal(n);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-[11px] font-bold transition-colors"
+                            >
+                              {tx(language, 'Quick Review', 'দ্রুত পর্যালোচনা')}
+                            </button>
+                          )}
+                          {lateCallHref && (
+                            <a
+                              href={lateCallHref}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
+                            >
+                              <Phone className="w-3 h-3" />
+                              {tx(language, 'Call Now', 'সরাসরি কল করুন')}
+                            </a>
+                          )}
+                        </div>
                       </div>
                     </div>
-                    {!n.isRead ? (
+                    {!isSeen ? (
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${
                           isMismatchAlert

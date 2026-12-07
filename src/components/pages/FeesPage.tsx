@@ -1,26 +1,39 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Banknote,
+  BookOpen,
+  CalendarDays,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Download,
   Eye,
+  FileSpreadsheet,
+  Layers,
+  Loader2,
   Lock,
   Pencil,
-  Printer,
   Receipt,
   Save,
+  Search,
+  Share2,
   ShieldAlert,
   Tag,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { ConfirmModal } from '../ConfirmModal';
 import { StudentFeeLedgerView } from '../StudentFeeLedgerView';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 import { useSchool } from '../../context/SchoolContext';
-import { downloadDataUrl, renderFeeReceiptToPngDataUrl } from '../../lib/documentExport';
+import {
+  downloadDataUrl,
+  renderFeeReceiptToPdfDataUrl,
+  renderFeeReceiptToPngDataUrl,
+} from '../../lib/documentExport';
+import { downloadUniversalDataUrl, shareUniversalFile } from '../../lib/universalDownload';
 import { fmtDigits, localizeClassName, tx, type AppLang } from '../../lib/i18n';
 import {
   calculateStudentFeeSummary,
@@ -38,17 +51,84 @@ import {
 } from '../../lib/utils';
 import { CALENDAR_MONTHS, CLASS_LIST, type FeeReceiptRecord } from '../../types';
 
+type FeeCategoryId = 'admission' | 'monthly' | 'exam' | 'session' | 'others';
+
+type ExamFeeSubType =
+  | 'First Terminal Exam Fee'
+  | 'Second Terminal Exam Fee'
+  | 'Annual Exam Fee'
+  | 'Pre-Annual Exam Fee';
+
+const EXAM_FEE_OPTIONS: Array<{
+  feeType: ExamFeeSubType;
+  labelEn: string;
+  labelBn: string;
+  key: 'first_terminal' | 'second_terminal' | 'annual' | 'pre_test';
+}> = [
+  {
+    feeType: 'First Terminal Exam Fee',
+    labelEn: 'First Term Exam',
+    labelBn: 'প্রথম সাময়িক পরীক্ষা',
+    key: 'first_terminal',
+  },
+  {
+    feeType: 'Second Terminal Exam Fee',
+    labelEn: 'Second Term Exam',
+    labelBn: 'দ্বিতীয় সাময়িক পরীক্ষা',
+    key: 'second_terminal',
+  },
+  {
+    feeType: 'Annual Exam Fee',
+    labelEn: 'Annual Exam',
+    labelBn: 'বার্ষিক পরীক্ষা',
+    key: 'annual',
+  },
+  {
+    feeType: 'Pre-Annual Exam Fee',
+    labelEn: 'Pre-Annual / Pre-Test',
+    labelBn: 'প্রাক-বার্ষিক / প্রাক-নির্বাচনী',
+    key: 'pre_test',
+  },
+];
+
+const OTHERS_REASON_PRESETS: Array<{ en: string; bn: string }> = [
+  { en: 'ID Card Fee', bn: 'আইডি কার্ড ফি' },
+  { en: 'Guide / Syllabus', bn: 'গাইড / সিলেবাস' },
+  { en: 'Study Tour', bn: 'শিক্ষা সফর' },
+  { en: 'Sports & Cultural', bn: 'ক্রীড়া ও সাংস্কৃতিক' },
+  { en: 'Previous / Extra Due', bn: 'পূর্ববর্তী / বকেয়া ফি' },
+];
+
 const FEE_TYPES = [
-  'Monthly Fee',
   'Admission Fee',
-  'Previous / Extra Due Fee',
+  'Monthly Fee',
   'First Terminal Exam Fee',
   'Second Terminal Exam Fee',
-  'Pre-Annual Exam Fee',
   'Annual Exam Fee',
+  'Pre-Annual Exam Fee',
   'Session Fee',
   'Others Fee',
+  'Previous / Extra Due Fee',
 ];
+
+function classifyFeeToCategory(feeType: string): FeeCategoryId {
+  const lower = String(feeType || '').toLowerCase();
+  if (lower.includes('admission') || lower.includes('ভর্তি')) return 'admission';
+  if (lower.includes('monthly') || lower.includes('tuition') || lower.includes('মাসিক')) {
+    return 'monthly';
+  }
+  if (
+    lower.includes('exam') ||
+    lower.includes('terminal') ||
+    lower.includes('annual') ||
+    lower.includes('pre-test') ||
+    lower.includes('পরীক্ষা')
+  ) {
+    return 'exam';
+  }
+  if (lower.includes('session') || lower.includes('সেশন')) return 'session';
+  return 'others';
+}
 
 function localizeFeeType(feeType: string, lang: AppLang): string {
   if (lang === 'en') return feeType;
@@ -71,7 +151,10 @@ function localizeFeeType(feeType: string, lang: AppLang): string {
   return map[feeType] || feeType;
 }
 
-function localizePaymentMethod(method: FeeReceiptRecord['paymentMethod'] | string, lang: AppLang): string {
+function localizePaymentMethod(
+  method: FeeReceiptRecord['paymentMethod'] | string,
+  lang: AppLang
+): string {
   if (lang === 'en') {
     return method === 'Bank' ? 'Bank Transfer' : method;
   }
@@ -103,11 +186,30 @@ export const FeesPage: React.FC = () => {
 
   const activeEduYear = extractEducationYear(settings.academicSession);
   const currentMonthDef = CALENDAR_MONTHS[new Date().getMonth()] || CALENDAR_MONTHS[0];
+  const collectionCardRef = useRef<HTMLDivElement | null>(null);
 
   const [activeView, setActiveView] = useState<'ledger' | 'dues'>('ledger');
   const [selectedEduYear, setSelectedEduYear] = useState<string>(activeEduYear);
-  const [studentId, setStudentId] = useState('');
+
+  // 5-Category Collection Fee Dashboard state
+  const [selectedCategory, setSelectedCategory] = useState<FeeCategoryId>('monthly');
+  const [selectedExamFeeType, setSelectedExamFeeType] = useState<ExamFeeSubType>(
+    'First Terminal Exam Fee'
+  );
+  const [collectionClassFilter, setCollectionClassFilter] = useState<string>('all');
+  const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
+  const [studentId, setStudentId] = useState<string>('');
+  const [month, setMonth] = useState<string>(`${currentMonthDef.en} ${activeEduYear}`);
+  const [amount, setAmount] = useState<number>(settings.defaultMonthlyFee || 0);
+  const [paymentMethod, setPaymentMethod] = useState<FeeReceiptRecord['paymentMethod']>('Cash');
+  const [othersReason, setOthersReason] = useState<string>('');
+  const [notes, setNotes] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+
+  // Receipt download/preview state
+  const [selectedReceipt, setSelectedReceipt] = useState<FeeReceiptRecord | null>(null);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<string>('');
+  const [sharingReceiptId, setSharingReceiptId] = useState<string>('');
   const [receiptPreviewState, setReceiptPreviewState] = useState<{
     open: boolean;
     title: string;
@@ -123,17 +225,11 @@ export const FeesPage: React.FC = () => {
     filename: 'fee_receipt.png',
     loading: false,
   });
-  const [feeType, setFeeType] = useState('Monthly Fee');
-  const [month, setMonth] = useState(`${currentMonthDef.en} ${activeEduYear}`);
-  const [amount, setAmount] = useState(settings.defaultMonthlyFee || 0);
-  const [paymentMethod, setPaymentMethod] = useState<FeeReceiptRecord['paymentMethod']>('Cash');
-  const [notes, setNotes] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [selectedReceipt, setSelectedReceipt] = useState<FeeReceiptRecord | null>(null);
 
-  // Filters & inspected student account for school-wide ledger & due list (Headteacher & Admin)
+  // Filters & inspected student account for school-wide ledger & due list
   const [dueClassFilter, setDueClassFilter] = useState('all');
   const [dueStatusFilter, setDueStatusFilter] = useState<'all' | 'due' | 'paid'>('all');
+  const [ledgerCategoryFilter, setLedgerCategoryFilter] = useState<'all' | FeeCategoryId>('all');
   const [searchReceipt, setSearchReceipt] = useState('');
   const [inspectedStudentId, setInspectedStudentId] = useState<string>('');
 
@@ -149,7 +245,7 @@ export const FeesPage: React.FC = () => {
   const [deletingFee, setDeletingFee] = useState<FeeReceiptRecord | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  // Student self-service child selector (if guardian has multiple linked children)
+  // Student self-service child selector
   const [selectedOwnChildId, setSelectedOwnChildId] = useState('');
 
   // STRICT ROLE RULES
@@ -165,31 +261,234 @@ export const FeesPage: React.FC = () => {
 
   const fmtAmount = (val: number) => fmtDigits(Number(val || 0).toLocaleString(), language);
 
-  // Helper to resolve default amount for a given student + feeType
-  const resolveAutoFeeAmount = (targetStudentId: string, targetFeeType: string, yearStr: string): number => {
+  // Active feeType string derived from the selected 5-category card
+  const activeFeeType: string = useMemo(() => {
+    switch (selectedCategory) {
+      case 'admission':
+        return 'Admission Fee';
+      case 'monthly':
+        return 'Monthly Fee';
+      case 'exam':
+        return selectedExamFeeType;
+      case 'session':
+        return 'Session Fee';
+      case 'others':
+        return 'Others Fee';
+    }
+  }, [selectedCategory, selectedExamFeeType]);
+
+  const activeStudents = useMemo(
+    () => students.filter((s) => s.status !== 'alumni'),
+    [students]
+  );
+
+  const filteredCollectionStudents = useMemo(() => {
+    const q = studentSearchQuery.trim().toLowerCase();
+    return activeStudents
+      .filter((s) => {
+        if (collectionClassFilter !== 'all' && s.className !== collectionClassFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return [s.fullName, s.fullNameBn, s.rollNumber, s.className, s.guardianName, s.phoneNumber]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      })
+      .sort((a, b) => {
+        const classOrder = CLASS_LIST as readonly string[];
+        const clsDiff = classOrder.indexOf(a.className) - classOrder.indexOf(b.className);
+        if (clsDiff !== 0) return clsDiff;
+        return (Number.parseInt(a.rollNumber, 10) || 0) - (Number.parseInt(b.rollNumber, 10) || 0);
+      });
+  }, [activeStudents, collectionClassFilter, studentSearchQuery]);
+
+  const chosenStudent = useMemo(
+    () => students.find((s) => s.id === studentId) || null,
+    [studentId, students]
+  );
+
+  const chosenStudentSummary = useMemo(() => {
+    if (!chosenStudent) return null;
+    return calculateStudentFeeSummary(chosenStudent, fees, settings, selectedEduYear);
+  }, [chosenStudent, fees, selectedEduYear, settings]);
+
+  // Compute live Payable Amount, Applied Discount, and Remaining Due for the chosen student + selected category
+  const activeCategoryCalculation = useMemo(() => {
+    if (!chosenStudent || !chosenStudentSummary) {
+      return {
+        payable: 0,
+        paid: 0,
+        discount: 0,
+        discountNote: '',
+        remainingDue: 0,
+        isNewAdmission: false,
+      };
+    }
+
+    const admRow = chosenStudentSummary.otherFeeRows.find((r) => r.id === 'admission');
+    const sessionRow = chosenStudentSummary.otherFeeRows.find((r) => r.id === 'session');
+    const othersRow = chosenStudentSummary.otherFeeRows.find((r) => r.id === 'others');
+
+    if (selectedCategory === 'admission') {
+      const admInfo = getApplicableAdmissionFee(chosenStudent, settings, selectedEduYear);
+      const isNew = chosenStudentSummary.isNewAdmission;
+      const discount = isNew ? Math.max(0, admInfo.classDefault - admInfo.applicable) : 0;
+      return {
+        payable: admRow?.payable ?? chosenStudentSummary.admissionFeeApplied,
+        paid: admRow?.paid ?? 0,
+        discount,
+        discountNote:
+          discount > 0 ? tx(language, 'Admission Discount (DAF)', 'ভর্তি ফি ডিসকাউন্ট') : '',
+        remainingDue: admRow?.due ?? (isNew ? chosenStudentSummary.admissionFeeApplied : 0),
+        isNewAdmission: isNew,
+      };
+    }
+
+    if (selectedCategory === 'monthly') {
+      const monthlyInfo = getApplicableMonthlyFee(chosenStudent, settings, selectedEduYear);
+      const monthLower = month.toLowerCase();
+      const matchedMonthRow =
+        chosenStudentSummary.monthlyLedger.find(
+          (r) =>
+            monthLower.includes(r.monthNameEn.toLowerCase()) ||
+            monthLower.includes(r.monthNameBn)
+        ) || chosenStudentSummary.presentMonth;
+
+      return {
+        payable: matchedMonthRow.payable,
+        paid: matchedMonthRow.paid,
+        discount: monthlyInfo.discountAmount,
+        discountNote:
+          monthlyInfo.discountNote ||
+          (monthlyInfo.discountAmount > 0
+            ? monthlyInfo.discountType === 'percent'
+              ? `${fmtDigits(monthlyInfo.discountValue, language)}% ${tx(language, 'Monthly Discount', 'মাসিক ডিসকাউন্ট')}`
+              : `৳${fmtAmount(monthlyInfo.discountAmount)}/${tx(language, 'mo', 'মাস')}`
+            : ''),
+        remainingDue: matchedMonthRow.due,
+        isNewAdmission: chosenStudentSummary.isNewAdmission,
+      };
+    }
+
+    if (selectedCategory === 'exam') {
+      const examOpt =
+        EXAM_FEE_OPTIONS.find((opt) => opt.feeType === selectedExamFeeType) || EXAM_FEE_OPTIONS[0];
+      const matchedExamRow = chosenStudentSummary.examFeeRows.find((r) => r.key === examOpt.key);
+      return {
+        payable: matchedExamRow?.payable || 0,
+        paid: matchedExamRow?.paid || 0,
+        discount: 0,
+        discountNote: '',
+        remainingDue: matchedExamRow?.due || 0,
+        isNewAdmission: chosenStudentSummary.isNewAdmission,
+      };
+    }
+
+    if (selectedCategory === 'session') {
+      const fallbackSession = chosenStudentSummary.classFeeStructure.sessionFee;
+      return {
+        payable: sessionRow?.payable ?? fallbackSession,
+        paid: sessionRow?.paid ?? 0,
+        discount: 0,
+        discountNote: '',
+        remainingDue: sessionRow?.due ?? fallbackSession,
+        isNewAdmission: chosenStudentSummary.isNewAdmission,
+      };
+    }
+
+    // Others Fee
+    const fallbackOthers = chosenStudentSummary.classFeeStructure.othersFee;
+    return {
+      payable: (othersRow?.payable ?? fallbackOthers) + chosenStudentSummary.extraDuesTotal,
+      paid: (othersRow?.paid ?? 0) + chosenStudentSummary.extraDuesPaid,
+      discount: 0,
+      discountNote: '',
+      remainingDue: (othersRow?.due ?? fallbackOthers) + chosenStudentSummary.extraDuesDue,
+      isNewAdmission: chosenStudentSummary.isNewAdmission,
+    };
+  }, [
+    chosenStudent,
+    chosenStudentSummary,
+    language,
+    month,
+    selectedCategory,
+    selectedEduYear,
+    selectedExamFeeType,
+    settings,
+  ]);
+
+  // Helper to resolve suggested collection amount when student, category, month, or exam changes
+  const resolveSuggestedAmount = (
+    targetStudentId: string,
+    category: FeeCategoryId,
+    targetExam: ExamFeeSubType,
+    targetMonth: string,
+    yearStr: string
+  ): number => {
     const stu = students.find((s) => s.id === targetStudentId);
     if (!stu) {
-      return targetFeeType === 'Monthly Fee' ? Number(settings.defaultMonthlyFee) || 0 : 0;
+      if (category === 'monthly') return Number(settings.defaultMonthlyFee) || 0;
+      if (category === 'exam') return Number(settings.defaultExamFee) || 0;
+      return 0;
     }
+    const summary = calculateStudentFeeSummary(stu, fees, settings, yearStr);
     const clsFee = resolveClassFeeStructure(settings, yearStr, stu.className);
-    if (targetFeeType === 'Monthly Fee' || targetFeeType === 'Monthly Tuition Fee') {
-      return getApplicableMonthlyFee(stu, settings, yearStr).applicable;
+    const admRow = summary.otherFeeRows.find((r) => r.id === 'admission');
+    const sessionRow = summary.otherFeeRows.find((r) => r.id === 'session');
+    const othersRow = summary.otherFeeRows.find((r) => r.id === 'others');
+
+    if (category === 'admission') {
+      if (!summary.isNewAdmission) return 0;
+      const due = admRow?.due ?? summary.admissionFeeApplied;
+      return due > 0 ? due : summary.admissionFeeApplied;
     }
-    if (targetFeeType === 'Admission Fee') {
-      return isNewAdmissionForEducationYear(stu, yearStr)
-        ? getApplicableAdmissionFee(stu, settings, yearStr).applicable
-        : 0;
+    if (category === 'monthly') {
+      const mLow = targetMonth.toLowerCase();
+      const row =
+        summary.monthlyLedger.find(
+          (r) => mLow.includes(r.monthNameEn.toLowerCase()) || mLow.includes(r.monthNameBn)
+        ) || summary.presentMonth;
+      return row.due > 0 ? row.due : summary.applicableMonthlyFee;
     }
-    if (targetFeeType === 'Previous / Extra Due Fee') {
-      return calculateStudentFeeSummary(stu, fees, settings, yearStr).extraDuesDue;
+    if (category === 'exam') {
+      const opt = EXAM_FEE_OPTIONS.find((o) => o.feeType === targetExam) || EXAM_FEE_OPTIONS[0];
+      const row = summary.examFeeRows.find((r) => r.key === opt.key);
+      if (row) return row.due > 0 ? row.due : row.payable;
+      return clsFee.examFees[opt.key] || Number(settings.defaultExamFee) || 0;
     }
-    if (targetFeeType === 'First Terminal Exam Fee') return clsFee.examFees.first_terminal;
-    if (targetFeeType === 'Second Terminal Exam Fee') return clsFee.examFees.second_terminal;
-    if (targetFeeType === 'Pre-Annual Exam Fee') return clsFee.examFees.pre_test;
-    if (targetFeeType === 'Annual Exam Fee') return clsFee.examFees.annual;
-    if (targetFeeType === 'Session Fee') return clsFee.sessionFee;
-    if (targetFeeType === 'Others Fee') return clsFee.othersFee;
-    return Number(settings.defaultExamFee) || 0;
+    if (category === 'session') {
+      const due = sessionRow?.due ?? clsFee.sessionFee;
+      return due > 0 ? due : clsFee.sessionFee;
+    }
+    // Others Fee
+    const combinedOthersDue = (othersRow?.due ?? clsFee.othersFee) + summary.extraDuesDue;
+    return combinedOthersDue > 0 ? combinedOthersDue : clsFee.othersFee;
+  };
+
+  const handleSelectCategory = (cat: FeeCategoryId) => {
+    setSelectedCategory(cat);
+    if (cat === 'monthly') {
+      const defaultMonth = `${currentMonthDef.en} ${selectedEduYear}`;
+      setMonth(defaultMonth);
+      setAmount(
+        resolveSuggestedAmount(studentId, cat, selectedExamFeeType, defaultMonth, selectedEduYear)
+      );
+    } else if (cat === 'exam') {
+      const opt =
+        EXAM_FEE_OPTIONS.find((o) => o.feeType === selectedExamFeeType) || EXAM_FEE_OPTIONS[0];
+      setMonth(`${opt.labelEn} ${selectedEduYear}`);
+      setAmount(
+        resolveSuggestedAmount(studentId, cat, selectedExamFeeType, month, selectedEduYear)
+      );
+    } else {
+      setMonth(selectedEduYear);
+      setAmount(
+        resolveSuggestedAmount(studentId, cat, selectedExamFeeType, selectedEduYear, selectedEduYear)
+      );
+    }
+    setTimeout(() => {
+      collectionCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
   };
 
   // Active linked child for student/guardian self-service
@@ -218,16 +517,34 @@ export const FeesPage: React.FC = () => {
     [fees]
   );
 
+  // Per-category totals & receipt counts for the 5-Category Facebook-style Dashboard
+  const categoryStats = useMemo(() => {
+    const stats: Record<FeeCategoryId, { total: number; count: number }> = {
+      admission: { total: 0, count: 0 },
+      monthly: { total: 0, count: 0 },
+      exam: { total: 0, count: 0 },
+      session: { total: 0, count: 0 },
+      others: { total: 0, count: 0 },
+    };
+    for (const f of fees) {
+      const fYear = extractEducationYear(f.session || f.month || selectedEduYear);
+      if (selectedEduYear && fYear && fYear !== selectedEduYear) continue;
+      const cat = classifyFeeToCategory(f.feeType);
+      stats[cat].total += Number(f.amount) || 0;
+      stats[cat].count += 1;
+    }
+    return stats;
+  }, [fees, selectedEduYear]);
+
   const studentDueRows = useMemo(() => {
     if (isStudent || isBlockedStaff) return [];
-    return students
-      .filter((s) => s.status !== 'alumni')
+    return activeStudents
       .map((student) => ({
         student,
         summary: calculateStudentFeeSummary(student, fees, settings, selectedEduYear),
       }))
       .sort((a, b) => b.summary.totalDue - a.summary.totalDue);
-  }, [fees, isBlockedStaff, isStudent, selectedEduYear, settings, students]);
+  }, [activeStudents, fees, isBlockedStaff, isStudent, selectedEduYear, settings]);
 
   const totalSchoolDue = useMemo(
     () => studentDueRows.reduce((sum, row) => sum + row.summary.totalDue, 0),
@@ -245,19 +562,63 @@ export const FeesPage: React.FC = () => {
 
   const filteredSchoolReceipts = useMemo(() => {
     const q = searchReceipt.trim().toLowerCase();
-    if (!q) return fees;
-    return fees.filter((f) =>
-      [f.studentName, f.receiptNo, f.className, f.feeType, f.month, f.paymentMethod]
+    return fees.filter((f) => {
+      if (
+        ledgerCategoryFilter !== 'all' &&
+        classifyFeeToCategory(f.feeType) !== ledgerCategoryFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return [f.studentName, f.receiptNo, f.className, f.feeType, f.month, f.paymentMethod, f.notes]
         .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    );
-  }, [fees, searchReceipt]);
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [fees, ledgerCategoryFilter, searchReceipt]);
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isHeadteacher) return;
     const stu = students.find((s) => s.id === studentId);
-    if (!stu) return;
+    if (!stu) {
+      pushToast('error', tx(language, 'Please select a student first.', 'অনুগ্রহ করে শিক্ষার্থী নির্বাচন করুন।'));
+      return;
+    }
+    const cleanAmount = Math.round(Number(amount) || 0);
+    if (cleanAmount <= 0) {
+      pushToast(
+        'error',
+        tx(language, 'Please enter a valid fee amount greater than ৳0.', 'অনুগ্রহ করে ০ টাকার বেশি বৈধ পরিমাণ লিখুন।')
+      );
+      return;
+    }
+    if (selectedCategory === 'others' && !othersReason.trim() && !notes.trim()) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Please enter a Reason / Note for Others Fee (e.g. ID Card, Guide, Tour).',
+          'অনুগ্রহ করে অন্যান্য ফির কারণ / নোট লিখুন (যেমন: আইডি কার্ড, গাইড, সফর)।'
+        )
+      );
+      return;
+    }
+
+    const composedNotes =
+      selectedCategory === 'others'
+        ? [othersReason.trim(), notes.trim()].filter(Boolean).join(' — ')
+        : notes.trim();
+
+    const resolvedMonthLabel =
+      selectedCategory === 'monthly'
+        ? month
+        : selectedCategory === 'exam'
+          ? `${
+              (EXAM_FEE_OPTIONS.find((o) => o.feeType === selectedExamFeeType) ||
+                EXAM_FEE_OPTIONS[0]).labelEn
+            } ${selectedEduYear}`
+          : selectedEduYear;
+
     setBusy(true);
     try {
       const receipt = await collectFee({
@@ -265,15 +626,18 @@ export const FeesPage: React.FC = () => {
         studentName: stu.fullName,
         className: stu.className,
         rollNumber: stu.rollNumber,
-        feeType,
-        month,
+        feeType: activeFeeType,
+        month: resolvedMonthLabel,
         session: selectedEduYear || settings.academicSession,
-        amount: Number(amount),
+        amount: cleanAmount,
+        discountApplied: activeCategoryCalculation.discount,
+        discountNote: activeCategoryCalculation.discountNote,
         paymentMethod,
-        notes,
+        notes: composedNotes,
       });
       setSelectedReceipt(receipt);
       setNotes('');
+      if (selectedCategory === 'others') setOthersReason('');
     } catch (err) {
       pushToast(
         'error',
@@ -352,11 +716,11 @@ export const FeesPage: React.FC = () => {
     }
   };
 
-  const buildReceiptFilename = (receipt: FeeReceiptRecord) =>
-    `CCS_Receipt_${receipt.receiptNo}_${receipt.studentName}.png`.replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const buildReceiptBaseName = (receipt: FeeReceiptRecord) =>
+    `CCS_Receipt_${receipt.receiptNo}_${receipt.studentName}`.replace(/[^a-zA-Z0-9._-]+/g, '_');
 
   const handleOpenReceiptPreviewModal = async (receipt: FeeReceiptRecord) => {
-    const filename = buildReceiptFilename(receipt);
+    const filename = `${buildReceiptBaseName(receipt)}.png`;
     setReceiptPreviewState({
       open: true,
       title: `${tx(language, 'Official Money Receipt', 'অফিসিয়াল মানি রসিদ')} — ${fmtDigits(
@@ -389,6 +753,66 @@ export const FeesPage: React.FC = () => {
     }
   };
 
+  const handleDownloadReceiptPdf = async (receipt: FeeReceiptRecord) => {
+    setDownloadingReceiptId(receipt.id);
+    try {
+      const { pdfDataUrl } = await renderFeeReceiptToPdfDataUrl({
+        receipt,
+        settings,
+        schoolLogoUrl,
+        language,
+        localizedFeeType: localizeFeeType(receipt.feeType, language),
+        localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
+      });
+      const pdfName = `${buildReceiptBaseName(receipt)}.pdf`;
+      await downloadUniversalDataUrl(pdfDataUrl, pdfName, 'application/pdf');
+      pushToast(
+        'success',
+        tx(language, 'Fee Money Receipt PDF downloaded!', 'ফি মানি রসিদ PDF ডাউনলোড হয়েছে!')
+      );
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Could not generate receipt PDF', 'রসিদ PDF তৈরি করা যায়নি')
+      );
+    } finally {
+      setDownloadingReceiptId('');
+    }
+  };
+
+  const handleShareReceiptPdf = async (receipt: FeeReceiptRecord) => {
+    setSharingReceiptId(receipt.id);
+    try {
+      const { pdfDataUrl } = await renderFeeReceiptToPdfDataUrl({
+        receipt,
+        settings,
+        schoolLogoUrl,
+        language,
+        localizedFeeType: localizeFeeType(receipt.feeType, language),
+        localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
+      });
+      const pdfName = `${buildReceiptBaseName(receipt)}.pdf`;
+      const res = await shareUniversalFile({
+        dataUrl: pdfDataUrl,
+        filename: pdfName,
+        mimeType: 'application/pdf',
+      });
+      if (res === 'downloaded') {
+        pushToast(
+          'success',
+          tx(language, 'Fee Money Receipt PDF saved!', 'ফি মানি রসিদ PDF সংরক্ষিত হয়েছে!')
+        );
+      }
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Could not share receipt PDF', 'রসিদ PDF শেয়ার করা যায়নি')
+      );
+    } finally {
+      setSharingReceiptId('');
+    }
+  };
+
   const handleDownloadReceiptPng = async (receipt: FeeReceiptRecord) => {
     setDownloadingReceiptId(receipt.id);
     try {
@@ -401,10 +825,10 @@ export const FeesPage: React.FC = () => {
         localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
       });
       if (dataUrl) {
-        downloadDataUrl(dataUrl, buildReceiptFilename(receipt));
+        await downloadDataUrl(dataUrl, `${buildReceiptBaseName(receipt)}.png`);
         pushToast(
           'success',
-          tx(language, 'Fee receipt downloaded', 'ফি রসিদ ডাউনলোড হয়েছে')
+          tx(language, 'Fee receipt image (PNG) downloaded!', 'ফি রসিদ ছবি (PNG) ডাউনলোড হয়েছে!')
         );
       }
     } finally {
@@ -412,12 +836,14 @@ export const FeesPage: React.FC = () => {
     }
   };
 
-  // Official Printable Receipt Component (reused cleanly for Student, Admin, and Headteacher)
+  // Official Money Receipt Preview Card (Direct Base64 PDF + Share/Save + PNG)
   const renderReceiptPreview = (receipt: FeeReceiptRecord) => {
     const meta = getOfficialPrintableMeta(settings);
+    const isBusyDownload = downloadingReceiptId === receipt.id;
+    const isBusyShare = sharingReceiptId === receipt.id;
     return (
-      <div className="print-a4-sheet bg-white rounded-2xl border-2 border-[#0B3B8C] p-6 space-y-4">
-        <div className="flex items-center justify-between gap-3 border-b-2 border-[#0B3B8C] pb-3">
+      <div className="print-a4-sheet bg-white rounded-2xl border-2 border-[#0B3B8C] p-5 sm:p-6 space-y-4 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-[#0B3B8C] pb-3">
           <div className="flex items-center gap-3">
             <span className="w-14 h-14 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
               <img
@@ -427,56 +853,66 @@ export const FeesPage: React.FC = () => {
                 className="w-full h-full rounded-full object-contain"
               />
             </span>
-            <div>
-              <h3 className="text-base font-extrabold text-[#0B3B8C]">{meta.primaryName}</h3>
+            <div className="min-w-0">
+              <h3 className="text-base font-extrabold text-[#0B3B8C] leading-snug">
+                {meta.primaryName}
+              </h3>
               <p className="text-[11px] text-[#65676B]">{meta.locationLine}</p>
               <p className="text-[11px] font-mono-num font-semibold text-[#050505]/80">
                 {meta.codesLine}
               </p>
-              <p className="text-xs font-semibold text-[#050505] mt-0.5">
-                {tx(language, 'Official Money Receipt', 'অফিসিয়াল মানি রসিদ')}
+              <p className="text-xs font-bold text-[#050505] mt-0.5">
+                {tx(language, 'Official Money Receipt', 'অফিসিয়াল মানি রসিদ')} ·{' '}
+                <span className="font-mono-num text-[#1877F2]">
+                  {fmtDigits(receipt.receiptNo, language)}
+                </span>
               </p>
             </div>
           </div>
-          <div className="text-right">
-            <p className="text-xs font-mono-num font-bold text-[#050505]">
-              {fmtDigits(receipt.receiptNo, language)}
-            </p>
-            <div className="no-print mt-1 flex items-center justify-end gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => void handleOpenReceiptPreviewModal(receipt)}
-                className="px-2.5 py-1 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
-              </button>
-              <button
-                type="button"
-                disabled={downloadingReceiptId === receipt.id}
-                onClick={() => void handleDownloadReceiptPng(receipt)}
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1"
-              >
+
+          <div className="no-print flex items-center gap-1.5 flex-wrap sm:justify-end">
+            <button
+              type="button"
+              disabled={isBusyDownload}
+              onClick={() => void handleDownloadReceiptPdf(receipt)}
+              className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              {isBusyDownload ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <Download className="w-3.5 h-3.5" />
-                {tx(language, 'Download', 'ডাউনলোড')}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-2.5 py-1 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-semibold inline-flex items-center gap-1"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {tx(language, 'Print', 'প্রিন্ট')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedReceipt(null)}
-                className="p-1 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#65676B]"
-                aria-label={tx(language, 'Close receipt preview', 'রসিদ প্রিভিউ বন্ধ করুন')}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+              )}
+              {tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+            </button>
+            <button
+              type="button"
+              disabled={isBusyShare}
+              onClick={() => void handleShareReceiptPdf(receipt)}
+              className="min-h-[38px] px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              {isBusyShare ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              {tx(language, 'Share / Save', 'শেয়ার / সেভ')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadReceiptPng(receipt)}
+              className="min-h-[38px] px-3 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              {tx(language, 'Save PNG', 'PNG সেভ')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedReceipt(null)}
+              className="w-9 h-9 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#65676B] inline-flex items-center justify-center shrink-0"
+              aria-label={tx(language, 'Close receipt preview', 'রসিদ প্রিভিউ বন্ধ করুন')}
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
@@ -510,20 +946,40 @@ export const FeesPage: React.FC = () => {
               {tx(language, 'Amount Paid', 'পরিশোধিত পরিমাণ')}
             </span>
             <p className="text-lg font-extrabold font-mono-num text-emerald-700">
-              ৳{fmtAmount(Number(receipt.amount))} ({localizePaymentMethod(receipt.paymentMethod, language)})
+              ৳{fmtAmount(Number(receipt.amount))} (
+              {localizePaymentMethod(receipt.paymentMethod, language)})
+            </p>
+          </div>
+          {typeof receipt.discountApplied === 'number' && receipt.discountApplied > 0 && (
+            <div>
+              <span className="text-xs text-[#65676B]">
+                {tx(language, 'Applied Discount', 'প্রযোজ্য ডিসকাউন্ট')}
+              </span>
+              <p className="text-xs font-bold font-mono-num text-purple-700 mt-0.5">
+                −৳{fmtAmount(receipt.discountApplied)}
+                {receipt.discountNote ? ` (${receipt.discountNote})` : ''}
+              </p>
+            </div>
+          )}
+          <div>
+            <span className="text-xs text-[#65676B]">
+              {tx(language, 'Date & Time', 'তারিখ ও সময়')}
+            </span>
+            <p className="text-xs font-semibold text-[#050505] mt-0.5">
+              {formatDateTimeDMY(receipt.createdAt, language)}
             </p>
           </div>
           {receipt.notes && (
             <div className="col-span-2">
               <span className="text-xs text-[#65676B]">
-                {tx(language, 'Remarks / Reference', 'মন্তব্য / রেফারেন্স')}
+                {tx(language, 'Reason / Remarks', 'কারণ / মন্তব্য')}
               </span>
               <p className="text-xs font-medium text-[#050505] mt-0.5">{receipt.notes}</p>
             </div>
           )}
         </div>
 
-        <div className="pt-5 flex items-end justify-between text-xs border-t border-[#E4E6EB]">
+        <div className="pt-4 flex items-end justify-between text-xs border-t border-[#E4E6EB]">
           <p className="text-[#65676B]">
             {tx(language, 'Collected by:', 'সংগ্রহকারী:')}{' '}
             <strong className="text-[#050505]">{receipt.collectedByName}</strong>
@@ -577,7 +1033,7 @@ export const FeesPage: React.FC = () => {
   }
 
   // ============================================================================
-  // 2. STUDENT / GUARDIAN PERSONAL SELF-SERVICE VIEW ("My Fees & Dues")
+  // 2. STUDENT / GUARDIAN PERSONAL SELF-SERVICE VIEW ("My Fee")
   // ============================================================================
   if (isStudent) {
     if (!activeOwnStudent || !ownFeeSummary) {
@@ -605,7 +1061,6 @@ export const FeesPage: React.FC = () => {
         ? activeOwnStudent.fullNameBn || activeOwnStudent.fullName
         : activeOwnStudent.fullName;
 
-    // Sort personal receipts newest-first for chronological Payment Transaction History
     const sortedOwnReceipts = [...ownStudentReceipts].sort((a, b) => {
       const toMs = (val: unknown): number => {
         if (!val) return 0;
@@ -613,7 +1068,12 @@ export const FeesPage: React.FC = () => {
           const t = Date.parse(val);
           return Number.isNaN(t) ? 0 : t;
         }
-        if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+        if (
+          typeof val === 'object' &&
+          val !== null &&
+          'toDate' in val &&
+          typeof (val as { toDate: () => Date }).toDate === 'function'
+        ) {
           return (val as { toDate: () => Date }).toDate().getTime();
         }
         return 0;
@@ -627,7 +1087,11 @@ export const FeesPage: React.FC = () => {
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-xs font-bold text-[#1877F2] uppercase tracking-wide">
-              {tx(language, 'My Fee · Personal Fee & Payment History', 'আমার ফি · ব্যক্তিগত ফি ও পরিশোধের ইতিহাস')}
+              {tx(
+                language,
+                'My Fee · Personal Fee & Payment History',
+                'আমার ফি · ব্যক্তিগত ফি ও পরিশোধের ইতিহাস'
+              )}
             </p>
             <h2 className="text-lg font-extrabold text-[#050505] mt-0.5">
               {ownStudentDisplayName}
@@ -663,7 +1127,7 @@ export const FeesPage: React.FC = () => {
                 setSelectedOwnChildId(e.target.value);
                 setSelectedReceipt(null);
               }}
-              className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
+              className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
             >
               {linkedStudents.map((child) => (
                 <option key={child.id} value={child.id}>
@@ -676,7 +1140,7 @@ export const FeesPage: React.FC = () => {
           )}
         </div>
 
-        {/* 6 Top Summary Cards + Expanded January-December Monthly Breakdown + Exams/Annual Breakdown */}
+        {/* 6 Top Summary Cards + Expanded Jan–Dec Breakdown + Exams/Annual Breakdown */}
         <div className="no-print">
           <StudentFeeLedgerView
             student={activeOwnStudent}
@@ -691,27 +1155,27 @@ export const FeesPage: React.FC = () => {
           />
         </div>
 
-        {/* Official Receipt Preview (Printable / Downloadable) */}
+        {/* Official Receipt Preview */}
         {selectedReceipt && renderReceiptPreview(selectedReceipt)}
 
-        {/* Complete Payment Transaction History (Date & Time, Purpose/Reason, Amount Paid, Discount Applied, Receipt No) */}
+        {/* Complete Payment Transaction History */}
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
           <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-[#1877F2]" />
-                {tx(language, 'Complete Payment Transaction History', 'সম্পূর্ণ পেমেন্ট লেনদেনের ইতিহাস')} (
-                {fmtDigits(sortedOwnReceipts.length, language)})
+                {tx(language, 'Complete Payment Transaction History', 'সম্পূর্ণ পেমেন্ট লেনদেনের ইতিহাস')}{' '}
+                ({fmtDigits(sortedOwnReceipts.length, language)})
               </h3>
               <p className="text-[11px] text-[#65676B] mt-0.5">
                 {tx(
                   language,
-                  'Every fee payment with exact date & time, purpose/reason, amount paid, discount applied, and official receipt.',
-                  'প্রতিটি ফি পরিশোধের তারিখ ও সময়, কারণ/খাত, টাকার পরিমাণ, প্রযোজ্য ডিসকাউন্ট ও অফিসিয়াল রসিদ।'
+                  'Every fee payment with exact date & time, category, reason, discount applied, and downloadable PDF receipt.',
+                  'প্রতিটি ফি পরিশোধের তারিখ ও সময়, খাত, কারণ, প্রযোজ্য ডিসকাউন্ট ও ডাউনলোডযোগ্য PDF রসিদ।'
                 )}
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold font-mono-num">
+            <span className="text-xs font-extrabold font-mono-num text-emerald-700">
               {tx(language, 'Total Paid:', 'মোট পরিশোধ:')} ৳{fmtAmount(ownFeeSummary.totalPaid)}
             </span>
           </div>
@@ -720,8 +1184,8 @@ export const FeesPage: React.FC = () => {
             <div className="p-8 text-center text-sm text-[#65676B]">
               {tx(
                 language,
-                'No fee payments recorded for your account yet. Official payment history & receipts will appear here once fees are collected by the Headteacher.',
-                'আপনার অ্যাকাউন্টে এখনো কোনো ফি পরিশোধের তথ্য নেই। প্রধান শিক্ষক ফি সংগ্রহ করলে পেমেন্টের ইতিহাস ও অফিসিয়াল রসিদ এখানে দেখা যাবে।'
+                'No fee payments recorded for your account yet. Official payment history & receipts will appear here once fees are collected.',
+                'আপনার অ্যাকাউন্টে এখনো কোনো ফি পরিশোধের তথ্য নেই। ফি সংগ্রহ করা হলে পেমেন্টের ইতিহাস ও অফিসিয়াল রসিদ এখানে দেখা যাবে।'
               )}
             </div>
           ) : (
@@ -743,7 +1207,9 @@ export const FeesPage: React.FC = () => {
                   (inferredDiscount > 0 ? ownFeeSummary.monthlyDiscountNote : '');
                 const purposeText = f.month
                   ? `${localizeFeeType(f.feeType, language)} — ${fmtDigits(f.month, language)}`
-                  : `${localizeFeeType(f.feeType, language)}${f.session ? ` (${fmtDigits(f.session, language)})` : ''}`;
+                  : `${localizeFeeType(f.feeType, language)}${
+                      f.session ? ` (${fmtDigits(f.session, language)})` : ''
+                    }`;
 
                 return (
                   <div
@@ -752,18 +1218,16 @@ export const FeesPage: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="min-w-0 space-y-1">
-                        {/* Purpose / Reason (কী কারণে) */}
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span className="text-sm font-extrabold text-[#050505]">
                             {purposeText}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[11px] font-mono-num font-bold">
-                            {fmtDigits(f.receiptNo, language)}
+                          <span className="text-xs font-mono-num font-bold text-[#1877F2]">
+                            #{fmtDigits(f.receiptNo, language)}
                           </span>
                         </div>
 
-                        {/* Date & Time (কখন দিয়েছে) + Payment Method + Collector */}
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#65676B]">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[#65676B]">
                           <span className="inline-flex items-center gap-1 font-medium text-[#1C1E21]">
                             <Clock className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
                             <span>{formatDateTimeDMY(f.createdAt, language)}</span>
@@ -777,57 +1241,66 @@ export const FeesPage: React.FC = () => {
                           )}
                         </div>
 
-                        {/* Optional Payment Notes */}
                         {f.notes && (
-                          <p className="text-[11.5px] text-[#4B5563] bg-[#F7F8FA] rounded-lg px-2.5 py-1 inline-block">
+                          <p className="text-[11.5px] text-[#4B5563]">
                             {tx(language, 'Reason / Note:', 'কারণ / নোট:')} {f.notes}
                           </p>
                         )}
                       </div>
 
-                      {/* Right Side: Amount Paid + Discount Applied */}
-                      <div className="text-right shrink-0 space-y-1">
-                        <div>
-                          <span className="text-[10px] font-bold uppercase text-[#65676B] block">
-                            {tx(language, 'Amount Paid', 'পরিশোধিত টাকা')}
-                          </span>
-                          <span className="text-base font-extrabold font-mono-num text-emerald-700">
-                            ৳{fmtAmount(Number(f.amount))}
-                          </span>
-                        </div>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <span className="text-[10px] font-bold uppercase text-[#65676B] block">
+                          {tx(language, 'Amount Paid', 'পরিশোধিত টাকা')}
+                        </span>
+                        <span className="text-base font-extrabold font-mono-num text-emerald-700 block">
+                          ৳{fmtAmount(Number(f.amount))}
+                        </span>
                         {inferredDiscount > 0 && (
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3E5F5] text-[#6A1B9A] text-[10.5px] font-bold font-mono-num">
+                          <p className="inline-flex items-center gap-1 text-[11px] font-bold font-mono-num text-purple-700">
                             <Tag className="w-3 h-3 shrink-0" />
                             <span>
                               {tx(language, 'Discount:', 'ডিসকাউন্ট:')} −৳{fmtAmount(inferredDiscount)}
                               {discountLabel ? ` (${discountLabel})` : ''}
                             </span>
-                          </div>
+                          </p>
                         )}
                       </div>
                     </div>
 
-                    {/* Receipt Actions */}
-                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#F0F2F5]">
+                    {/* Receipt Actions (Base64 PDF + Share + Preview) */}
+                    <div className="flex items-center justify-end gap-2 flex-wrap pt-1.5 border-t border-[#F0F2F5]">
                       <button
                         type="button"
                         onClick={() => {
                           setSelectedReceipt(f);
                           void handleOpenReceiptPreviewModal(f);
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
+                        className="min-h-[36px] px-3 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        {tx(language, 'Preview Receipt', 'রসিদ দেখুন')}
+                        {tx(language, 'Preview', 'প্রিভিউ')}
                       </button>
                       <button
                         type="button"
                         disabled={downloadingReceiptId === f.id}
-                        onClick={() => void handleDownloadReceiptPng(f)}
-                        className="min-h-[34px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1"
+                        onClick={() => void handleDownloadReceiptPdf(f)}
+                        className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        {tx(language, 'Download Receipt', 'ডাউনলোড')}
+                        {downloadingReceiptId === f.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sharingReceiptId === f.id}
+                        onClick={() => void handleShareReceiptPdf(f)}
+                        className="min-h-[36px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-50 text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[#1877F2]" />
+                        {tx(language, 'Share', 'শেয়ার')}
                       </button>
                     </div>
                   </div>
@@ -844,10 +1317,6 @@ export const FeesPage: React.FC = () => {
           imageDataUrl={receiptPreviewState.imageDataUrl}
           filename={receiptPreviewState.filename}
           loading={receiptPreviewState.loading}
-          onPrint={() => {
-            setReceiptPreviewState((prev) => ({ ...prev, open: false }));
-            setTimeout(() => window.print(), 150);
-          }}
           onClose={() => setReceiptPreviewState((prev) => ({ ...prev, open: false }))}
         />
       </div>
@@ -855,31 +1324,100 @@ export const FeesPage: React.FC = () => {
   }
 
   // ============================================================================
-  // 3. HEADTEACHER (FULL CONTROL) & ADMIN (STRICT READ-ONLY) SCHOOL-WIDE VIEW
+  // 3. HEADTEACHER (FULL CONTROL) & ADMIN (AUTHORIZED VIEW) — 5-CATEGORY COLLECTION FEE DASHBOARD
   // ============================================================================
   const dueStudentsCount = studentDueRows.filter((r) => r.summary.totalDue > 0).length;
 
+  const feeCategoryCards: Array<{
+    id: FeeCategoryId;
+    titleEn: string;
+    titleBn: string;
+    subtitleEn: string;
+    subtitleBn: string;
+    icon: React.ReactNode;
+    iconBg: string;
+    activeBorder: string;
+    activeTint: string;
+  }> = [
+    {
+      id: 'admission',
+      titleEn: 'Admission Fee',
+      titleBn: 'ভর্তি ফি',
+      subtitleEn: 'New enrollment & DAF discount',
+      subtitleBn: 'নতুন ভর্তি ও ভর্তি ডিসকাউন্ট',
+      icon: <UserPlus className="w-5 h-5" />,
+      iconBg: 'bg-sky-50 text-[#1877F2]',
+      activeBorder: 'border-[#1877F2] ring-2 ring-[#1877F2]/20',
+      activeTint: 'bg-[#F0F7FF]',
+    },
+    {
+      id: 'monthly',
+      titleEn: 'Monthly Fee',
+      titleBn: 'মাসিক বেতন',
+      subtitleEn: 'Jan–Dec · Auto monthly discount',
+      subtitleBn: 'জানুয়ারি–ডিসেম্বর · অটো ডিসকাউন্ট',
+      icon: <CalendarDays className="w-5 h-5" />,
+      iconBg: 'bg-emerald-50 text-emerald-700',
+      activeBorder: 'border-emerald-600 ring-2 ring-emerald-500/20',
+      activeTint: 'bg-emerald-50/40',
+    },
+    {
+      id: 'exam',
+      titleEn: 'Exam Fee',
+      titleBn: 'পরীক্ষার ফি',
+      subtitleEn: '1st Term · 2nd Term · Annual',
+      subtitleBn: '১ম সাময়িক · ২য় সাময়িক · বার্ষিক',
+      icon: <FileSpreadsheet className="w-5 h-5" />,
+      iconBg: 'bg-indigo-50 text-indigo-700',
+      activeBorder: 'border-indigo-600 ring-2 ring-indigo-500/20',
+      activeTint: 'bg-indigo-50/40',
+    },
+    {
+      id: 'session',
+      titleEn: 'Session Fee',
+      titleBn: 'সেশন ফি',
+      subtitleEn: 'Annual session & development',
+      subtitleBn: 'বার্ষিক সেশন ও উন্নয়ন ফি',
+      icon: <BookOpen className="w-5 h-5" />,
+      iconBg: 'bg-amber-50 text-amber-700',
+      activeBorder: 'border-amber-600 ring-2 ring-amber-500/20',
+      activeTint: 'bg-amber-50/40',
+    },
+    {
+      id: 'others',
+      titleEn: 'Others Fee',
+      titleBn: 'অন্যান্য ফি',
+      subtitleEn: 'ID Card, Guide, Tour, Custom',
+      subtitleBn: 'আইডি কার্ড, গাইড, সফর, অন্যান্য',
+      icon: <Layers className="w-5 h-5" />,
+      iconBg: 'bg-violet-50 text-violet-700',
+      activeBorder: 'border-violet-600 ring-2 ring-violet-500/20',
+      activeTint: 'bg-violet-50/40',
+    },
+  ];
+
+  const activeCategoryMeta =
+    feeCategoryCards.find((c) => c.id === selectedCategory) || feeCategoryCards[1];
+
   return (
     <div className="space-y-4 pb-6">
-      {/* Strict Read-Only Banner for Admin / Accountant */}
+      {/* Read-Only / Oversight Banner for Admin & Accountant */}
       {!isHeadteacher && (
         <div className="no-print bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
           <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
           <div>
             <p className="text-sm font-bold text-amber-900">
-              {effectiveRole === 'admin'
-                ? tx(
-                    language,
-                    'Admin Read-Only Fee Reports & Due Lists',
-                    'অ্যাডমিন — শুধু দেখার জন্য ফি রিপোর্ট ও বকেয়া তালিকা'
-                  )
-                : tx(language, 'Read-Only Fee Ledger', 'শুধু দেখার জন্য ফি খাতা')}
+              {tx(
+                language,
+                'Headteacher Approval Required for Fee Collection',
+                'ফি সংগ্রহের জন্য প্রধান শিক্ষকের অনুমোদন প্রয়োজন'
+              )}
             </p>
             <p className="text-xs text-amber-800 mt-0.5">
               {tx(
                 language,
-                'Fee collection, receipt issuance, editing, and deletion are exclusively restricted to the Headteacher. Admin can view all student accounts, previous dues, present month status, and set custom student monthly fees.',
-                'ফি সংগ্রহ, নতুন রসিদ ইস্যু, সম্পাদনা ও মুছে ফেলার অনুমতি কেবল প্রধান শিক্ষকের জন্য সংরক্ষিত। অ্যাডমিন সকল শিক্ষার্থীর হিসাব, পূর্ববর্তী বকেয়া, চলতি মাসের অবস্থা দেখতে এবং বিশেষ মাসিক বেতন নির্ধারণ করতে পারবেন।'
+                'You can inspect all 5 fee categories, calculate student dues & discounts, and download official receipts. Recording, editing, or deleting fee payments is reserved exclusively for the Headteacher.',
+                'আপনি ৫টি ফি খাত দেখতে, শিক্ষার্থীর বকেয়া ও ডিসকাউন্ট হিসাব করতে এবং অফিসিয়াল রসিদ ডাউনলোড করতে পারবেন। নতুন ফি এন্ট্রি, সম্পাদনা ও মুছে ফেলা কেবল প্রধান শিক্ষকের জন্য সংরক্ষিত।'
               )}
             </p>
           </div>
@@ -914,52 +1452,223 @@ export const FeesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* View Switcher: Receipts & Collection vs Student Due List */}
+      {/* View Switcher: Collection Fee Dashboard vs Student Due List */}
       <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => setActiveView('ledger')}
-          className={`flex-1 min-h-[40px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+          className={`flex-1 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
             activeView === 'ledger'
               ? 'bg-[#1877F2] text-white'
               : 'text-[#65676B] hover:bg-[#F0F2F5]'
           }`}
         >
-          {tx(language, 'Receipts & Collection', 'রসিদ ও ফি সংগ্রহ')} (
-          {fmtDigits(fees.length, language)})
+          {tx(language, 'Collection Fee', 'ফি সংগ্রহ')} ({fmtDigits(fees.length, language)})
         </button>
         <button
           type="button"
           onClick={() => setActiveView('dues')}
-          className={`flex-1 min-h-[40px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+          className={`flex-1 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
             activeView === 'dues'
               ? 'bg-[#1877F2] text-white'
               : 'text-[#65676B] hover:bg-[#F0F2F5]'
           }`}
         >
           {tx(language, 'Student Due List', 'শিক্ষার্থী বকেয়া তালিকা')} (
-          {fmtDigits(dueStudentsCount, language)} {tx(language, 'Due', 'বকেয়া')})
+          {fmtDigits(dueStudentsCount, language)})
         </button>
       </div>
 
       {activeView === 'ledger' ? (
         <>
-          {/* Headteacher-Only Fee Collection Form (NEVER rendered for Admin) */}
-          {isHeadteacher && (
-            <form
-              onSubmit={handleCollect}
-              className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-3.5"
-            >
-              <h3 className="text-base font-bold text-[#050505] flex items-center gap-2">
-                <Banknote className="w-5 h-5 text-emerald-600" />
-                {tx(
-                  language,
-                  'Collect Student Fee (Headteacher Exclusive)',
-                  'শিক্ষার্থীর ফি সংগ্রহ (শুধু প্রধান শিক্ষক)'
-                )}
-              </h3>
+          {/* =================================================================
+              FACEBOOK-STYLE 2-COLUMN "COLLECTION FEE" 5-CATEGORY DASHBOARD
+             ================================================================= */}
+          <section className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-base font-extrabold text-[#050505] flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-emerald-600" />
+                  {tx(language, 'Collection Fee Categories', 'ফি সংগ্রহের খাতসমূহ')}
+                </h2>
+                <p className="text-xs text-[#65676B] mt-0.5">
+                  {tx(
+                    language,
+                    'Select a fee category below to collect fees, check applied discounts, and issue a PDF money receipt.',
+                    'নিচের যেকোনো একটি খাত নির্বাচন করে ফি সংগ্রহ করুন, প্রযোজ্য ডিসকাউন্ট দেখুন এবং PDF মানি রসিদ তৈরি করুন।'
+                  )}
+                </p>
+              </div>
+              <select
+                value={selectedEduYear}
+                onChange={(e) => {
+                  const yr = e.target.value;
+                  setSelectedEduYear(yr);
+                  if (selectedCategory === 'monthly') {
+                    const nextMonth = `${currentMonthDef.en} ${yr}`;
+                    setMonth(nextMonth);
+                    if (studentId) {
+                      setAmount(
+                        resolveSuggestedAmount(
+                          studentId,
+                          selectedCategory,
+                          selectedExamFeeType,
+                          nextMonth,
+                          yr
+                        )
+                      );
+                    }
+                  } else if (studentId) {
+                    setAmount(
+                      resolveSuggestedAmount(
+                        studentId,
+                        selectedCategory,
+                        selectedExamFeeType,
+                        yr,
+                        yr
+                      )
+                    );
+                  }
+                }}
+                aria-label={tx(language, 'Academic Session Year', 'শিক্ষাবর্ষ')}
+                className="h-10 px-3 rounded-xl bg-[#E7F3FF] text-xs font-bold text-[#1877F2]"
+              >
+                {yearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {tx(language, `Session ${yr}`, `শিক্ষাবর্ষ ${fmtDigits(yr, 'bn')}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Clean Facebook-style 2-Column Grid for the exact 5 Fee Categories */}
+            <div className="grid grid-cols-2 gap-3">
+              {feeCategoryCards.map((card, idx) => {
+                const isSelected = selectedCategory === card.id;
+                const stat = categoryStats[card.id];
+                const isLastFullSpan = idx === 4;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => handleSelectCategory(card.id)}
+                    className={`text-left rounded-2xl border p-3.5 sm:p-4 transition-all min-h-[104px] flex flex-col justify-between gap-2.5 ${
+                      isLastFullSpan ? 'col-span-2 sm:col-span-1' : ''
+                    } ${
+                      isSelected
+                        ? `${card.activeBorder} ${card.activeTint} shadow-sm`
+                        : 'border-[#E4E6EB] bg-white hover:bg-[#F7F8FA]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 ${card.iconBg}`}
+                      >
+                        {card.icon}
+                      </span>
+                      {isSelected && (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-sm font-extrabold text-[#050505] leading-tight">
+                        {tx(language, card.titleEn, card.titleBn)}
+                      </p>
+                      <p className="text-[11px] text-[#65676B] mt-0.5 leading-snug">
+                        {tx(language, card.subtitleEn, card.subtitleBn)}
+                      </p>
+                      <p className="text-xs font-bold font-mono-num text-[#050505] mt-2 pt-2 border-t border-[#E4E6EB]/80">
+                        ৳{fmtAmount(stat.total)}{' '}
+                        <span className="font-normal text-[#65676B]">
+                          · {fmtDigits(stat.count, language)}{' '}
+                          {tx(language, 'receipts', 'রসিদ')}
+                        </span>
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* =================================================================
+              DEDICATED COLLECTION CARD FOR THE SELECTED FEE CATEGORY
+             ================================================================= */}
+          <div
+            ref={collectionCardRef}
+            className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border border-[#E4E6EB] p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E6EB]">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 ${activeCategoryMeta.iconBg}`}
+                >
+                  {activeCategoryMeta.icon}
+                </span>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#050505]">
+                    {tx(
+                      language,
+                      `Collect ${activeCategoryMeta.titleEn}`,
+                      `${activeCategoryMeta.titleBn} সংগ্রহ`
+                    )}
+                  </h3>
+                  <p className="text-xs text-[#65676B]">
+                    {tx(language, activeCategoryMeta.subtitleEn, activeCategoryMeta.subtitleBn)} ·{' '}
+                    {tx(language, `Session ${selectedEduYear}`, `শিক্ষাবর্ষ ${fmtDigits(selectedEduYear, 'bn')}`)}
+                  </p>
+                </div>
+              </div>
+              {chosenStudent && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openEntityProfile({ kind: 'student', studentId: chosenStudent.id })
+                  }
+                  className="min-h-[36px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Eye className="w-3.5 h-3.5 text-[#1877F2]" />
+                  {tx(language, 'Student Profile', 'প্রোফাইল দেখুন')}
+                </button>
+              )}
+            </div>
+
+            <form onSubmit={handleCollect} className="space-y-4">
+              {/* Step 1: Filter & Select Student by Class, Name, or Roll */}
+              <div className="space-y-2.5">
+                <label className="text-xs font-bold text-[#65676B] uppercase tracking-wide block">
+                  {tx(language, '1. Find & Select Student', '১. শিক্ষার্থী খুঁজুন ও নির্বাচন করুন')}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <select
+                    value={collectionClassFilter}
+                    onChange={(e) => setCollectionClassFilter(e.target.value)}
+                    className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
+                  >
+                    <option value="all">{tx(language, 'All Classes', 'সকল শ্রেণি')}</option>
+                    {CLASS_LIST.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {localizeClassName(cls, language)}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="relative sm:col-span-2">
+                    <Search className="w-4 h-4 text-[#65676B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={studentSearchQuery}
+                      onChange={(e) => setStudentSearchQuery(e.target.value)}
+                      placeholder={tx(
+                        language,
+                        'Search by student name, roll, or mobile...',
+                        'শিক্ষার্থীর নাম, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন...'
+                      )}
+                      className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    />
+                  </div>
+                </div>
+
                 <select
                   required
                   value={studentId}
@@ -967,148 +1676,336 @@ export const FeesPage: React.FC = () => {
                     const nextStuId = e.target.value;
                     setStudentId(nextStuId);
                     if (nextStuId) {
-                      setAmount(resolveAutoFeeAmount(nextStuId, feeType, selectedEduYear));
+                      setAmount(
+                        resolveSuggestedAmount(
+                          nextStuId,
+                          selectedCategory,
+                          selectedExamFeeType,
+                          month,
+                          selectedEduYear
+                        )
+                      );
                     }
                   }}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold sm:col-span-2"
+                  className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-semibold text-[#050505]"
                 >
                   <option value="">
-                    {tx(language, 'Select Student *', 'শিক্ষার্থী নির্বাচন করুন *')}
+                    {tx(
+                      language,
+                      `Select Student (${filteredCollectionStudents.length} available) *`,
+                      `শিক্ষার্থী নির্বাচন করুন (${fmtDigits(filteredCollectionStudents.length, 'bn')} জন) *`
+                    )}
                   </option>
-                  {students.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {language === 'bn' ? s.fullNameBn || s.fullName : s.fullName} —{' '}
-                      {localizeClassName(s.className, language)} ({tx(language, 'Roll', 'রোল')}{' '}
-                      {fmtDigits(s.rollNumber, language)})
-                      {isNewAdmissionForEducationYear(s, selectedEduYear)
-                        ? ` · ${tx(language, 'New Admission', 'নতুন ভর্তি')}`
-                        : ` · ${tx(language, 'Regular', 'নিয়মিত')}`}
-                      {s.customMonthlyFee !== undefined && s.customMonthlyFee !== null
-                        ? ` · ${tx(language, `Custom ৳${s.customMonthlyFee}`, `বিশেষ ৳${fmtDigits(s.customMonthlyFee, 'bn')}`)}`
-                        : ''}
-                    </option>
-                  ))}
+                  {filteredCollectionStudents.map((s) => {
+                    const discountInfo = getApplicableMonthlyFee(s, settings, selectedEduYear);
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {language === 'bn' ? s.fullNameBn || s.fullName : s.fullName} —{' '}
+                        {localizeClassName(s.className, language)} ({tx(language, 'Roll', 'রোল')}{' '}
+                        {fmtDigits(s.rollNumber, language)})
+                        {discountInfo.discountAmount > 0
+                          ? ` · ${tx(language, `Discount -৳${discountInfo.discountAmount}/mo`, `ডিসকাউন্ট -৳${fmtDigits(discountInfo.discountAmount, 'bn')}/মাস`)}`
+                          : ''}
+                      </option>
+                    );
+                  })}
                 </select>
+              </div>
 
-                <select
-                  value={feeType}
-                  onChange={(e) => {
-                    const nextType = e.target.value;
-                    setFeeType(nextType);
-                    setAmount(resolveAutoFeeAmount(studentId, nextType, selectedEduYear));
-                  }}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-                >
-                  {FEE_TYPES.map((ft) => (
-                    <option key={ft} value={ft}>
-                      {localizeFeeType(ft, language)}
-                    </option>
-                  ))}
-                </select>
-
-                {feeType === 'Monthly Fee' ? (
+              {/* Step 2: Category-Specific Selector (Month for Monthly, Exam for Exam, Reason for Others) */}
+              {selectedCategory === 'monthly' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-[#65676B] uppercase tracking-wide block">
+                    {tx(language, '2. Select Month (Jan – Dec)', '২. মাস নির্বাচন করুন (জানুয়ারি – ডিসেম্বর)')}
+                  </label>
                   <select
                     value={month}
-                    onChange={(e) => setMonth(e.target.value)}
-                    className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                    onChange={(e) => {
+                      const nextMonth = e.target.value;
+                      setMonth(nextMonth);
+                      if (studentId) {
+                        setAmount(
+                          resolveSuggestedAmount(
+                            studentId,
+                            'monthly',
+                            selectedExamFeeType,
+                            nextMonth,
+                            selectedEduYear
+                          )
+                        );
+                      }
+                    }}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
                   >
                     {CALENDAR_MONTHS.map((m) => {
                       const val = `${m.en} ${selectedEduYear}`;
+                      const row = chosenStudentSummary?.monthlyLedger.find(
+                        (r) => r.monthIndex === m.index
+                      );
+                      const statusText = row
+                        ? row.status === 'paid'
+                          ? tx(language, ' — Paid', ' — পরিশোধিত')
+                          : row.status === 'partial'
+                            ? tx(language, ` — Due ৳${row.due}`, ` — বাকি ৳${fmtDigits(row.due, 'bn')}`)
+                            : tx(language, ` — Unpaid ৳${row.due}`, ` — বকেয়া ৳${fmtDigits(row.due, 'bn')}`)
+                        : '';
                       return (
                         <option key={m.index} value={val}>
                           {tx(
                             language,
-                            `${m.en} ${selectedEduYear}`,
-                            `${m.bn} ${fmtDigits(selectedEduYear, 'bn')}`
+                            `${m.en} ${selectedEduYear}${statusText}`,
+                            `${m.bn} ${fmtDigits(selectedEduYear, 'bn')}${statusText}`
                           )}
                         </option>
                       );
                     })}
                   </select>
-                ) : (
+                </div>
+              )}
+
+              {selectedCategory === 'exam' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-[#65676B] uppercase tracking-wide block">
+                    {tx(language, '2. Select Examination', '২. পরীক্ষা নির্বাচন করুন')}
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {EXAM_FEE_OPTIONS.map((opt) => {
+                      const active = selectedExamFeeType === opt.feeType;
+                      const examRow = chosenStudentSummary?.examFeeRows.find(
+                        (r) => r.key === opt.key
+                      );
+                      return (
+                        <button
+                          key={opt.feeType}
+                          type="button"
+                          onClick={() => {
+                            setSelectedExamFeeType(opt.feeType);
+                            setMonth(`${opt.labelEn} ${selectedEduYear}`);
+                            if (studentId) {
+                              setAmount(
+                                resolveSuggestedAmount(
+                                  studentId,
+                                  'exam',
+                                  opt.feeType,
+                                  `${opt.labelEn} ${selectedEduYear}`,
+                                  selectedEduYear
+                                )
+                              );
+                            }
+                          }}
+                          className={`min-h-[46px] px-3 py-2 rounded-xl border text-left transition-colors ${
+                            active
+                              ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                              : 'border-[#E4E6EB] bg-[#F7F8FA] text-[#050505] hover:bg-[#F0F2F5]'
+                          }`}
+                        >
+                          <p className="text-xs font-bold leading-tight">
+                            {tx(language, opt.labelEn, opt.labelBn)}
+                          </p>
+                          {examRow && (
+                            <p className="text-[11px] font-mono-num text-[#65676B] mt-0.5">
+                              {examRow.due > 0
+                                ? `${tx(language, 'Due', 'বাকি')} ৳${fmtAmount(examRow.due)}`
+                                : tx(language, 'Paid', 'পরিশোধিত')}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {selectedCategory === 'others' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-[#65676B] uppercase tracking-wide block">
+                    {tx(
+                      language,
+                      '2. Custom Reason / Fee Description *',
+                      '২. অন্যান্য ফির কারণ / বিবরণ *'
+                    )}
+                  </label>
                   <input
                     type="text"
-                    value={month}
-                    onChange={(e) => setMonth(e.target.value)}
+                    required={selectedCategory === 'others'}
+                    value={othersReason}
+                    onChange={(e) => setOthersReason(e.target.value)}
                     placeholder={tx(
                       language,
-                      `Period / Year (e.g., ${selectedEduYear})`,
-                      `সময়কাল / শিক্ষাবর্ষ (যেমন: ${fmtDigits(selectedEduYear, 'bn')})`
+                      'e.g., ID Card, Guide Book, Study Tour, Syllabus, Fine...',
+                      'যেমন: আইডি কার্ড, গাইড বই, শিক্ষা সফর, সিলেবাস...'
                     )}
-                    className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
-                )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {OTHERS_REASON_PRESETS.map((preset) => (
+                      <button
+                        key={preset.en}
+                        type="button"
+                        onClick={() => setOthersReason(tx(language, preset.en, preset.bn))}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] text-xs font-semibold text-[#4B5563] transition-colors"
+                      >
+                        {tx(language, preset.en, preset.bn)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={amount}
-                  onChange={(e) => setAmount(Number(e.target.value))}
-                  placeholder={tx(language, 'Amount (৳) *', 'টাকার পরিমাণ (৳) *')}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-bold"
-                />
-
-                <select
-                  value={paymentMethod}
-                  onChange={(e) =>
-                    setPaymentMethod(e.target.value as FeeReceiptRecord['paymentMethod'])
-                  }
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-                >
-                  <option value="Cash">{localizePaymentMethod('Cash', language)}</option>
-                  <option value="bKash">{localizePaymentMethod('bKash', language)}</option>
-                  <option value="Nagad">{localizePaymentMethod('Nagad', language)}</option>
-                  <option value="Bank">{localizePaymentMethod('Bank', language)}</option>
-                </select>
-
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Remarks / Transaction Ref (optional)',
-                    'মন্তব্য / লেনদেন নম্বর (ঐচ্ছিক)'
-                  )}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm sm:col-span-2"
-                />
-              </div>
-
-              {(() => {
-                const chosenStu = students.find((s) => s.id === studentId);
-                if (
-                  chosenStu &&
-                  feeType === 'Admission Fee' &&
-                  !isNewAdmissionForEducationYear(chosenStu, selectedEduYear)
-                ) {
-                  return (
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
-                      {tx(
-                        language,
-                        `Note: Admission Fee applies strictly to New Admission students in ${selectedEduYear}. This student is marked as Regular / Promoted (Admission Fee = ৳0).`,
-                        `সতর্কতা: ভর্তি ফি শুধুমাত্র ${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষের নতুন ভর্তি শিক্ষার্থীদের জন্য প্রযোজ্য। এই শিক্ষার্থী নিয়মিত / উত্তীর্ণ (ভর্তি ফি = ৳০)।`
+              {/* Live Student Fee Breakdown Strip: Payable Amount · Applied Discount · Remaining Due */}
+              {chosenStudent && chosenStudentSummary && (
+                <div className="rounded-2xl bg-[#F7F8FA] border border-[#E4E6EB] p-3.5 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="bg-white rounded-xl p-3 border border-[#E4E6EB]">
+                      <p className="text-[11px] font-semibold text-[#65676B]">
+                        {tx(language, 'Payable Amount', 'প্রদেয় পরিমাণ')}
+                      </p>
+                      <p className="text-base sm:text-lg font-extrabold font-mono-num text-[#050505] mt-0.5">
+                        ৳{fmtAmount(activeCategoryCalculation.payable)}
+                      </p>
+                    </div>
+                    <div className="bg-white rounded-xl p-3 border border-[#E4E6EB]">
+                      <p className="text-[11px] font-semibold text-[#65676B]">
+                        {tx(language, 'Applied Discount', 'প্রযোজ্য ডিসকাউন্ট')}
+                      </p>
+                      <p className="text-base sm:text-lg font-extrabold font-mono-num text-purple-700 mt-0.5">
+                        {activeCategoryCalculation.discount > 0
+                          ? `−৳${fmtAmount(activeCategoryCalculation.discount)}`
+                          : `৳${fmtDigits(0, language)}`}
+                      </p>
+                      {activeCategoryCalculation.discountNote && (
+                        <p className="text-[10px] font-semibold text-purple-700 truncate mt-0.5">
+                          {activeCategoryCalculation.discountNote}
+                        </p>
                       )}
                     </div>
-                  );
-                }
-                return null;
-              })()}
+                    <div className="bg-white rounded-xl p-3 border border-[#E4E6EB]">
+                      <p className="text-[11px] font-semibold text-[#65676B]">
+                        {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                      </p>
+                      <p
+                        className={`text-base sm:text-lg font-extrabold font-mono-num mt-0.5 ${
+                          activeCategoryCalculation.remainingDue > 0
+                            ? 'text-[#E41E3F]'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        ৳{fmtAmount(activeCategoryCalculation.remainingDue)}
+                      </p>
+                    </div>
+                  </div>
 
-              <button
-                type="submit"
-                disabled={busy || !studentId}
-                className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Receipt className="w-4 h-4" />
-                {busy
-                  ? tx(language, 'Issuing Receipt...', 'রসিদ তৈরি হচ্ছে...')
-                  : tx(language, 'Collect Fee & Issue Official Receipt', 'ফি সংগ্রহ ও অফিসিয়াল রসিদ ইস্যু করুন')}
-              </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#65676B] px-1">
+                    <span>
+                      {tx(language, 'Already Paid for this item:', 'এই খাতে পরিশোধিত:')}{' '}
+                      <strong className="font-mono-num text-emerald-700">
+                        ৳{fmtAmount(activeCategoryCalculation.paid)}
+                      </strong>
+                    </span>
+                    <span>
+                      {tx(language, 'Total Annual Due:', 'মোট বার্ষিক বকেয়া:')}{' '}
+                      <strong className="font-mono-num text-[#E41E3F]">
+                        ৳{fmtAmount(chosenStudentSummary.totalDue)}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {selectedCategory === 'admission' && !activeCategoryCalculation.isNewAdmission && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
+                      {tx(
+                        language,
+                        `Note: Admission Fee normally applies to New Admission students in ${selectedEduYear}. This student is Regular / Promoted (Default Payable = ৳0), but you may still enter a custom amount if needed.`,
+                        `নোট: ভর্তি ফি সাধারণত ${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষের নতুন ভর্তি শিক্ষার্থীদের জন্য প্রযোজ্য। এই শিক্ষার্থী নিয়মিত / উত্তীর্ণ (ডিফল্ট ৳০), তবে প্রয়োজনে নির্দিষ্ট পরিমাণ লিখতে পারেন।`
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 3: Collected Amount, Payment Method, Remarks & Save Button */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-[#65676B] block mb-1">
+                    {tx(language, 'Collected Amount (৳) *', 'সংগৃহীত টাকার পরিমাণ (৳) *')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    value={amount}
+                    onChange={(e) => setAmount(Number(e.target.value))}
+                    placeholder={tx(language, 'Enter amount in Taka', 'টাকার পরিমাণ লিখুন')}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-base font-mono-num font-extrabold text-[#050505]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-[#65676B] block mb-1">
+                    {tx(language, 'Payment Method', 'পরিশোধের মাধ্যম')}
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) =>
+                      setPaymentMethod(e.target.value as FeeReceiptRecord['paymentMethod'])
+                    }
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-semibold text-[#050505]"
+                  >
+                    <option value="Cash">{localizePaymentMethod('Cash', language)}</option>
+                    <option value="bKash">{localizePaymentMethod('bKash', language)}</option>
+                    <option value="Nagad">{localizePaymentMethod('Nagad', language)}</option>
+                    <option value="Bank">{localizePaymentMethod('Bank', language)}</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-[#65676B] block mb-1">
+                    {tx(language, 'Remarks / Transaction Ref (optional)', 'মন্তব্য / লেনদেন নম্বর (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder={tx(
+                      language,
+                      'Receipt note, bKash TrxID, or voucher reference...',
+                      'রসিদ নোট, বিকাশ TrxID বা ভাউচার নম্বর...'
+                    )}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505]"
+                  />
+                </div>
+              </div>
+
+              {isHeadteacher ? (
+                <button
+                  type="submit"
+                  disabled={busy || !studentId}
+                  className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  {busy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Receipt className="w-4 h-4" />
+                  )}
+                  {busy
+                    ? tx(language, 'Saving & Issuing Receipt...', 'সংরক্ষণ ও রসিদ তৈরি হচ্ছে...')
+                    : tx(language, 'Save & Collect Fee', 'সংরক্ষণ ও ফি সংগ্রহ করুন')}
+                </button>
+              ) : (
+                <div className="rounded-xl bg-[#F0F2F5] px-4 py-3 text-xs font-semibold text-[#65676B] flex items-center justify-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {tx(
+                      language,
+                      'Sign in as Headteacher to finalize & save fee collection.',
+                      'ফি সংগ্রহ চূড়ান্ত ও সংরক্ষণ করতে প্রধান শিক্ষক হিসেবে লগইন করুন।'
+                    )}
+                  </span>
+                </div>
+              )}
             </form>
-          )}
+          </div>
 
-          {/* Headteacher-Only Edit Receipt Panel (NEVER rendered for Admin) */}
+          {/* Headteacher-Only Edit Receipt Panel */}
           {isHeadteacher && editingFee && (
             <form
               onSubmit={handleSaveEdit}
@@ -1132,7 +2029,7 @@ export const FeesPage: React.FC = () => {
                 <select
                   value={editFeeType}
                   onChange={(e) => setEditFeeType(e.target.value)}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                  className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
                 >
                   {FEE_TYPES.map((ft) => (
                     <option key={ft} value={ft}>
@@ -1144,8 +2041,8 @@ export const FeesPage: React.FC = () => {
                   type="text"
                   value={editMonth}
                   onChange={(e) => setEditMonth(e.target.value)}
-                  placeholder={tx(language, 'Billing Month', 'মাসের নাম')}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+                  placeholder={tx(language, 'Billing Month / Period', 'মাস / সময়কাল')}
+                  className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                 />
                 <input
                   type="number"
@@ -1153,14 +2050,14 @@ export const FeesPage: React.FC = () => {
                   min={1}
                   value={editAmount}
                   onChange={(e) => setEditAmount(Number(e.target.value))}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-bold"
+                  className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-bold"
                 />
                 <select
                   value={editPaymentMethod}
                   onChange={(e) =>
                     setEditPaymentMethod(e.target.value as FeeReceiptRecord['paymentMethod'])
                   }
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                  className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
                 >
                   <option value="Cash">{localizePaymentMethod('Cash', language)}</option>
                   <option value="bKash">{localizePaymentMethod('bKash', language)}</option>
@@ -1171,22 +2068,22 @@ export const FeesPage: React.FC = () => {
                   type="text"
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder={tx(language, 'Remarks / Transaction Ref', 'মন্তব্য / লেনদেন রেফারেন্স')}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm sm:col-span-2"
+                  placeholder={tx(language, 'Reason / Remarks / TrxID', 'কারণ / মন্তব্য / রেফারেন্স')}
+                  className="h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm sm:col-span-2"
                 />
               </div>
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setEditingFee(null)}
-                  className="min-h-[38px] px-4 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505]"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505]"
                 >
                   {tx(language, 'Cancel', 'বাতিল')}
                 </button>
                 <button
                   type="submit"
                   disabled={editBusy}
-                  className="min-h-[38px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {editBusy
@@ -1197,28 +2094,58 @@ export const FeesPage: React.FC = () => {
             </form>
           )}
 
-          {/* Printable Official Fee Receipt Preview */}
+          {/* Official Money Receipt Preview Card */}
           {selectedReceipt && renderReceiptPreview(selectedReceipt)}
 
           {/* Payment Ledger */}
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <h3 className="text-sm font-bold text-[#050505]">
-                {tx(language, 'Fee Collection & Receipt History', 'ফি সংগ্রহ ও রসিদ ইতিহাস')} (
-                {fmtDigits(filteredSchoolReceipts.length, language)})
-              </h3>
-              <input
-                type="text"
-                value={searchReceipt}
-                onChange={(e) => setSearchReceipt(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'Search student, receipt no, class...',
-                  'শিক্ষার্থী, রসিদ নম্বর বা শ্রেণি খুঁজুন...'
-                )}
-                className="h-9 px-3 rounded-xl bg-[#F0F2F5] text-xs font-medium text-[#050505] sm:w-64 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-              />
+            <div className="px-4 py-3.5 border-b border-[#E4E6EB] space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <h3 className="text-sm font-extrabold text-[#050505]">
+                  {tx(language, 'Fee Collection & Receipt History', 'ফি সংগ্রহ ও রসিদ ইতিহাস')} (
+                  {fmtDigits(filteredSchoolReceipts.length, language)})
+                </h3>
+                <input
+                  type="text"
+                  value={searchReceipt}
+                  onChange={(e) => setSearchReceipt(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    'Search student, receipt no, reason...',
+                    'শিক্ষার্থী, রসিদ নম্বর বা কারণ খুঁজুন...'
+                  )}
+                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs font-medium text-[#050505] sm:w-64 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                />
+              </div>
+
+              {/* Category filter tabs for receipt ledger */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    { id: 'all', en: 'All', bn: 'সকল' },
+                    { id: 'admission', en: 'Admission', bn: 'ভর্তি' },
+                    { id: 'monthly', en: 'Monthly', bn: 'মাসিক' },
+                    { id: 'exam', en: 'Exam', bn: 'পরীক্ষা' },
+                    { id: 'session', en: 'Session', bn: 'সেশন' },
+                    { id: 'others', en: 'Others', bn: 'অন্যান্য' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setLedgerCategoryFilter(tab.id)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                      ledgerCategoryFilter === tab.id
+                        ? 'bg-[#1877F2] text-white'
+                        : 'bg-[#F0F2F5] text-[#65676B] hover:bg-[#E4E6EB]'
+                    }`}
+                  >
+                    {tx(language, tab.en, tab.bn)}
+                  </button>
+                ))}
+              </div>
             </div>
+
             {filteredSchoolReceipts.length === 0 ? (
               <div className="p-8 text-center text-sm text-[#65676B]">
                 {tx(language, 'No fee receipts recorded yet.', 'এখনো কোনো ফি রসিদ সংরক্ষিত নেই।')}
@@ -1230,7 +2157,7 @@ export const FeesPage: React.FC = () => {
                     key={f.id}
                     className="px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-sm font-bold text-[#050505]">
                         <button
                           type="button"
@@ -1252,8 +2179,13 @@ export const FeesPage: React.FC = () => {
                         {localizePaymentMethod(f.paymentMethod, language)} ·{' '}
                         {formatDateDMY(f.createdAt, language)}
                       </p>
+                      {f.notes && (
+                        <p className="text-[11px] text-[#4B5563] mt-0.5">
+                          {tx(language, 'Note:', 'নোট:')} {f.notes}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-sm font-extrabold font-mono-num text-emerald-700 mr-1">
                         ৳{fmtAmount(Number(f.amount))}
                       </span>
@@ -1263,26 +2195,39 @@ export const FeesPage: React.FC = () => {
                           setSelectedReceipt(f);
                           void handleOpenReceiptPreviewModal(f);
                         }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1"
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
+                        {tx(language, 'Preview', 'প্রিভিউ')}
                       </button>
                       <button
                         type="button"
                         disabled={downloadingReceiptId === f.id}
-                        onClick={() => void handleDownloadReceiptPng(f)}
-                        className="min-h-[36px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1"
+                        onClick={() => void handleDownloadReceiptPdf(f)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-bold text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        {tx(language, 'Download', 'ডাউনলোড')}
+                        {downloadingReceiptId === f.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {tx(language, 'PDF', 'PDF')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sharingReceiptId === f.id}
+                        onClick={() => void handleShareReceiptPdf(f)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-50 text-xs font-bold text-[#050505] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        aria-label={tx(language, 'Share receipt PDF', 'রসিদ PDF শেয়ার করুন')}
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[#1877F2]" />
                       </button>
                       {isHeadteacher && (
                         <>
                           <button
                             type="button"
                             onClick={() => openEditReceipt(f)}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-semibold text-[#1877F2] inline-flex items-center gap-1"
+                            className="min-h-[36px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-semibold text-[#1877F2] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             aria-label={`${tx(language, 'Edit receipt', 'রসিদ সম্পাদনা')} ${f.receiptNo}`}
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -1291,7 +2236,7 @@ export const FeesPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setDeletingFee(f)}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-[#E41E3F] inline-flex items-center gap-1"
+                            className="min-h-[36px] px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-[#E41E3F] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             aria-label={`${tx(language, 'Delete receipt', 'রসিদ মুছুন')} ${f.receiptNo}`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1322,8 +2267,8 @@ export const FeesPage: React.FC = () => {
               <p className="text-[11px] text-[#65676B]">
                 {tx(
                   language,
-                  'Click any student to inspect Yearly Total, Previous Dues, Present Month status, or set a Custom Monthly Fee.',
-                  'বার্ষিক মোট, পূর্ববর্তী বকেয়া, চলতি মাসের অবস্থা দেখতে বা বিশেষ মাসিক বেতন নির্ধারণ করতে যেকোনো শিক্ষার্থীতে ক্লিক করুন।'
+                  'Tap any student to inspect Yearly Total, Previous Dues, Monthly Discount, or jump directly to fee collection.',
+                  'বার্ষিক মোট, পূর্ববর্তী বকেয়া, মাসিক ডিসকাউন্ট দেখতে বা সরাসরি ফি সংগ্রহ করতে যেকোনো শিক্ষার্থীতে ক্লিক করুন।'
                 )}
               </p>
             </div>
@@ -1385,44 +2330,28 @@ export const FeesPage: React.FC = () => {
                         onClick={() => setInspectedStudentId(isExpanded ? '' : student.id)}
                         className="text-left flex-1 min-w-[200px]"
                       >
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-sm font-bold text-[#050505]">
-                            {language === 'bn'
-                              ? student.fullNameBn || student.fullName
-                              : student.fullName}{' '}
-                            <span className="text-xs font-mono-num text-[#65676B]">
-                              ({localizeClassName(student.className, language)} ·{' '}
-                              {tx(language, 'Roll', 'রোল')} {fmtDigits(student.rollNumber, language)})
-                            </span>
-                          </p>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              summary.isNewAdmission
-                                ? 'bg-sky-50 text-sky-700'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {summary.isNewAdmission
-                              ? tx(language, 'New Admission', 'নতুন ভর্তি')
-                              : tx(language, 'Regular', 'নিয়মিত')}
+                        <p className="text-sm font-bold text-[#050505]">
+                          {language === 'bn'
+                            ? student.fullNameBn || student.fullName
+                            : student.fullName}{' '}
+                          <span className="text-xs font-mono-num text-[#65676B]">
+                            ({localizeClassName(student.className, language)} ·{' '}
+                            {tx(language, 'Roll', 'রোল')} {fmtDigits(student.rollNumber, language)})
                           </span>
-                          {summary.hasCustomMonthlyFee && (
-                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 text-[10px] font-bold">
-                              {tx(
-                                language,
-                                `Custom ৳${summary.applicableMonthlyFee}/mo`,
-                                `বিশেষ ৳${fmtDigits(summary.applicableMonthlyFee, 'bn')}/মাস`
-                              )}
-                            </span>
-                          )}
+                        </p>
+                        <p className="text-xs text-[#65676B] mt-0.5">
+                          {summary.isNewAdmission
+                            ? tx(language, 'New Admission', 'নতুন ভর্তি')
+                            : tx(language, 'Regular', 'নিয়মিত')}
+                          {' · '}
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            className={
                               summary.presentMonth.status === 'paid'
-                                ? 'bg-emerald-50 text-emerald-700'
+                                ? 'text-emerald-700 font-semibold'
                                 : summary.presentMonth.status === 'partial'
-                                  ? 'bg-amber-50 text-amber-800'
-                                  : 'bg-rose-50 text-[#E41E3F]'
-                            }`}
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-[#E41E3F] font-semibold'
+                            }
                           >
                             {tx(
                               language,
@@ -1436,7 +2365,17 @@ export const FeesPage: React.FC = () => {
                                 ? tx(language, 'Partial', 'আংশিক')
                                 : tx(language, 'Unpaid', 'বাকি')}
                           </span>
-                        </div>
+                          {summary.monthlyDiscountAmount > 0 && (
+                            <span className="text-purple-700 font-semibold">
+                              {' · '}
+                              {tx(
+                                language,
+                                `Discount -৳${summary.monthlyDiscountAmount}/mo`,
+                                `ডিসকাউন্ট -৳${fmtDigits(summary.monthlyDiscountAmount, 'bn')}/মাস`
+                              )}
+                            </span>
+                          )}
+                        </p>
                         <p className="text-xs text-[#65676B] mt-0.5">
                           {tx(language, 'Yearly Total:', 'বার্ষিক মোট:')} ৳
                           {fmtAmount(summary.yearlyTotal)} ·{' '}
@@ -1451,7 +2390,7 @@ export const FeesPage: React.FC = () => {
                         </p>
                       </button>
 
-                      <div className="flex items-center gap-2.5 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <div className="text-right font-mono-num text-xs">
                           <p className="text-emerald-700 font-semibold">
                             {tx(language, 'Paid:', 'পরিশোধিত:')} ৳{fmtAmount(summary.totalPaid)}
@@ -1473,7 +2412,7 @@ export const FeesPage: React.FC = () => {
                           onClick={() =>
                             openEntityProfile({ kind: 'student', studentId: student.id })
                           }
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1"
+                          className="min-h-[36px] px-2.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <Eye className="w-3.5 h-3.5 text-[#1877F2]" />
                           {tx(language, 'Profile', 'প্রোফাইল')}
@@ -1482,7 +2421,7 @@ export const FeesPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setInspectedStudentId(isExpanded ? '' : student.id)}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+                          className="min-h-[36px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           {isExpanded ? (
                             <>
@@ -1501,13 +2440,19 @@ export const FeesPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              setSelectedCategory('monthly');
                               setStudentId(student.id);
-                              setFeeType('Monthly Fee');
-                              setMonth(`${summary.presentMonth.monthNameEn} ${summary.educationYear}`);
-                              setAmount(summary.presentMonth.due > 0 ? summary.presentMonth.due : summary.applicableMonthlyFee);
+                              setMonth(
+                                `${summary.presentMonth.monthNameEn} ${summary.educationYear}`
+                              );
+                              setAmount(
+                                summary.presentMonth.due > 0
+                                  ? summary.presentMonth.due
+                                  : summary.applicableMonthlyFee
+                              );
                               setActiveView('ledger');
                             }}
-                            className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                            className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap shrink-0"
                           >
                             {tx(language, 'Collect', 'সংগ্রহ')}
                           </button>
@@ -1530,11 +2475,22 @@ export const FeesPage: React.FC = () => {
                           }
                           canCollectFee={isHeadteacher}
                           onQuickCollect={(prefill) => {
+                            const cat = classifyFeeToCategory(prefill.feeType);
+                            setSelectedCategory(cat);
+                            if (cat === 'exam') {
+                              const matchedOpt = EXAM_FEE_OPTIONS.find(
+                                (o) => o.feeType === prefill.feeType
+                              );
+                              if (matchedOpt) setSelectedExamFeeType(matchedOpt.feeType);
+                            }
                             setStudentId(prefill.studentId);
-                            setFeeType(prefill.feeType);
                             setMonth(prefill.month);
                             setAmount(prefill.amount);
-                            if (prefill.notes) setNotes(prefill.notes);
+                            if (cat === 'others' && prefill.notes) {
+                              setOthersReason(prefill.notes);
+                            } else if (prefill.notes) {
+                              setNotes(prefill.notes);
+                            }
                             setActiveView('ledger');
                           }}
                         />
@@ -1570,7 +2526,7 @@ export const FeesPage: React.FC = () => {
         />
       )}
 
-      {/* Universal Official Receipt Preview & Download Modal */}
+      {/* Universal Official Receipt Preview & Base64 PDF/PNG Download Modal */}
       <UniversalDocumentPreviewModal
         open={receiptPreviewState.open}
         title={receiptPreviewState.title}
@@ -1578,10 +2534,6 @@ export const FeesPage: React.FC = () => {
         imageDataUrl={receiptPreviewState.imageDataUrl}
         filename={receiptPreviewState.filename}
         loading={receiptPreviewState.loading}
-        onPrint={() => {
-          setReceiptPreviewState((prev) => ({ ...prev, open: false }));
-          setTimeout(() => window.print(), 150);
-        }}
         onClose={() => setReceiptPreviewState((prev) => ({ ...prev, open: false }))}
       />
     </div>

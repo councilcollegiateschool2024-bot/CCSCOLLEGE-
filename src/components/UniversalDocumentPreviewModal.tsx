@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Download, Loader2, Printer, Share2, X } from 'lucide-react';
+import { Download, FileText, Loader2, Share2, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
 import { downloadDataUrl } from '../lib/documentExport';
 import {
+  downloadUniversalDataUrl,
   renderImageDataUrlToA4PdfBlob,
+  renderImageDataUrlToA4PdfDataUrl,
   shareUniversalFile,
 } from '../lib/universalDownload';
 
@@ -32,33 +34,69 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   loading = false,
   onDownloadPdf,
   downloadPdfLabel,
-  onPrint,
   onClose,
 }) => {
   const { language, pushToast } = useSchool();
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
 
   if (!open) return null;
 
-  const handleDownload = () => {
+  const isLandscape = /landscape/i.test(orientationBadge || '');
+  const pdfFilename = filename.replace(/\.(png|jpe?g|webp|pdf)$/i, '') + '.pdf';
+  const pngFilename = filename.replace(/\.(png|jpe?g|webp|pdf)$/i, '') + '.png';
+
+  const handleDownloadPdf = async () => {
+    if (onDownloadPdf) {
+      onDownloadPdf();
+      return;
+    }
+    if (!imageDataUrl || downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const pdfDataUrl = await renderImageDataUrlToA4PdfDataUrl(
+        imageDataUrl,
+        isLandscape ? 'landscape' : 'portrait'
+      );
+      await downloadUniversalDataUrl(pdfDataUrl, pdfFilename, 'application/pdf');
+      pushToast(
+        'success',
+        tx(language, 'PDF saved to Downloads ✓', 'PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+      );
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।')
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handleDownloadPng = async () => {
     if (!imageDataUrl) return;
-    downloadDataUrl(imageDataUrl, filename);
-    pushToast(
-      'success',
-      tx(language, 'Document downloaded successfully', 'ডকুমেন্ট সফলভাবে ডাউনলোড হয়েছে')
-    );
+    try {
+      await downloadDataUrl(imageDataUrl, pngFilename);
+      pushToast(
+        'success',
+        tx(language, 'Image (PNG) saved to Downloads ✓', 'ছবি (PNG) ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+      );
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Unable to download image right now.', 'ছবি ডাউনলোড করা যায়নি।')
+      );
+    }
   };
 
   const handleSharePdf = async () => {
     if (!imageDataUrl || sharingPdf) return;
     setSharingPdf(true);
     try {
-      const isLandscape = /landscape/i.test(orientationBadge || '');
       const pdfBlob = await renderImageDataUrlToA4PdfBlob(
         imageDataUrl,
         isLandscape ? 'landscape' : 'portrait'
       );
-      const pdfFilename = filename.replace(/\.(png|jpe?g|webp)$/i, '') + '.pdf';
       const outcome = await shareUniversalFile({
         blob: pdfBlob,
         filename: pdfFilename,
@@ -67,7 +105,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       if (outcome === 'shared') {
         pushToast(
           'success',
-          tx(language, 'PDF ready to share or open ✓', 'PDF শেয়ার বা খোলার জন্য প্রস্তুত ✓')
+          tx(language, 'File ready to share or save ✓', 'ফাইল শেয়ার বা সংরক্ষণের জন্য প্রস্তুত ✓')
         );
       } else if (outcome === 'downloaded') {
         pushToast(
@@ -78,7 +116,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
     } catch {
       pushToast(
         'error',
-        tx(language, 'Unable to share PDF right now.', 'এই মুহূর্তে PDF শেয়ার করা যায়নি।')
+        tx(language, 'Unable to share file right now.', 'এই মুহূর্তে ফাইল শেয়ার করা যায়নি।')
       );
     } finally {
       setSharingPdf(false);
@@ -104,8 +142,8 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                 {title}
               </h3>
               {orientationBadge && (
-                <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#0B3B8C] text-[10px] font-extrabold uppercase tracking-wide">
-                  {orientationBadge}
+                <span className="text-[11px] font-semibold text-[#0B3B8C]">
+                  · {orientationBadge}
                 </span>
               )}
             </div>
@@ -113,14 +151,21 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {onDownloadPdf && imageDataUrl && !loading && (
+            {imageDataUrl && !loading && (
               <button
                 type="button"
-                onClick={onDownloadPdf}
-                className="min-h-[36px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+                disabled={downloadingPdf}
+                onClick={() => void handleDownloadPdf()}
+                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
               >
-                <Download className="w-3.5 h-3.5" />
-                {downloadPdfLabel || tx(language, 'Download A4 PDF', 'A4 PDF ডাউনলোড')}
+                {downloadingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5" />
+                )}
+                {downloadingPdf
+                  ? tx(language, 'Saving PDF...', 'PDF তৈরি হচ্ছে...')
+                  : downloadPdfLabel || tx(language, 'Download PDF', 'PDF ডাউনলোড')}
               </button>
             )}
             {imageDataUrl && !loading && (
@@ -128,7 +173,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                 type="button"
                 disabled={sharingPdf}
                 onClick={() => void handleSharePdf()}
-                className="min-h-[36px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
               >
                 {sharingPdf ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -137,35 +182,23 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                 )}
                 {sharingPdf
                   ? tx(language, 'Preparing...', 'প্রস্তুত হচ্ছে...')
-                  : tx(language, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
+                  : tx(language, 'Share / Save File', 'শেয়ার / সংরক্ষণ')}
               </button>
             )}
             {imageDataUrl && !loading && (
               <button
                 type="button"
-                onClick={handleDownload}
-                className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+                onClick={() => void handleDownloadPng()}
+                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                {onDownloadPdf
-                  ? tx(language, 'Save PNG', 'ছবি (PNG)')
-                  : tx(language, 'Download', 'ডাউনলোড')}
-              </button>
-            )}
-            {onPrint && !loading && (
-              <button
-                type="button"
-                onClick={onPrint}
-                className="min-h-[36px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {tx(language, 'Print', 'প্রিন্ট')}
+                {tx(language, 'Save PNG', 'PNG সংরক্ষণ')}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 rounded-full bg-[#F0F2F5] hover:bg-[#E4E6EB] flex items-center justify-center text-[#050505]"
+              className="w-10 h-10 rounded-full bg-[#F0F2F5] hover:bg-[#E4E6EB] flex items-center justify-center text-[#050505]"
               aria-label={tx(language, 'Close preview', 'প্রিভিউ বন্ধ করুন')}
             >
               <X className="w-4 h-4" />

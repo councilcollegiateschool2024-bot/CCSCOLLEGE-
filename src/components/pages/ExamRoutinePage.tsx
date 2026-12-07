@@ -320,35 +320,37 @@ export const ExamRoutinePage: React.FC = () => {
     }
   };
 
-  // Bottom "Final Save Routine" — submits the ENTIRE multi-row routine for Headteacher approval
+  // Bottom "Final Save Routine" — validates & saves the complete multi-row routine permanently
   const handleFinalSaveForApproval = async () => {
     let rowsToSubmit = [...draftRows];
 
-    // If user filled subjects in the input row above and forgot to press Save first, include it cleanly
+    // If user filled subjects in the active entry row and forgot to press "Add / Save Row" first, include/merge it cleanly
     const cleanEntryDate = String(entryDate || '').trim();
     if (entryHasAnySubject && /^\d{4}-\d{2}-\d{2}$/.test(cleanEntryDate)) {
-      const conflict = rowsToSubmit.find(
-        (r) => r.examDate === cleanEntryDate && r.id !== editingRowId
-      );
-      if (!conflict) {
-        const unsavedRow: ExamRoutineDateRow = {
-          id: editingRowId || generateSafeId('rrow'),
-          examDate: cleanEntryDate,
-          dayName: getDayNameFromISO(cleanEntryDate).en,
-          subjects: normalizeRowSubjects(entrySubjects),
-        };
-        rowsToSubmit = editingRowId
-          ? sortRoutineRows(rowsToSubmit.map((r) => (r.id === editingRowId ? unsavedRow : r)))
-          : sortRoutineRows([...rowsToSubmit, unsavedRow]);
-      }
+      const existingSameDate = rowsToSubmit.find((r) => r.examDate === cleanEntryDate);
+      const targetRowId = editingRowId || existingSameDate?.id || generateSafeId('rrow');
+      const unsavedRow: ExamRoutineDateRow = {
+        id: targetRowId,
+        examDate: cleanEntryDate,
+        dayName: getDayNameFromISO(cleanEntryDate).en,
+        subjects: normalizeRowSubjects(entrySubjects),
+      };
+      const existsInList = rowsToSubmit.some((r) => r.id === targetRowId);
+      rowsToSubmit = existsInList
+        ? sortRoutineRows(rowsToSubmit.map((r) => (r.id === targetRowId ? unsavedRow : r)))
+        : sortRoutineRows([...rowsToSubmit, unsavedRow]);
     }
 
-    if (rowsToSubmit.length === 0) {
+    const hasAnySubjectAcrossRows = rowsToSubmit.some((row) =>
+      CLASS_LIST.some((cls) => Boolean(String(row.subjects?.[cls] || '').trim()))
+    );
+
+    if (rowsToSubmit.length === 0 || !hasAnySubjectAcrossRows) {
       pushToast(
         'error',
         tx(
           language,
-          'Please add and save at least one exam date row before clicking Final Save Routine.',
+          'Please add at least one exam date and subject before clicking Final Save Routine.',
           'চূড়ান্ত রুটিন সংরক্ষণ করার আগে কমপক্ষে একটি পরীক্ষার তারিখ ও বিষয় যুক্ত করুন।'
         )
       );
@@ -369,6 +371,9 @@ export const ExamRoutinePage: React.FC = () => {
       });
       if (savedSheet?.id) {
         hydratedSelectionRef.current = `${builderExamKey}__${session}__${savedSheet.id}`;
+        if (savedSheet.status === 'published') {
+          setSelectedPublishedId(savedSheet.id);
+        }
       }
       setDraftRows(rowsToSubmit);
       resetEntryInput(rowsToSubmit);
@@ -377,7 +382,7 @@ export const ExamRoutinePage: React.FC = () => {
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Failed to submit Exam Routine.', 'পরীক্ষার রুটিন জমা দেওয়া যায়নি।')
+          : tx(language, 'Failed to save Exam Routine.', 'পরীক্ষার রুটিন সংরক্ষণ করা যায়নি।')
       );
     } finally {
       setSubmittingFinal(false);
@@ -1008,27 +1013,168 @@ export const ExamRoutinePage: React.FC = () => {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#E4E6EB]">
                 <p className="text-[11px] text-[#65676B] flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
-                  {tx(
-                    language,
-                    'Clicking "Final Save Routine" sends all saved exam dates together to the Headteacher for approval before publishing.',
-                    '"চূড়ান্ত রুটিন সংরক্ষণ" বাটনে ক্লিক করলে উপরের সকল পরীক্ষার তারিখ একত্রে প্রকাশের আগে অনুমোদনের জন্য প্রধান শিক্ষকের কাছে পাঠানো হবে।'
-                  )}
+                  {isHeadteacher
+                    ? tx(
+                        language,
+                        'Clicking "Final Save Routine" saves and publishes all exam dates immediately as an official Published routine.',
+                        '"চূড়ান্ত রুটিন সংরক্ষণ" বাটনে ক্লিক করলে সকল পরীক্ষার তারিখ সরাসরি প্রকাশিত অফিসিয়াল রুটিন হিসেবে সংরক্ষিত হবে।'
+                      )
+                    : tx(
+                        language,
+                        'Clicking "Final Save Routine" saves all exam dates permanently and sends them to the Headteacher for approval.',
+                        '"চূড়ান্ত রুটিন সংরক্ষণ" বাটনে ক্লিক করলে সকল পরীক্ষার তারিখ স্থায়ীভাবে সংরক্ষিত হবে এবং অনুমোদনের জন্য প্রধান শিক্ষকের কাছে পাঠানো হবে।'
+                      )}
                 </p>
 
                 <button
                   type="button"
-                  disabled={submittingFinal || (draftRows.length === 0 && !entryHasAnySubject)}
+                  disabled={submittingFinal}
                   onClick={() => void handleFinalSaveForApproval()}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#0B3B8C] hover:bg-[#082d6b] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm shrink-0 transition-colors"
+                  className="min-h-[44px] px-5 rounded-xl bg-[#0B3B8C] hover:bg-[#082d6b] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm shrink-0 whitespace-nowrap transition-colors"
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="w-4 h-4 shrink-0" />
                   {submittingFinal
-                    ? tx(language, 'Submitting...', 'জমা দেওয়া হচ্ছে...')
+                    ? tx(language, 'Saving Routine...', 'সংরক্ষণ হচ্ছে...')
                     : tx(language, 'Final Save Routine', 'চূড়ান্ত রুটিন সংরক্ষণ')}
                 </button>
               </div>
             </div>
           </div>
+
+          {/* Saved Exam Routines List (Always Visible After Final Save) */}
+          {examRoutineSheets.length > 0 && (
+            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden mt-4">
+              <div className="px-4 py-3 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#050505]">
+                    {tx(language, 'Saved Exam Routines', 'সংরক্ষিত পরীক্ষার রুটিনসমূহ')}
+                  </h3>
+                  <p className="text-[11px] text-[#65676B]">
+                    {tx(
+                      language,
+                      `${examRoutineSheets.length} routine(s) saved permanently and synced.`,
+                      `মোট ${fmtDigits(examRoutineSheets.length, 'bn')}টি রুটিন স্থায়ীভাবে সংরক্ষিত ও সিঙ্ক করা আছে।`
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-[#E4E6EB]">
+                {examRoutineSheets.map((sheet) => {
+                  const statusMeta =
+                    sheet.status === 'published'
+                      ? {
+                          label: tx(language, 'Published', 'প্রকাশিত'),
+                          className: 'text-emerald-700',
+                        }
+                      : sheet.status === 'pending_headteacher'
+                        ? {
+                            label: tx(
+                              language,
+                              'Pending Headteacher Approval',
+                              'প্রধান শিক্ষকের অনুমোদনের অপেক্ষায়'
+                            ),
+                            className: 'text-amber-700',
+                          }
+                        : {
+                            label: tx(language, 'Draft', 'খসড়া'),
+                            className: 'text-[#65676B]',
+                          };
+                  const isLoaded =
+                    builderExamKey === sheet.examKey && session === sheet.session;
+                  return (
+                    <div
+                      key={sheet.id}
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F7F8FA] transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#050505] truncate">
+                          {localizeMasterExamTitle(
+                            sheet.examKey,
+                            sheet.examName,
+                            sheet.session,
+                            language
+                          )}
+                        </p>
+                        <p className="text-xs text-[#65676B] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                          <span className={`font-bold ${statusMeta.className}`}>
+                            {statusMeta.label}
+                          </span>
+                          <span>·</span>
+                          <span className="font-mono-num tabular-nums">
+                            {fmtDigits((sheet.rows || []).length, language)}{' '}
+                            {tx(language, 'Exam Dates', 'টি পরীক্ষার তারিখ')}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {formatExamTimeRange(sheet.startTime, sheet.endTime, language)}
+                          </span>
+                          {sheet.createdByName && (
+                            <>
+                              <span>·</span>
+                              <span>{sheet.createdByName}</span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBuilderExamKey(sheet.examKey);
+                            hydratedSelectionRef.current = '';
+                          }}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                            isLoaded
+                              ? 'bg-[#E7F3FF] text-[#1877F2]'
+                              : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505]'
+                          }`}
+                        >
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                          {isLoaded
+                            ? tx(language, 'Editing Now', 'সম্পাদনায় আছে')
+                            : tx(language, 'Open in Builder', 'বিল্ডারে খুলুন')}
+                        </button>
+
+                        {isHeadteacher && sheet.status !== 'published' && (
+                          <button
+                            type="button"
+                            onClick={() => void approveExamRoutineSheet(sheet.id)}
+                            className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            {tx(language, 'Approve & Publish', 'অনুমোদন ও প্রকাশ')}
+                          </button>
+                        )}
+
+                        {sheet.status === 'published' && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPublishedId(sheet.id)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#0B3B8C] hover:bg-[#082d6b] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            {tx(language, 'View Published', 'প্রকাশিত দেখুন')}
+                          </button>
+                        )}
+
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => void deleteExamRoutineSheet(sheet.id)}
+                            className="min-h-[36px] w-9 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center shrink-0"
+                            title={tx(language, 'Delete Routine', 'রুটিন মুছুন')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

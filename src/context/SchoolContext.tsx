@@ -6,6 +6,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -58,6 +59,18 @@ import {
   buildConsecutiveLatePersonNotice,
   detectThreeDayConsecutiveLate,
 } from '../lib/lateAlarm';
+import {
+  ALL_SCHOOL_ROLES,
+  markAllNotificationsSeenInStore,
+  markNotificationSeenInStore,
+  mergeNotificationLists,
+  NOTIFICATIONS_UPDATED_EVENT,
+  readStoredNotifications,
+  registerNotificationCloudSink,
+  triggerNotification as triggerGlobalNotification,
+  writeStoredNotifications,
+  type TriggerNotificationInput,
+} from '../lib/notificationEngine';
 import {
   computeNextCertificateRefNumber,
   findExistingCertificateForStudent,
@@ -167,44 +180,6 @@ export interface ToastItem {
   id: string;
   type: 'success' | 'error' | 'info';
   message: string;
-}
-
-const SEEN_NOTIFICATIONS_STORAGE_KEY = 'ccs_seen_notif_ids_v1';
-
-function readSeenNotifMap(): Record<string, string[]> {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(SEEN_NOTIFICATIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function readLocallySeenNotifIds(userKey: string): Set<string> {
-  const map = readSeenNotifMap();
-  const list = map[userKey];
-  return new Set(Array.isArray(list) ? list.filter((id) => typeof id === 'string') : []);
-}
-
-function addLocallySeenNotifIds(userKey: string, ids: string[]): Set<string> {
-  const cleaned = ids.map((id) => String(id || '').trim()).filter(Boolean);
-  const existing = readLocallySeenNotifIds(userKey);
-  if (cleaned.length === 0) return existing;
-  cleaned.forEach((id) => existing.add(id));
-  const merged = Array.from(existing).slice(-500);
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const map = readSeenNotifMap();
-      map[userKey] = merged;
-      window.localStorage.setItem(SEEN_NOTIFICATIONS_STORAGE_KEY, JSON.stringify(map));
-    }
-  } catch {
-    // Ignore storage quota errors in restricted webviews
-  }
-  return new Set(merged);
 }
 
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
@@ -620,8 +595,9 @@ interface SchoolContextValue {
     gpa?: string;
     examName?: string;
   }) => Promise<CertificateRecord>;
+  triggerNotification: (input: TriggerNotificationInput) => NotificationRecord;
   markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
+  markAllNotificationsRead: (targetIds?: string[]) => Promise<void>;
   submitLateAlarmReason: (notificationId: string, reason: string) => Promise<void>;
   exportSchoolBackup: () => string;
   restoreSchoolBackup: (jsonString: string) => Promise<void>;
@@ -707,7 +683,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryTransaction[]>([]);
   const [leaves, setLeaves] = useState<LeaveRecord[]>([]);
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>(() =>
+    readStoredNotifications()
+  );
   const [phoneRegistry, setPhoneRegistry] = useState<PhoneRegistryRecord[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeEntityProfile, setActiveEntityProfile] = useState<EntityProfileTarget | null>(null);
@@ -746,24 +724,126 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const authUserUidRef = useRef<string>(authUser?.uid || 'anon');
   authUserUidRef.current = authUser?.uid || 'anon';
 
-  const applyLocalSeenOverlay = useCallback((list: NotificationRecord[]): NotificationRecord[] => {
-    const seenIds = readLocallySeenNotifIds(authUserUidRef.current);
-    if (seenIds.size === 0) return list;
-    let changed = false;
-    const next = list.map((n) => {
-      if (!n.isRead && seenIds.has(n.id)) {
-        changed = true;
-        return { ...n, isRead: true };
-      }
-      return n;
-    });
-    return changed ? next : list;
+  const isMobileModeRef = useRef<boolean>(isMobileMode);
+  isMobileModeRef.current = isMobileMode;
+
+  const mergeIncomingNotifications = useCallback((incoming: NotificationRecord[]): NotificationRecord[] => {
+    const stored = readStoredNotifications();
+    const merged = mergeNotificationLists(incoming, stored);
+    writeStoredNotifications(merged);
+    return merged;
   }, []);
 
   useEffect(() => {
-    authUserUidRef.current = authUser?.uid || 'anon';
-    setNotifications((prev) => applyLocalSeenOverlay(prev));
-  }, [authUser?.uid, applyLocalSeenOverlay]);
+    if (typeof window === 'undefined') return;
+    const handleUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<NotificationRecord[]>).detail;
+      if (Array.isArray(detail)) {
+        setNotifications(detail);
+      } else {
+        setNotifications(readStoredNotifications());
+      }
+    };
+    const handleStorage = (evt: StorageEvent) => {
+      if (evt.key === 'ccs_notifications') {
+        setNotifications(readStoredNotifications());
+      }
+    };
+    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, handleUpdated);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, handleUpdated);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    registerNotificationCloudSink(async (record) => {
+      if (isMobileModeRef.current) {
+        try {
+          await runSchoolActionApi('pushNotification', {
+            id: record.id,
+            title: record.title,
+            message: record.message,
+            type: record.type || record.category,
+            category: record.category,
+            targetUid: record.targetUid,
+            ...(record.targetRoles ? { targetRoles: record.targetRoles } : {}),
+            ...(record.targetUserIds ? { targetUserIds: record.targetUserIds } : {}),
+            ...(record.targetPhones ? { targetPhones: record.targetPhones } : {}),
+            seenByUserIds: record.seenByUserIds || [],
+            ...(record.actionTab ? { actionTab: record.actionTab } : {}),
+            ...(record.referenceId ? { referenceId: record.referenceId } : {}),
+            ...(record.relatedEntityType ? { relatedEntityType: record.relatedEntityType } : {}),
+            ...(record.relatedEntityId ? { relatedEntityId: record.relatedEntityId } : {}),
+            createdAt: typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+          });
+        } catch {
+          // Notification already saved in ccs_notifications localStorage
+        }
+        return;
+      }
+      const uid = authUserUidRef.current;
+      if (!uid || uid === 'anon') return;
+      try {
+        await setDoc(doc(db, 'notifications', record.id), {
+          title: record.title.slice(0, 180),
+          message: record.message.slice(0, 700),
+          category: record.category,
+          type: record.type || record.category,
+          targetUid: record.targetUid.slice(0, 128),
+          ...(record.targetRoles && record.targetRoles.length > 0 ? { targetRoles: record.targetRoles } : {}),
+          ...(record.targetUserIds && record.targetUserIds.length > 0 ? { targetUserIds: record.targetUserIds } : {}),
+          ...(record.targetPhones && record.targetPhones.length > 0 ? { targetPhones: record.targetPhones } : {}),
+          seenByUserIds: record.seenByUserIds || [],
+          ...(record.actionTab ? { actionTab: record.actionTab } : {}),
+          ...(record.referenceId ? { referenceId: record.referenceId.slice(0, 128) } : {}),
+          ...(record.relatedEntityType ? { relatedEntityType: record.relatedEntityType } : {}),
+          ...(record.relatedEntityId ? { relatedEntityId: record.relatedEntityId.slice(0, 128) } : {}),
+          isRead: false,
+          createdBy: uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Notification already persisted in ccs_notifications localStorage
+      }
+    });
+    return () => registerNotificationCloudSink(null);
+  }, []);
+
+  const triggerNotification = useCallback(
+    (input: TriggerNotificationInput): NotificationRecord => {
+      return triggerGlobalNotification({
+        ...input,
+        createdBy: input.createdBy || authUserUidRef.current || 'system',
+      });
+    },
+    []
+  );
+
+  const resolveStudentTargetContacts = useCallback(
+    (student?: Pick<StudentRecord, 'ownerId' | 'normalizedPhone'> | null, extraPhone?: string) => {
+      const targetUserIds: string[] = [];
+      const targetPhones: string[] = [];
+      const phones = [student?.normalizedPhone, extraPhone]
+        .map((p) => String(p || '').trim())
+        .filter(Boolean);
+      phones.forEach((p) => {
+        if (!targetPhones.includes(p)) targetPhones.push(p);
+      });
+      for (const u of users) {
+        if (u.normalizedPhone && targetPhones.includes(u.normalizedPhone)) {
+          if (!targetUserIds.includes(u.uid)) targetUserIds.push(u.uid);
+        }
+        if (student?.ownerId && u.uid === student.ownerId && u.role === 'student') {
+          if (!targetUserIds.includes(u.uid)) targetUserIds.push(u.uid);
+        }
+      }
+      return { targetUserIds, targetPhones };
+    },
+    [users]
+  );
 
   const [uiLanguage, setUiLanguageState] = useState<AppLang>(() =>
     getSavedUiLanguage(settings.language || 'en')
@@ -1012,7 +1092,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setTeacherSalaries(hydratedTeacherSalaries);
     setLeaves(hydratedLeaves);
     setCertificates(hydratedCertificates);
-    setNotifications(applyLocalSeenOverlay(hydratedNotifications));
+    setNotifications(mergeIncomingNotifications(hydratedNotifications));
     setPhoneRegistry(data.phoneRegistry || []);
 
     // Persist complete snapshot to both localStorage and IndexedDB for permanent survival
@@ -1635,7 +1715,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
     bindSchoolCollection<NotificationRecord>('notifications', (next) =>
       setNotifications((prev) =>
-        applyLocalSeenOverlay(typeof next === 'function' ? next(prev) : next)
+        mergeIncomingNotifications(typeof next === 'function' ? next(prev) : next)
       )
     );
     bindSchoolCollection<PhoneRegistryRecord>('phoneRegistry', setPhoneRegistry);
@@ -1995,26 +2075,112 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       relatedEntityId?: string
     ) => {
       if (!authUser) return;
-      const id = generateSafeId('notif');
-      try {
-        await setDoc(doc(db, 'notifications', id), {
-          title: title.slice(0, 160),
-          message: message.slice(0, 400),
-          category,
-          targetUid,
-          ...(relatedEntityType ? { relatedEntityType } : {}),
-          ...(relatedEntityId ? { relatedEntityId: relatedEntityId.slice(0, 128) } : {}),
-          isRead: false,
-          createdBy: authUser.uid,
-          schoolId: SCHOOL_ID,
-          createdAt: serverTimestamp(),
-        });
-      } catch (err) {
-        console.error('Notification creation skipped:', err);
-      }
+      const targetRoles: UserRole[] | undefined =
+        targetUid === 'headteacher'
+          ? ['headteacher']
+          : targetUid === 'admin_only'
+            ? ['admin']
+            : targetUid === 'admins'
+              ? ['headteacher', 'admin', 'assistant_headteacher']
+              : targetUid === 'all'
+                ? ALL_SCHOOL_ROLES
+                : undefined;
+      const targetUserIds =
+        targetUid && !['all', 'headteacher', 'admin_only', 'admins', 'late_managers'].includes(targetUid)
+          ? [targetUid]
+          : undefined;
+      triggerNotification({
+        title: title.slice(0, 180),
+        message: message.slice(0, 700),
+        type: category,
+        targetUid,
+        ...(targetRoles ? { targetRoles } : {}),
+        ...(targetUserIds ? { targetUserIds } : {}),
+        ...(relatedEntityType ? { relatedEntityType } : {}),
+        ...(relatedEntityId ? { relatedEntityId: relatedEntityId.slice(0, 128), referenceId: relatedEntityId.slice(0, 128) } : {}),
+        createdBy: authUser.uid,
+      });
     },
-    [authUser]
+    [authUser, triggerNotification]
   );
+
+  // Automatic daily Cutoff-Time Absent staff alert (fires once per active school day past attendanceCutoffTime)
+  useEffect(() => {
+    if (!authUser || (effectiveRole !== 'headteacher' && effectiveRole !== 'admin')) return;
+    if (settings.attendanceCutoffEnabled === false) return;
+    const cutoffHHMM = settings.attendanceCutoffTime || '10:00';
+    const checkStaffCutoffAbsent = () => {
+      const today = getTodayISO();
+      const dayOfWeek = new Date(`${today}T00:00:00`).getDay();
+      if (dayOfWeek === 5) return; // Skip Friday weekly off
+      const nowHHMM = getCurrentHHMM();
+      if (nowHHMM <= cutoffHHMM) return;
+
+      const sentKey = `ccs_cutoff_absent_alert_${today}`;
+      let alreadySent: string[] = [];
+      try {
+        const raw = window.localStorage.getItem(sentKey);
+        alreadySent = raw ? (JSON.parse(raw) as string[]) : [];
+      } catch {
+        alreadySent = [];
+      }
+      const sentSet = new Set(alreadySent);
+      const activeStaff = staff.filter((m) => m.status !== 'inactive');
+      let added = false;
+
+      for (const member of activeStaff) {
+        if (sentSet.has(member.id)) continue;
+        const hasCheckin = attendance.some(
+          (a) =>
+            a.date === today &&
+            a.targetType === 'staff' &&
+            a.targetId === member.id &&
+            (a.status === 'present' || a.status === 'late' || a.status === 'leave')
+        );
+        const onApprovedLeave = leaves.some(
+          (l) =>
+            l.status === 'approved' &&
+            today >= l.startDate &&
+            today <= l.endDate &&
+            (l.applicantId === member.ownerId || l.applicantName === member.fullName)
+        );
+        if (!hasCheckin && !onApprovedLeave) {
+          triggerNotification({
+            title: `Attendance Alert: ${member.fullName} marked Absent`,
+            message: `Attendance Alert: ${member.fullName} (${member.designation || member.roleType}) missed the ${cutoffHHMM} cutoff time on ${formatDateDMY(today, 'en')} and is marked Absent.`,
+            type: 'attendance',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'attendance',
+            referenceId: `${today}_${member.id}`,
+            relatedEntityType: 'attendance',
+          });
+          sentSet.add(member.id);
+          added = true;
+        }
+      }
+
+      if (added) {
+        try {
+          window.localStorage.setItem(sentKey, JSON.stringify(Array.from(sentSet)));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    };
+
+    checkStaffCutoffAbsent();
+    const timer = window.setInterval(checkStaffCutoffAbsent, 60000);
+    return () => window.clearInterval(timer);
+  }, [
+    attendance,
+    authUser,
+    effectiveRole,
+    leaves,
+    settings.attendanceCutoffEnabled,
+    settings.attendanceCutoffTime,
+    staff,
+    triggerNotification,
+  ]);
 
   const loginWithMobile: SchoolContextValue['loginWithMobile'] = useCallback(
     async (input) => {
@@ -2184,8 +2350,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         void persistSchoolSettingsLocally(nextMerged);
         setCachedSchoolLogo(nextLogo);
-        await refreshServerState();
-        pushToast('success', 'Settings permanently saved across all devices');
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        pushToast('success', 'Saved successfully! Settings updated across all devices.');
         return;
       }
 
@@ -2467,6 +2638,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           newPassword: patch.newPassword || '',
         });
         await refreshServerState();
+        if (actualRole !== 'headteacher') {
+          const editedName = (patch.fullName ?? currentProfile.fullName).trim();
+          triggerNotification({
+            title: `Profile Updated: ${editedName}`,
+            message: `${editedName} (${actualRole.replace(/_/g, ' ')}) submitted profile edits for review.`,
+            type: 'profile',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'staff',
+            referenceId: authUser.uid,
+            relatedEntityType: 'profile',
+          });
+        }
         pushToast(
           'success',
           patch.newPassword
@@ -2534,6 +2717,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             idToken
           );
         }
+        if (actualRole !== 'headteacher') {
+          const editedName = String(payload.fullName || currentProfile.fullName).trim();
+          triggerNotification({
+            title: `Profile Updated: ${editedName}`,
+            message: `${editedName} (${actualRole.replace(/_/g, ' ')}) submitted profile edits for review.`,
+            type: 'profile',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'staff',
+            referenceId: authUser.uid,
+            relatedEntityType: 'profile',
+          });
+        }
         if (
           patch.signatureDataUrl !== undefined &&
           (actualRole === 'headteacher' || isBootstrappedHT)
@@ -2567,6 +2762,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       registerPhoneLock,
       releasePhoneLock,
       saveSettings,
+      triggerNotification,
     ]
   );
 
@@ -2757,13 +2953,55 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateStudent = useCallback(
     async (studentId: string, patch: Partial<StudentRecord>) => {
+      const existing = students.find((s) => s.id === studentId);
+      const notifyDiscountIfChanged = () => {
+        if (!existing) return;
+        const discountTouched =
+          'monthlyDiscountType' in patch ||
+          'monthlyDiscountValue' in patch ||
+          'dmfEnabled' in patch ||
+          'customMonthlyFee' in patch;
+        if (!discountTouched) return;
+        const mergedStudent: StudentRecord = { ...existing, ...patch };
+        const feeInfo = getApplicableMonthlyFee(
+          mergedStudent,
+          settings,
+          mergedStudent.session || settings.academicSession
+        );
+        const contacts = resolveStudentTargetContacts(mergedStudent);
+        const discountAmt = Math.max(0, Math.round(feeInfo.discountAmount || 0));
+        triggerNotification({
+          title: 'Monthly Fee Discount Updated',
+          message:
+            discountAmt > 0
+              ? `Monthly Fee Discount Updated: ৳${discountAmt}/month discount applied to ${mergedStudent.fullName}'s account (Payable: ৳${feeInfo.applicable}/month).`
+              : `Monthly Fee structure updated for ${mergedStudent.fullName} (Payable: ৳${feeInfo.applicable}/month).`,
+          type: 'fee',
+          targetUserIds: contacts.targetUserIds,
+          targetPhones: contacts.targetPhones,
+          actionTab: 'fees',
+          referenceId: studentId,
+          relatedEntityType: 'fee',
+        });
+      };
+
       if (isMobileMode) {
         await runSchoolActionApi('updateStudent', { studentId, patch });
-        await refreshServerState();
-        pushToast('success', 'Student record updated');
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === studentId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        notifyDiscountIfChanged();
+        pushToast('success', 'Saved successfully! Student profile updated.');
         return;
       }
-      const existing = students.find((s) => s.id === studentId);
       if (!existing) return;
       const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
       const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
@@ -2885,12 +3123,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       try {
         await updateDoc(doc(db, 'students', studentId), updatePayload);
+        notifyDiscountIfChanged();
         pushToast('success', 'Student record updated');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
       }
     },
-    [checkDuplicatePhone, effectiveRole, isMobileMode, pushToast, refreshServerState, registerPhoneLock, releasePhoneLock, settings.academicSession, students]
+    [
+      checkDuplicatePhone,
+      effectiveRole,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      registerPhoneLock,
+      releasePhoneLock,
+      resolveStudentTargetContacts,
+      settings,
+      students,
+      triggerNotification,
+    ]
   );
 
   const deleteStudent = useCallback(
@@ -3226,6 +3477,31 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (student: StudentRecord, date: string, status: AttendanceRecord['status']) => {
       if (!authUser) return;
       const nowTime = getCurrentHHMM();
+      const notifyStudentAttendance = (recordedTime: string) => {
+        const contacts = resolveStudentTargetContacts(student);
+        const statusLabel =
+          status === 'present'
+            ? 'On Time'
+            : status === 'late'
+              ? 'Late'
+              : status === 'leave'
+                ? 'On Leave'
+                : 'Absent';
+        triggerNotification({
+          title: `Attendance Recorded: ${student.fullName}`,
+          message:
+            status === 'present' || status === 'late'
+              ? `Attendance Recorded: ${student.fullName} checked in at ${recordedTime} (${statusLabel}).`
+              : `Attendance Recorded: ${student.fullName} marked ${statusLabel} on ${formatDateDMY(date, 'en')}.`,
+          type: 'attendance',
+          targetUserIds: contacts.targetUserIds,
+          targetPhones: contacts.targetPhones,
+          actionTab: 'attendance',
+          referenceId: `${date}_${student.id}`,
+          relatedEntityType: 'attendance',
+        });
+      };
+
       if (isMobileMode) {
         await runSchoolActionApi('markStudentAttendance', {
           date,
@@ -3237,6 +3513,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           inTime: nowTime,
         });
         await refreshServerState();
+        notifyStudentAttendance(nowTime);
         return;
       }
       const existing = attendance.find(
@@ -3244,20 +3521,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (existing) {
         try {
+          const effectiveTime = existing.inTime || nowTime;
           await updateDoc(doc(db, 'attendance', existing.id), {
             status,
             ...(status === 'present' || status === 'late'
-              ? { inTime: existing.inTime || nowTime }
+              ? { inTime: effectiveTime }
               : {}),
             updatedAt: serverTimestamp(),
           });
+          notifyStudentAttendance(effectiveTime);
           if (status === 'late') {
             void triggerThreeDayLateAlarmFirestore(
               'student',
               student.id,
               student.fullName,
               date,
-              existing.inTime || nowTime,
+              effectiveTime,
               student.className
             );
           }
@@ -3282,6 +3561,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        notifyStudentAttendance(nowTime);
         if (status === 'late') {
           void triggerThreeDayLateAlarmFirestore(
             'student',
@@ -3296,7 +3576,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.CREATE, `attendance/${id}`);
       }
     },
-    [attendance, authUser, isMobileMode, refreshServerState, triggerThreeDayLateAlarmFirestore]
+    [
+      attendance,
+      authUser,
+      isMobileMode,
+      refreshServerState,
+      resolveStudentTargetContacts,
+      triggerNotification,
+      triggerThreeDayLateAlarmFirestore,
+    ]
   );
 
   const markStaffCheckIn = useCallback(
@@ -3312,14 +3600,39 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) return;
       const date = getTodayISO();
       const inTime = getCurrentHHMM();
-      const isLate = inTime > (settings.lateThresholdTime || '08:30');
+      const lateThreshold = settings.lateThresholdTime || '08:30';
+      const cutoffTime = settings.attendanceCutoffTime || '10:00';
+      const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
+      const isPastCutoff = cutoffEnabled && inTime > cutoffTime;
+      const isLate = !isPastCutoff && inTime > lateThreshold;
+      const computedStatus: AttendanceRecord['status'] = isPastCutoff
+        ? 'absent'
+        : isLate
+          ? 'late'
+          : 'present';
+
+      const notifyStaffAttendanceAlert = () => {
+        if (isPastCutoff || isLate) {
+          const alertLabel = isPastCutoff ? 'Absent (Past Cutoff)' : 'Late';
+          triggerNotification({
+            title: `Attendance Alert: ${memberName} marked ${alertLabel}`,
+            message: `Attendance Alert: ${memberName} checked in at ${inTime} and was marked ${alertLabel}.`,
+            type: 'attendance',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'attendance',
+            referenceId: `${date}_${memberId}`,
+            relatedEntityType: 'attendance',
+          });
+        }
+      };
+
       if (isMobileMode) {
         await runSchoolActionApi('markStaffCheckIn', {
           date,
           targetId: memberId,
           targetName: memberName.slice(0, 120),
           roleType: roleType.slice(0, 40),
-          status: isLate ? 'late' : 'present',
+          status: computedStatus,
           inTime,
           lat,
           lng,
@@ -3327,6 +3640,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           withinGeofence,
         });
         await refreshServerState();
+        notifyStaffAttendanceAlert();
         pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
         return;
       }
@@ -3338,7 +3652,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           targetId: memberId,
           targetName: memberName.slice(0, 120),
           roleType: roleType.slice(0, 40),
-          status: isLate ? 'late' : 'present',
+          status: computedStatus,
           inTime,
           outTime: '',
           workMinutes: 0,
@@ -3353,11 +3667,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
         pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
-        void pushNotificationDoc(
-          'Staff GPS Check-In',
-          `${memberName} checked in at ${inTime} (${distanceMeters}m from campus).`,
-          'attendance'
-        );
+        notifyStaffAttendanceAlert();
         if (isLate) {
           void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
         }
@@ -3368,10 +3678,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       authUser,
       isMobileMode,
-      pushNotificationDoc,
       pushToast,
       refreshServerState,
+      settings.attendanceCutoffEnabled,
+      settings.attendanceCutoffTime,
       settings.lateThresholdTime,
+      triggerNotification,
       triggerThreeDayLateAlarmFirestore,
     ]
   );
@@ -3541,9 +3853,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (input) => {
       if (!authUser) return;
       if (isMobileMode) {
-        await runSchoolActionApi('createNotice', { ...input });
-        await refreshServerState();
-        pushToast('success', 'Notice published to Notice Board');
+        const res = await runSchoolActionApi<{ ok?: boolean; id?: string; record?: NoticeRecord }>('createNotice', { ...input });
+        if (res?.record) {
+          setNotices((prev) => [res.record!, ...prev.filter((n) => n.id !== res.record!.id)]);
+        }
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        triggerNotification({
+          title: `New Notice: ${input.title.trim().slice(0, 100)}`,
+          message: input.body.trim().slice(0, 220),
+          type: 'notice',
+          targetRoles: ALL_SCHOOL_ROLES,
+          actionTab: 'notices',
+          referenceId: res?.id || res?.record?.id,
+          relatedEntityType: 'notice',
+        });
+        pushToast('success', 'Saved successfully! Notice published to Notice Board.');
         return;
       }
       const id = generateSafeId('notice');
@@ -3564,19 +3893,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
         pushToast('success', 'Notice published to Notice Board');
-        void pushNotificationDoc(
-          `New Notice: ${input.title.trim().slice(0, 80)}`,
-          input.body.trim().slice(0, 160),
-          'notice',
-          'all',
-          'notice',
-          id
-        );
+        triggerNotification({
+          title: `New Notice: ${input.title.trim().slice(0, 100)}`,
+          message: input.body.trim().slice(0, 220),
+          type: 'notice',
+          targetRoles: ALL_SCHOOL_ROLES,
+          actionTab: 'notices',
+          referenceId: id,
+          relatedEntityType: 'notice',
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `notices/${id}`);
       }
     },
-    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState, triggerNotification]
   );
 
   const toggleArchiveNotice = useCallback(
@@ -3676,14 +4006,49 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           verificationSummary: input.verificationSummary || '',
           verificationCheckedAt: checkedAt,
         });
-        await refreshServerState();
+        const createdAdm = (res as { record?: AdmissionRecord } | undefined)?.record;
+        if (createdAdm?.id) {
+          setAdmissions((prev) => [createdAdm, ...prev.filter((a) => a.id !== createdAdm.id)]);
+        }
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        const admRefId = createdAdm?.id;
+        if (verificationStatus === 'mismatch' && mismatches.length > 0) {
+          const fieldSummary = mismatches
+            .slice(0, 4)
+            .map((m) => m.labelEn)
+            .join(', ');
+          triggerNotification({
+            title: `⚠️ Admission Document Mismatch: ${input.applicantName}`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (${mismatches.length} document mismatch issue(s): ${fieldSummary}).`,
+            type: 'admission',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'admission',
+            referenceId: admRefId,
+            relatedEntityType: 'admission',
+          });
+        } else {
+          triggerNotification({
+            title: `New Admission Application: ${input.applicantName}`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass}.`,
+            type: 'admission',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'admission',
+            referenceId: admRefId,
+            relatedEntityType: 'admission',
+          });
+        }
         pushToast(
           verificationStatus === 'mismatch' ? 'info' : 'success',
           verificationStatus === 'mismatch'
             ? 'Admission submitted with document verification alert for Admin & Headteacher review'
             : 'Admission application submitted for Head Teacher approval'
         );
-        return (res as { record?: AdmissionRecord } | undefined)?.record;
+        return createdAdm;
       }
       await checkDuplicatePhone(norm);
       const id = generateSafeId('adm');
@@ -3765,30 +4130,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             .slice(0, 4)
             .map((m) => m.labelEn)
             .join(', ');
-          void pushNotificationDoc(
-            `⚠️ Admission Document Mismatch: ${input.applicantName}`,
-            `${mismatches.length} mismatch/typing issue(s) found (${fieldSummary}) for Class ${input.appliedClass}. Open to review red-marked fields and resolve before approval.`,
-            'admission',
-            'admins',
-            'admission',
-            id
-          );
+          triggerNotification({
+            title: `⚠️ Admission Document Mismatch: ${input.applicantName}`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (${mismatches.length} mismatch/typing issue(s): ${fieldSummary}).`,
+            type: 'admission',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'admission',
+            referenceId: id,
+            relatedEntityType: 'admission',
+          });
         } else {
-          void pushNotificationDoc(
-            'New Admission Application',
-            `${input.applicantName} applied for ${input.appliedClass}.`,
-            'admission',
-            'admins',
-            'admission',
-            id
-          );
+          triggerNotification({
+            title: `New Admission Application: ${input.applicantName}`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass}.`,
+            type: 'admission',
+            targetRoles: ['headteacher', 'admin'],
+            actionTab: 'admission',
+            referenceId: id,
+            relatedEntityType: 'admission',
+          });
         }
         return createdRecord;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `admissions/${id}`);
       }
     },
-    [authUser, checkDuplicatePhone, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, registerPhoneLock, settings.academicSession]
+    [authUser, checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock, settings.academicSession, triggerNotification]
   );
 
   const updateAdmission: SchoolContextValue['updateAdmission'] = useCallback(
@@ -3974,6 +4341,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
         });
         await refreshServerState();
+        const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
+        const admUserIds = [
+          ...(admission.submittedBy ? [admission.submittedBy] : []),
+          ...admContacts.targetUserIds,
+        ];
+        triggerNotification({
+          title: 'Admission Approved!',
+          message: `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).`,
+          type: 'admission',
+          targetUserIds: admUserIds,
+          targetPhones: admContacts.targetPhones,
+          actionTab: 'home',
+          referenceId: admission.id,
+          relatedEntityType: 'admission',
+        });
         pushToast(
           'success',
           `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
@@ -4113,48 +4495,65 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           'success',
           `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
         );
-        void pushNotificationDoc(
-          'Admission Approved',
-          cleanOverrideReason
-            ? `${admission.applicantName} admitted to Class ${admission.appliedClass} (Roll ${assignedRoll}, Section ${assignedSection}, Session ${assignedSession}) with Override Reason: ${cleanOverrideReason}`
-            : `${admission.applicantName} has been admitted to Class ${admission.appliedClass} (Roll ${assignedRoll}, Section ${assignedSection}, Session ${assignedSession}).`,
-          'admission',
-          admission.submittedBy || 'admins',
-          'admission',
-          admission.id
-        );
+        const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
+        const admUserIds = [
+          ...(admission.submittedBy ? [admission.submittedBy] : []),
+          ...admContacts.targetUserIds,
+        ];
+        triggerNotification({
+          title: 'Admission Approved!',
+          message: cleanOverrideReason
+            ? `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}). Override Note: ${cleanOverrideReason}`
+            : `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).`,
+          type: 'admission',
+          targetUserIds: admUserIds,
+          targetPhones: admContacts.targetPhones,
+          actionTab: 'home',
+          referenceId: admission.id,
+          relatedEntityType: 'admission',
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `admissions/${admission.id}`);
       }
     },
-    [authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings.academicSession, students]
+    [authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState, resolveStudentTargetContacts, settings.academicSession, students, triggerNotification]
   );
 
   const rejectAndDeleteAdmission = useCallback(
     async (admission: AdmissionRecord) => {
+      const notifyRejected = () => {
+        const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
+        triggerNotification({
+          title: 'Admission Application Rejected',
+          message: `The admission application for ${admission.applicantName} (Class ${admission.appliedClass}) was rejected by administration.`,
+          type: 'admission',
+          targetUserIds: [
+            ...(admission.submittedBy ? [admission.submittedBy] : []),
+            ...admContacts.targetUserIds,
+          ],
+          targetPhones: admContacts.targetPhones,
+          actionTab: 'admission',
+          referenceId: admission.id,
+          relatedEntityType: 'admission',
+        });
+      };
       if (isMobileMode) {
         await runSchoolActionApi('rejectAndDeleteAdmission', { admissionId: admission.id });
         await refreshServerState();
+        notifyRejected();
         pushToast('info', `Application for "${admission.applicantName}" rejected and permanently deleted`);
         return;
       }
       try {
         await deleteDoc(doc(db, 'admissions', admission.id));
         await releasePhoneLock(admission.normalizedPhone);
-        void pushNotificationDoc(
-          'Admission Application Rejected',
-          `The admission application for ${admission.applicantName} (Class ${admission.appliedClass}) was rejected.`,
-          'admission',
-          admission.submittedBy || 'all',
-          'admission',
-          admission.id
-        );
+        notifyRejected();
         pushToast('info', `Application for "${admission.applicantName}" rejected and permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `admissions/${admission.id}`);
       }
     },
-    [isMobileMode, pushNotificationDoc, pushToast, refreshServerState, releasePhoneLock]
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock, resolveStudentTargetContacts, triggerNotification]
   );
 
   const addExamRoutine: SchoolContextValue['addExamRoutine'] = useCallback(
@@ -4242,32 +4641,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           })
       );
 
-      if (input.submitForApproval && cleanRows.length === 0) {
-        throw new Error('Please add and save at least one exam date row before submitting.');
-      }
-
-      if (isMobileMode) {
-        const res = await runSchoolActionApi<{ ok: boolean; sheet: MasterExamRoutineRecord }>(
-          'saveExamRoutineSheet',
-          {
-            ...(input.id ? { id: input.id } : {}),
-            examKey: input.examKey,
-            examName,
-            session,
-            startTime,
-            endTime,
-            rows: cleanRows,
-            submitForApproval: Boolean(input.submitForApproval),
-          }
-        );
-        await refreshServerState();
-        pushToast(
-          'success',
-          input.submitForApproval
-            ? 'Final Exam Routine submitted to Headteacher for approval.'
-            : 'Exam Routine draft saved.'
-        );
-        return res.sheet;
+      const hasAnySubject = cleanRows.some((r) => Object.keys(r.subjects || {}).length > 0);
+      if (input.submitForApproval && (cleanRows.length === 0 || !hasAnySubject)) {
+        throw new Error('Please add at least one exam date and subject before saving the final routine.');
       }
 
       const actorName = (currentProfile?.fullName || authUser.displayName || 'School Staff').slice(0, 140);
@@ -4277,9 +4653,112 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (input.id && s.id === input.id) ||
           (s.examKey === input.examKey && s.session === session)
       );
+      const isHeadteacherDirectPublish = Boolean(
+        input.submitForApproval && actualRole === 'headteacher'
+      );
       const nextStatus: MasterExamRoutineRecord['status'] = input.submitForApproval
-        ? 'pending_headteacher'
+        ? isHeadteacherDirectPublish
+          ? 'published'
+          : 'pending_headteacher'
         : 'draft';
+
+      const upsertLocalSheet = (record: MasterExamRoutineRecord) => {
+        setExamRoutineSheets((prev) => {
+          const idx = prev.findIndex(
+            (s) => s.id === record.id || (s.examKey === record.examKey && s.session === record.session)
+          );
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = record;
+            return copy;
+          }
+          return [record, ...prev];
+        });
+      };
+
+      const dispatchRoutineNotification = (sheetId: string) => {
+        if (!input.submitForApproval) return;
+        const firstDate = cleanRows[0]?.examDate || '';
+        const lastDate = cleanRows[cleanRows.length - 1]?.examDate || '';
+        if (isHeadteacherDirectPublish) {
+          triggerNotification({
+            title: `Exam Routine Published: ${examName}`,
+            message: `${actorName} saved and published the official Exam Routine for ${examName} (${cleanRows.length} exam dates: ${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}).`,
+            type: 'exam_routine',
+            targetRoles: ['teacher', 'student', 'admin', 'assistant_headteacher', 'staff'],
+            actionTab: 'exam_routine',
+            referenceId: sheetId,
+            relatedEntityType: 'exam_routine',
+          });
+        } else {
+          triggerNotification({
+            title: `Exam Routine Approval Required: ${examName}`,
+            message: `${actorName} saved and submitted the Exam Routine for ${examName} (${cleanRows.length} exam dates: ${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}). Tap to review & approve.`,
+            type: 'exam_routine',
+            targetRoles: ['headteacher'],
+            actionTab: 'exam_routine',
+            referenceId: sheetId,
+            relatedEntityType: 'exam_routine',
+          });
+        }
+      };
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{
+          ok: boolean;
+          sheet?: MasterExamRoutineRecord;
+          record?: MasterExamRoutineRecord;
+        }>('saveExamRoutineSheet', {
+          ...(input.id || existing?.id ? { id: input.id || existing?.id } : {}),
+          examKey: input.examKey,
+          examName,
+          session,
+          startTime,
+          endTime,
+          rows: cleanRows,
+          submitForApproval: Boolean(input.submitForApproval),
+        });
+        const savedSheet: MasterExamRoutineRecord = res?.sheet || res?.record || {
+          id: existing?.id || input.id || generateSafeId('exrtn'),
+          examKey: input.examKey.slice(0, 48),
+          examName,
+          session,
+          startTime,
+          endTime,
+          rows: cleanRows,
+          status: nextStatus,
+          createdBy: existing?.createdBy || authUser.uid,
+          createdByName: existing?.createdByName || actorName,
+          ...(input.submitForApproval ? { submittedAt: nowIso } : {}),
+          ...(isHeadteacherDirectPublish
+            ? {
+                headteacherApprovedBy: authUser.uid,
+                headteacherApprovedByName: actorName,
+                headteacherApprovedAt: nowIso,
+              }
+            : {}),
+          schoolId: SCHOOL_ID,
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        upsertLocalSheet(savedSheet);
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        dispatchRoutineNotification(savedSheet.id);
+        pushToast(
+          'success',
+          input.submitForApproval
+            ? isHeadteacherDirectPublish
+              ? 'Exam Routine saved & published live!'
+              : 'Exam Routine saved & sent to Headteacher for approval!'
+            : 'Exam Routine draft saved successfully!'
+        );
+        return savedSheet;
+      }
 
       const id = existing ? existing.id : generateSafeId('exrtn');
       const payload: Omit<MasterExamRoutineRecord, 'id'> = {
@@ -4293,6 +4772,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         createdBy: existing?.createdBy || authUser.uid,
         createdByName: existing?.createdByName || actorName,
         ...(input.submitForApproval ? { submittedAt: nowIso } : {}),
+        ...(isHeadteacherDirectPublish
+          ? {
+              headteacherApprovedBy: authUser.uid,
+              headteacherApprovedByName: actorName,
+              headteacherApprovedAt: nowIso,
+            }
+          : {}),
         schoolId: SCHOOL_ID,
       };
 
@@ -4305,6 +4791,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             rows: cleanRows,
             status: nextStatus,
             ...(input.submitForApproval ? { submittedAt: nowIso } : {}),
+            ...(isHeadteacherDirectPublish
+              ? {
+                  headteacherApprovedBy: authUser.uid,
+                  headteacherApprovedByName: actorName,
+                  headteacherApprovedAt: nowIso,
+                }
+              : {}),
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -4315,23 +4808,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           });
         }
 
+        const committedRecord: MasterExamRoutineRecord = {
+          id,
+          ...payload,
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        upsertLocalSheet(committedRecord);
+        setGdrivePendingSync(true);
+        dispatchRoutineNotification(id);
+
         if (input.submitForApproval) {
-          const firstDate = cleanRows[0]?.examDate || '';
-          const lastDate = cleanRows[cleanRows.length - 1]?.examDate || '';
-          void pushNotificationDoc(
-            `Exam Routine Approval Required: ${examName}`,
-            `${actorName} submitted the final Exam Routine for ${examName} (${cleanRows.length} exam dates: ${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}). Tap to review, edit, or Approve & Publish.`,
-            'exam_routine',
-            'headteacher',
-            'exam_routine',
-            id
+          pushToast(
+            'success',
+            isHeadteacherDirectPublish
+              ? 'Exam Routine saved & published live!'
+              : 'Exam Routine saved & sent to Headteacher for approval!'
           );
-          pushToast('success', 'Final Exam Routine submitted to Headteacher for approval.');
         } else {
-          pushToast('success', 'Exam Routine draft saved.');
+          pushToast('success', 'Exam Routine draft saved successfully!');
         }
 
-        return { id, ...payload };
+        return committedRecord;
       } catch (err) {
         handleFirestoreError(
           err,
@@ -4342,33 +4840,44 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [
+      actualRole,
       authUser,
       currentProfile?.fullName,
       examRoutineSheets,
       isMobileMode,
-      pushNotificationDoc,
       pushToast,
       refreshServerState,
       settings.academicSession,
+      triggerNotification,
     ]
   );
 
   const approveExamRoutineSheet: SchoolContextValue['approveExamRoutineSheet'] = useCallback(
     async (sheetId, edited) => {
       if (!authUser) throw new Error('Not signed in');
+      const existingSheet = examRoutineSheets.find((s) => s.id === sheetId);
       if (isMobileMode) {
         await runSchoolActionApi('approveExamRoutineSheet', {
           id: sheetId,
           ...(edited || {}),
         });
         await refreshServerState();
+        triggerNotification({
+          title: `Exam Routine Published: ${existingSheet?.examName || 'Examination'}`,
+          message: `Exam Routine Published: ${existingSheet?.examName || 'Examination'} schedule is now live across Home Pages, Teacher's Copy, Student's Copy & Admit Cards.`,
+          type: 'exam_routine',
+          targetRoles: ['teacher', 'student', 'admin', 'assistant_headteacher', 'staff'],
+          actionTab: 'exam_routine',
+          referenceId: sheetId,
+          relatedEntityType: 'exam_routine',
+        });
         pushToast(
           'success',
           "Exam Routine approved and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards."
         );
         return;
       }
-      const existing = examRoutineSheets.find((s) => s.id === sheetId);
+      const existing = existingSheet;
       if (!existing) throw new Error('Exam Routine not found.');
       const nextRows = edited?.rows
         ? sortRoutineRows(
@@ -4408,14 +4917,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         const firstDate = nextRows[0]?.examDate || '';
         const lastDate = nextRows[nextRows.length - 1]?.examDate || '';
-        void pushNotificationDoc(
-          `Exam Routine Published: ${existing.examName}`,
-          `${existing.examName} routine has been approved by Headteacher (${actorName}) and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards (${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}).`,
-          'exam_routine',
-          'all',
-          'exam_routine',
-          sheetId
-        );
+        triggerNotification({
+          title: `Exam Routine Published: ${existing.examName}`,
+          message: `Exam Routine Published: ${existing.examName} schedule is now live (${formatDateDMY(firstDate, 'en')} to ${formatDateDMY(lastDate, 'en')}). Approved by ${actorName}.`,
+          type: 'exam_routine',
+          targetRoles: ['teacher', 'student', 'admin', 'assistant_headteacher', 'staff'],
+          actionTab: 'exam_routine',
+          referenceId: sheetId,
+          relatedEntityType: 'exam_routine',
+        });
         pushToast(
           'success',
           "Exam Routine approved and published to all Home Pages, Teacher's Copy, Student's Copy & Admit Cards."
@@ -4430,9 +4940,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       currentProfile?.fullName,
       examRoutineSheets,
       isMobileMode,
-      pushNotificationDoc,
       pushToast,
       refreshServerState,
+      triggerNotification,
     ]
   );
 
@@ -4857,6 +5367,33 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         schoolId: SCHOOL_ID,
         updatedAt: nowIso,
       };
+      const notifySingleResultSaved = (savedId: string) => {
+        const actorName = (currentProfile?.fullName || authUser.displayName || 'Teacher').slice(0, 100);
+        triggerNotification({
+          title: `Marks Saved: ${input.studentName} (${input.className})`,
+          message: `${actorName} saved ${input.examName} marks for ${input.studentName} (Class ${input.className}, Roll ${input.rollNumber} · GPA ${summary.gpa.toFixed(2)}).`,
+          type: 'result',
+          targetRoles: ['headteacher'],
+          actionTab: 'results',
+          referenceId: savedId,
+          relatedEntityType: 'result',
+        });
+        if (input.published) {
+          const matchedStu = students.find((s) => s.id === input.studentId);
+          const contacts = resolveStudentTargetContacts(matchedStu);
+          triggerNotification({
+            title: `Result Published: ${input.examName}`,
+            message: `${input.studentName}'s ${input.examName} result (Class ${input.className}) is now published — Grade ${summary.letterGrade}, GPA ${summary.gpa.toFixed(2)}.`,
+            type: 'result',
+            targetUserIds: contacts.targetUserIds,
+            targetPhones: contacts.targetPhones,
+            actionTab: 'results',
+            referenceId: savedId,
+            relatedEntityType: 'result',
+          });
+        }
+      };
+
       if (isMobileMode) {
         const res = await runSchoolActionApi<{ ok?: boolean; id?: string; record?: ExamResultRecord }>(
           'saveExamResult',
@@ -4872,6 +5409,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setResults(nextList);
         await persistResultsLocally(nextList);
         await refreshServerState();
+        notifySingleResultSaved(persistedRec.id);
         pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
         return;
       }
@@ -4886,6 +5424,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const nextList = mergeExamResultLists([localRecord], results, markSystem.gradeScale);
           setResults(nextList);
           await persistResultsLocally(nextList);
+          notifySingleResultSaved(id);
           pushToast('success', `Result updated for ${input.studentName} (GPA ${summary.gpa.toFixed(2)})`);
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `results/${id}`);
@@ -4911,12 +5450,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextList = mergeExamResultLists([localRecord], results, markSystem.gradeScale);
         setResults(nextList);
         await persistResultsLocally(nextList);
+        notifySingleResultSaved(id);
         pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `results/${id}`);
       }
     },
-    [authUser, isMobileMode, markSystem.gradeScale, pushToast, refreshServerState, results, settings.academicSession]
+    [
+      authUser,
+      currentProfile?.fullName,
+      isMobileMode,
+      markSystem.gradeScale,
+      pushToast,
+      refreshServerState,
+      resolveStudentTargetContacts,
+      results,
+      settings.academicSession,
+      students,
+      triggerNotification,
+    ]
   );
 
   const saveSubjectMarksBatch: SchoolContextValue['saveSubjectMarksBatch'] = useCallback(
@@ -4999,6 +5551,43 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const optimisticList = Array.from(updatedMap.values());
 
+      const notifyBatchMarksSaved = (savedCount: number) => {
+        const actorName = (currentProfile?.fullName || authUser.displayName || 'Teacher').slice(0, 100);
+        triggerNotification({
+          title: `Mark Entry Saved: Class ${input.className} — ${official.name}`,
+          message: `${actorName} saved ${subjectCode} - ${official.name} marks for ${savedCount} student(s) in Class ${input.className} (${cleanExam}, ${session}).`,
+          type: 'result',
+          targetRoles: ['headteacher'],
+          actionTab: 'results',
+          referenceId: `${input.className}_${cleanExam}_${subjectCode}`,
+          relatedEntityType: 'result',
+        });
+        const studentUids: string[] = [];
+        const studentPhones: string[] = [];
+        for (const entry of input.entries) {
+          const stu = students.find((s) => s.id === entry.studentId);
+          const contacts = resolveStudentTargetContacts(stu);
+          contacts.targetUserIds.forEach((uid) => {
+            if (!studentUids.includes(uid)) studentUids.push(uid);
+          });
+          contacts.targetPhones.forEach((ph) => {
+            if (!studentPhones.includes(ph)) studentPhones.push(ph);
+          });
+        }
+        if (studentUids.length > 0 || studentPhones.length > 0) {
+          triggerNotification({
+            title: `Results Published: ${cleanExam} (${official.name})`,
+            message: `${cleanExam} marks for Class ${input.className} (${official.name}) have been published. Open Results & Marksheets to view.`,
+            type: 'result',
+            targetUserIds: studentUids,
+            targetPhones: studentPhones,
+            actionTab: 'results',
+            referenceId: `${input.className}_${cleanExam}_${subjectCode}`,
+            relatedEntityType: 'result',
+          });
+        }
+      };
+
       if (isMobileMode) {
         // Immediately reflect saved marks in shared React state + unified localStorage/IndexedDB cache
         setResults(optimisticList);
@@ -5038,11 +5627,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           });
         }
 
-        await refreshServerState();
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
         const savedCount = res.updatedCount || input.entries.length;
+        notifyBatchMarksSaved(savedCount);
         pushToast(
           'success',
-          `Saved ${subjectCode} - ${official.name} marks for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}`
+          `Saved successfully! ${subjectCode} - ${official.name} marks saved for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}.`
         );
         return savedCount;
       }
@@ -5163,6 +5758,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // Non-blocking snapshot sync
         }
       }
+      notifyBatchMarksSaved(recordsToPersist.length);
       pushToast(
         'success',
         `Saved ${subjectCode} - ${official.name} marks for ${recordsToPersist.length} student${recordsToPersist.length > 1 ? 's' : ''} in Class ${input.className}`
@@ -5171,10 +5767,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     [
       authUser,
+      currentProfile?.fullName,
       isMobileMode,
       markSystem.gradeScale,
       pushToast,
       refreshServerState,
+      resolveStudentTargetContacts,
       results,
       settings.academicSession,
       settings.address,
@@ -5186,6 +5784,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       settings.schoolName,
       settings.schoolNameBn,
       students,
+      triggerNotification,
     ]
   );
 
@@ -5306,18 +5905,64 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
+      const notifyFeePaymentReceived = (receiptId: string, receiptNoLabel: string) => {
+        const contacts = resolveStudentTargetContacts(matchedStudent);
+        const purposeLabel = input.month ? `${input.feeType} (${input.month})` : input.feeType;
+        triggerNotification({
+          title: `Fee Payment Received: ৳${input.amount}`,
+          message: `Fee Payment Received: ৳${input.amount} paid for ${purposeLabel} — ${input.studentName} (Class ${input.className}, Receipt ${receiptNoLabel}).`,
+          type: 'fee',
+          targetRoles: ['admin'],
+          targetUserIds: contacts.targetUserIds,
+          targetPhones: contacts.targetPhones,
+          actionTab: 'fees',
+          referenceId: receiptId,
+          relatedEntityType: 'fee',
+        });
+      };
+
       if (isMobileMode) {
         const res = await runSchoolActionApi<{ ok: boolean; record: FeeReceiptRecord }>(
           'collectFee',
           {
             ...input,
+            studentOwnerPhone: (matchedStudent?.normalizedPhone || '').slice(0, 32),
             discountApplied: resolvedDiscountApplied,
             discountNote: resolvedDiscountNote,
           }
         );
-        await refreshServerState();
-        pushToast('success', `Receipt ${res.record.receiptNo} issued (৳${input.amount})`);
-        return res.record;
+        const createdRecord: FeeReceiptRecord = res?.record || {
+          id: generateSafeId('fee'),
+          receiptNo: `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`,
+          studentId: input.studentId,
+          studentName: input.studentName,
+          studentOwnerPhone: matchedStudent?.normalizedPhone || '',
+          className: input.className,
+          rollNumber: input.rollNumber || '',
+          feeType: input.feeType,
+          month: input.month || '',
+          session: feeSession,
+          amount: Number(input.amount),
+          ...(resolvedDiscountApplied > 0 ? { discountApplied: resolvedDiscountApplied } : {}),
+          ...(resolvedDiscountNote ? { discountNote: resolvedDiscountNote } : {}),
+          paymentMethod: input.paymentMethod,
+          notes: input.notes || '',
+          collectedBy: authUser.uid,
+          collectedByName: currentProfile?.fullName || authUser.displayName || 'Headteacher',
+          schoolId: SCHOOL_ID,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        setFees((prev) => [createdRecord, ...prev.filter((f) => f.id !== createdRecord.id)]);
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        notifyFeePaymentReceived(createdRecord.id, createdRecord.receiptNo);
+        pushToast('success', `Saved successfully! Receipt ${createdRecord.receiptNo} issued (৳${input.amount}).`);
+        return createdRecord;
       }
       const id = generateSafeId('fee');
       const receiptNo = `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`;
@@ -5346,17 +5991,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       try {
         await setDoc(doc(db, 'fees', id), payload);
         pushToast('success', `Receipt ${receiptNo} issued (৳${input.amount})`);
-        void pushNotificationDoc(
-          `Fee Collected: ${receiptNo}`,
-          `৳${input.amount} (${input.feeType}) collected from ${input.studentName} (${input.className}).`,
-          'fee'
-        );
+        notifyFeePaymentReceived(id, receiptNo);
         return { id, ...payload, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as FeeReceiptRecord;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `fees/${id}`);
       }
     },
-    [actualRole, authUser, currentProfile?.fullName, fees.length, isMobileMode, pushNotificationDoc, pushToast, refreshServerState, settings, students]
+    [
+      actualRole,
+      authUser,
+      currentProfile?.fullName,
+      fees.length,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      resolveStudentTargetContacts,
+      settings,
+      students,
+      triggerNotification,
+    ]
   );
 
   const updateFee: SchoolContextValue['updateFee'] = useCallback(
@@ -5367,8 +6020,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (isMobileMode) {
         await runSchoolActionApi('updateFee', { feeId, ...patch });
-        await refreshServerState();
-        pushToast('success', 'Fee entry updated successfully');
+        setFees((prev) =>
+          prev.map((f) => (f.id === feeId ? { ...f, ...patch, updatedAt: new Date().toISOString() } : f))
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        pushToast('success', 'Saved successfully! Fee entry updated.');
         return;
       }
       try {
@@ -5379,7 +6040,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (patch.paymentMethod !== undefined) cleanPatch.paymentMethod = patch.paymentMethod;
         if (patch.notes !== undefined) cleanPatch.notes = patch.notes.slice(0, 240);
         await updateDoc(doc(db, 'fees', feeId), cleanPatch);
-        pushToast('success', 'Fee entry updated successfully');
+        pushToast('success', 'Saved successfully! Fee entry updated.');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `fees/${feeId}`);
       }
@@ -5395,7 +6056,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (isMobileMode) {
         await runSchoolActionApi('deleteFee', { feeId });
-        await refreshServerState();
+        setFees((prev) => prev.filter((f) => f.id !== feeId));
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
         pushToast('success', 'Fee receipt deleted permanently');
         return;
       }
@@ -5437,8 +6104,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentId,
           patch: { extraDues: nextList },
         });
-        await refreshServerState();
-        pushToast('success', `Due fee ৳${cleanAmt} added to ${student.fullName}`);
+        setStudents((prev) =>
+          prev.map((s) => (s.id === studentId ? { ...s, extraDues: nextList } : s))
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        pushToast('success', `Saved successfully! Due fee ৳${cleanAmt} added to ${student.fullName}.`);
         return;
       }
       try {
@@ -5446,7 +6121,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           extraDues: nextList,
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `Due fee ৳${cleanAmt} added to ${student.fullName}`);
+        pushToast('success', `Saved successfully! Due fee ৳${cleanAmt} added to ${student.fullName}.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
       }
@@ -5477,8 +6152,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentId,
           patch: { extraDues: nextList },
         });
-        await refreshServerState();
-        pushToast('success', 'Extra due fee removed');
+        setStudents((prev) =>
+          prev.map((s) => (s.id === studentId ? { ...s, extraDues: nextList } : s))
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        pushToast('success', 'Saved successfully! Extra due fee removed.');
         return;
       }
       try {
@@ -5636,14 +6319,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const submitLeave: SchoolContextValue['submitLeave'] = useCallback(
     async (input) => {
       if (!authUser) return;
+      const applicantName = (currentProfile?.fullName || authUser.displayName || 'Staff Member').slice(0, 120);
+      const roleLabel = actualRole.replace(/_/g, ' ');
+      const dateRange = `${formatDateDMY(input.startDate, 'en')} to ${formatDateDMY(input.endDate, 'en')}`;
       if (isMobileMode) {
-        await runSchoolActionApi('submitLeave', { ...input });
+        const res = await runSchoolActionApi<{ ok?: boolean; id?: string }>('submitLeave', { ...input });
         await refreshServerState();
+        triggerNotification({
+          title: `New Leave Request from ${applicantName}`,
+          message: `New Leave Request from ${applicantName} (${roleLabel}) for ${dateRange} (${input.days} day(s) / ${input.hours} hr(s)).`,
+          type: 'leave',
+          targetRoles: ['headteacher', 'admin'],
+          actionTab: 'leaves',
+          referenceId: res?.id,
+          relatedEntityType: 'leave',
+        });
         pushToast('success', 'Leave request submitted for approval');
         return;
       }
       const id = generateSafeId('lv');
-      const applicantName = (currentProfile?.fullName || authUser.displayName || 'Staff Member').slice(0, 120);
       try {
         await setDoc(doc(db, 'leaves', id), {
           applicantId: authUser.uid,
@@ -5661,27 +6355,40 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
         pushToast('success', 'Leave request submitted for approval');
-        void pushNotificationDoc(
-          'New Leave Request',
-          `${applicantName} requested ${input.days} day(s) / ${input.hours} hr(s) leave.`,
-          'leave',
-          'all',
-          'leave',
-          id
-        );
+        triggerNotification({
+          title: `New Leave Request from ${applicantName}`,
+          message: `New Leave Request from ${applicantName} (${roleLabel}) for ${dateRange} (${input.days} day(s) / ${input.hours} hr(s)).`,
+          type: 'leave',
+          targetRoles: ['headteacher', 'admin'],
+          actionTab: 'leaves',
+          referenceId: id,
+          relatedEntityType: 'leave',
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `leaves/${id}`);
       }
     },
-    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState, triggerNotification]
   );
 
   const approveLeave = useCallback(
     async (leave: LeaveRecord) => {
       if (!authUser) return;
+      const notifyApproved = () => {
+        triggerNotification({
+          title: 'Leave Request Approved',
+          message: `Leave Request Approved by Headteacher (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}).`,
+          type: 'leave',
+          targetUserIds: leave.applicantId ? [leave.applicantId] : [],
+          actionTab: 'leaves',
+          referenceId: leave.id,
+          relatedEntityType: 'leave',
+        });
+      };
       if (isMobileMode) {
         await runSchoolActionApi('approveLeave', { leaveId: leave.id });
         await refreshServerState();
+        notifyApproved();
         pushToast('success', `Leave approved for ${leave.applicantName}`);
         return;
       }
@@ -5692,47 +6399,45 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
         pushToast('success', `Leave approved for ${leave.applicantName}`);
-        void pushNotificationDoc(
-          'Leave Approved',
-          `Leave for ${leave.applicantName} (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}) has been approved.`,
-          'leave',
-          leave.applicantId,
-          'leave',
-          leave.id
-        );
+        notifyApproved();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `leaves/${leave.id}`);
       }
     },
-    [authUser, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+    [authUser, isMobileMode, pushToast, refreshServerState, triggerNotification]
   );
 
   const rejectAndDeleteLeave = useCallback(
     async (leave: LeaveRecord) => {
+      const notifyRejected = () => {
+        if (leave.applicantId && leave.applicantId !== authUser?.uid) {
+          triggerNotification({
+            title: 'Leave Request Rejected',
+            message: `Leave Request Rejected by Headteacher (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}).`,
+            type: 'leave',
+            targetUserIds: [leave.applicantId],
+            actionTab: 'leaves',
+            referenceId: leave.id,
+            relatedEntityType: 'leave',
+          });
+        }
+      };
       if (isMobileMode) {
         await runSchoolActionApi('rejectAndDeleteLeave', { leaveId: leave.id });
         await refreshServerState();
+        notifyRejected();
         pushToast('info', `Leave request for ${leave.applicantName} rejected and permanently deleted`);
         return;
       }
       try {
         await deleteDoc(doc(db, 'leaves', leave.id));
-        if (leave.applicantId && leave.applicantId !== authUser?.uid) {
-          void pushNotificationDoc(
-            'Leave Request Rejected',
-            `Your leave request (${formatDateDMY(leave.startDate, 'en')} to ${formatDateDMY(leave.endDate, 'en')}) was rejected.`,
-            'leave',
-            leave.applicantId,
-            'leave',
-            leave.id
-          );
-        }
+        notifyRejected();
         pushToast('info', `Leave request for ${leave.applicantName} rejected and permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `leaves/${leave.id}`);
       }
     },
-    [authUser?.uid, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+    [authUser?.uid, isMobileMode, pushToast, refreshServerState, triggerNotification]
   );
 
   const issueCertificate: SchoolContextValue['issueCertificate'] = useCallback(
@@ -5872,57 +6577,69 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const markNotificationRead = useCallback(
     async (id: string) => {
       const cleanId = String(id || '').trim();
-      if (!cleanId) return;
-      // Persist locally and optimistically update immediately so unread count drops & item moves down instantly
-      addLocallySeenNotifIds(authUserUidRef.current, [cleanId]);
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === cleanId && !n.isRead ? { ...n, isRead: true } : n))
-      );
+      const uid = authUserUidRef.current;
+      if (!cleanId || !uid) return;
+
+      // Immediately update per-user seenByUserIds in ccs_notifications & React state
+      const updated = markNotificationSeenInStore(cleanId, uid);
+      setNotifications(updated);
 
       if (isMobileMode) {
         try {
           await runSchoolActionApi('markNotificationRead', { id: cleanId });
-          await refreshServerState();
         } catch {
-          // Local seen state is already persisted per user
+          // Local ccs_notifications already persisted seenByUserIds
         }
         return;
       }
       try {
-        await updateDoc(doc(db, 'notifications', cleanId), { isRead: true });
+        await updateDoc(doc(db, 'notifications', cleanId), {
+          seenByUserIds: arrayUnion(uid),
+        });
       } catch {
-        // Shared broadcast notices may be read-only in Firestore for non-admin roles; local per-user seen state persists
+        // Fallback: local per-user seenByUserIds in ccs_notifications persists safely
       }
     },
-    [isMobileMode, refreshServerState]
+    [isMobileMode]
   );
 
-  const markAllNotificationsRead = useCallback(async () => {
-    const unread = notifications.filter((n) => !n.isRead);
-    const unreadIds = unread.map((n) => n.id);
-    if (unreadIds.length > 0) {
-      addLocallySeenNotifIds(authUserUidRef.current, unreadIds);
-      setNotifications((prev) => prev.map((n) => (n.isRead ? n : { ...n, isRead: true })));
-    }
-    pushToast('info', 'All notifications marked as read');
+  const markAllNotificationsRead = useCallback(
+    async (targetIds?: string[]) => {
+      const uid = authUserUidRef.current;
+      if (!uid) return;
+      const idsToMark =
+        Array.isArray(targetIds) && targetIds.length > 0
+          ? targetIds
+          : notifications
+              .filter((n) => !(Array.isArray(n.seenByUserIds) ? n.seenByUserIds.includes(uid) : n.isRead))
+              .map((n) => n.id);
 
-    if (isMobileMode) {
-      try {
-        await runSchoolActionApi('markAllNotificationsRead', {});
-        await refreshServerState();
-      } catch {
-        // Local seen state is already persisted per user
+      if (idsToMark.length > 0) {
+        const updated = markAllNotificationsSeenInStore(idsToMark, uid);
+        setNotifications(updated);
       }
-      return;
-    }
-    for (const n of unread) {
-      try {
-        await updateDoc(doc(db, 'notifications', n.id), { isRead: true });
-      } catch {
-        // Shared broadcast notices may be read-only for non-admin roles; local per-user seen state persists
+      pushToast('info', 'All notifications marked as read');
+
+      if (isMobileMode) {
+        try {
+          await runSchoolActionApi('markAllNotificationsRead', { ids: idsToMark });
+        } catch {
+          // Local ccs_notifications already persisted seenByUserIds
+        }
+        return;
       }
-    }
-  }, [isMobileMode, notifications, pushToast, refreshServerState]);
+      for (const id of idsToMark) {
+        try {
+          await updateDoc(doc(db, 'notifications', id), {
+            seenByUserIds: arrayUnion(uid),
+          });
+        } catch {
+          // Fallback: local per-user seenByUserIds persists safely
+        }
+      }
+    },
+    [isMobileMode, notifications, pushToast]
+  );
 
   const submitLateAlarmReason = useCallback(
     async (notificationId: string, reason: string) => {
@@ -6472,7 +7189,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setTeacherSalaries(nextTeacherSalaries);
                 setLeaves(nextLeaves);
                 setCertificates(nextCertificates);
-                setNotifications(applyLocalSeenOverlay(nextNotifications));
+                setNotifications(mergeIncomingNotifications(nextNotifications));
                 setPhoneRegistry(nextPhoneRegistry);
 
                 void persistSchoolSettingsLocally(nextSettings);
@@ -6663,6 +7380,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     approveLeave,
     rejectAndDeleteLeave,
     issueCertificate,
+    triggerNotification,
     markNotificationRead,
     markAllNotificationsRead,
     submitLateAlarmReason,

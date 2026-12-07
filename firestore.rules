@@ -736,7 +736,9 @@ service cloud.firestore {
           'schoolId', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'title', 'message', 'category', 'targetUid', 'isRead',
+          'title', 'message', 'category', 'type', 'targetUid', 'isRead',
+          'targetRoles', 'targetUserIds', 'targetPhones', 'seenByUserIds',
+          'actionTab', 'referenceId',
           'relatedEntityType', 'relatedEntityId',
           'alarmType', 'senderName', 'senderNameBn',
           'lateTargetType', 'lateTargetId', 'lateTargetName', 'lateTargetClass', 'lateTargetPhone',
@@ -746,10 +748,17 @@ service cloud.firestore {
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 700
-        && data.category in ['notice', 'admission', 'leave', 'fee', 'attendance', 'account', 'exam_schedule', 'exam_routine']
+        && data.category in ['notice', 'admission', 'leave', 'fee', 'attendance', 'account', 'exam_schedule', 'exam_routine', 'result', 'profile']
+        && (!('type' in data) || (data.type is string && data.type in ['notice', 'admission', 'leave', 'fee', 'attendance', 'account', 'exam_schedule', 'exam_routine', 'result', 'profile']))
         && data.targetUid is string && data.targetUid.size() >= 1 && data.targetUid.size() <= 128
+        && (!('targetRoles' in data) || (data.targetRoles is list && data.targetRoles.size() <= 10))
+        && (!('targetUserIds' in data) || (data.targetUserIds is list && data.targetUserIds.size() <= 50))
+        && (!('targetPhones' in data) || (data.targetPhones is list && data.targetPhones.size() <= 50))
+        && (!('seenByUserIds' in data) || (data.seenByUserIds is list && data.seenByUserIds.size() <= 500))
+        && isValidOptionalString(data, 'actionTab', 40)
+        && isValidOptionalString(data, 'referenceId', 128)
         && data.isRead is bool
-        && (!('relatedEntityType' in data) || (data.relatedEntityType is string && data.relatedEntityType in ['admission', 'leave', 'user', 'notice', 'fee', 'attendance', 'exam_schedule', 'exam_routine']))
+        && (!('relatedEntityType' in data) || (data.relatedEntityType is string && data.relatedEntityType in ['admission', 'leave', 'user', 'notice', 'fee', 'attendance', 'exam_schedule', 'exam_routine', 'result', 'profile']))
         && isValidOptionalString(data, 'relatedEntityId', 128)
         && (!('alarmType' in data) || (data.alarmType is string && data.alarmType in ['consecutive_late_person', 'consecutive_late_management']))
         && isValidOptionalString(data, 'senderName', 140)
@@ -1314,11 +1323,14 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(certificateId) && isHeadteacher();
     }
 
-    // 13. Notifications Feed (including 3-Day Consecutive Late Alarms & Inline Reason Replies)
+    // 13. Notifications Feed (including Per-User Seen Tracking & 3-Day Consecutive Late Alarms)
     match /notifications/{notificationId} {
       allow get: if isVerified() && isValidId(notificationId) && (
         existing().targetUid == 'all' ||
         existing().targetUid == request.auth.uid ||
+        request.auth.uid in existing().get('targetUserIds', []) ||
+        userDoc().role in existing().get('targetRoles', []) ||
+        (userDoc().get('normalizedPhone', '__none__') in existing().get('targetPhones', [])) ||
         (existing().targetUid == 'headteacher' && isHeadteacher()) ||
         (existing().targetUid == 'admin_only' && isStrictAdmin()) ||
         (existing().targetUid == 'admins' && isLeadership()) ||
@@ -1338,8 +1350,10 @@ service cloud.firestore {
         && isValidNotification(incoming())
         && incoming().createdAt == existing().createdAt
         && (
-          // Action 1: Mark notification as read
+          // Action 1: Mark notification as seen (per-user seenByUserIds or legacy isRead)
+          incoming().diff(existing()).affectedKeys().hasOnly(['seenByUserIds']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['isRead']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['seenByUserIds', 'isRead']) ||
           // Action 2: Late student/teacher submits reason reply for 3-day consecutive late alarm (or syncs to linked management alarm)
           (incoming().diff(existing()).affectedKeys().hasOnly([
             'lateReasonReply', 'lateReasonRepliedAt', 'lateReasonRepliedBy', 'isRead'
@@ -1472,8 +1486,10 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && incoming().status in ['draft', 'pending_headteacher']
-        && isTeacherOrAbove();
+        && (
+          (incoming().status in ['draft', 'pending_headteacher'] && isTeacherOrAbove())
+          || (incoming().status == 'published' && isHeadteacher())
+        );
       allow update: if isVerified()
         && isValidId(sheetId)
         && isValidExamRoutineSheet(incoming())
@@ -1491,7 +1507,7 @@ service cloud.firestore {
           (incoming().status == 'published'
             && isHeadteacher()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'examName', 'startTime', 'endTime', 'status', 'rows',
+              'examName', 'startTime', 'endTime', 'status', 'rows', 'submittedAt',
               'headteacherApprovedBy', 'headteacherApprovedByName', 'headteacherApprovedAt', 'updatedAt'
             ]))
         );

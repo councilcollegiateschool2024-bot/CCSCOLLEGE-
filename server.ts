@@ -3857,14 +3857,24 @@ function buildApiRouter(): express.Router {
           (user.normalizedPhone && a.normalizedPhone === user.normalizedPhone)
       );
       const publishedNotices = dbState.notices.filter((n) => n.status === 'published');
-      const ownNotifications = dbState.notifications.filter(
-        (n) =>
-          n.targetUid === user.uid ||
-          (n.alarmType === 'consecutive_late_person' &&
-            ((user.normalizedPhone && String(n.lateTargetPhone || '') === user.normalizedPhone) ||
-              linkedStudentIds.has(String(n.lateTargetId || '')))) ||
-          (n.targetUid === 'all' && !['fee', 'leave', 'admission', 'account'].includes(String(n.category)))
-      );
+      const ownNotifications = dbState.notifications.filter((n) => {
+        const targetUserIds = Array.isArray(n.targetUserIds) ? (n.targetUserIds as string[]) : [];
+        const targetPhones = Array.isArray(n.targetPhones) ? (n.targetPhones as string[]) : [];
+        const targetRoles = Array.isArray(n.targetRoles) ? (n.targetRoles as string[]) : [];
+        if (n.targetUid === user.uid || targetUserIds.includes(user.uid)) return true;
+        if (user.normalizedPhone && targetPhones.includes(user.normalizedPhone)) return true;
+        if (
+          n.alarmType === 'consecutive_late_person' &&
+          ((user.normalizedPhone && String(n.lateTargetPhone || '') === user.normalizedPhone) ||
+            linkedStudentIds.has(String(n.lateTargetId || '')))
+        ) {
+          return true;
+        }
+        if (targetRoles.length > 0) {
+          return targetRoles.includes('student') && String(n.category) !== 'fee';
+        }
+        return n.targetUid === 'all' && !['fee', 'leave', 'admission', 'account'].includes(String(n.category));
+      });
       // Public faculty summary only (strip private mobile/email PII from staff records for student accounts)
       const publicFaculty = dbState.staff
         .filter((m) => m.status !== 'inactive')
@@ -3949,7 +3959,18 @@ function buildApiRouter(): express.Router {
         });
 
     const scopedNotifications = dbState.notifications.filter((n) => {
-      if (!canViewSchoolFees && n.category === 'fee') return false;
+      const targetUserIds = Array.isArray(n.targetUserIds) ? (n.targetUserIds as string[]) : [];
+      const targetPhones = Array.isArray(n.targetPhones) ? (n.targetPhones as string[]) : [];
+      const targetRoles = Array.isArray(n.targetRoles) ? (n.targetRoles as string[]) : [];
+      const isDirectTarget =
+        n.targetUid === user.uid ||
+        targetUserIds.includes(user.uid) ||
+        (Boolean(user.normalizedPhone) && targetPhones.includes(user.normalizedPhone));
+      if (isDirectTarget) return true;
+      if (!canViewSchoolFees && (n.category === 'fee' || n.type === 'fee')) return false;
+      if (targetRoles.length > 0 || targetUserIds.length > 0 || targetPhones.length > 0) {
+        return targetRoles.includes(user.role);
+      }
       if (n.targetUid === 'headteacher') return isHeadteacher(user);
       if (n.targetUid === 'admin_only') return isStrictAdmin(user);
       if (n.targetUid === 'late_managers') {
@@ -6541,8 +6562,12 @@ function buildApiRouter(): express.Router {
             .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.examDate))
             .sort((a, b) => a.examDate.localeCompare(b.examDate));
 
-          if (submitForApproval && cleanRows.length === 0) {
-            res.status(400).json({ error: 'Add and save at least one exam date row before submitting for Headteacher approval.' });
+          const hasAnySubject = cleanRows.some((r) =>
+            Object.values(r.subjects || {}).some((sub) => String(sub || '').trim().length > 0)
+          );
+
+          if (submitForApproval && (cleanRows.length === 0 || !hasAnySubject)) {
+            res.status(400).json({ error: 'Please add at least one exam date and subject before clicking Final Save Routine.' });
             return;
           }
 
@@ -6553,7 +6578,12 @@ function buildApiRouter(): express.Router {
               (String(s.examKey) === examKey && String(s.session) === session)
           );
 
-          const nextStatus = submitForApproval ? 'pending_headteacher' : 'draft';
+          const isDirectPublish = submitForApproval && isHeadteacher(user);
+          const nextStatus = submitForApproval
+            ? isDirectPublish
+              ? 'published'
+              : 'pending_headteacher'
+            : 'draft';
           let sheetRecord: Record<string, unknown>;
 
           if (existing) {
@@ -6564,6 +6594,11 @@ function buildApiRouter(): express.Router {
             existing.status = nextStatus;
             if (submitForApproval) {
               existing.submittedAt = nowIso;
+            }
+            if (isDirectPublish) {
+              existing.headteacherApprovedBy = user.uid;
+              existing.headteacherApprovedByName = user.fullName;
+              existing.headteacherApprovedAt = nowIso;
             }
             existing.updatedAt = nowIso;
             sheetRecord = existing;
@@ -6580,6 +6615,13 @@ function buildApiRouter(): express.Router {
               createdBy: user.uid,
               createdByName: user.fullName,
               ...(submitForApproval ? { submittedAt: nowIso } : {}),
+              ...(isDirectPublish
+                ? {
+                    headteacherApprovedBy: user.uid,
+                    headteacherApprovedByName: user.fullName,
+                    headteacherApprovedAt: nowIso,
+                  }
+                : {}),
               schoolId: SCHOOL_ID,
               createdAt: nowIso,
               updatedAt: nowIso,
@@ -6590,10 +6632,14 @@ function buildApiRouter(): express.Router {
           if (submitForApproval) {
             dbState.notifications.unshift({
               id: generateId('ntf'),
-              title: `Exam Routine Approval Required: ${examName}`,
-              message: `${user.fullName} submitted the complete Exam Routine for ${examName} (${cleanRows.length} exam dates, Time: ${startTime}–${endTime}). Tap to review, edit if necessary, and Approve & Publish.`,
+              title: isDirectPublish
+                ? `Exam Routine Published: ${examName}`
+                : `Exam Routine Approval Required: ${examName}`,
+              message: isDirectPublish
+                ? `${user.fullName} published the official Exam Routine for ${examName} (${cleanRows.length} exam dates, Time: ${startTime}–${endTime}).`
+                : `${user.fullName} submitted the complete Exam Routine for ${examName} (${cleanRows.length} exam dates, Time: ${startTime}–${endTime}). Tap to review, edit if necessary, and Approve & Publish.`,
               category: 'exam_routine',
-              targetUid: 'headteacher',
+              targetUid: isDirectPublish ? 'all' : 'headteacher',
               isRead: false,
               relatedEntityType: 'exam_routine',
               relatedEntityId: String(sheetRecord.id),
@@ -6604,7 +6650,7 @@ function buildApiRouter(): express.Router {
           }
 
           saveDb();
-          res.json({ ok: true, record: sheetRecord });
+          res.json({ ok: true, sheet: sheetRecord, record: sheetRecord });
           return;
         }
 
@@ -7786,11 +7832,77 @@ function buildApiRouter(): express.Router {
           return;
         }
 
+        case 'pushNotification': {
+          const cleanId = String(payload.id || generateId('notif')).trim().slice(0, 128);
+          const cleanTitle = String(payload.title || '').trim().slice(0, 180);
+          const cleanMessage = String(payload.message || '').trim().slice(0, 700);
+          const cleanType = String(payload.type || payload.category || 'notice').trim().slice(0, 40);
+          if (!cleanTitle) {
+            res.status(400).json({ error: 'Notification title is required.' });
+            return;
+          }
+          const existingNotif = dbState.notifications.find((x) => String(x.id) === cleanId);
+          if (!existingNotif) {
+            const targetRoles = Array.isArray(payload.targetRoles)
+              ? payload.targetRoles.map((r: unknown) => String(r || '').trim().slice(0, 32)).filter(Boolean).slice(0, 10)
+              : [];
+            const targetUserIds = Array.isArray(payload.targetUserIds)
+              ? payload.targetUserIds.map((u: unknown) => String(u || '').trim().slice(0, 128)).filter(Boolean).slice(0, 50)
+              : [];
+            const targetPhones = Array.isArray(payload.targetPhones)
+              ? payload.targetPhones.map((p: unknown) => String(p || '').trim().slice(0, 32)).filter(Boolean).slice(0, 50)
+              : [];
+            const seenByUserIds = Array.isArray(payload.seenByUserIds)
+              ? payload.seenByUserIds.map((u: unknown) => String(u || '').trim().slice(0, 128)).filter(Boolean).slice(0, 500)
+              : [];
+            const refId = String(payload.referenceId || payload.relatedEntityId || '').trim().slice(0, 128);
+            const actionTab = String(payload.actionTab || '').trim().slice(0, 40);
+            dbState.notifications.unshift({
+              id: cleanId,
+              title: cleanTitle,
+              message: cleanMessage,
+              category: cleanType,
+              type: cleanType,
+              targetUid: String(payload.targetUid || 'all').trim().slice(0, 128),
+              ...(targetRoles.length > 0 ? { targetRoles } : {}),
+              ...(targetUserIds.length > 0 ? { targetUserIds } : {}),
+              ...(targetPhones.length > 0 ? { targetPhones } : {}),
+              seenByUserIds,
+              ...(actionTab ? { actionTab } : {}),
+              ...(refId ? { referenceId: refId, relatedEntityId: refId } : {}),
+              ...(payload.relatedEntityType
+                ? { relatedEntityType: String(payload.relatedEntityType).trim().slice(0, 32) }
+                : {}),
+              isRead: false,
+              createdBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt:
+                typeof payload.createdAt === 'string' && payload.createdAt.trim()
+                  ? payload.createdAt.trim()
+                  : nowIso,
+            });
+            if (dbState.notifications.length > 500) {
+              dbState.notifications = dbState.notifications.slice(0, 500);
+            }
+            saveDb();
+          }
+          res.json({ ok: true, id: cleanId });
+          return;
+        }
+
         case 'markNotificationRead': {
           const id = String(payload.id || '');
           const n = dbState.notifications.find((x) => x.id === id);
           if (n) {
-            n.isRead = true;
+            const seen = Array.isArray(n.seenByUserIds)
+              ? (n.seenByUserIds as string[])
+              : [];
+            if (!seen.includes(user.uid)) {
+              n.seenByUserIds = [...seen, user.uid].slice(-500);
+            }
+            if (n.targetUid === user.uid) {
+              n.isRead = true;
+            }
             saveDb();
           }
           res.json({ ok: true });
@@ -7798,8 +7910,20 @@ function buildApiRouter(): express.Router {
         }
 
         case 'markAllNotificationsRead': {
+          const requestedIds = Array.isArray(payload.ids)
+            ? new Set(payload.ids.map((x: unknown) => String(x || '').trim()).filter(Boolean))
+            : null;
           for (const n of dbState.notifications) {
-            n.isRead = true;
+            if (requestedIds && !requestedIds.has(String(n.id))) continue;
+            const seen = Array.isArray(n.seenByUserIds)
+              ? (n.seenByUserIds as string[])
+              : [];
+            if (!seen.includes(user.uid)) {
+              n.seenByUserIds = [...seen, user.uid].slice(-500);
+            }
+            if (n.targetUid === user.uid) {
+              n.isRead = true;
+            }
           }
           saveDb();
           res.json({ ok: true });

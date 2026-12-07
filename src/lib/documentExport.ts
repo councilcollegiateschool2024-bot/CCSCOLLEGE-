@@ -8,7 +8,11 @@ import {
   stripRangpurFromAddress,
   toBanglaDigits,
 } from './utils';
-import { downloadUniversalBlob, downloadUniversalDataUrl } from './universalDownload';
+import {
+  downloadUniversalBlob,
+  downloadUniversalDataUrl,
+  renderImageDataUrlToA4PdfDataUrl,
+} from './universalDownload';
 
 export interface CertificatePronouns {
   gender: 'Male' | 'Female';
@@ -523,8 +527,11 @@ function drawPassportPhotoBox(
   ctx.restore();
 }
 
-export function downloadDataUrl(dataUrl: string, filename: string): void {
-  void downloadUniversalDataUrl(dataUrl, filename);
+export function downloadDataUrl(
+  dataUrl: string,
+  filename: string
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  return downloadUniversalDataUrl(dataUrl, filename);
 }
 
 export interface RenderedLandscapeCertificate {
@@ -617,14 +624,14 @@ export function createA4LandscapePdfBlobFromJpegDataUrl(
 export function downloadLandscapeCertificatePdf(
   rendered: RenderedLandscapeCertificate,
   filename: string
-): void {
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   const pdfBlob = createA4LandscapePdfBlobFromJpegDataUrl(
     rendered.jpegDataUrl,
     rendered.width,
     rendered.height
   );
-  void downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
+  return downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
 }
 
 /**
@@ -1383,14 +1390,29 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     ctx.fillText(f.value, fx, fy + 36);
   });
 
+  if (receipt.discountApplied && receipt.discountApplied > 0) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#6A1B9A';
+    ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+    const discAmtStr = fmtDigits(Math.round(receipt.discountApplied).toLocaleString(), language);
+    const discNote = receipt.discountNote ? ` (${receipt.discountNote})` : '';
+    ctx.fillText(
+      `${language === 'bn' ? 'প্রযোজ্য ডিসকাউন্ট:' : 'Applied Discount:'} −৳${discAmtStr}${discNote}`,
+      boxX + 30,
+      boxY + 254,
+      boxW - 60
+    );
+  }
+
   if (receipt.notes) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#64748B';
+    ctx.fillStyle = '#475569';
     ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
-      `${language === 'bn' ? 'মন্তব্য / রেফারেন্স:' : 'Remarks / Reference:'} ${receipt.notes}`,
+      `${language === 'bn' ? 'কারণ / মন্তব্য:' : 'Reason / Remarks:'} ${receipt.notes}`,
       boxX + 30,
-      boxY + 275
+      boxY + (receipt.discountApplied && receipt.discountApplied > 0 ? 286 : 275),
+      boxW - 60
     );
   }
 
@@ -1431,4 +1453,24 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   );
 
   return canvas.toDataURL('image/png');
+}
+
+/**
+ * Renders an Official Money / Fee Receipt directly as a pure Base64
+ * `data:application/pdf;base64,...` URI ready for direct mobile/APK download or sharing.
+ */
+export async function renderFeeReceiptToPdfDataUrl(params: {
+  receipt: FeeReceiptRecord;
+  settings: SchoolSettings;
+  schoolLogoUrl: string;
+  language: AppLang;
+  localizedFeeType: string;
+  localizedPaymentMethod: string;
+}): Promise<{ pdfDataUrl: string; pngDataUrl: string }> {
+  const pngDataUrl = await renderFeeReceiptToPngDataUrl(params);
+  if (!pngDataUrl) {
+    return { pdfDataUrl: '', pngDataUrl: '' };
+  }
+  const pdfDataUrl = await renderImageDataUrlToA4PdfDataUrl(pngDataUrl, 'portrait');
+  return { pdfDataUrl, pngDataUrl };
 }

@@ -1,7 +1,7 @@
 import QRCode from 'qrcode';
 import type { SchoolSettings, StaffMember, StudentRecord, UserProfile } from '../types';
 import { type AppLang, fmtDigits, localizeClassName, localizeRole } from './i18n';
-import { downloadUniversalDataUrl } from './universalDownload';
+import { downloadUniversalDataUrl, shareUniversalFile } from './universalDownload';
 
 export interface QrDownloadEntity {
   qrValue: string;
@@ -96,13 +96,13 @@ function sanitizeFilename(raw: string): string {
 }
 
 /**
- * Generates a high-resolution, print-ready PNG QR code card and triggers a clean download.
+ * Renders a high-resolution, print-ready PNG QR code card and returns a pure Base64 `data:image/png;base64,...` URI.
  */
-export async function downloadEntityQrPng(
+export async function renderEntityQrPngDataUrl(
   entity: QrDownloadEntity,
   settings: SchoolSettings,
   lang: AppLang
-): Promise<void> {
+): Promise<{ dataUrl: string; filename: string }> {
   const width = 900;
   const height = 1140;
   const canvas = document.createElement('canvas');
@@ -207,9 +207,32 @@ export async function downloadEntityQrPng(
   ctx.fillText(codeLine, width / 2, height - 54, width - 100);
 
   const dataUrl = canvas.toDataURL('image/png', 1.0);
-  await downloadUniversalDataUrl(
+  return {
     dataUrl,
-    `${sanitizeFilename(entity.filePrefix)}.png`,
-    'image/png'
-  );
+    filename: `${sanitizeFilename(entity.filePrefix)}.png`,
+  };
+}
+
+/**
+ * Generates a high-resolution, print-ready PNG QR code card and triggers a pure Base64 download.
+ */
+export async function downloadEntityQrPng(
+  entity: QrDownloadEntity,
+  settings: SchoolSettings,
+  lang: AppLang
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const { dataUrl, filename } = await renderEntityQrPngDataUrl(entity, settings, lang);
+  return downloadUniversalDataUrl(dataUrl, filename, 'image/png');
+}
+
+/**
+ * Shares or saves the QR code PNG via Web Share API with automatic Base64 download fallback.
+ */
+export async function shareEntityQrPng(
+  entity: QrDownloadEntity,
+  settings: SchoolSettings,
+  lang: AppLang
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const { dataUrl, filename } = await renderEntityQrPngDataUrl(entity, settings, lang);
+  return shareUniversalFile({ dataUrl, filename, mimeType: 'image/png' });
 }

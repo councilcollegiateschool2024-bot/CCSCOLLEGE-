@@ -60,6 +60,7 @@ export interface ServerSchoolState {
 }
 
 const LOCAL_DB_KEY = 'ccs_local_school_db_v1';
+const LOCAL_SNAPSHOT_KEY = 'ccs_local_db_snapshot_v1';
 const LOCAL_SESSION_KEY = 'ccs_local_active_uid_v1';
 
 interface LocalStoreShape {
@@ -177,19 +178,38 @@ function getDefaultLocalStore(): LocalStoreShape {
 function readLocalStore(): LocalStoreShape {
   try {
     const raw = localStorage.getItem(LOCAL_DB_KEY);
-    const snapRaw = localStorage.getItem('ccs_db_snapshot_v1');
+    const snapRaw =
+      localStorage.getItem(LOCAL_SNAPSHOT_KEY) || localStorage.getItem('ccs_db_snapshot_v1');
     const base = getDefaultLocalStore();
-    const parsed = raw ? JSON.parse(raw) : snapRaw ? JSON.parse(snapRaw) : null;
+    const parsedPrimary = raw ? JSON.parse(raw) : null;
+    const parsedSnap = snapRaw ? JSON.parse(snapRaw) : null;
+    const parsed =
+      parsedPrimary && typeof parsedPrimary === 'object'
+        ? parsedPrimary
+        : parsedSnap && typeof parsedSnap === 'object'
+          ? parsedSnap
+          : null;
     if (!parsed || typeof parsed !== 'object') {
       localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(base));
       return base;
     }
-    const mergedUsers = Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : base.users;
+    const mergedUsers =
+      Array.isArray(parsed.users) && parsed.users.length > 0
+        ? parsed.users
+        : Array.isArray(parsedSnap?.users) && parsedSnap.users.length > 0
+          ? parsedSnap.users
+          : base.users;
     return {
       ...base,
+      ...(parsedSnap && typeof parsedSnap === 'object' ? parsedSnap : {}),
       ...parsed,
       users: mergedUsers,
-      staff: Array.isArray(parsed.staff) && parsed.staff.length > 0 ? parsed.staff : base.staff,
+      staff:
+        Array.isArray(parsed.staff) && parsed.staff.length > 0
+          ? parsed.staff
+          : Array.isArray(parsedSnap?.staff) && parsedSnap.staff.length > 0
+            ? parsedSnap.staff
+            : base.staff,
     };
   } catch {
     return getDefaultLocalStore();
@@ -201,6 +221,57 @@ function writeLocalStore(store: LocalStoreShape): void {
     localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(store));
   } catch {
     // Ignore quota errors
+  }
+}
+
+function syncServerStateToLocalStore(data: ServerSchoolState): void {
+  try {
+    const existing = readLocalStore();
+    const passwordMap = new Map<string, string>();
+    for (const u of existing.users) {
+      if (u.password) {
+        if (u.uid) passwordMap.set(u.uid, u.password);
+        if (u.id) passwordMap.set(u.id, u.password);
+      }
+    }
+    const hydratedUsers = (Array.isArray(data.users) && data.users.length > 0
+      ? data.users
+      : existing.users
+    ).map((u) => {
+      const savedPwd = passwordMap.get(u.uid) || passwordMap.get(u.id);
+      return savedPwd ? { ...u, password: savedPwd } : u;
+    });
+    const nextStore: LocalStoreShape = {
+      ...existing,
+      settings: (data.settings as Record<string, unknown>) || existing.settings,
+      users: hydratedUsers,
+      students: Array.isArray(data.students) ? data.students : existing.students,
+      staff: Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff,
+      attendance: Array.isArray(data.attendance) ? data.attendance : existing.attendance,
+      notices: Array.isArray(data.notices) ? data.notices : existing.notices,
+      admissions: Array.isArray(data.admissions) ? data.admissions : existing.admissions,
+      examRoutines: Array.isArray(data.examRoutines) ? data.examRoutines : existing.examRoutines,
+      examSchedules: Array.isArray(data.examSchedules) ? data.examSchedules : existing.examSchedules,
+      examRoutineSheets: Array.isArray(data.examRoutineSheets)
+        ? data.examRoutineSheets
+        : existing.examRoutineSheets,
+      results: Array.isArray(data.results) ? data.results : existing.results,
+      fees: Array.isArray(data.fees) ? data.fees : existing.fees,
+      teacherSalaries: Array.isArray(data.teacherSalaries)
+        ? data.teacherSalaries
+        : existing.teacherSalaries,
+      leaves: Array.isArray(data.leaves) ? data.leaves : existing.leaves,
+      certificates: Array.isArray(data.certificates) ? data.certificates : existing.certificates,
+      notifications: Array.isArray(data.notifications) ? data.notifications : existing.notifications,
+      phoneRegistry: Array.isArray(data.phoneRegistry) ? data.phoneRegistry : existing.phoneRegistry,
+      deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : existing.deletedIds,
+    };
+    writeLocalStore(nextStore);
+    if (data.currentProfile?.uid) {
+      localStorage.setItem(LOCAL_SESSION_KEY, data.currentProfile.uid);
+    }
+  } catch {
+    // Non-fatal cache sync error
   }
 }
 
@@ -243,10 +314,13 @@ async function apiJson<T>(
 }
 
 function isOfflineServerError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   const msg = err instanceof Error ? err.message : String(err);
   return (
     msg === 'NO_BACKEND_SERVER' ||
-    /failed to fetch|networkerror|load failed|unexpected token/i.test(msg)
+    /failed to fetch|networkerror|load failed|unexpected token|aborterror|timeout|econnrefused|request failed \((404|502|503|504)\)/i.test(
+      msg
+    )
   );
 }
 
@@ -550,7 +624,10 @@ export function syncCredentialsApi(
 export async function fetchSchoolStateApi(): Promise<ServerSchoolState> {
   try {
     const data = await apiJson<ServerSchoolState>('/api/school/state', { method: 'GET' });
-    if (data?.currentProfile?.uid) return data;
+    if (data?.currentProfile?.uid) {
+      syncServerStateToLocalStore(data);
+      return data;
+    }
     throw new Error('NO_BACKEND_SERVER');
   } catch (err) {
     if (!isOfflineServerError(err)) throw err;
@@ -756,22 +833,419 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true, record: rec, alreadyExists: false } as unknown as T;
     }
 
-    // Generic fallback for notices, attendance, fees, results, leaves, etc.
+    if (action === 'collectFee') {
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const matchedStudent = store.students.find((s) => s.id === payload.studentId);
+      const year = new Date().getFullYear();
+      const receiptNo = `CCS-${year}-${String((store.fees?.length || 0) + 1001)}`;
+      const rec: FeeReceiptRecord = {
+        id: `fee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        receiptNo,
+        studentId: String(payload.studentId || ''),
+        studentName: String(payload.studentName || matchedStudent?.fullName || 'Student'),
+        studentOwnerPhone: String(payload.studentOwnerPhone || matchedStudent?.normalizedPhone || ''),
+        className: String(payload.className || matchedStudent?.className || ''),
+        rollNumber: String(payload.rollNumber || matchedStudent?.rollNumber || ''),
+        feeType: String(payload.feeType || 'Monthly Fee'),
+        month: String(payload.month || ''),
+        session: String(payload.session || store.settings?.academicSession || String(year)),
+        amount: Math.max(0, Math.round(Number(payload.amount) || 0)),
+        ...(Number(payload.discountApplied) > 0
+          ? { discountApplied: Math.round(Number(payload.discountApplied)) }
+          : {}),
+        ...(payload.discountNote ? { discountNote: String(payload.discountNote) } : {}),
+        paymentMethod: (payload.paymentMethod as FeeReceiptRecord['paymentMethod']) || 'Cash',
+        notes: String(payload.notes || ''),
+        collectedBy: activeUser?.uid || activeUid || 'core_headteacher_sohel',
+        collectedByName: activeUser?.fullName || 'Headteacher',
+        schoolId: 'ccs_main',
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.fees = [rec, ...(Array.isArray(store.fees) ? store.fees : [])];
+      writeLocalStore(store);
+      return { ok: true, record: rec } as unknown as T;
+    }
+
+    if (action === 'updateFee') {
+      const feeId = String(payload.feeId || '');
+      const idx = store.fees.findIndex((f) => f.id === feeId);
+      if (idx >= 0) {
+        const { feeId: _ignored, ...rest } = payload;
+        store.fees[idx] = {
+          ...store.fees[idx],
+          ...(rest as Partial<FeeReceiptRecord>),
+          updatedAt: now,
+        };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'deleteFee') {
+      const feeId = String(payload.feeId || '');
+      store.fees = store.fees.filter((f) => f.id !== feeId);
+      if (feeId && !store.deletedIds.includes(feeId)) {
+        store.deletedIds.push(feeId);
+      }
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'saveExamRoutineSheet') {
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const sheets = Array.isArray(store.examRoutineSheets) ? store.examRoutineSheets : [];
+      const existingIdx = payload.id
+        ? sheets.findIndex((s) => s.id === payload.id)
+        : sheets.findIndex(
+            (s) =>
+              s.examKey === payload.examKey &&
+              String(s.session || '') === String(payload.session || '')
+          );
+      const existing = existingIdx >= 0 ? sheets[existingIdx] : null;
+      const submitForApproval = Boolean(payload.submitForApproval);
+      const isHead = activeUser?.role === 'headteacher';
+      const nextStatus: MasterExamRoutineRecord['status'] = submitForApproval
+        ? isHead
+          ? 'published'
+          : 'pending_headteacher'
+        : existing?.status === 'published'
+          ? 'published'
+          : 'draft';
+      const sheet: MasterExamRoutineRecord = {
+        id: existing?.id || String(payload.id || `ers_${Date.now()}`),
+        examKey: String(payload.examKey || 'first_terminal'),
+        examName: String(payload.examName || 'Examination'),
+        session: String(
+          payload.session || store.settings?.academicSession || String(new Date().getFullYear())
+        ),
+        startTime: String(payload.startTime || '10:00'),
+        endTime: String(payload.endTime || '12:00'),
+        rows: Array.isArray(payload.rows) ? (payload.rows as MasterExamRoutineRecord['rows']) : [],
+        status: nextStatus,
+        createdBy: existing?.createdBy || activeUser?.uid || activeUid || '',
+        createdByName: existing?.createdByName || activeUser?.fullName || 'Teacher',
+        ...(submitForApproval ? { submittedAt: now } : {}),
+        ...(nextStatus === 'published'
+          ? {
+              headteacherApprovedBy: activeUser?.uid || activeUid || '',
+              headteacherApprovedByName: activeUser?.fullName || 'Headteacher',
+              headteacherApprovedAt: now,
+            }
+          : {}),
+        schoolId: 'ccs_main',
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+      if (existingIdx >= 0) {
+        sheets[existingIdx] = sheet;
+      } else {
+        sheets.unshift(sheet);
+      }
+      store.examRoutineSheets = sheets;
+      writeLocalStore(store);
+      return { ok: true, sheet } as unknown as T;
+    }
+
+    if (action === 'approveExamRoutineSheet' || action === 'rejectExamRoutineSheet') {
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const sheetId = String(payload.sheetId || payload.id || '');
+      const idx = store.examRoutineSheets.findIndex((s) => s.id === sheetId);
+      if (idx >= 0) {
+        store.examRoutineSheets[idx] = {
+          ...store.examRoutineSheets[idx],
+          status: action === 'approveExamRoutineSheet' ? 'published' : 'draft',
+          headteacherApprovedBy: activeUser?.uid || activeUid || '',
+          headteacherApprovedByName: activeUser?.fullName || 'Headteacher',
+          headteacherApprovedAt: now,
+          updatedAt: now,
+        };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'saveSubjectMarksBatch') {
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const examName = String(payload.examName || '').trim();
+      const session = String(payload.session || store.settings?.academicSession || '').trim();
+      const className = String(payload.className || '').trim();
+      const subjectCode = String(payload.subjectCode || '').trim();
+      const subjectName = String(payload.subject || '').trim();
+      const fullMarks = Number(payload.fullMarks) || 100;
+      const passMarks = Number(payload.passMarks) || 33;
+      const entries = Array.isArray(payload.entries)
+        ? (payload.entries as Array<Record<string, unknown>>)
+        : [];
+      const norm = (v: unknown) => String(v || '').trim().toLowerCase();
+      const calcGrade = (obtained: number, full: number, pass: number) => {
+        if (obtained < pass) return { grade: 'F', gpa: 0 };
+        const pct = full > 0 ? (obtained / full) * 100 : 0;
+        if (pct >= 80) return { grade: 'A+', gpa: 5 };
+        if (pct >= 70) return { grade: 'A', gpa: 4 };
+        if (pct >= 60) return { grade: 'A-', gpa: 3.5 };
+        if (pct >= 50) return { grade: 'B', gpa: 3 };
+        if (pct >= 40) return { grade: 'C', gpa: 2 };
+        if (pct >= 33) return { grade: 'D', gpa: 1 };
+        return { grade: 'F', gpa: 0 };
+      };
+      const updatedRecords: ExamResultRecord[] = [];
+      for (const entry of entries) {
+        const studentId = String(entry.studentId || '');
+        if (!studentId) continue;
+        const idx = store.results.findIndex(
+          (r) =>
+            r.studentId === studentId &&
+            norm(r.examName) === norm(examName) &&
+            norm(r.session) === norm(session)
+        );
+        const existing = idx >= 0 ? store.results[idx] : null;
+        const obtainedMarks = Number(entry.obtainedMarks ?? entry.obtained ?? 0);
+        const written = entry.writtenMarks !== undefined ? Number(entry.writtenMarks) : undefined;
+        const oral = entry.oralMarks !== undefined ? Number(entry.oralMarks) : undefined;
+        const practical =
+          entry.practicalMarks !== undefined ? Number(entry.practicalMarks) : undefined;
+        const subGrade = calcGrade(obtainedMarks, fullMarks, passMarks);
+        const subObj = {
+          subjectCode,
+          subject: subjectName,
+          fullMarks,
+          passMarks,
+          obtainedMarks,
+          grade: subGrade.grade,
+          gpa: subGrade.gpa,
+          ...(written !== undefined ? { writtenMarks: written } : {}),
+          ...(oral !== undefined ? { oralMarks: oral } : {}),
+          ...(practical !== undefined ? { practicalMarks: practical } : {}),
+        };
+        const prevSubs = Array.isArray(existing?.subjects) ? [...existing.subjects] : [];
+        const sIdx = prevSubs.findIndex(
+          (s) =>
+            (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
+            norm(s.subject) === norm(subjectName)
+        );
+        if (sIdx >= 0) prevSubs[sIdx] = { ...prevSubs[sIdx], ...subObj };
+        else prevSubs.push(subObj);
+        const totalMarks = prevSubs.reduce((acc, s) => acc + (Number(s.fullMarks) || 0), 0);
+        const obtainedTotal = prevSubs.reduce((acc, s) => acc + (Number(s.obtainedMarks) || 0), 0);
+        const pct = totalMarks > 0 ? (obtainedTotal / totalMarks) * 100 : 0;
+        const anyFailed = prevSubs.some(
+          (s) => Number(s.obtainedMarks) < (Number(s.passMarks) || 33)
+        );
+        const gpa = anyFailed
+          ? 0
+          : pct >= 80
+            ? 5
+            : pct >= 70
+              ? 4
+              : pct >= 60
+                ? 3.5
+                : pct >= 50
+                  ? 3
+                  : pct >= 40
+                    ? 2
+                    : pct >= 33
+                      ? 1
+                      : 0;
+        const letterGrade = anyFailed
+          ? 'F'
+          : pct >= 80
+            ? 'A+'
+            : pct >= 70
+              ? 'A'
+              : pct >= 60
+                ? 'A-'
+                : pct >= 50
+                  ? 'B'
+                  : pct >= 40
+                    ? 'C'
+                    : pct >= 33
+                      ? 'D'
+                      : 'F';
+        const student = store.students.find((s) => s.id === studentId);
+        const rec: ExamResultRecord = {
+          id: existing?.id || `res_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          studentId,
+          studentName: String(entry.studentName || student?.fullName || existing?.studentName || ''),
+          className: className || student?.className || existing?.className || '',
+          rollNumber: String(entry.rollNumber || student?.rollNumber || existing?.rollNumber || ''),
+          examName,
+          session,
+          subjects: prevSubs,
+          totalMarks,
+          obtainedTotal,
+          gpa,
+          letterGrade,
+          published: true,
+          enteredBy: existing?.enteredBy || activeUser?.uid || activeUid || 'core_headteacher_sohel',
+          schoolId: 'ccs_main',
+          createdAt: existing?.createdAt || now,
+          updatedAt: now,
+        };
+        if (idx >= 0) store.results[idx] = rec;
+        else store.results.unshift(rec);
+        updatedRecords.push(rec);
+      }
+      writeLocalStore(store);
+      return { ok: true, updatedCount: updatedRecords.length, records: updatedRecords } as unknown as T;
+    }
+
+    if (action === 'updateAdmission') {
+      const admId = String(payload.admissionId || payload.id || '');
+      const idx = store.admissions.findIndex((a) => a.id === admId);
+      if (idx >= 0) {
+        const patchObj = (payload.patch || payload) as Partial<AdmissionRecord>;
+        store.admissions[idx] = { ...store.admissions[idx], ...patchObj, updatedAt: now };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'approveAdmission') {
+      const admId = String(payload.admissionId || payload.id || '');
+      const idx = store.admissions.findIndex((a) => a.id === admId);
+      if (idx >= 0) {
+        store.admissions[idx] = { ...store.admissions[idx], status: 'approved', updatedAt: now };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'rejectAndDeleteAdmission') {
+      const admId = String(payload.admissionId || payload.id || '');
+      store.admissions = store.admissions.filter((a) => a.id !== admId);
+      if (admId && !store.deletedIds.includes(admId)) store.deletedIds.push(admId);
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'toggleArchiveNotice') {
+      const noticeId = String(payload.noticeId || '');
+      const idx = store.notices.findIndex((n) => n.id === noticeId);
+      if (idx >= 0) {
+        store.notices[idx] = {
+          ...store.notices[idx],
+          status: store.notices[idx].status === 'published' ? 'archived' : 'published',
+          updatedAt: now,
+        };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'deleteNotice') {
+      const noticeId = String(payload.noticeId || '');
+      store.notices = store.notices.filter((n) => n.id !== noticeId);
+      if (noticeId && !store.deletedIds.includes(noticeId)) store.deletedIds.push(noticeId);
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'approveLeave' || action === 'rejectAndDeleteLeave') {
+      const leaveId = String(payload.leaveId || '');
+      if (action === 'rejectAndDeleteLeave') {
+        store.leaves = store.leaves.filter((l) => l.id !== leaveId);
+      } else {
+        const idx = store.leaves.findIndex((l) => l.id === leaveId);
+        if (idx >= 0) {
+          store.leaves[idx] = { ...store.leaves[idx], status: 'approved', updatedAt: now };
+        }
+      }
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'markStudentAttendance' || action === 'markStaffCheckIn') {
+      const rec = { ...payload, id, createdAt: now, updatedAt: now } as unknown as AttendanceRecord;
+      const existingIdx = store.attendance.findIndex(
+        (a) =>
+          a.date === rec.date &&
+          a.targetType === rec.targetType &&
+          a.targetId === rec.targetId
+      );
+      if (existingIdx >= 0) store.attendance[existingIdx] = { ...store.attendance[existingIdx], ...rec };
+      else store.attendance.unshift(rec);
+      writeLocalStore(store);
+      return { ok: true, record: rec } as unknown as T;
+    }
+
+    if (action === 'pushNotification') {
+      const rec = {
+        ...payload,
+        id: String(payload.id || id),
+        createdAt: String(payload.createdAt || now),
+        updatedAt: now,
+      } as unknown as NotificationRecord;
+      store.notifications = [rec, ...store.notifications.filter((n) => n.id !== rec.id)].slice(0, 250);
+      writeLocalStore(store);
+      return { ok: true, record: rec } as unknown as T;
+    }
+
+    if (action === 'markNotificationRead') {
+      const nid = String(payload.notificationId || payload.id || '');
+      const idx = store.notifications.findIndex((n) => n.id === nid);
+      if (idx >= 0) {
+        const seen = Array.isArray(store.notifications[idx].seenByUserIds)
+          ? [...store.notifications[idx].seenByUserIds!]
+          : [];
+        if (activeUid && !seen.includes(activeUid)) seen.push(activeUid);
+        store.notifications[idx] = { ...store.notifications[idx], isRead: true, seenByUserIds: seen };
+        writeLocalStore(store);
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'markAllNotificationsRead') {
+      store.notifications = store.notifications.map((n) => {
+        const seen = Array.isArray(n.seenByUserIds) ? [...n.seenByUserIds] : [];
+        if (activeUid && !seen.includes(activeUid)) seen.push(activeUid);
+        return { ...n, isRead: true, seenByUserIds: seen };
+      });
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    // Generic fallback for notices, admissions, exam routines, results, salaries, leaves
     const collectionMap: Record<string, keyof LocalStoreShape> = {
       createNotice: 'notices',
       submitAdmission: 'admissions',
       addExamRoutine: 'examRoutines',
       saveExamResult: 'results',
-      collectFee: 'fees',
       recordTeacherSalary: 'teacherSalaries',
       submitLeave: 'leaves',
     };
     const targetCol = collectionMap[action];
     if (targetCol && Array.isArray(store[targetCol])) {
-      const rec = { ...payload, id, createdAt: now, updatedAt: now };
-      (store[targetCol] as unknown[]).push(rec);
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const rec = {
+        ...payload,
+        id,
+        ...(action === 'createNotice'
+          ? {
+              status: 'published',
+              authorName: activeUser?.fullName || 'School Admin',
+              authorRole: activeUser?.role || 'admin',
+              authorId: activeUser?.uid || activeUid || '',
+            }
+          : {}),
+        ...(action === 'submitAdmission'
+          ? {
+              status: 'pending',
+              submittedBy: activeUser?.uid || activeUid || '',
+            }
+          : {}),
+        schoolId: 'ccs_main',
+        createdAt: now,
+        updatedAt: now,
+      };
+      (store[targetCol] as unknown[]).unshift(rec);
       writeLocalStore(store);
-      return { ok: true, record: rec } as unknown as T;
+      return { ok: true, id, record: rec } as unknown as T;
     }
 
     writeLocalStore(store);

@@ -65,19 +65,36 @@ export function inferMimeTypeFromFilename(filename: string, fallback = 'applicat
   return fallback;
 }
 
-export function blobToBase64DataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to encode file as base64 data URI'));
-    reader.onloadend = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Unexpected FileReader result'));
-      }
-    };
-    reader.readAsDataURL(blob);
-  });
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, Array.from(sub));
+  }
+  return btoa(binary);
+}
+
+export async function blobToBase64DataUrl(blob: Blob, fallbackMime?: string): Promise<string> {
+  try {
+    const result = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to encode file as base64 data URI'));
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Unexpected FileReader result'));
+        }
+      };
+      reader.readAsDataURL(blob);
+    });
+    return result;
+  } catch {
+    const buffer = await blob.arrayBuffer();
+    const mime = blob.type || fallbackMime || 'application/octet-stream';
+    return `data:${mime};base64,${uint8ArrayToBase64(new Uint8Array(buffer))}`;
+  }
 }
 
 export function dataUrlToBlob(dataUrl: string, fallbackMime = 'application/octet-stream'): Blob {
@@ -118,7 +135,7 @@ function triggerAnchorClick(href: string, filename: string): void {
     if (link.parentNode) {
       link.parentNode.removeChild(link);
     }
-  }, 400);
+  }, 2500);
 }
 
 function tryNativeAndroidBridge(dataUrl: string, filename: string, mimeType: string): boolean {
@@ -185,13 +202,9 @@ export async function downloadUniversalFile({
   }
 
   // Always convert Blob into a pure Base64 data: URI (e.g. data:application/pdf;base64,... or data:image/png;base64,...)
-  // so Android WebView DownloadListener & native bridges never receive unreachable blob: URLs.
-  if (!workingDataUrl && workingBlob && workingBlob.size <= 24 * 1024 * 1024) {
-    try {
-      workingDataUrl = await blobToBase64DataUrl(workingBlob);
-    } catch {
-      // Fall back below if browser cannot encode
-    }
+  // so Android WebView DownloadListener & native bridges NEVER receive unreachable blob: URLs.
+  if (!workingDataUrl && workingBlob) {
+    workingDataUrl = await blobToBase64DataUrl(workingBlob, resolvedMime);
   }
 
   // Normalize data: URI header MIME if needed (e.g. ensure application/pdf is explicit)
@@ -211,17 +224,9 @@ export async function downloadUniversalFile({
   }
 
   // 2. Pure Base64 Data URI <a href="data:...;base64,..." download={safeName}> trigger
-  //    Triggers Android WebView DownloadListener directly and works across mobile & desktop browsers.
+  //    Triggers Android WebView DownloadListener directly and works reliably across mobile & desktop browsers.
   if (workingDataUrl && workingDataUrl.startsWith('data:')) {
     triggerAnchorClick(workingDataUrl, safeName);
-    return 'downloaded';
-  }
-
-  // 3. Fallback for huge files (>24MB) on desktop browsers only
-  if (workingBlob) {
-    const objectUrl = URL.createObjectURL(workingBlob);
-    triggerAnchorClick(objectUrl, safeName);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
     return 'downloaded';
   }
 
@@ -435,4 +440,16 @@ export async function renderImageDataUrlToA4PdfBlob(
 
   const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.95);
   return buildSinglePageA4PdfBlobFromJpeg(jpegDataUrl, a4W, a4H, orientation);
+}
+
+/**
+ * Composites any PNG/JPEG data URL onto a crisp white A4 canvas and returns
+ * a pure Base64 `data:application/pdf;base64,...` URI (Android WebView safe).
+ */
+export async function renderImageDataUrlToA4PdfDataUrl(
+  imageDataUrl: string,
+  orientation: 'portrait' | 'landscape' = 'portrait'
+): Promise<string> {
+  const pdfBlob = await renderImageDataUrlToA4PdfBlob(imageDataUrl, orientation);
+  return blobToBase64DataUrl(pdfBlob, 'application/pdf');
 }

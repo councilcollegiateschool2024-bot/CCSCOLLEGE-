@@ -922,12 +922,12 @@ export function createA4PdfBlobFromJpegDataUrl(
 export function downloadAdmissionFormPdf(
   rendered: RenderedAdmissionFormA4,
   filename: string
-): void {
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   const pdfBlob = createA4PdfBlobFromJpegDataUrl(
     rendered.jpegDataUrl,
     rendered.width,
     rendered.height
   );
-  void downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
+  return downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
 }

@@ -802,20 +802,47 @@ export interface CertificateRecord {
   updatedAt?: Timestamp | string;
 }
 
+export type NotificationCategory =
+  | 'notice'
+  | 'admission'
+  | 'leave'
+  | 'fee'
+  | 'attendance'
+  | 'account'
+  | 'exam_schedule'
+  | 'exam_routine'
+  | 'result'
+  | 'profile';
+
+export type NotificationActionTab =
+  | 'home'
+  | 'profile'
+  | 'attendance'
+  | 'notices'
+  | 'students'
+  | 'staff'
+  | 'admission'
+  | 'admit_card'
+  | 'exam_routine'
+  | 'results'
+  | 'fees'
+  | 'teacher_salary'
+  | 'certificates'
+  | 'leaves';
+
 export interface NotificationRecord {
   id: string;
   title: string;
   message: string;
-  category:
-    | 'notice'
-    | 'admission'
-    | 'leave'
-    | 'fee'
-    | 'attendance'
-    | 'account'
-    | 'exam_schedule'
-    | 'exam_routine';
+  category: NotificationCategory;
+  type?: NotificationCategory;
   targetUid: string;
+  targetRoles?: UserRole[];
+  targetUserIds?: string[];
+  targetPhones?: string[];
+  seenByUserIds?: string[];
+  actionTab?: NotificationActionTab;
+  referenceId?: string;
   isRead: boolean;
   relatedEntityType?:
     | 'admission'
@@ -825,7 +852,9 @@ export interface NotificationRecord {
     | 'fee'
     | 'attendance'
     | 'exam_schedule'
-    | 'exam_routine';
+    | 'exam_routine'
+    | 'result'
+    | 'profile';
   relatedEntityId?: string;
   alarmType?: 'consecutive_late_person' | 'consecutive_late_management';
   senderName?: string;

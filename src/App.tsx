@@ -69,10 +69,13 @@ import {
   getOfficialPrintableMeta,
   getRoleLabel,
   getUiText,
-  isUserAssignedClassTeacherForClass,
   parseSmartPhoneInput,
   stripRangpurFromAddress,
 } from './lib/utils';
+import {
+  isNotificationSeenByUser,
+  isNotificationVisibleToUser,
+} from './lib/notificationEngine';
 import { fmtDigits, localizeClassName, tx } from './lib/i18n';
 import {
   CLASS_LIST,
@@ -524,34 +527,17 @@ const PortalShell: React.FC = () => {
   const unreadCount = useMemo(
     () =>
       notifications.filter((n) => {
-        if (n.isRead) return false;
-        if (!canSeeFees && n.category === 'fee') return false;
-        if (n.targetUid === 'all' || n.targetUid === authUser?.uid) return true;
-        if (n.targetUid === 'headteacher' && effectiveRole === 'headteacher') return true;
-        if (n.targetUid === 'admin_only' && effectiveRole === 'admin') return true;
-        if (n.targetUid === 'admins' && isLeadership) return true;
-        if (
-          n.alarmType === 'consecutive_late_person' &&
-          n.lateTargetPhone &&
-          currentProfile?.normalizedPhone &&
-          n.lateTargetPhone === currentProfile.normalizedPhone
-        ) {
-          return true;
-        }
-        if (n.targetUid === 'late_managers') {
-          return (
-            isLeadership ||
-            n.assignedClassTeacherUid === authUser?.uid ||
-            isUserAssignedClassTeacherForClass(
-              settings,
-              n.lateTargetClass,
-              authUser?.uid,
-              currentProfile,
-              staff
-            )
-          );
-        }
-        return false;
+        if (isNotificationSeenByUser(n, authUser?.uid)) return false;
+        return isNotificationVisibleToUser(n, {
+          userId: authUser?.uid,
+          role: effectiveRole,
+          normalizedPhone: currentProfile?.normalizedPhone,
+          canSeeFees,
+          isLeadership,
+          currentProfile,
+          settings,
+          staff,
+        });
       }).length,
     [
       authUser?.uid,

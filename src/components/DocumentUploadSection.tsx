@@ -5,6 +5,7 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  Share2,
   Trash2,
   Upload,
   X,
@@ -12,7 +13,7 @@ import {
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, tx } from '../lib/i18n';
 import { formatDateDMY, generateSafeId } from '../lib/utils';
-import { downloadUniversalDataUrl } from '../lib/universalDownload';
+import { downloadUniversalDataUrl, shareUniversalFile } from '../lib/universalDownload';
 import {
   ACADEMIC_CERTIFICATE_TYPES,
   NID_CATEGORY_TYPES,
@@ -222,14 +223,28 @@ export const DocumentPreviewModal: React.FC<{
               {doc.uploadedAt ? ` · ${formatDateDMY(doc.uploadedAt, language)}` : ''}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => triggerDocumentDownload(doc)}
-              className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+              className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
             >
               <Download className="w-3.5 h-3.5" />
               {tx(language, 'Download', 'ডাউনলোড')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void shareUniversalFile({
+                  dataUrl: doc.dataUrl,
+                  filename: resolveDownloadFileName(doc),
+                  mimeType: doc.mimeType,
+                })
+              }
+              className="min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              {tx(language, 'Share', 'শেয়ার')}
             </button>
             <button
               type="button"
