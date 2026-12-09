@@ -57,6 +57,7 @@ import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
 import { AdminEditUserModal } from './AdminEditUserModal';
 import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
 import { StudentFeeLedgerView } from './StudentFeeLedgerView';
+import { downloadUniversalDataUrl } from '../lib/universalDownload';
 
 export const EntityProfileModal: React.FC = () => {
   const {
@@ -1253,14 +1254,31 @@ export const EntityProfileModal: React.FC = () => {
                         <PenTool className="w-3.5 h-3.5 text-[#1877F2]" />
                         {tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
                       </p>
-                      <a
-                        href={signatureDataUrl}
-                        download={`${(fullNameEn || 'signature').replace(/\s+/g, '_')}_signature.png`}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await downloadUniversalDataUrl(
+                              signatureDataUrl,
+                              `${(fullNameEn || 'signature').replace(/\s+/g, '_')}_signature.png`,
+                              'image/png'
+                            );
+                            pushToast(
+                              'success',
+                              tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                            );
+                          } catch {
+                            pushToast(
+                              'error',
+                              tx(language, 'Could not download signature.', 'স্বাক্ষর ডাউনলোড করা যায়নি।')
+                            );
+                          }
+                        }}
                         className="text-[11px] font-bold text-[#1877F2] hover:underline inline-flex items-center gap-1"
                       >
                         <Download className="w-3 h-3" />
                         {tx(language, 'Download PNG', 'PNG ডাউনলোড')}
-                      </a>
+                      </button>
                     </div>
                     <div className="rounded-xl bg-white border border-slate-200 p-3 inline-block">
                       <img

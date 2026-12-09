@@ -1,14 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Eye, FileText, Printer, User } from 'lucide-react';
+import { CheckCircle2, Download, Eye, FileText, Loader2, User } from 'lucide-react';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 import { useSchool } from '../../context/SchoolContext';
 import {
   renderAdmitCardToPngDataUrl,
 } from '../../lib/documentExport';
 import {
-  downloadUniversalBlob,
+  downloadPDF,
   downloadUniversalDataUrl,
-  renderImageDataUrlToA4PdfBlob,
 } from '../../lib/universalDownload';
 import {
   extractClassRoutineEntries,
@@ -65,6 +64,7 @@ export const AdmitCardPage: React.FC = () => {
   const [selectedSheetId, setSelectedSheetId] = useState<string>('');
   const [customExamName, setCustomExamName] = useState<string>(`Annual Examination ${session}`);
   const [downloadingStudentId, setDownloadingStudentId] = useState<string>('');
+  const [downloadingBatchPdf, setDownloadingBatchPdf] = useState(false);
   const [previewState, setPreviewState] = useState<{
     open: boolean;
     title: string;
@@ -233,13 +233,16 @@ export const AdmitCardPage: React.FC = () => {
         localizeDayNameFn: localizeDayName,
       });
       if (dataUrl) {
-        const pdfBlob = await renderImageDataUrlToA4PdfBlob(dataUrl, 'portrait');
         const pdfName = buildAdmitFilename(student).replace(/\.png$/i, '.pdf');
-        const outcome = await downloadUniversalBlob(pdfBlob, pdfName, 'application/pdf');
+        const outcome = await downloadPDF(
+          { imageDataUrl: dataUrl, orientation: 'portrait' },
+          pdfName,
+          { dialogTitle: 'Open or Save Admit Card PDF' }
+        );
         if (outcome !== 'cancelled') {
           pushToast(
             'success',
-            tx(language, 'Admit Card PDF downloaded', 'প্রবেশপত্রের PDF ডাউনলোড হয়েছে')
+            tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
           );
         }
       }
@@ -321,18 +324,64 @@ export const AdmitCardPage: React.FC = () => {
 
         <button
           type="button"
-          disabled={classStudents.length === 0}
-          onClick={() => window.print()}
+          disabled={classStudents.length === 0 || downloadingBatchPdf}
+          onClick={async () => {
+            if (downloadingBatchPdf) return;
+            const pageNodes = Array.from(
+              document.querySelectorAll<HTMLElement>('.admit-pair-page')
+            );
+            if (pageNodes.length === 0) {
+              pushToast(
+                'error',
+                tx(language, 'No admit cards available to download.', 'ডাউনলোডের জন্য কোনো প্রবেশপত্র নেই।')
+              );
+              return;
+            }
+            setDownloadingBatchPdf(true);
+            try {
+              const safeCls = (activeClass || 'Class').replace(/[^a-zA-Z0-9._-]+/g, '_');
+              const filename = isStudent
+                ? `Admit_Card_${safeCls}_${(classStudents[0]?.rollNumber || 'Roll').replace(/[^a-zA-Z0-9._-]+/g, '_')}.pdf`
+                : `Admit_Cards_Class_${safeCls}.pdf`;
+              const outcome = await downloadPDF(
+                { elements: pageNodes, orientation: 'portrait', marginMm: 6 },
+                filename,
+                { dialogTitle: 'Open or Save Admit Card PDF' }
+              );
+              if (outcome !== 'cancelled') {
+                pushToast(
+                  'success',
+                  outcome === 'shared'
+                    ? tx(language, 'Admit Card PDF ready to open or save!', 'প্রবেশপত্র PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!')
+                    : tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                );
+              }
+            } catch (err) {
+              const msg =
+                err instanceof Error && err.message
+                  ? err.message
+                  : tx(language, 'Could not generate Admit Card PDF', 'প্রবেশপত্রের PDF তৈরি করা যায়নি');
+              pushToast('error', msg);
+            } finally {
+              setDownloadingBatchPdf(false);
+            }
+          }}
           className="min-h-[42px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap"
         >
-          <Printer className="w-4 h-4" />
-          {isStudent
-            ? tx(language, 'Print My Admit Card', 'আমার প্রবেশপত্র প্রিন্ট করুন')
-            : tx(
-                language,
-                `Print Admit Card (${classStudents.length})`,
-                `প্রবেশপত্র প্রিন্ট (${fmtDigits(classStudents.length, 'bn')})`
-              )}
+          {downloadingBatchPdf ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Download className="w-4 h-4" />
+          )}
+          {downloadingBatchPdf
+            ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+            : isStudent
+              ? tx(language, 'Download My Admit Card (PDF)', 'আমার প্রবেশপত্র ডাউনলোড (PDF)')
+              : tx(
+                  language,
+                  `Download Admit Cards PDF (${classStudents.length})`,
+                  `প্রবেশপত্র PDF ডাউনলোড (${fmtDigits(classStudents.length, 'bn')})`
+                )}
         </button>
       </div>
 
@@ -568,16 +617,16 @@ export const AdmitCardPage: React.FC = () => {
         onDownloadPdf={async () => {
           if (!previewState.imageDataUrl) return;
           try {
-            const pdfBlob = await renderImageDataUrlToA4PdfBlob(
-              previewState.imageDataUrl,
-              'portrait'
-            );
             const pdfName = previewState.filename.replace(/\.png$/i, '.pdf');
-            const outcome = await downloadUniversalBlob(pdfBlob, pdfName, 'application/pdf');
+            const outcome = await downloadPDF(
+              { imageDataUrl: previewState.imageDataUrl, orientation: 'portrait' },
+              pdfName,
+              { dialogTitle: 'Open or Save Admit Card PDF' }
+            );
             if (outcome !== 'cancelled') {
               pushToast(
                 'success',
-                tx(language, 'Admit Card PDF downloaded', 'প্রবেশপত্রের PDF ডাউনলোড হয়েছে')
+                tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
               );
             }
           } catch {
@@ -586,10 +635,6 @@ export const AdmitCardPage: React.FC = () => {
               tx(language, 'Could not generate Admit Card PDF', 'প্রবেশপত্রের PDF তৈরি করা যায়নি')
             );
           }
-        }}
-        onPrint={() => {
-          setPreviewState((prev) => ({ ...prev, open: false }));
-          setTimeout(() => window.print(), 150);
         }}
         onClose={() => setPreviewState((prev) => ({ ...prev, open: false }))}
       />

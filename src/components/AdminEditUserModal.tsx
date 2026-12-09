@@ -42,6 +42,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types';
+import { SignaturePad } from './SignaturePad';
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
 const GENDER_OPTIONS = ['Male', 'Female', 'Other'] as const;
@@ -129,6 +130,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [subjectsText, setSubjectsText] = useState('');
   const [nidNumber, setNidNumber] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
+  const [signatureDataUrl, setSignatureDataUrl] = useState('');
 
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoFeedback, setPhotoFeedback] = useState<{
@@ -197,6 +199,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     );
     setNidNumber(user?.nidNumber || resolvedLinkedStaff?.nidNumber || '');
     setJoiningDate(user?.joiningDate || resolvedLinkedStaff?.joiningDate || '');
+    setSignatureDataUrl(user?.signatureDataUrl || resolvedLinkedStaff?.signatureDataUrl || '');
 
     setNewPassword('');
     setShowPassword(false);
@@ -344,6 +347,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             joiningDate: joiningDate.trim(),
             address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
             avatarUrl,
+            signatureDataUrl,
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
         }
@@ -377,11 +381,16 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           bloodGroup: bloodGroup.trim(),
           address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
           avatarUrl,
+          signatureDataUrl,
         });
       }
 
       setSaveSuccess(
-        tx(language, 'Profile & Photo Saved Successfully!', 'প্রোফাইল ও ছবি সফলভাবে সংরক্ষিত হয়েছে!')
+        tx(
+          language,
+          'Photo/Signature & Profile saved!',
+          'ছবি/স্বাক্ষর ও প্রোফাইল সফলভাবে সংরক্ষিত হয়েছে!'
+        )
       );
       setNewPassword('');
       setTimeout(() => {
@@ -863,6 +872,17 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E4E6EB] space-y-2">
+                <p className="text-xs font-bold text-[#050505]">
+                  {tx(
+                    language,
+                    'Digital Signature (for MarkSheets & Certificates)',
+                    'ডিজিটাল স্বাক্ষর (মার্কশিট ও সনদপত্রের জন্য)'
+                  )}
+                </p>
+                <SignaturePad value={signatureDataUrl} onChange={setSignatureDataUrl} />
               </div>
             </div>
           )}

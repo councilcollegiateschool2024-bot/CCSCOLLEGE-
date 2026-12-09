@@ -3598,6 +3598,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ...(patch.bio !== undefined ? { bio: updatedUser.bio || '' } : {}),
                   ...(patch.email !== undefined ? { email: updatedUser.email || '' } : {}),
                   ...(patch.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl || '' } : {}),
+                  ...(patch.signatureDataUrl !== undefined
+                    ? { signatureDataUrl: updatedUser.signatureDataUrl || '' }
+                    : {}),
                   ...(patch.phoneNumber !== undefined
                     ? {
                         phoneCode: updatedUser.phoneCode || m.phoneCode,
@@ -3609,6 +3612,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 };
               })
             );
+            if (targetRole === 'headteacher' && patch.signatureDataUrl !== undefined) {
+              setSettings((prev) => ({
+                ...prev,
+                headteacherSignature: updatedUser.signatureDataUrl || '',
+              }));
+            }
           }
         }
         setGdrivePendingSync(true);
@@ -3793,6 +3802,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (patch.bio !== undefined) stfSync.bio = patch.bio.trim().slice(0, 500);
               if (patch.email !== undefined) stfSync.email = patch.email.trim().slice(0, 160);
               if (patch.avatarUrl !== undefined) stfSync.avatarUrl = (patch.avatarUrl || '').slice(0, 350000);
+              if (patch.signatureDataUrl !== undefined) {
+                stfSync.signatureDataUrl = (patch.signatureDataUrl || '').slice(0, 180000);
+              }
               if (patch.phoneNumber !== undefined) {
                 stfSync.phoneCode = nextPhoneCode;
                 stfSync.phoneNumber = nextPhoneNumber;
@@ -3803,6 +3815,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             } catch {
               // Non-fatal staff directory sync
+            }
+          }
+          if (effectiveTargetRole === 'headteacher' && patch.signatureDataUrl !== undefined) {
+            try {
+              await updateDoc(doc(db, 'settings', 'school_config'), {
+                headteacherSignature: (patch.signatureDataUrl || '').slice(0, 180000),
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Non-fatal settings signature sync
             }
           }
         }

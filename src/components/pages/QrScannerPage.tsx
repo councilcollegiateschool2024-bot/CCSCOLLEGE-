@@ -9,7 +9,6 @@ import {
   Download,
   Loader2,
   MapPin,
-  Printer,
   QrCode,
   RefreshCw,
   ShieldAlert,
@@ -18,6 +17,7 @@ import {
   UserCheck,
   Lock,
 } from 'lucide-react';
+import { downloadPDF } from '../../lib/universalDownload';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../../lib/i18n';
 import {
@@ -1227,18 +1227,49 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="flex-1 sm:flex-none min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                disabled={!selectedStudent && !selectedStaff}
+                onClick={async () => {
+                  try {
+                    const person = entityKind === 'student' ? selectedStudent : selectedStaff;
+                    const safeName = (person?.fullName || 'ID_Card').replace(/[^a-zA-Z0-9._-]+/g, '_');
+                    const outcome = await downloadPDF(
+                      'smart-qr-id-card-area',
+                      `Smart_ID_Card_${safeName}.pdf`,
+                      {
+                        orientation: 'portrait',
+                        marginMm: 22,
+                        minCaptureWidth: 400,
+                        multiPage: false,
+                        dialogTitle: 'Open or Save Smart ID Card PDF',
+                      }
+                    );
+                    if (outcome !== 'cancelled') {
+                      pushToast(
+                        'success',
+                        tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                      );
+                    }
+                  } catch {
+                    pushToast(
+                      'error',
+                      tx(language, 'Could not generate ID Card PDF.', 'আইডি কার্ড PDF তৈরি করা যায়নি।')
+                    );
+                  }
+                }}
+                className="flex-1 sm:flex-none min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
               >
-                <Printer className="w-4 h-4" />
-                {tx(language, 'Print ID Card', 'আইডি কার্ড প্রিন্ট')}
+                <Download className="w-4 h-4" />
+                {tx(language, 'Download ID Card (PDF)', 'আইডি কার্ড PDF ডাউনলোড')}
               </button>
             </div>
           </div>
 
           {/* Printable Smart ID Card */}
           <div className="flex justify-center">
-            <div className="w-full max-w-[350px] bg-white rounded-2xl border-2 border-[#0B3B8C] overflow-hidden shadow-md">
+            <div
+              id="smart-qr-id-card-area"
+              className="w-full max-w-[350px] bg-white rounded-2xl border-2 border-[#0B3B8C] overflow-hidden shadow-md"
+            >
               <div className="bg-[#0B3B8C] text-white p-4 text-center space-y-1.5">
                 <div className="w-14 h-14 rounded-full bg-white p-0.5 border-2 border-[#D4A017] mx-auto overflow-hidden">
                   <img

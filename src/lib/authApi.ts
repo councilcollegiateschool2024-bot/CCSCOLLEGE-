@@ -795,6 +795,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
               updatedAt: now,
             };
           });
+          if (existingUser.role === 'headteacher' && updatedUser.signatureDataUrl !== undefined) {
+            store.settings.headteacherSignature = updatedUser.signatureDataUrl || '';
+          }
         }
 
         writeLocalStore(store);
@@ -873,6 +876,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
               ...(updatedUser.address !== undefined ? { address: updatedUser.address } : {}),
               ...(updatedUser.bio !== undefined ? { bio: updatedUser.bio } : {}),
               ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              ...(updatedUser.signatureDataUrl !== undefined
+                ? { signatureDataUrl: updatedUser.signatureDataUrl }
+                : {}),
               roleType: updatedUser.role as typeof stf.roleType,
               phoneCode: nextCode,
               phoneNumber: nextNum,
@@ -880,6 +886,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
               updatedAt: now,
             };
           });
+          if (updatedUser.role === 'headteacher' && updatedUser.signatureDataUrl !== undefined) {
+            store.settings.headteacherSignature = updatedUser.signatureDataUrl || '';
+          }
         }
 
         writeLocalStore(store);

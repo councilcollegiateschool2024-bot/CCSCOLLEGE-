@@ -5168,7 +5168,7 @@ function buildApiRouter(): express.Router {
               ? user.presentAddress
               : sanitizeAddressServer(payload.permanentAddress);
           }
-          if (typeof payload.avatarUrl === 'string') user.avatarUrl = payload.avatarUrl.slice(0, 160000);
+          if (typeof payload.avatarUrl === 'string') user.avatarUrl = payload.avatarUrl.slice(0, 250000);
 
           user.phoneCode = newCode;
           user.phoneNumber =
@@ -5216,7 +5216,7 @@ function buildApiRouter(): express.Router {
                 .slice(0, 15);
             }
             if (typeof payload.signatureDataUrl === 'string') {
-              user.signatureDataUrl = payload.signatureDataUrl.slice(0, 120000);
+              user.signatureDataUrl = payload.signatureDataUrl.slice(0, 180000);
               if (isHeadteacher(user)) {
                 dbState.settings.headteacherSignature = user.signatureDataUrl;
                 dbState.settings.headteacherName = user.fullName;
@@ -5466,7 +5466,25 @@ function buildApiRouter(): express.Router {
           if (typeof payload.bio === 'string') target.bio = payload.bio.trim().slice(0, 500);
           if (typeof payload.studentClass === 'string') target.studentClass = payload.studentClass.trim().slice(0, 40);
           if (typeof payload.studentRoll === 'string') target.studentRoll = payload.studentRoll.trim().slice(0, 30);
-          if (typeof payload.avatarUrl === 'string') target.avatarUrl = payload.avatarUrl.slice(0, 160000);
+          if (typeof payload.avatarUrl === 'string') target.avatarUrl = payload.avatarUrl.slice(0, 250000);
+          if (typeof payload.signatureDataUrl === 'string') {
+            target.signatureDataUrl = payload.signatureDataUrl.slice(0, 180000);
+          }
+          if (payload.identityDocType !== undefined) {
+            target.identityDocType = sanitizeIdentityDocTypeServer(payload.identityDocType);
+          }
+          if (payload.identityDoc !== undefined) {
+            target.identityDoc = payload.identityDoc === null ? null : sanitizeDocumentServer(payload.identityDoc, nowIso);
+          }
+          if (payload.nidDocuments !== undefined) {
+            target.nidDocuments = sanitizeDocumentListServer(payload.nidDocuments, nowIso);
+          }
+          if (payload.academicCertificates !== undefined) {
+            target.academicCertificates = sanitizeDocumentListServer(payload.academicCertificates, nowIso);
+          }
+          if (payload.trainingCertificates !== undefined) {
+            target.trainingCertificates = sanitizeDocumentListServer(payload.trainingCertificates, nowIso);
+          }
           if (typeof payload.newPassword === 'string' && payload.newPassword.trim()) {
             const cleanPwd = payload.newPassword.trim();
             if (cleanPwd.length < 6 || cleanPwd.length > 128) {
@@ -5494,7 +5512,9 @@ function buildApiRouter(): express.Router {
           if (nextRole === 'headteacher' && nextStatus === 'approved') {
             dbState.settings.headteacherName = target.fullName;
             if (target.fullNameBn) dbState.settings.headteacherNameBn = target.fullNameBn;
-            if (target.signatureDataUrl) {
+            if (typeof payload.signatureDataUrl === 'string') {
+              dbState.settings.headteacherSignature = target.signatureDataUrl || '';
+            } else if (target.signatureDataUrl) {
               dbState.settings.headteacherSignature = target.signatureDataUrl;
             }
           }
@@ -5563,6 +5583,18 @@ function buildApiRouter(): express.Router {
               linkedStaff.phoneNumber = target.phoneNumber;
               linkedStaff.normalizedPhone = target.normalizedPhone;
               if (typeof payload.avatarUrl === 'string') linkedStaff.avatarUrl = target.avatarUrl;
+              if (typeof payload.signatureDataUrl === 'string') {
+                linkedStaff.signatureDataUrl = target.signatureDataUrl || '';
+              }
+              if (payload.identityDocType !== undefined) linkedStaff.identityDocType = target.identityDocType;
+              if (payload.identityDoc !== undefined) linkedStaff.identityDoc = target.identityDoc;
+              if (payload.nidDocuments !== undefined) linkedStaff.nidDocuments = target.nidDocuments;
+              if (payload.academicCertificates !== undefined) {
+                linkedStaff.academicCertificates = target.academicCertificates;
+              }
+              if (payload.trainingCertificates !== undefined) {
+                linkedStaff.trainingCertificates = target.trainingCertificates;
+              }
               linkedStaff.updatedAt = nowIso;
             }
           }

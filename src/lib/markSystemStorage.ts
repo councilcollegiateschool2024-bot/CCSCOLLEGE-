@@ -292,8 +292,8 @@ export async function persistSchoolSnapshotLocally(
           ...payload,
           staff: (payload.staff || []).map((m) => ({
             ...m,
-            avatarUrl: m.avatarUrl && m.avatarUrl.length < 35000 ? m.avatarUrl : '',
-            signatureDataUrl: m.signatureDataUrl && m.signatureDataUrl.length < 35000 ? m.signatureDataUrl : '',
+            avatarUrl: m.avatarUrl && m.avatarUrl.length < 180000 ? m.avatarUrl : '',
+            signatureDataUrl: m.signatureDataUrl && m.signatureDataUrl.length < 180000 ? m.signatureDataUrl : '',
             identityDoc: stripDoc(m.identityDoc),
             nidDocuments: (m.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
             academicCertificates: (m.academicCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
@@ -301,7 +301,7 @@ export async function persistSchoolSnapshotLocally(
           })),
           students: (payload.students || []).map((s) => ({
             ...s,
-            avatarUrl: s.avatarUrl && s.avatarUrl.length < 35000 ? s.avatarUrl : '',
+            avatarUrl: s.avatarUrl && s.avatarUrl.length < 180000 ? s.avatarUrl : '',
             identityDoc: stripDoc(s.identityDoc),
             fatherNidDoc: stripDoc(s.fatherNidDoc),
             motherNidDoc: stripDoc(s.motherNidDoc),
@@ -309,9 +309,9 @@ export async function persistSchoolSnapshotLocally(
           })),
           users: (payload.users || []).map((u) => ({
             ...u,
-            avatarUrl: u.avatarUrl && u.avatarUrl.length < 35000 ? u.avatarUrl : '',
+            avatarUrl: u.avatarUrl && u.avatarUrl.length < 180000 ? u.avatarUrl : '',
             signatureDataUrl:
-              u.signatureDataUrl && u.signatureDataUrl.length < 35000 ? u.signatureDataUrl : '',
+              u.signatureDataUrl && u.signatureDataUrl.length < 180000 ? u.signatureDataUrl : '',
             identityDoc: stripDoc(u.identityDoc),
             fatherNidDoc: stripDoc(u.fatherNidDoc),
             motherNidDoc: stripDoc(u.motherNidDoc),

@@ -1,13 +1,13 @@
 /**
  * Universal Document, PDF, Image & QR Code Download Utility
  * Engineered for full compatibility across Desktop browsers, Mobile browsers,
- * Android Capacitor APKs, and Android WebView (where standard blob: URLs silently fail).
+ * Android Capacitor APKs (com.ccscollege.app), and Android WebView.
  *
  * Strategy:
- * 1. Capacitor Native Platform (Android/iOS APK): Filesystem.writeFile(Directory.Documents) + Share.share
+ * 1. Capacitor Native Platform (Android/iOS APK): Filesystem.writeFile(Directory.Cache) + Share.share
  * 2. Optional native Android WebView JS bridge (if host app exposes one)
- * 3. Web Share API with File attachment when requested
- * 4. Base64 Data URI (<a href="data:...;base64,..." download="...">) or jsPDF.save() on browsers
+ * 3. Web browsers: pdf.save(filename) for jsPDF or Blob ObjectURL <a download> (never truncates large PDFs)
+ * 4. Legacy Android WebView fallback: Base64 Data URI <a href="data:...;base64,..." download="...">
  */
 
 import html2canvas from 'html2canvas';
@@ -172,33 +172,32 @@ async function tryCapacitorNativeSaveAndShare(
   filename: string,
   dialogTitle = 'Open or Save File'
 ): Promise<'shared' | 'downloaded' | 'cancelled' | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  if (!base64Data) {
+    throw new Error('Generated file data is empty.');
+  }
+
+  const safePath = sanitizeDownloadFilename(filename, 'document.pdf');
+  const savedFile = await Filesystem.writeFile({
+    path: safePath,
+    data: base64Data,
+    directory: Directory.Cache,
+  });
+
   try {
-    if (!Capacitor.isNativePlatform()) return null;
-    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-    if (!base64Data) return null;
-
-    const savedFile = await Filesystem.writeFile({
-      path: filename,
-      data: base64Data,
-      directory: Directory.Documents,
+    await Share.share({
+      title: safePath,
+      url: savedFile.uri,
+      dialogTitle,
     });
-
-    try {
-      await Share.share({
-        title: filename,
-        url: savedFile.uri,
-        dialogTitle,
-      });
-      return 'shared';
-    } catch (shareErr) {
-      const msg = shareErr instanceof Error ? shareErr.message : '';
-      if (/cancel/i.test(msg)) {
-        return 'downloaded';
-      }
-      return 'downloaded';
+    return 'shared';
+  } catch (shareErr) {
+    const msg = shareErr instanceof Error ? shareErr.message : '';
+    if (/cancel|dismiss/i.test(msg)) {
+      return 'cancelled';
     }
-  } catch {
-    return null;
+    return 'downloaded';
   }
 }
 
@@ -221,7 +220,7 @@ export async function downloadUniversalFile({
     blob?.type ||
     inferMimeTypeFromFilename(safeName, 'application/octet-stream');
 
-  // If caller passed a remote/relative URL (not data:), fetch it into a Blob first so WebView can save it reliably
+  // If caller passed a remote/relative URL (not data:), fetch it into a Blob first
   let workingBlob: Blob | undefined = blob;
   let workingDataUrl: string | undefined = dataUrl;
 
@@ -241,13 +240,19 @@ export async function downloadUniversalFile({
     workingBlob = dataUrlToBlob(workingDataUrl, resolvedMime);
   }
 
-  // Always convert Blob into a pure Base64 data: URI (e.g. data:application/pdf;base64,... or data:image/png;base64,...)
-  // so Android WebView DownloadListener & native bridges NEVER receive unreachable blob: URLs.
-  if (!workingDataUrl && workingBlob) {
+  // Ensure workingBlob has the explicit MIME type
+  if (workingBlob && resolvedMime && workingBlob.type !== resolvedMime) {
+    workingBlob = new Blob([workingBlob], { type: resolvedMime });
+  }
+
+  // Only convert to Base64 data URL when needed (Capacitor native, Android WebView, or no blob)
+  const needsBase64 =
+    Capacitor.isNativePlatform() || isAndroidWebView() || !workingBlob;
+
+  if (needsBase64 && !workingDataUrl && workingBlob) {
     workingDataUrl = await blobToBase64DataUrl(workingBlob, resolvedMime);
   }
 
-  // Normalize data: URI header MIME if needed (e.g. ensure application/pdf is explicit)
   if (workingDataUrl && workingDataUrl.startsWith('data:')) {
     const commaIdx = workingDataUrl.indexOf(',');
     if (commaIdx > 5) {
@@ -258,8 +263,8 @@ export async function downloadUniversalFile({
     }
   }
 
-  // 1. Capacitor Native Android/iOS APK (writes directly to Documents & opens Share/Open sheet)
-  if (workingDataUrl) {
+  // 1. Capacitor Native Android/iOS APK (writes to Directory.Cache & opens Share/Save sheet)
+  if (Capacitor.isNativePlatform() && workingDataUrl) {
     const capacitorOutcome = await tryCapacitorNativeSaveAndShare(
       workingDataUrl,
       safeName,
@@ -275,8 +280,21 @@ export async function downloadUniversalFile({
     return 'downloaded';
   }
 
-  // 3. Pure Base64 Data URI <a href="data:...;base64,..." download={safeName}> trigger
-  //    Triggers Android WebView DownloadListener directly and works reliably across mobile & desktop browsers.
+  // 3. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): use Blob ObjectURL so large PDFs never fail silently
+  if (workingBlob && !isAndroidWebView() && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(workingBlob);
+    triggerAnchorClick(objectUrl, safeName);
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }, 60000);
+    return 'downloaded';
+  }
+
+  // 4. Android WebView / fallback Base64 Data URI download
   if (workingDataUrl && workingDataUrl.startsWith('data:')) {
     triggerAnchorClick(workingDataUrl, safeName);
     return 'downloaded';
@@ -546,8 +564,323 @@ function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: H
 }
 
 /**
+ * Ensures all <img> elements inside an element have crossOrigin="anonymous" (when non-data URLs)
+ * and are completely loaded before html2canvas captures the DOM.
+ */
+async function ensureImagesReadyForCanvas(rootEl: HTMLElement): Promise<void> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => undefined);
+  }
+
+  const imgs = Array.from(rootEl.querySelectorAll<HTMLImageElement>('img'));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const src = img.getAttribute('src') || '';
+      if (!src) return;
+      if (!src.startsWith('data:') && !src.startsWith('blob:') && !img.crossOrigin) {
+        try {
+          img.crossOrigin = 'anonymous';
+        } catch {
+          // Ignore if read-only
+        }
+      }
+      if (!img.complete || img.naturalWidth === 0) {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 3500);
+          img.addEventListener(
+            'load',
+            () => {
+              window.clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+          img.addEventListener(
+            'error',
+            () => {
+              window.clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      }
+    })
+  );
+}
+
+/**
+ * Converts same-origin or CORS-accessible <img> elements inside the cloned html2canvas DOM
+ * to Base64 data URLs when possible so logos, photos, and signatures never disappear in exported PDFs.
+ */
+async function inlineElementImagesAsDataUrlMap(rootEl: HTMLElement): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const imgs = Array.from(rootEl.querySelectorAll<HTMLImageElement>('img'));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const src = img.getAttribute('src') || '';
+      if (!src || src.startsWith('data:') || map.has(src)) return;
+      try {
+        const resp = await fetch(src, { mode: 'cors' });
+        if (!resp.ok) return;
+        const blob = await resp.blob();
+        const dataUrl = await blobToBase64DataUrl(blob, blob.type || 'image/png');
+        if (dataUrl.startsWith('data:')) {
+          map.set(src, dataUrl);
+        }
+      } catch {
+        // Keep original src if remote server blocks CORS fetch
+      }
+    })
+  );
+  return map;
+}
+
+export interface DownloadPDFOptions {
+  orientation?: 'portrait' | 'landscape';
+  marginMm?: number;
+  scale?: number;
+  minCaptureWidth?: number;
+  multiPage?: boolean;
+  dialogTitle?: string;
+}
+
+export type DownloadPDFSource =
+  | jsPDF
+  | HTMLElement
+  | string
+  | { imageDataUrl: string; orientation?: 'portrait' | 'landscape'; marginMm?: number }
+  | { elements: HTMLElement[]; orientation?: 'portrait' | 'landscape'; marginMm?: number };
+
+function isJsPdfDoc(val: unknown): val is jsPDF {
+  return (
+    typeof val === 'object' &&
+    val !== null &&
+    typeof (val as jsPDF).save === 'function' &&
+    typeof (val as jsPDF).output === 'function'
+  );
+}
+
+async function captureElementToCanvas(
+  el: HTMLElement,
+  scale = 2,
+  minCaptureWidth = 794
+): Promise<HTMLCanvasElement> {
+  await ensureImagesReadyForCanvas(el);
+  const inlineImageMap = await inlineElementImagesAsDataUrlMap(el);
+  const captureWidth = Math.max(el.scrollWidth || el.offsetWidth || 0, minCaptureWidth);
+
+  return html2canvas(el, {
+    scale,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: '#ffffff',
+    logging: false,
+    windowWidth: captureWidth,
+    onclone: (clonedDoc, clonedEl) => {
+      clonedEl
+        .querySelectorAll<HTMLElement>('.no-print, [data-pdf-ignore="true"]')
+        .forEach((node) => {
+          node.style.display = 'none';
+        });
+      clonedEl.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+        const rawSrc = img.getAttribute('src') || '';
+        if (rawSrc && inlineImageMap.has(rawSrc)) {
+          img.setAttribute('src', inlineImageMap.get(rawSrc)!);
+        } else if (rawSrc && !rawSrc.startsWith('data:')) {
+          img.crossOrigin = 'anonymous';
+        }
+      });
+      sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedEl);
+    },
+  });
+}
+
+function addCanvasToA4Pdf(
+  pdf: jsPDF,
+  canvas: HTMLCanvasElement,
+  marginMm: number,
+  multiPage: boolean,
+  isFirstPage: boolean
+): void {
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const usableW = Math.max(10, pageWidth - marginMm * 2);
+  const usableH = Math.max(10, pageHeight - marginMm * 2);
+
+  if (!isFirstPage) {
+    pdf.addPage();
+  }
+
+  const imgData = canvas.toDataURL('image/jpeg', 0.94);
+  const fullRenderHeight = (canvas.height * usableW) / Math.max(1, canvas.width);
+
+  if (!multiPage || fullRenderHeight <= usableH + 1) {
+    let renderW = usableW;
+    let renderH = fullRenderHeight;
+    let offsetX = marginMm;
+    let offsetY = marginMm;
+    if (renderH > usableH) {
+      renderH = usableH;
+      renderW = (canvas.width * renderH) / Math.max(1, canvas.height);
+      offsetX = (pageWidth - renderW) / 2;
+    }
+    pdf.addImage(imgData, 'JPEG', offsetX, offsetY, renderW, renderH);
+    return;
+  }
+
+  // Multi-page vertical slicing for tall documents
+  const slicePxHeight = Math.max(200, Math.floor((usableH * canvas.width) / usableW));
+  let offsetPxY = 0;
+  let pageIndex = 0;
+  while (offsetPxY < canvas.height) {
+    const chunkH = Math.min(slicePxHeight, canvas.height - offsetPxY);
+    const sliceCanvas = document.createElement('canvas');
+    sliceCanvas.width = canvas.width;
+    sliceCanvas.height = chunkH;
+    const sCtx = sliceCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#ffffff';
+      sCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+      sCtx.drawImage(canvas, 0, offsetPxY, canvas.width, chunkH, 0, 0, canvas.width, chunkH);
+      if (pageIndex > 0) {
+        pdf.addPage();
+      }
+      const chunkMmH = (chunkH * usableW) / Math.max(1, canvas.width);
+      pdf.addImage(
+        sliceCanvas.toDataURL('image/jpeg', 0.94),
+        'JPEG',
+        marginMm,
+        marginMm,
+        usableW,
+        chunkMmH
+      );
+    }
+    offsetPxY += chunkH;
+    pageIndex += 1;
+  }
+}
+
+/**
+ * Unified Web & Capacitor Android PDF Downloader.
+ * - Accepts a jsPDF instance, an HTMLElement, an element ID, a pre-rendered imageDataUrl,
+ *   or an array of HTMLElements (for multi-page A4 exports such as batch Admit Cards).
+ * - On Capacitor Native Android (`Capacitor.isNativePlatform()`): writes Base64 PDF to
+ *   `Directory.Cache` via `@capacitor/filesystem` and triggers `@capacitor/share`.
+ * - On Web browsers: triggers `pdf.save(filename)` directly (no broken `window.print()` or huge data: anchors).
+ */
+export async function downloadPDF(
+  elementOrDoc: DownloadPDFSource,
+  filename: string,
+  options: DownloadPDFOptions = {}
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const baseName = sanitizeDownloadFilename(filename || 'document.pdf', 'document.pdf');
+  const safeName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
+  const marginMm = options.marginMm ?? 8;
+  const scale = options.scale ?? 2;
+  const dialogTitle = options.dialogTitle || 'Open or Save PDF';
+
+  let pdf: jsPDF;
+
+  if (isJsPdfDoc(elementOrDoc)) {
+    pdf = elementOrDoc;
+  } else if (
+    typeof elementOrDoc === 'object' &&
+    elementOrDoc !== null &&
+    'imageDataUrl' in elementOrDoc
+  ) {
+    const orient = elementOrDoc.orientation || options.orientation || 'portrait';
+    const imgMargin = elementOrDoc.marginMm ?? options.marginMm ?? 0;
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = 'anonymous';
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to load document image for PDF export'));
+      el.src = elementOrDoc.imageDataUrl;
+    });
+
+    pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const usableW = Math.max(10, pageW - imgMargin * 2);
+    const usableH = Math.max(10, pageH - imgMargin * 2);
+    const srcW = Math.max(1, img.naturalWidth || img.width || 1240);
+    const srcH = Math.max(1, img.naturalHeight || img.height || 1754);
+
+    let renderW = usableW;
+    let renderH = (srcH * renderW) / srcW;
+    let offsetX = imgMargin;
+    let offsetY = imgMargin;
+    if (renderH > usableH) {
+      renderH = usableH;
+      renderW = (srcW * renderH) / srcH;
+      offsetX = (pageW - renderW) / 2;
+    } else {
+      offsetY = (pageH - renderH) / 2;
+    }
+    const imgFormat = elementOrDoc.imageDataUrl.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
+    pdf.addImage(elementOrDoc.imageDataUrl, imgFormat, offsetX, offsetY, renderW, renderH);
+  } else if (
+    typeof elementOrDoc === 'object' &&
+    elementOrDoc !== null &&
+    'elements' in elementOrDoc
+  ) {
+    const elements = elementOrDoc.elements.filter(Boolean);
+    if (elements.length === 0) {
+      throw new Error('No printable elements found to export.');
+    }
+    const orient = elementOrDoc.orientation || options.orientation || 'portrait';
+    const elMargin = elementOrDoc.marginMm ?? marginMm;
+    pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    for (let i = 0; i < elements.length; i += 1) {
+      const canvas = await captureElementToCanvas(
+        elements[i],
+        scale,
+        options.minCaptureWidth ?? 794
+      );
+      addCanvasToA4Pdf(pdf, canvas, elMargin, false, i === 0);
+    }
+  } else {
+    const targetEl =
+      typeof elementOrDoc === 'string'
+        ? document.getElementById(elementOrDoc)
+        : elementOrDoc;
+    if (!targetEl) {
+      throw new Error('Document area not found for PDF export.');
+    }
+    const orient = options.orientation || 'portrait';
+    pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    const canvas = await captureElementToCanvas(
+      targetEl,
+      scale,
+      options.minCaptureWidth ?? (orient === 'landscape' ? 1122 : 794)
+    );
+    addCanvasToA4Pdf(pdf, canvas, marginMm, options.multiPage ?? true, true);
+  }
+
+  // 1. Capacitor Native Android/iOS APK: write to Directory.Cache & launch Share sheet
+  if (Capacitor.isNativePlatform()) {
+    const dataUri = pdf.output('datauristring');
+    const outcome = await tryCapacitorNativeSaveAndShare(dataUri, safeName, dialogTitle);
+    if (outcome) {
+      return outcome;
+    }
+  }
+
+  // 2. Native Android WebView JS bridge (if host WebView injects one)
+  const pdfDataUri = pdf.output('datauristring');
+  if (tryNativeAndroidBridge(pdfDataUri, safeName, 'application/pdf')) {
+    return 'downloaded';
+  }
+
+  // 3. Web browsers: trigger direct jsPDF download
+  pdf.save(safeName);
+  return 'downloaded';
+}
+
+/**
  * High-resolution A4 Marksheet PDF exporter powered by html2canvas + jsPDF.
- * - On Android/iOS Capacitor APK: writes PDF to Directory.Documents and opens native Share/Open popup.
+ * - On Android/iOS Capacitor APK: writes PDF to Directory.Cache and opens native Share/Open popup.
  * - On Web browsers: saves PDF directly via jsPDF.save(fileName) (or Android WebView bridge).
  * - Includes automatic fallback image capture if DOM html2canvas encounters a browser restriction.
  */
@@ -557,10 +890,11 @@ export async function downloadMarksheetPdfFromElement(params: {
   studentName: string;
   roll: string;
   fallbackImageBuilder?: () => Promise<string>;
-}): Promise<'shared' | 'downloaded'> {
+}): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const targetElement =
     params.element ||
-    (params.elementId ? document.getElementById(params.elementId) : null);
+    (params.elementId ? document.getElementById(params.elementId) : null) ||
+    document.querySelector<HTMLElement>('[data-verified-marksheet-root="true"]');
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready.catch(() => undefined);
@@ -572,10 +906,13 @@ export async function downloadMarksheetPdfFromElement(params: {
 
   if (targetElement) {
     try {
+      await ensureImagesReadyForCanvas(targetElement);
+      const inlineImageMap = await inlineElementImagesAsDataUrlMap(targetElement);
       const captureWidth = Math.max(targetElement.scrollWidth || 0, 794);
       const canvas = await html2canvas(targetElement, {
         scale: 2,
         useCORS: true,
+        allowTaint: false,
         backgroundColor: '#ffffff',
         logging: false,
         windowWidth: captureWidth,
@@ -584,6 +921,15 @@ export async function downloadMarksheetPdfFromElement(params: {
             (params.elementId ? clonedDoc.getElementById(params.elementId) : null) ||
             clonedDoc.querySelector<HTMLElement>('[data-verified-marksheet-root="true"]');
           if (clonedRoot) {
+            clonedRoot.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+              const rawSrc = img.getAttribute('src') || '';
+              if (rawSrc && inlineImageMap.has(rawSrc)) {
+                img.setAttribute('src', inlineImageMap.get(rawSrc)!);
+              } else if (rawSrc && !rawSrc.startsWith('data:')) {
+                img.crossOrigin = 'anonymous';
+              }
+            });
+
             sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedRoot);
 
             // Compensate html2canvas baseline shift on ACADEMIC TRANSCRIPT badge
@@ -665,27 +1011,7 @@ export async function downloadMarksheetPdfFromElement(params: {
   const safeStudent = sanitizeDownloadFilename(params.studentName || 'Student', 'Student');
   const fileName = `Marksheet_${safeRoll}_${safeStudent}.pdf`;
 
-  if (Capacitor.isNativePlatform()) {
-    const base64Data = pdf.output('datauristring').split(',')[1];
-    const savedFile = await Filesystem.writeFile({
-      path: fileName,
-      data: base64Data,
-      directory: Directory.Documents,
-    });
-    await Share.share({
-      title: fileName,
-      url: savedFile.uri,
-      dialogTitle: 'Open or Save Marksheet PDF',
-    });
-    return 'shared';
-  }
-
-  // Check native WebView JS bridge before falling back to jsPDF.save()
-  const pdfDataUri = pdf.output('datauristring');
-  if (tryNativeAndroidBridge(pdfDataUri, fileName, 'application/pdf')) {
-    return 'downloaded';
-  }
-
-  pdf.save(fileName);
-  return 'downloaded';
+  return downloadPDF(pdf, fileName, {
+    dialogTitle: 'Open or Save Marksheet PDF',
+  });
 }

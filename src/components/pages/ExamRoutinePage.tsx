@@ -1375,14 +1375,6 @@ export const ExamRoutinePage: React.FC = () => {
                         )}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
-                    >
-                      <Printer className="w-4 h-4" />
-                      {tx(language, 'Print', 'প্রিন্ট')}
-                    </button>
                   </>
                 )}
                 {canDelete && (
@@ -1733,10 +1725,6 @@ export const ExamRoutinePage: React.FC = () => {
             ? tx(language, 'Download Routine (PDF)', 'রুটিন ডাউনলোড (PDF)')
             : tx(language, 'Download Master Routine (PDF)', 'মাস্টার রুটিন ডাউনলোড (PDF)')
         }
-        onPrint={() => {
-          setPreviewState((prev) => ({ ...prev, open: false }));
-          setTimeout(() => window.print(), 150);
-        }}
         onClose={() => setPreviewState((prev) => ({ ...prev, open: false }))}
       />
     </div>

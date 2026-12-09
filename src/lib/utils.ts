@@ -169,12 +169,12 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       };
 
       try {
-        let dataUrl = renderAt(400, 0.75);
+        let dataUrl = renderAt(350, 0.75);
         if (dataUrl.length > 140000) {
-          dataUrl = renderAt(320, 0.7);
+          dataUrl = renderAt(300, 0.7);
         }
         if (dataUrl.length > 150000) {
-          dataUrl = renderAt(260, 0.65);
+          dataUrl = renderAt(250, 0.65);
         }
         if (dataUrl.length > 155000) {
           dataUrl = renderAt(200, 0.6);
@@ -227,6 +227,130 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
 
     loadViaFileReader();
   });
+}
+
+/**
+ * Loads an image File safely across Web & Capacitor Android WebView
+ * (uses ObjectURL first to prevent memory spikes on large mobile gallery photos, with FileReader fallback).
+ */
+function loadImageElementFromFile(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const loadViaFileReader = () => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(new Error('Failed to read the selected image file. Please try another image.'));
+      reader.onload = () => {
+        const resultStr = String(reader.result || '');
+        if (!resultStr) {
+          reject(new Error('Selected image file was empty.'));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () =>
+          reject(new Error('Unsupported or corrupted image file. Please select a JPG or PNG image.'));
+        img.onload = () => resolve(img);
+        img.src = resultStr;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      let objectUrl = '';
+      try {
+        objectUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(objectUrl);
+          resolve(img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          loadViaFileReader();
+        };
+        img.src = objectUrl;
+        return;
+      } catch {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      }
+    }
+
+    loadViaFileReader();
+  });
+}
+
+/**
+ * Processes an uploaded Signature image into a crisp aspect-preserving PNG
+ * bounded to max 400x150px (preserving transparency or white background cleanly)
+ * so signatures persist permanently and render cleanly on MarkSheets, Certificates & Admission Forms.
+ */
+export async function optimizeSignatureImageFile(file: File): Promise<string> {
+  if (!isImageFileCandidate(file)) {
+    throw new Error('Please choose a valid signature image (PNG, JPG, or WEBP).');
+  }
+  const img = await loadImageElementFromFile(file);
+  const naturalW = img.naturalWidth || img.width || 400;
+  const naturalH = img.naturalHeight || img.height || 150;
+
+  const renderPng = (maxW: number, maxH: number): string => {
+    const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
+    const targetW = Math.max(1, Math.round(naturalW * scale));
+    const targetH = Math.max(1, Math.round(naturalH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas context unavailable');
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/png');
+  };
+
+  let dataUrl = renderPng(400, 150);
+  if (dataUrl.length > 165000) {
+    dataUrl = renderPng(340, 128);
+  }
+  if (dataUrl.length > 165000) {
+    dataUrl = renderPng(280, 105);
+  }
+  return dataUrl;
+}
+
+/**
+ * Compresses uploaded NID / Academic Certificate / Document images to max 1000px width
+ * at JPEG 0.75 quality so they upload reliably on Web & Capacitor Android and persist permanently.
+ */
+export async function optimizeDocumentImageFile(file: File): Promise<string> {
+  if (!isImageFileCandidate(file)) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WEBP).');
+  }
+  const img = await loadImageElementFromFile(file);
+  const naturalW = img.naturalWidth || img.width || 1000;
+  const naturalH = img.naturalHeight || img.height || 1000;
+
+  const renderJpeg = (maxWidth: number, quality: number): string => {
+    const scale = Math.min(1, maxWidth / naturalW, 1400 / naturalH);
+    const targetW = Math.max(1, Math.round(naturalW * scale));
+    const targetH = Math.max(1, Math.round(naturalH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas context unavailable');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  let dataUrl = renderJpeg(1000, 0.75);
+  if (dataUrl.length > 480000) {
+    dataUrl = renderJpeg(860, 0.7);
+  }
+  return dataUrl;
 }
 
 export function formatDisplayMobile(normalizedPhone?: string, phoneNumber?: string): string {
@@ -1890,7 +2014,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
     ],
     staff: ['notices', 'students', 'admit_card', 'exam_routine', 'teacher_salary', 'qr_scanner', 'leaves'],
     accountant: ['notices', 'students', 'fees', 'teacher_salary', 'qr_scanner', 'leaves'],
-    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'fees'],
+    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'fees', 'certificates'],
   };
   return (matrix[role] || []).includes(shortcutId);
 }

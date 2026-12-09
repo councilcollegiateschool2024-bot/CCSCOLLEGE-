@@ -866,21 +866,34 @@ export const AdmissionPage: React.FC = () => {
                 type="button"
                 disabled={submittedConfirmation.rendering}
                 onClick={async () => {
-                  if (submittedConfirmation.rendered) {
-                    downloadAdmissionFormPdf(
-                      submittedConfirmation.rendered,
-                      submittedConfirmation.filename
-                    );
+                  try {
+                    if (submittedConfirmation.rendered) {
+                      const outcome = await downloadAdmissionFormPdf(
+                        submittedConfirmation.rendered,
+                        submittedConfirmation.filename
+                      );
+                      if (outcome !== 'cancelled') {
+                        pushToast(
+                          'success',
+                          tx(
+                            language,
+                            'Downloaded successfully!',
+                            'সফলভাবে ডাউনলোড হয়েছে!'
+                          )
+                        );
+                      }
+                    } else {
+                      await handleDirectDownloadPdf(submittedConfirmation.pdfData);
+                    }
+                  } catch {
                     pushToast(
-                      'success',
+                      'error',
                       tx(
                         language,
-                        'Filled Admission Form PDF downloaded!',
-                        'পূরণকৃত ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
+                        'Could not download Admission Form PDF.',
+                        'ভর্তি ফরম PDF ডাউনলোড করা যায়নি।'
                       )
                     );
-                  } else {
-                    await handleDirectDownloadPdf(submittedConfirmation.pdfData);
                   }
                 }}
                 className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
@@ -890,21 +903,13 @@ export const AdmissionPage: React.FC = () => {
                 ) : (
                   <Download className="w-4 h-4" />
                 )}
-                {tx(
-                  language,
-                  'Download Filled Admission Form (PDF)',
-                  'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={submittedConfirmation.rendering || !submittedConfirmation.rendered}
-                onClick={() => window.print()}
-                className="min-h-[44px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" />
-                {tx(language, 'Print A4', 'প্রিন্ট')}
+                {submittedConfirmation.rendering
+                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                  : tx(
+                      language,
+                      'Download Filled Admission Form (PDF)',
+                      'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
+                    )}
               </button>
             </div>
           </div>
@@ -2457,24 +2462,21 @@ export const AdmissionPage: React.FC = () => {
         imageDataUrl={pdfRendered?.pngDataUrl || null}
         filename={pdfFilename.replace(/\.pdf$/i, '.png')}
         loading={pdfPreviewLoading}
-        onDownloadPdf={() => {
+        onDownloadPdf={async () => {
           if (!pdfRendered) return;
-          downloadAdmissionFormPdf(pdfRendered, pdfFilename);
-          pushToast(
-            'success',
-            tx(
-              language,
-              'Official A4 Admission Form PDF downloaded!',
-              'অফিসিয়াল A4 ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
-            )
-          );
+          const outcome = await downloadAdmissionFormPdf(pdfRendered, pdfFilename);
+          if (outcome !== 'cancelled') {
+            pushToast(
+              'success',
+              tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+            );
+          }
         }}
         downloadPdfLabel={tx(
           language,
           'Download Filled Admission Form (PDF)',
           'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
         )}
-        onPrint={() => window.print()}
         onClose={() => setPdfPreviewOpen(false)}
       />
 
@@ -2495,9 +2497,9 @@ export const AdmissionPage: React.FC = () => {
             : 'Admission_Fee_Receipt.png'
         }
         loading={receiptPreview.loading}
-        onDownloadPdf={() => {
+        onDownloadPdf={async () => {
           if (receiptPreview.receipt) {
-            void handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);
+            await handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);
           }
         }}
         downloadPdfLabel={tx(
@@ -2505,7 +2507,6 @@ export const AdmissionPage: React.FC = () => {
           'Download Admission Fee Receipt (PDF)',
           'ভর্তি ফি রসিদ ডাউনলোড করুন (PDF)'
         )}
-        onPrint={() => window.print()}
         onClose={() =>
           setReceiptPreview({ open: false, receipt: null, imageDataUrl: null, loading: false })
         }

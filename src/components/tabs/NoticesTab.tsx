@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Archive, Megaphone, Paperclip, Pin, Printer, Send } from 'lucide-react';
+import { Archive, Download, Loader2, Megaphone, Paperclip, Pin, Send } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { tx } from '../../lib/i18n';
+import { downloadPDF } from '../../lib/universalDownload';
 import { formatTimestamp, getOfficialPrintableMeta, getRoleLabel } from '../../lib/utils';
 import { NoticePostLikeBar } from '../NoticePostLikeBar';
 import type { NoticeRecord } from '../../types';
@@ -15,6 +16,7 @@ export const NoticesTab: React.FC = () => {
     notices,
     createNotice,
     toggleArchiveNotice,
+    pushToast,
   } = useSchool();
   const [composerOpen, setComposerOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -24,6 +26,7 @@ export const NoticesTab: React.FC = () => {
   const [attachmentLabel, setAttachmentLabel] = useState('');
   const [isPinned, setIsPinned] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [downloadingNoticeId, setDownloadingNoticeId] = useState('');
   const [filter, setFilter] = useState<string>('All');
 
   const canPost = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
@@ -266,6 +269,7 @@ export const NoticesTab: React.FC = () => {
           filteredNotices.map((notice) => (
             <article
               key={notice.id}
+              id={`notice-card-${notice.id}`}
               className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
             >
               <div className="px-4 pt-4 pb-2 flex items-start gap-3">
@@ -334,11 +338,49 @@ export const NoticesTab: React.FC = () => {
                     <>
                       <button
                         type="button"
-                        onClick={() => window.print()}
-                        className="min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
+                        disabled={downloadingNoticeId === notice.id}
+                        onClick={async () => {
+                          setDownloadingNoticeId(notice.id);
+                          try {
+                            const safeTitle = (notice.title || 'Notice').replace(
+                              /[^a-zA-Z0-9._-]+/g,
+                              '_'
+                            );
+                            const outcome = await downloadPDF(
+                              `notice-card-${notice.id}`,
+                              `Notice_${safeTitle.slice(0, 48)}.pdf`,
+                              {
+                                orientation: 'portrait',
+                                marginMm: 12,
+                                minCaptureWidth: 680,
+                                dialogTitle: 'Open or Save Notice PDF',
+                              }
+                            );
+                            if (outcome !== 'cancelled') {
+                              pushToast(
+                                'success',
+                                tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                              );
+                            }
+                          } catch {
+                            pushToast(
+                              'error',
+                              tx(language, 'Could not generate Notice PDF.', 'নোটিশ PDF তৈরি করা যায়নি।')
+                            );
+                          } finally {
+                            setDownloadingNoticeId('');
+                          }
+                        }}
+                        className="no-print min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] disabled:opacity-60 text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
                       >
-                        <Printer className="w-4 h-4" />
-                        {tx(language, 'Print', 'প্রিন্ট')}
+                        {downloadingNoticeId === notice.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Download className="w-4 h-4" />
+                        )}
+                        {downloadingNoticeId === notice.id
+                          ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
+                          : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
                       </button>
                       {canManage && (
                         <button

@@ -6,7 +6,7 @@ import {
   Download,
   Eye,
   FileText,
-  Printer,
+  Loader2,
   Save,
   Search,
   ShieldCheck,
@@ -40,6 +40,10 @@ import { CLASS_LIST, type CertificateRecord, type StudentRecord } from '../../ty
 
 export const CertificatesPage: React.FC = () => {
   const {
+    effectiveRole,
+    currentProfile,
+    linkedStudents,
+    linkedStudent,
     language,
     settings,
     schoolLogoUrl,
@@ -48,6 +52,36 @@ export const CertificatesPage: React.FC = () => {
     issueCertificate,
     pushToast,
   } = useSchool();
+
+  const isStudent = effectiveRole === 'student';
+  const canIssue = ['admin', 'headteacher', 'assistant_headteacher'].includes(effectiveRole);
+
+  const visibleCertificates = useMemo(() => {
+    if (!isStudent) return certificates;
+    const ownIds = new Set<string>(
+      [linkedStudent?.id, ...linkedStudents.map((s) => s.id)].filter(Boolean) as string[]
+    );
+    const ownNames = new Set<string>(
+      [
+        currentProfile?.fullName,
+        linkedStudent?.fullName,
+        ...linkedStudents.map((s) => s.fullName),
+      ]
+        .filter(Boolean)
+        .map((n) => String(n).trim().toLowerCase())
+    );
+    return certificates.filter((c) => {
+      if (c.studentId && ownIds.has(c.studentId)) return true;
+      const certName = String(c.studentName || '').trim().toLowerCase();
+      if (certName && ownNames.has(certName)) {
+        if (linkedStudent?.className && c.className) {
+          return c.className === linkedStudent.className;
+        }
+        return true;
+      }
+      return false;
+    });
+  }, [certificates, currentProfile?.fullName, isStudent, linkedStudent, linkedStudents]);
 
   const defaultEduYear = useMemo(
     () => normalizeEducationalYear(settings.academicSession),
@@ -74,7 +108,7 @@ export const CertificatesPage: React.FC = () => {
   const [savedExamName, setSavedExamName] = useState('');
 
   const [selectedIssuedCert, setSelectedIssuedCert] = useState<CertificateRecord | null>(
-    certificates[0] || null
+    visibleCertificates[0] || null
   );
   const [busy, setBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -500,16 +534,30 @@ export const CertificatesPage: React.FC = () => {
         schoolLogoUrl,
       });
       if (rendered.jpegDataUrl) {
-        downloadLandscapeCertificatePdf(rendered, pdfFilename);
-        pushToast(
-          'success',
-          tx(
-            language,
-            `Certificate PDF downloaded (${formatCertificateRefDisplay(enriched.certificateNo)})`,
-            `সনদপত্র PDF ডাউনলোড হয়েছে (${formatCertificateRefDisplay(enriched.certificateNo)})`
-          )
-        );
+        const outcome = await downloadLandscapeCertificatePdf(rendered, pdfFilename);
+        if (outcome !== 'cancelled') {
+          pushToast(
+            'success',
+            outcome === 'shared'
+              ? tx(
+                  language,
+                  'Certificate PDF ready to open or save!',
+                  'সনদপত্র PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!'
+                )
+              : tx(
+                  language,
+                  `Downloaded successfully! (${formatCertificateRefDisplay(enriched.certificateNo)})`,
+                  `সফলভাবে ডাউনলোড হয়েছে! (${formatCertificateRefDisplay(enriched.certificateNo)})`
+                )
+          );
+        }
       }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : tx(language, 'Could not download Certificate PDF.', 'সনদপত্র PDF ডাউনলোড করা যায়নি।');
+      pushToast('error', msg);
     } finally {
       setExportBusy(false);
     }
@@ -524,7 +572,50 @@ export const CertificatesPage: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Generator Form */}
+      {/* Student Read-Only Banner */}
+      {!canIssue && (
+        <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-extrabold text-[#050505] flex items-center gap-2">
+              <Award className="w-5 h-5 text-amber-600" />
+              {tx(language, 'My Official Certificates', 'আমার অফিসিয়াল সনদপত্রসমূহ')}
+            </h3>
+            <p className="text-xs text-[#65676B] mt-0.5">
+              {tx(
+                language,
+                'View and download official certificates issued to your student account.',
+                'আপনার শিক্ষার্থী অ্যাকাউন্টে ইস্যুকৃত অফিসিয়াল সনদপত্র দেখুন এবং PDF ডাউনলোড করুন।'
+              )}
+            </p>
+          </div>
+          {displayCert && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void openCertificatePreviewModal(displayCert)}
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Eye className="w-4 h-4" />
+                {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
+              </button>
+              <button
+                type="button"
+                disabled={exportBusy}
+                onClick={() => void handleDirectDownloadPdf(displayCert)}
+                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                {exportBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                {exportBusy
+                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Generator Form (Admin / Headteacher / Assistant Headteacher only) */}
+      {canIssue && (
       <form
         onSubmit={handleIssue}
         className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
@@ -564,18 +655,10 @@ export const CertificatesPage: React.FC = () => {
                 onClick={() => void handleDirectDownloadPdf(displayCert)}
                 className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
-                <Download className="w-4 h-4" />
+                {exportBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                 {exportBusy
                   ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
                   : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[38px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" />
-                {tx(language, 'Print (A4 Landscape)', 'প্রিন্ট (A4 ল্যান্ডস্কেপ)')}
               </button>
             </div>
           )}
@@ -996,6 +1079,7 @@ export const CertificatesPage: React.FC = () => {
                 )}
         </button>
       </form>
+      )}
 
       {/* Printable Formal A4 Landscape Certificate Preview — Strictly English */}
       {displayCert && displayBody && (
@@ -1118,14 +1202,24 @@ export const CertificatesPage: React.FC = () => {
       )}
 
       {/* Issued Certificates Registry with Preview & Direct PDF Re-download on Every Row */}
-      {certificates.length > 0 && (
+      {visibleCertificates.length === 0 && isStudent ? (
+        <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-8 text-center text-sm text-[#65676B]">
+          {tx(
+            language,
+            'No official certificates have been issued for your account yet.',
+            'আপনার অ্যাকাউন্টের জন্য এখনো কোনো অফিসিয়াল সনদপত্র ইস্যু করা হয়নি।'
+          )}
+        </div>
+      ) : visibleCertificates.length > 0 && (
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E4E6EB] text-sm font-bold text-[#050505]">
-            {tx(language, 'Previously Issued Certificates', 'পূর্বে ইস্যুকৃত সনদপত্রসমূহ')} (
-            {fmtDigits(certificates.length, language)})
+            {isStudent
+              ? tx(language, 'My Issued Certificates', 'আমার ইস্যুকৃত সনদপত্রসমূহ')
+              : tx(language, 'Previously Issued Certificates', 'পূর্বে ইস্যুকৃত সনদপত্রসমূহ')}{' '}
+            ({fmtDigits(visibleCertificates.length, language)})
           </div>
           <div className="divide-y divide-[#E4E6EB]">
-            {certificates.map((c) => {
+            {visibleCertificates.map((c) => {
               const refYearMatch = String(c.certificateNo || '').match(/^CCSC-(\d{4})-\d+$/i);
               const certYear = normalizeEducationalYear(
                 c.session || (refYearMatch ? refYearMatch[1] : ''),
@@ -1195,17 +1289,18 @@ export const CertificatesPage: React.FC = () => {
         filename={previewState.pngFilename}
         loading={previewState.loading}
         downloadPdfLabel={tx(language, 'Download PDF', 'PDF ডাউনলোড')}
-        onDownloadPdf={() => {
+        onDownloadPdf={async () => {
           if (!previewState.rendered) return;
-          downloadLandscapeCertificatePdf(previewState.rendered, previewState.pdfFilename);
-          pushToast(
-            'success',
-            tx(language, 'Certificate PDF downloaded', 'সনদপত্র PDF ডাউনলোড হয়েছে')
+          const outcome = await downloadLandscapeCertificatePdf(
+            previewState.rendered,
+            previewState.pdfFilename
           );
-        }}
-        onPrint={() => {
-          setPreviewState((prev) => ({ ...prev, open: false }));
-          setTimeout(() => window.print(), 150);
+          if (outcome !== 'cancelled') {
+            pushToast(
+              'success',
+              tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+            );
+          }
         }}
         onClose={() => setPreviewState((prev) => ({ ...prev, open: false }))}
       />

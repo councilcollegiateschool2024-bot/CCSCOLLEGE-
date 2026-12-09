@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, CalendarClock, CheckCircle2, Printer, Trash2 } from 'lucide-react';
+import { BarChart3, CalendarClock, CheckCircle2, Download, Loader2, Trash2 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeRole, localizeStatus, tx } from '../../lib/i18n';
+import { downloadPDF } from '../../lib/universalDownload';
 import { formatDateDMY, getTodayISO } from '../../lib/utils';
 import type { LeaveRecord } from '../../types';
 import { ConfirmModal } from '../ConfirmModal';
 
 export const LeavesPage: React.FC = () => {
-  const { effectiveRole, language, leaves, submitLeave, approveLeave, rejectAndDeleteLeave } =
+  const { effectiveRole, language, leaves, submitLeave, approveLeave, rejectAndDeleteLeave, pushToast } =
     useSchool();
   const [view, setView] = useState<'requests' | 'report'>('requests');
   const [leaveMode, setLeaveMode] = useState<LeaveRecord['leaveMode']>('full_day');
@@ -21,6 +22,7 @@ export const LeavesPage: React.FC = () => {
   const [reportScope, setReportScope] = useState<'monthly' | 'yearly'>('monthly');
   const [reportMonth, setReportMonth] = useState(getTodayISO().slice(0, 7));
   const [reportYear, setReportYear] = useState(getTodayISO().slice(0, 4));
+  const [downloadingReport, setDownloadingReport] = useState(false);
 
   const canApprove = effectiveRole === 'headteacher' || effectiveRole === 'admin';
 
@@ -264,7 +266,10 @@ export const LeavesPage: React.FC = () => {
         </>
       ) : (
         /* Monthly & Yearly Leave Days & Hours Report */
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4">
+        <div
+          id="leave-summary-report-area"
+          className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
+        >
           <div className="no-print flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
               <select
@@ -296,11 +301,46 @@ export const LeavesPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => window.print()}
-              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              disabled={downloadingReport}
+              onClick={async () => {
+                if (downloadingReport) return;
+                setDownloadingReport(true);
+                try {
+                  const period = reportScope === 'monthly' ? reportMonth : reportYear;
+                  const outcome = await downloadPDF(
+                    'leave-summary-report-area',
+                    `Leave_Summary_Report_${period}.pdf`,
+                    {
+                      orientation: 'portrait',
+                      marginMm: 10,
+                      dialogTitle: 'Open or Save Leave Report PDF',
+                    }
+                  );
+                  if (outcome !== 'cancelled') {
+                    pushToast(
+                      'success',
+                      tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                    );
+                  }
+                } catch {
+                  pushToast(
+                    'error',
+                    tx(language, 'Could not generate report PDF.', 'রিপোর্ট PDF তৈরি করা যায়নি।')
+                  );
+                } finally {
+                  setDownloadingReport(false);
+                }
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
             >
-              <Printer className="w-4 h-4" />
-              {tx(language, 'Print Report', 'রিপোর্ট প্রিন্ট')}
+              {downloadingReport ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              {downloadingReport
+                ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                : tx(language, 'Download Report (PDF)', 'রিপোর্ট ডাউনলোড (PDF)')}
             </button>
           </div>
 

@@ -1408,7 +1408,9 @@ service cloud.firestore {
 
     // 12. Certificates (A4 Transfer, Character & Testimonials)
     match /certificates/{certificateId} {
-      allow get: if isVerified() && isValidId(certificateId) && isStaffOrAbove();
+      allow get: if isVerified() && isValidId(certificateId) && (
+        isStaffOrAbove() || existing().schoolId == 'ccs_main'
+      );
       allow list: if isVerified() && resource.data.schoolId == 'ccs_main';
       allow create: if isVerified()
         && isValidId(certificateId)

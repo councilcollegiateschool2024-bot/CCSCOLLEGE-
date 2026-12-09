@@ -12,7 +12,12 @@ import {
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, tx } from '../lib/i18n';
-import { formatDateDMY, generateSafeId } from '../lib/utils';
+import {
+  formatDateDMY,
+  generateSafeId,
+  isImageFileCandidate,
+  optimizeDocumentImageFile,
+} from '../lib/utils';
 import { downloadUniversalDataUrl, shareUniversalFile } from '../lib/universalDownload';
 import {
   ACADEMIC_CERTIFICATE_TYPES,
@@ -77,9 +82,9 @@ async function fileToUploadedDocument(
   file: File,
   meta?: { category?: string; categoryLabel?: string }
 ): Promise<UploadedDocumentFile> {
-  const mime = file.type || '';
+  const mime = (file.type || '').toLowerCase();
   const isPdf = mime === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-  const isImage = mime.startsWith('image/');
+  const isImage = !isPdf && isImageFileCandidate(file);
 
   if (!isPdf && !isImage) {
     throw new Error('Only image (JPG, PNG, WEBP) or PDF files are supported.');
@@ -95,9 +100,12 @@ async function fileToUploadedDocument(
       reader.onerror = () => reject(new Error('Could not read PDF file.'));
       reader.readAsDataURL(file);
     });
+    if (!dataUrl.startsWith('data:')) {
+      throw new Error('Selected PDF file could not be encoded.');
+    }
     return {
       id: generateSafeId('doc'),
-      name: file.name.slice(0, 120),
+      name: (file.name || 'document.pdf').slice(0, 120),
       ...(meta?.category ? { category: meta.category } : {}),
       ...(meta?.categoryLabel ? { categoryLabel: meta.categoryLabel } : {}),
       mimeType: 'application/pdf',
@@ -107,43 +115,11 @@ async function fileToUploadedDocument(
     };
   }
 
-  const rawUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Could not read image file.'));
-    reader.readAsDataURL(file);
-  });
-
-  const compressedUrl = await new Promise<string>((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1280;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const scale = maxDim / Math.max(width, height);
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(rawUrl);
-        return;
-      }
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.8));
-    };
-    img.onerror = () => resolve(rawUrl);
-    img.src = rawUrl;
-  });
+  const compressedUrl = await optimizeDocumentImageFile(file);
 
   return {
     id: generateSafeId('doc'),
-    name: file.name.slice(0, 120),
+    name: (file.name || 'document.jpg').slice(0, 120),
     ...(meta?.category ? { category: meta.category } : {}),
     ...(meta?.categoryLabel ? { categoryLabel: meta.categoryLabel } : {}),
     mimeType: 'image/jpeg',
@@ -161,10 +137,14 @@ export function formatFileSize(bytes?: number, lang: 'en' | 'bn' = 'en'): string
   return `${fmtDigits((kb / 1024).toFixed(1), lang)} MB`;
 }
 
-export function triggerDocumentDownload(doc: UploadedDocumentFile) {
-  if (!doc.dataUrl) return;
+export async function triggerDocumentDownload(
+  doc: UploadedDocumentFile
+): Promise<'shared' | 'downloaded' | 'cancelled' | void> {
+  if (!doc.dataUrl) {
+    throw new Error('Document file data is unavailable for download.');
+  }
   const filename = resolveDownloadFileName(doc);
-  void downloadUniversalDataUrl(doc.dataUrl, filename, doc.mimeType);
+  return downloadUniversalDataUrl(doc.dataUrl, filename, doc.mimeType);
 }
 
 /**

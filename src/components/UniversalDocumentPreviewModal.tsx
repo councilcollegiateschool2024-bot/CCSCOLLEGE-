@@ -4,9 +4,8 @@ import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
 import { downloadDataUrl } from '../lib/documentExport';
 import {
-  downloadUniversalDataUrl,
+  downloadPDF,
   renderImageDataUrlToA4PdfBlob,
-  renderImageDataUrlToA4PdfDataUrl,
   shareUniversalFile,
 } from '../lib/universalDownload';
 
@@ -56,11 +55,12 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       setDownloadingPdf(true);
       try {
         await onDownloadPdf();
-      } catch {
-        pushToast(
-          'error',
-          tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।')
-        );
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।');
+        pushToast('error', msg);
       } finally {
         setDownloadingPdf(false);
       }
@@ -69,20 +69,28 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
     if (!imageDataUrl) return;
     setDownloadingPdf(true);
     try {
-      const pdfDataUrl = await renderImageDataUrlToA4PdfDataUrl(
-        imageDataUrl,
-        isLandscape ? 'landscape' : 'portrait'
+      const outcome = await downloadPDF(
+        {
+          imageDataUrl,
+          orientation: isLandscape ? 'landscape' : 'portrait',
+        },
+        pdfFilename,
+        { dialogTitle: title || 'Open or Save PDF' }
       );
-      await downloadUniversalDataUrl(pdfDataUrl, pdfFilename, 'application/pdf');
-      pushToast(
-        'success',
-        tx(language, 'PDF saved to Downloads ✓', 'PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
-      );
-    } catch {
-      pushToast(
-        'error',
-        tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।')
-      );
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(language, 'PDF ready to open or save!', 'PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!')
+            : tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।');
+      pushToast('error', msg);
     } finally {
       setDownloadingPdf(false);
     }
@@ -94,7 +102,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       await downloadDataUrl(imageDataUrl, pngFilename);
       pushToast(
         'success',
-        tx(language, 'Image (PNG) saved to Downloads ✓', 'ছবি (PNG) ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+        tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
       );
     } catch {
       pushToast(
@@ -120,12 +128,12 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       if (outcome === 'shared') {
         pushToast(
           'success',
-          tx(language, 'File ready to share or save ✓', 'ফাইল শেয়ার বা সংরক্ষণের জন্য প্রস্তুত ✓')
+          tx(language, 'File ready to share or save!', 'ফাইল শেয়ার বা সংরক্ষণের জন্য প্রস্তুত!')
         );
       } else if (outcome === 'downloaded') {
         pushToast(
           'success',
-          tx(language, 'PDF saved to Downloads ✓', 'PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
+          tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
         );
       }
     } catch {
@@ -180,8 +188,8 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                   <FileText className="w-3.5 h-3.5" />
                 )}
                 {downloadingPdf
-                  ? tx(language, 'Saving PDF...', 'PDF তৈরি হচ্ছে...')
-                  : downloadPdfLabel || tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
+                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                  : downloadPdfLabel || tx(language, 'Download PDF', 'পিডিএফ ডাউনলোড')}
               </button>
             )}
             {!singlePdfActionOnly && imageDataUrl && !loading && (

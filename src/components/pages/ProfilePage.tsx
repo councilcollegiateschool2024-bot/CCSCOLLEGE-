@@ -5,14 +5,15 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  Loader2,
   Mail,
   Pencil,
   Phone,
-  Printer,
   QrCode,
   Settings,
   X,
 } from 'lucide-react';
+import { downloadPDF } from '../../lib/universalDownload';
 import { useSchool } from '../../context/SchoolContext';
 import { formatStructuredAddress } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../../lib/i18n';
@@ -59,6 +60,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   const [justSavedBanner, setJustSavedBanner] = useState(false);
   const [qrPreviewUrl, setQrPreviewUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
+  const [downloadingIdPdf, setDownloadingIdPdf] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
 
   const isStudentAccount =
@@ -327,17 +329,57 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  disabled={downloadingIdPdf}
+                  onClick={async () => {
+                    if (downloadingIdPdf) return;
+                    setDownloadingIdPdf(true);
+                    try {
+                      const safeName = (stuNameEn || 'Student').replace(/[^a-zA-Z0-9._-]+/g, '_');
+                      const outcome = await downloadPDF(
+                        'student-id-card-print-area',
+                        `Student_ID_Card_${safeName}.pdf`,
+                        {
+                          orientation: 'portrait',
+                          marginMm: 22,
+                          minCaptureWidth: 440,
+                          multiPage: false,
+                          dialogTitle: 'Open or Save Student ID Card PDF',
+                        }
+                      );
+                      if (outcome !== 'cancelled') {
+                        pushToast(
+                          'success',
+                          tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+                        );
+                      }
+                    } catch {
+                      pushToast(
+                        'error',
+                        tx(language, 'Could not generate ID Card PDF.', 'পরিচয়পত্র PDF তৈরি করা যায়নি।')
+                      );
+                    } finally {
+                      setDownloadingIdPdf(false);
+                    }
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
-                  <Printer className="w-4 h-4" />
-                  {tx(language, 'Print ID Card', 'পরিচয়পত্র প্রিন্ট')}
+                  {downloadingIdPdf ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  {downloadingIdPdf
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download ID Card (PDF)', 'পরিচয়পত্র ডাউনলোড (PDF)')}
                 </button>
               </div>
             </div>
 
             {/* Official Printable Student ID Card */}
-            <div className="max-w-md mx-auto rounded-xl border-2 border-[#0B3B8C] overflow-hidden bg-white">
+            <div
+              id="student-id-card-print-area"
+              className="max-w-md mx-auto rounded-xl border-2 border-[#0B3B8C] overflow-hidden bg-white"
+            >
               <div className="bg-[#0B3B8C] text-white p-3.5 text-center space-y-1">
                 <div className="w-11 h-11 rounded-full bg-white p-0.5 border-2 border-[#D4A017] mx-auto overflow-hidden">
                   <img

@@ -136,7 +136,11 @@ export const PublishedExamRoutinePostCard: React.FC<PublishedExamRoutinePostCard
           className="h-8 sm:h-9 px-3 rounded-lg bg-white hover:bg-[#F0F6FF] disabled:opacity-60 text-[#0B3B8C] text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors shrink-0 whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>{tx(language, 'Download PDF', 'ডাউনলোড PDF')}</span>
+          <span>
+            {downloading
+              ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+              : tx(language, 'Download PDF', 'ডাউনলোড PDF')}
+          </span>
         </button>
       </div>
 
