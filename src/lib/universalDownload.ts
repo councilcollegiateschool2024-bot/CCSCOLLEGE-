@@ -167,64 +167,123 @@ function tryNativeAndroidBridge(dataUrl: string, filename: string, mimeType: str
   return false;
 }
 
+export interface PdfPrintPreviewPayload {
+  title: string;
+  filename: string;
+  orientation: 'portrait' | 'landscape';
+  pageImages: string[];
+  pdfBlob?: Blob;
+}
+
+type PdfPrintPreviewListener = (payload: PdfPrintPreviewPayload) => void;
+const pdfPrintPreviewListeners = new Set<PdfPrintPreviewListener>();
+
+export function subscribePdfPrintPreview(listener: PdfPrintPreviewListener): () => void {
+  pdfPrintPreviewListeners.add(listener);
+  return () => {
+    pdfPrintPreviewListeners.delete(listener);
+  };
+}
+
+export function openPdfPrintPreview(payload: PdfPrintPreviewPayload): boolean {
+  if (pdfPrintPreviewListeners.size === 0) return false;
+  pdfPrintPreviewListeners.forEach((listener) => {
+    try {
+      listener(payload);
+    } catch {
+      // Ignore individual listener errors
+    }
+  });
+  return true;
+}
+
+export function hasNativeCapacitorFilePlugins(): boolean {
+  if (!isCapacitorNative()) return false;
+  try {
+    const winCap =
+      typeof window !== 'undefined'
+        ? (
+            window as unknown as {
+              Capacitor?: { isPluginAvailable?: (name: string) => boolean };
+            }
+          ).Capacitor
+        : undefined;
+    const isAvail = (name: string) => {
+      if (winCap && typeof winCap.isPluginAvailable === 'function') {
+        return Boolean(winCap.isPluginAvailable(name));
+      }
+      return Boolean(Capacitor.isPluginAvailable(name));
+    };
+    return isAvail('Filesystem') && isAvail('Share');
+  } catch {
+    return false;
+  }
+}
+
 async function tryCapacitorNativeSaveAndShare(
   dataUrl: string,
   filename: string,
   dialogTitle = 'Open or Save File'
 ): Promise<'shared' | 'downloaded' | 'cancelled' | null> {
-  if (!isCapacitorNative()) return null;
-  const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-  if (!base64Data) {
-    throw new Error('Generated file data is empty.');
-  }
-
-  const safePath = sanitizeDownloadFilename(filename, 'document.pdf');
-  let savedUri = '';
+  // Never call Filesystem/Share if the already-installed APK does not include those native plugins
+  if (!hasNativeCapacitorFilePlugins()) return null;
 
   try {
-    const savedFile = await Filesystem.writeFile({
-      path: safePath,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
-    savedUri = savedFile.uri;
-  } catch {
-    // Fallback to Directory.Documents if Cache is unavailable on certain Android builds
-    const savedFile = await Filesystem.writeFile({
-      path: safePath,
-      data: base64Data,
-      directory: Directory.Documents,
-    });
-    savedUri = savedFile.uri;
-  }
+    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    if (!base64Data) return null;
 
-  try {
-    await Share.share({
-      title: safePath,
-      url: savedUri,
-      files: [savedUri],
-      dialogTitle,
-    });
-    return 'shared';
-  } catch (shareErr) {
-    const msg = shareErr instanceof Error ? shareErr.message : '';
-    if (/cancel|dismiss/i.test(msg)) {
-      return 'cancelled';
+    const safePath = sanitizeDownloadFilename(filename, 'document.pdf');
+    let savedUri = '';
+
+    try {
+      const savedFile = await Filesystem.writeFile({
+        path: safePath,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+      savedUri = savedFile.uri;
+    } catch {
+      const savedFile = await Filesystem.writeFile({
+        path: safePath,
+        data: base64Data,
+        directory: Directory.Documents,
+      });
+      savedUri = savedFile.uri;
     }
+
+    if (!savedUri) return null;
+
     try {
       await Share.share({
         title: safePath,
         url: savedUri,
+        files: [savedUri],
         dialogTitle,
       });
       return 'shared';
-    } catch (retryErr) {
-      const retryMsg = retryErr instanceof Error ? retryErr.message : '';
-      if (/cancel|dismiss/i.test(retryMsg)) {
+    } catch (shareErr) {
+      const msg = shareErr instanceof Error ? shareErr.message : '';
+      if (/cancel|dismiss/i.test(msg)) {
         return 'cancelled';
       }
-      return 'downloaded';
+      try {
+        await Share.share({
+          title: safePath,
+          url: savedUri,
+          dialogTitle,
+        });
+        return 'shared';
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+        if (/cancel|dismiss/i.test(retryMsg)) {
+          return 'cancelled';
+        }
+        return null;
+      }
     }
+  } catch {
+    // Gracefully fall back to WebView download + Print/Save-as-PDF preview; NEVER show a plugin error
+    return null;
   }
 }
 
@@ -290,8 +349,8 @@ export async function downloadUniversalFile({
     }
   }
 
-  // 1. Capacitor Native Android/iOS APK (writes to Directory.Cache & opens Share/Save sheet)
-  if (isCapacitorNative() && workingDataUrl) {
+  // 1. Optional Capacitor Native plugins (ONLY when actually compiled into the APK)
+  if (hasNativeCapacitorFilePlugins() && workingDataUrl) {
     const capacitorOutcome = await tryCapacitorNativeSaveAndShare(
       workingDataUrl,
       safeName,
@@ -373,7 +432,7 @@ export async function shareUniversalFile({
     }
   }
 
-  if (isCapacitorNative()) {
+  if (hasNativeCapacitorFilePlugins()) {
     const resolvedDataUrl =
       dataUrl && dataUrl.startsWith('data:')
         ? dataUrl
@@ -1089,16 +1148,23 @@ function addCanvasToA4Pdf(
   }
 }
 
+interface DeliverPdfPreviewMeta {
+  orientation: 'portrait' | 'landscape';
+  pageImages: string[];
+  title?: string;
+}
+
 async function deliverPdfDocument(
   pdf: jsPDF,
   filename: string,
-  dialogTitle = 'Open or Save PDF'
+  dialogTitle = 'Open or Save PDF',
+  previewMeta?: DeliverPdfPreviewMeta
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const baseName = sanitizeDownloadFilename(filename || 'document.pdf', 'document.pdf');
   const safeName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
 
-  // 1. Capacitor Native Android/iOS APK: write Base64 PDF to Directory.Cache & open Share sheet
-  if (isCapacitorNative()) {
+  // 1. Optional Capacitor Native plugins (ONLY when actually installed in the APK; silently skipped in older APKs)
+  if (hasNativeCapacitorFilePlugins()) {
     const dataUri = pdf.output('datauristring');
     const outcome = await tryCapacitorNativeSaveAndShare(dataUri, safeName, dialogTitle);
     if (outcome) {
@@ -1106,7 +1172,7 @@ async function deliverPdfDocument(
     }
   }
 
-  // 2. Native Android WebView JS bridge (only encode Base64 if bridge exists)
+  // 2. Native Android WebView JS bridge (if host WebView injects one)
   if (typeof window !== 'undefined' && (window.Android || window.AndroidInterface)) {
     const pdfDataUri = pdf.output('datauristring');
     if (tryNativeAndroidBridge(pdfDataUri, safeName, 'application/pdf')) {
@@ -1114,20 +1180,61 @@ async function deliverPdfDocument(
     }
   }
 
-  // 3. Legacy Android WebView without Capacitor or JS bridge: Base64 Data URI download
-  if (isAndroidWebView()) {
+  // 3. Attempt direct Web / WebView PDF download (pdf.save + Blob <a download> trigger)
+  let directDownloadSucceeded = false;
+  try {
+    pdf.save(safeName);
+    directDownloadSucceeded = true;
+  } catch {
+    try {
+      const pdfBlob = pdf.output('blob');
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(pdfBlob);
+        triggerAnchorClick(objectUrl, safeName);
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }, 60000);
+        directDownloadSucceeded = true;
+      }
+    } catch {
+      directDownloadSucceeded = false;
+    }
+  }
+
+  // 4. For Android WebViews / already-installed APKs (which often block silent background downloads)
+  //    OR if direct browser download failed: seamlessly open full-screen Print / Save-as-PDF Preview modal
+  //    with prominent "Save as PDF / Print" (window.print()) that opens Android's built-in Save as PDF dialog.
+  const isRestrictedMobileWebView = isCapacitorNative() || isAndroidWebView();
+  if ((isRestrictedMobileWebView || !directDownloadSucceeded) && previewMeta?.pageImages?.length) {
+    let pdfBlob: Blob | undefined;
+    try {
+      pdfBlob = pdf.output('blob');
+    } catch {
+      pdfBlob = undefined;
+    }
+    const opened = openPdfPrintPreview({
+      title: previewMeta.title || dialogTitle || safeName.replace(/\.pdf$/i, '').replace(/_/g, ' '),
+      filename: safeName,
+      orientation: previewMeta.orientation,
+      pageImages: previewMeta.pageImages,
+      pdfBlob,
+    });
+    if (opened) {
+      return 'shared';
+    }
+  }
+
+  if (!directDownloadSucceeded) {
+    // Final fallback: Base64 Data URI download trigger
     const pdfDataUri = pdf.output('datauristring');
     return downloadUniversalDataUrl(pdfDataUri, safeName, 'application/pdf');
   }
 
-  // 4. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox & iFrames): direct jsPDF save with Blob anchor fallback
-  try {
-    pdf.save(safeName);
-    return 'downloaded';
-  } catch {
-    const pdfBlob = pdf.output('blob');
-    return downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
-  }
+  return 'downloaded';
 }
 
 /**
@@ -1135,8 +1242,9 @@ async function deliverPdfDocument(
  * Routines, Receipts, Admit Cards, Leaves, Notices).
  * - Clones element into a clean fixed-width A4 off-screen container (`794px` portrait / `1122px` landscape)
  * - Runs `sanitizeImagesForPDF` before `html2canvas` so broken/CORS images NEVER crash PDF export
- * - On Capacitor Native Android: writes Base64 PDF to `Directory.Cache` and opens `Share.share`
- * - On Web Browser: triggers `pdf.save(fileName)` directly
+ * - Attempts direct PDF download (`pdf.save` + `<a download>` Blob)
+ * - In already-installed Android APKs / WebViews without native file plugins, seamlessly opens the
+ *   full-screen Print / Save-as-PDF Preview modal with `window.print()` (Android native Save as PDF).
  */
 export async function exportDocumentToPDF(
   elementIdOrEl: string | HTMLElement,
@@ -1168,11 +1276,22 @@ export async function exportDocumentToPDF(
   const pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
   addCanvasToA4Pdf(pdf, canvas, marginMm, options.multiPage ?? false, true);
 
-  return deliverPdfDocument(pdf, fileName, options.dialogTitle || 'Open or Save PDF');
+  let previewImage = '';
+  try {
+    previewImage = canvas.toDataURL('image/jpeg', 0.94);
+  } catch {
+    previewImage = '';
+  }
+
+  return deliverPdfDocument(pdf, fileName, options.dialogTitle || 'Open or Save PDF', {
+    orientation: orient,
+    pageImages: previewImage ? [previewImage] : [],
+    title: options.dialogTitle || 'Document Preview',
+  });
 }
 
 /**
- * Unified Web & Capacitor Android PDF Downloader.
+ * Unified Web & Android APK/WebView PDF Downloader.
  * Accepts a jsPDF instance, an HTMLElement, an element ID, a pre-rendered imageDataUrl,
  * or an array of HTMLElements (for multi-page A4 exports such as batch Admit Cards).
  */
@@ -1195,6 +1314,8 @@ export async function downloadPDF(
   }
 
   let pdf: jsPDF;
+  let resolvedOrient: 'portrait' | 'landscape' = options.orientation || 'portrait';
+  const pageImages: string[] = [];
 
   if (isJsPdfDoc(elementOrDoc)) {
     pdf = elementOrDoc;
@@ -1203,7 +1324,7 @@ export async function downloadPDF(
     elementOrDoc !== null &&
     'imageDataUrl' in elementOrDoc
   ) {
-    const orient = elementOrDoc.orientation || options.orientation || 'portrait';
+    resolvedOrient = elementOrDoc.orientation || options.orientation || 'portrait';
     const imgMargin = elementOrDoc.marginMm ?? options.marginMm ?? 0;
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -1213,7 +1334,7 @@ export async function downloadPDF(
       el.src = elementOrDoc.imageDataUrl;
     });
 
-    pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    pdf = new jsPDF(resolvedOrient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
     const pageW = pdf.internal.pageSize.getWidth();
     const pageH = pdf.internal.pageSize.getHeight();
     const usableW = Math.max(10, pageW - imgMargin * 2);
@@ -1234,6 +1355,7 @@ export async function downloadPDF(
     }
     const imgFormat = elementOrDoc.imageDataUrl.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
     pdf.addImage(elementOrDoc.imageDataUrl, imgFormat, offsetX, offsetY, renderW, renderH);
+    pageImages.push(elementOrDoc.imageDataUrl);
   } else if (
     typeof elementOrDoc === 'object' &&
     elementOrDoc !== null &&
@@ -1243,22 +1365,31 @@ export async function downloadPDF(
     if (elements.length === 0) {
       throw new Error('No printable elements found to export.');
     }
-    const orient = elementOrDoc.orientation || options.orientation || 'portrait';
+    resolvedOrient = elementOrDoc.orientation || options.orientation || 'portrait';
     const elMargin = elementOrDoc.marginMm ?? marginMm;
-    pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    pdf = new jsPDF(resolvedOrient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
     for (let i = 0; i < elements.length; i += 1) {
       const canvas = await captureElementInOffscreenA4(elements[i], {
         scale,
-        targetWidth: options.minCaptureWidth ?? (orient === 'landscape' ? 1122 : 794),
+        targetWidth: options.minCaptureWidth ?? (resolvedOrient === 'landscape' ? 1122 : 794),
         containerPaddingPx: options.containerPaddingPx ?? 16,
       });
       addCanvasToA4Pdf(pdf, canvas, elMargin, false, i === 0);
+      try {
+        pageImages.push(canvas.toDataURL('image/jpeg', 0.92));
+      } catch {
+        // Ignore preview image fallback failure
+      }
     }
   } else {
     throw new Error('Unsupported document source for PDF export.');
   }
 
-  return deliverPdfDocument(pdf, filename, dialogTitle);
+  return deliverPdfDocument(pdf, filename, dialogTitle, {
+    orientation: resolvedOrient,
+    pageImages,
+    title: dialogTitle,
+  });
 }
 
 /**

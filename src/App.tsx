@@ -38,6 +38,7 @@ import {
 } from './lib/googleDriveSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { PdfPrintPreviewModal } from './components/PdfPrintPreviewModal';
 import { AdmissionPage } from './components/pages/AdmissionPage';
 import { AdmitCardPage } from './components/pages/AdmitCardPage';
 import { CertificatesPage } from './components/pages/CertificatesPage';
@@ -1938,6 +1939,7 @@ export default function App() {
           language={standaloneLanguage}
           isStandalone
         />
+        <PdfPrintPreviewModal />
       </ErrorBoundary>
     );
   }
@@ -1946,6 +1948,7 @@ export default function App() {
     <ErrorBoundary>
       <SchoolProvider>
         <PortalShell />
+        <PdfPrintPreviewModal />
       </SchoolProvider>
     </ErrorBoundary>
   );

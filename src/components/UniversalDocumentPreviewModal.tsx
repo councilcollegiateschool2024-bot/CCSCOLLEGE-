@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Download, FileText, Loader2, Share2, X } from 'lucide-react';
+import { Download, FileText, Loader2, Printer, Share2, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
 import { downloadDataUrl } from '../lib/documentExport';
 import {
   downloadPDF,
+  openPdfPrintPreview,
   renderImageDataUrlToA4PdfBlob,
   shareUniversalFile,
 } from '../lib/universalDownload';
@@ -172,21 +173,38 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             {headerExtra}
             {imageDataUrl && !loading && (
-              <button
-                type="button"
-                disabled={downloadingPdf}
-                onClick={() => void handleDownloadPdf()}
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
-              >
-                {downloadingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5" />
-                )}
-                {downloadingPdf
-                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
-                  : downloadPdfLabel || tx(language, 'Download PDF', 'পিডিএফ ডাউনলোড')}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleDownloadPdf()}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+                >
+                  {downloadingPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" />
+                  )}
+                  {downloadingPdf
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : downloadPdfLabel || tx(language, 'Download PDF', 'পিডিএফ ডাউনলোড')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPdfPrintPreview({
+                      title,
+                      filename: pdfFilename,
+                      orientation: isLandscape ? 'landscape' : 'portrait',
+                      pageImages: [imageDataUrl],
+                    })
+                  }
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  {tx(language, 'Save as PDF / Print', 'PDF সেভ / প্রিন্ট')}
+                </button>
+              </>
             )}
             {!singlePdfActionOnly && imageDataUrl && !loading && (
               <button
