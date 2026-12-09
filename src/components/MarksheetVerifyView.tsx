@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { fmtDigits, tx, type AppLang } from '../lib/i18n';
+import { tx, type AppLang } from '../lib/i18n';
 import {
   buildMarksheetRecordFromLocalQuery,
   buildMarksheetVerifyUrl,
@@ -32,7 +32,10 @@ import {
   resolveOfficialSubject,
   resolveSchoolLogoUrl,
 } from '../lib/utils';
-import { downloadMarksheetPdfFromElement } from '../lib/universalDownload';
+import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  downloadMarksheetPdfFromElement,
+} from '../lib/universalDownload';
 import {
   DEFAULT_GRADE_SCALE,
   type MarksheetVerificationRecord,
@@ -317,17 +320,19 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
         element: sheetRef.current,
         studentName: record.studentName,
         roll: record.rollNumber,
-        fallbackImageBuilder: () => renderMarksheetToPngDataUrl(record, viewLang),
+        fallbackImageBuilder: () => renderMarksheetToPngDataUrl(record, 'en'),
       });
-      setActionMessage(
-        outcome === 'shared'
-          ? tx(viewLang, 'Marksheet PDF saved & ready to open/share ✓', 'মার্কশিট PDF সংরক্ষিত হয়েছে ও খোলার জন্য প্রস্তুত ✓')
-          : tx(viewLang, 'Marksheet PDF downloaded ✓', 'মার্কশিট PDF ডাউনলোড হয়েছে ✓')
-      );
-    } catch {
-      setActionMessage(
-        tx(viewLang, 'Unable to generate PDF right now.', 'এই মুহূর্তে PDF তৈরি করা যায়নি।')
-      );
+      if (outcome !== 'cancelled') {
+        setActionMessage(
+          outcome === 'shared'
+            ? tx(viewLang, 'Marksheet PDF saved & ready to open/share ✓', 'মার্কশিট PDF সংরক্ষিত হয়েছে ও খোলার জন্য প্রস্তুত ✓')
+            : tx(viewLang, 'Marksheet PDF downloaded ✓', 'মার্কশিট PDF ডাউনলোড হয়েছে ✓')
+        );
+      }
+    } catch (err) {
+      console.error('Marksheet verify download error:', err);
+      const exactMessage = err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      setActionMessage(`Download error: ${exactMessage}`);
     } finally {
       setDownloadingPdf(false);
     }
@@ -553,14 +558,15 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
       {/* Horizontal scroll container on small phones so the full A4 replica preserves exact 794px official layout */}
       <div className="w-full overflow-x-auto pb-2 rounded-2xl">
-        {/* Official Full-Page Marksheet Replica (Fixed 794px A4 width + Strict Hex Colors for 100% Crisp html2canvas Capture) */}
+        {/* Official Full-Page Marksheet Replica (Fixed 794px A4 width + 32px padding + Strict Hex Colors) */}
         <div
           ref={sheetRef}
           data-verified-marksheet-root="true"
-          className="relative bg-[#FFFFFF] text-[#050505] w-[794px] min-w-[794px] mx-auto p-3 sm:p-4 shadow-xl border-2 border-[#0B3B8C]"
+          className="relative bg-[#FFFFFF] text-[#050505] w-[794px] min-w-[794px] mx-auto p-8 box-border shadow-xl"
         >
-          {/* Inner Gold/Navy Frame */}
-          <div className="relative border border-[#D4A017] p-5 sm:p-6 space-y-5 overflow-hidden bg-[#FFFFFF]">
+          {/* Outer Navy & Inner Gold Frame */}
+          <div className="relative border-2 border-[#0B3B8C] p-1 bg-[#FFFFFF]">
+          <div className="relative border border-[#D4A017] p-5 space-y-4 overflow-hidden bg-[#FFFFFF]">
             {/* Subtle Diagonal Green "VERIFIED OFFICIAL COPY" Watermark Stamp */}
             <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden">
               <div className="-rotate-24 border-[5px] border-[#059669]/25 rounded-2xl px-8 py-4 text-center bg-[#ECFDF5]/20">
@@ -576,10 +582,10 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               </div>
             </div>
 
-            {/* 1. Top Header (Left: Logo & School Info | Right: Exam Title + Compact Grading Scale) */}
-            <div className="relative z-20 border-b-2 border-[#1E3A8A] pb-2.5 mb-3">
+            {/* 1. Clean Top Header (English Only | Top Code Strip + Logo & School Info + Transcript Title) */}
+            <div className="relative z-20 border-b-2 border-[#1E3A8A] pb-3">
               {/* Top Official Header Bar: School Code (Left) | Verified Badge (Center) | EMIS Code (Right) */}
-              <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#E2E8F0] text-[11px]">
+              <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#E2E8F0] text-[11px]">
                 <span className="font-mono-num font-bold text-[#0B3B8C]">
                   School Code: {schoolCode}
                 </span>
@@ -592,17 +598,22 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                 </span>
               </div>
 
-              <div className="flex justify-between items-start gap-4">
-                <div className="flex items-center gap-3 min-w-0">
+              <div className="flex justify-between items-center gap-4">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <img
-                    src={logoSrc}
+                    src={logoSrc || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
                     alt={record.schoolName || 'Council Collegiate School and College'}
+                    data-pdf-logo="true"
                     crossOrigin="anonymous"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+                    }}
                     className="w-14 h-14 object-contain shrink-0"
                   />
                   <div className="min-w-0">
-                    <h1 className="text-lg font-bold text-[#172554] leading-tight whitespace-nowrap">
+                    <h1 className="text-[18px] font-extrabold text-[#172554] leading-tight">
                       {record.schoolName || 'Council Collegiate School and College'}
                     </h1>
                     <p className="text-[11px] font-medium text-[#374151] mt-0.5 leading-snug">
@@ -611,70 +622,29 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-col items-end gap-1.5 shrink-0">
-                  <div className="text-right">
-                    <span
-                      data-marksheet-transcript-badge="true"
-                      className="inline-block leading-none pt-[4px] pb-[7px] px-[10px] bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold rounded"
-                    >
-                      ACADEMIC TRANSCRIPT
-                    </span>
-                    <p className="text-xs font-bold text-[#1F2937] mt-0.5">
-                      {examDisplayTitle}
-                    </p>
-                    <p className="text-[10px] text-[#4B5563] font-mono-num">
-                      Session: {sessionYear}
-                    </p>
-                  </div>
-
-                  {/* Compact Grading Scale (html2canvas-compensated vertical centering) */}
-                  <table
-                    data-marksheet-grade-table="true"
-                    className="border-collapse border border-[#D1D5DB] text-[7.5px] text-center bg-[#FFFFFF]"
+                <div className="text-right shrink-0 pl-2">
+                  <span
+                    data-marksheet-transcript-badge="true"
+                    className="inline-block leading-none py-1.5 px-2.5 bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold tracking-wide rounded"
                   >
-                    <thead>
-                      <tr className="bg-[#1E3A8A] text-[#FFFFFF]">
-                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                          Grade
-                        </th>
-                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                          Marks %
-                        </th>
-                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                          GPA
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {gradeScaleRows.map((row) => (
-                        <tr key={row.grade}>
-                          <td
-                            className={`border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold ${
-                              row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#111827]'
-                            }`}
-                          >
-                            {row.grade}
-                          </td>
-                          <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#374151]">
-                            {row.minPercent}-{row.maxPercent}%
-                          </td>
-                          <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#111827]">
-                            {row.gpa.toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                    ACADEMIC TRANSCRIPT
+                  </span>
+                  <p className="text-xs font-bold text-[#1F2937] mt-1">
+                    {examDisplayTitle}
+                  </p>
+                  <p className="text-[11px] text-[#4B5563] font-mono-num">
+                    Session: {sessionYear}
+                  </p>
                 </div>
               </div>
             </div>
 
-            {/* 2. Student Info Box (bg-transparent so watermark shows cleanly | English Only | Left: Student Info | Right: Passport Photo) */}
-            <div className="relative z-20 flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3 mb-4">
-              <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs flex-1 min-w-0">
+            {/* 2. Student Info Box (bg-transparent so watermark shows cleanly | English Only) */}
+            <div className="relative z-20 flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3.5">
+              <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs flex-1 min-w-0">
                 <div className="col-span-2">
                   <span className="text-[10px] text-[#6B7280] block">Student&apos;s Name</span>
-                  <span className="font-bold text-[#111827]">{record.studentName || '—'}</span>
+                  <span className="font-bold text-[#111827] text-[13px]">{record.studentName || '—'}</span>
                 </div>
 
                 <div>
@@ -729,13 +699,19 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               </div>
 
               {/* Passport-Size Photo Box */}
-              <div className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4">
+              <div
+                data-keep-overflow-hidden="true"
+                className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4"
+              >
                 {resolvedStudentPhoto ? (
                   <img
                     src={resolvedStudentPhoto}
                     alt={record.studentName}
                     crossOrigin="anonymous"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
                     className="w-full h-full object-cover object-top"
                   />
                 ) : (
@@ -747,44 +723,55 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               </div>
             </div>
 
-            {/* Subject-wise Marks Table */}
+            {/* 3. Compact Horizontal Grade Scale Positioned Cleanly Above Marks Table */}
+            <div className="relative z-20 border border-[#CBD5E1] rounded-lg overflow-hidden bg-[#FFFFFF]">
+              <div className="bg-[#1E3A8A] text-[#FFFFFF] px-3 py-1 text-[10px] font-bold tracking-wider uppercase flex items-center justify-between">
+                <span>Grading Scale</span>
+                <span className="font-normal opacity-90">Grade · Marks % · GPA</span>
+              </div>
+              <div className="grid grid-cols-7 divide-x divide-[#CBD5E1] text-center bg-[#F8FAFC]">
+                {gradeScaleRows.map((row) => (
+                  <div key={row.grade} className="py-1.5 px-1">
+                    <div
+                      className={`text-[11px] font-extrabold leading-tight ${
+                        row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0B3B8C]'
+                      }`}
+                    >
+                      {row.grade}
+                    </div>
+                    <div className="text-[9px] font-mono-num text-[#374151] leading-tight mt-0.5">
+                      {row.minPercent}-{row.maxPercent}%
+                    </div>
+                    <div className="text-[9px] font-mono-num font-bold text-[#111827] leading-tight">
+                      {row.gpa.toFixed(2)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Subject-wise Marks Table (Clean English) */}
             <div className="relative z-20">
               <table className="w-full text-xs border-collapse border border-[#94A3B8]">
                 <thead>
                   <tr className="bg-[#EFF6FF] text-[#0B3B8C] text-left font-extrabold">
                     <th className="border border-[#94A3B8] px-3 py-2">
-                      {tx(viewLang, 'Subject (Code & Name)', 'বিষয় (কোড ও নাম)')}
+                      Subject (Code &amp; Name)
                     </th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                      {tx(viewLang, 'Full', 'পূর্ণমান')}
-                    </th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                      {tx(viewLang, 'Pass', 'পাশ')}
-                    </th>
+                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Full</th>
+                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Pass</th>
                     {showWrittenCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                        {tx(viewLang, 'Written', 'লিখিত')}
-                      </th>
+                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Written</th>
                     )}
                     {showOralCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                        {tx(viewLang, 'Oral', 'মৌখিক')}
-                      </th>
+                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Oral</th>
                     )}
                     {showPracticalCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                        {tx(viewLang, 'Practical', 'ব্যবহারিক')}
-                      </th>
+                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Practical</th>
                     )}
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                      {tx(viewLang, 'Obtained', 'প্রাপ্ত')}
-                    </th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                      {tx(viewLang, 'Grade', 'গ্রেড')}
-                    </th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">
-                      {tx(viewLang, 'GP', 'জিপি')}
-                    </th>
+                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Obtained</th>
+                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Grade</th>
+                    <th className="border border-[#94A3B8] px-2 py-2 text-center">GP</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -794,34 +781,34 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                         {formatSubjectLabel(sub.subject, sub.subjectCode)}
                       </td>
                       <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
-                        {fmtDigits(sub.fullMarks, viewLang)}
+                        {sub.fullMarks}
                       </td>
                       <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
-                        {fmtDigits(sub.passMarks, viewLang)}
+                        {sub.passMarks}
                       </td>
                       {showWrittenCol && (
                         <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                           {sub.writtenFull > 0
-                            ? `${fmtDigits(sub.writtenMarks ?? sub.obtainedMarks, viewLang)}/${fmtDigits(sub.writtenFull, viewLang)}`
+                            ? `${sub.writtenMarks ?? sub.obtainedMarks}/${sub.writtenFull}`
                             : '—'}
                         </td>
                       )}
                       {showOralCol && (
                         <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                           {sub.oralFull > 0
-                            ? `${fmtDigits(sub.oralMarks ?? 0, viewLang)}/${fmtDigits(sub.oralFull, viewLang)}`
+                            ? `${sub.oralMarks ?? 0}/${sub.oralFull}`
                             : '—'}
                         </td>
                       )}
                       {showPracticalCol && (
                         <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                           {sub.practicalFull > 0
-                            ? `${fmtDigits(sub.practicalMarks ?? 0, viewLang)}/${fmtDigits(sub.practicalFull, viewLang)}`
+                            ? `${sub.practicalMarks ?? 0}/${sub.practicalFull}`
                             : '—'}
                         </td>
                       )}
                       <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-extrabold text-[#050505]">
-                        {fmtDigits(sub.obtainedMarks, viewLang)}
+                        {sub.obtainedMarks}
                       </td>
                       <td
                         className={`border border-[#CBD5E1] px-2 py-2 text-center font-extrabold ${
@@ -831,18 +818,16 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                         {sub.grade}
                       </td>
                       <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-bold text-[#0B3B8C]">
-                        {fmtDigits(Number(sub.gpa || 0).toFixed(2), viewLang)}
+                        {Number(sub.gpa || 0).toFixed(2)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr className="bg-[#EFF6FF] font-extrabold text-[#050505]">
-                    <td className="border border-[#94A3B8] px-3 py-2.5">
-                      {tx(viewLang, 'Grand Total', 'সর্বমোট')}
-                    </td>
+                    <td className="border border-[#94A3B8] px-3 py-2.5">Grand Total</td>
                     <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num">
-                      {fmtDigits(record.totalMarks, viewLang)}
+                      {record.totalMarks}
                     </td>
                     <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
                     {showWrittenCol && (
@@ -855,7 +840,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
                     )}
                     <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num text-[#0B3B8C]">
-                      {fmtDigits(record.obtainedTotal, viewLang)}
+                      {record.obtainedTotal}
                     </td>
                     <td
                       className={`border border-[#94A3B8] px-2 py-2.5 text-center ${
@@ -865,7 +850,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       {record.letterGrade}
                     </td>
                     <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num text-[#0B3B8C]">
-                      {fmtDigits(Number(record.gpa || 0).toFixed(2), viewLang)}
+                      {Number(record.gpa || 0).toFixed(2)}
                     </td>
                   </tr>
                 </tfoot>
@@ -883,27 +868,24 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       alt="Class Teacher Signature"
                       crossOrigin="anonymous"
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
                       className="max-h-10 object-contain"
                     />
                   ) : record.classTeacherName || record.classTeacherNameBn ? (
                     <span className="italic text-[#0B3B8C] text-xs font-semibold">
-                      {viewLang === 'bn'
-                        ? record.classTeacherNameBn || record.classTeacherName
-                        : record.classTeacherName || record.classTeacherNameBn}
+                      {record.classTeacherName || record.classTeacherNameBn}
                     </span>
                   ) : null}
                 </div>
                 <div className="w-44 text-center mt-1">
                   {(record.classTeacherName || record.classTeacherNameBn) && (
                     <p className="font-bold text-[#050505] leading-tight">
-                      {viewLang === 'bn'
-                        ? record.classTeacherNameBn || record.classTeacherName
-                        : record.classTeacherName || record.classTeacherNameBn}
+                      {record.classTeacherName || record.classTeacherNameBn}
                     </p>
                   )}
-                  <p className="font-semibold text-[#475569]">
-                    {tx(viewLang, 'Class Teacher', 'শ্রেণি শিক্ষক')}
-                  </p>
+                  <p className="font-semibold text-[#475569]">Class Teacher</p>
                 </div>
               </div>
 
@@ -922,7 +904,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                     />
                   )}
                   <p className="text-[9px] font-mono-num font-semibold text-[#065F46] mt-1">
-                    {record.issuedAt ? `${formatDateDMY(record.issuedAt, viewLang)} · ` : ''}
+                    {record.issuedAt ? `${formatDateDMY(record.issuedAt, 'en')} · ` : ''}
                     ID: {record.id.slice(0, 14)}
                   </p>
                 </div>
@@ -937,28 +919,26 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       alt="Headteacher Signature"
                       crossOrigin="anonymous"
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
                       className="max-h-10 object-contain"
                     />
                   ) : (
                     <span className="italic text-[#0B3B8C] text-xs font-semibold">
-                      {viewLang === 'bn'
-                        ? record.headteacherNameBn || record.headteacherName || 'প্রধান শিক্ষক'
-                        : record.headteacherName || record.headteacherNameBn || 'Headteacher'}
+                      {record.headteacherName || record.headteacherNameBn || 'Headteacher'}
                     </span>
                   )}
                 </div>
                 <div className="w-44 text-center mt-1">
                   <p className="font-bold text-[#050505] leading-tight">
-                    {viewLang === 'bn'
-                      ? record.headteacherNameBn || record.headteacherName || 'প্রধান শিক্ষক'
-                      : record.headteacherName || record.headteacherNameBn || 'Headteacher'}
+                    {record.headteacherName || record.headteacherNameBn || 'Headteacher'}
                   </p>
-                  <p className="font-semibold text-[#475569]">
-                    {tx(viewLang, 'Headteacher', 'প্রধান শিক্ষক')}
-                  </p>
+                  <p className="font-semibold text-[#475569]">Headteacher</p>
                 </div>
               </div>
             </div>
+          </div>
           </div>
         </div>
       </div>

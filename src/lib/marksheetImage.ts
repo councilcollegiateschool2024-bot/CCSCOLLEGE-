@@ -13,7 +13,11 @@ import {
   resolveAssignedClassTeacher,
   resolveSchoolLogoUrl,
 } from './utils';
-import { downloadUniversalDataUrl } from './universalDownload';
+import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  downloadUniversalDataUrl,
+  loadSafeCanvasImage,
+} from './universalDownload';
 import type {
   ExamResultRecord,
   MarksheetVerificationRecord,
@@ -327,15 +331,11 @@ export function buildMarksheetRecordFromLocal(
   };
 }
 
-function loadImageSafe(src?: string): Promise<HTMLImageElement | null> {
-  if (!src) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
+function loadImageSafe(
+  src?: string,
+  fallbackDataUrl?: string
+): Promise<HTMLImageElement | null> {
+  return loadSafeCanvasImage(src, fallbackDataUrl);
 }
 
 function drawRoundedRect(
@@ -396,7 +396,7 @@ export async function renderMarksheetToPngDataUrl(
     session: record.session,
   });
   const [logoImg, sigImg, classTeacherSigImg, studentPhotoImg, qrDataUrl] = await Promise.all([
-    loadImageSafe(resolveSchoolLogoUrl(record.schoolLogoUrl)),
+    loadImageSafe(resolveSchoolLogoUrl(record.schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
     loadImageSafe(record.headteacherSignature),
     loadImageSafe(record.classTeacherSignature),
     loadImageSafe(record.studentAvatarUrl),

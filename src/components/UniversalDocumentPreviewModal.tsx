@@ -57,10 +57,8 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
         await onDownloadPdf();
       } catch (err) {
         const msg =
-          err instanceof Error && err.message
-            ? err.message
-            : tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।');
-        pushToast('error', msg);
+          err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+        pushToast('error', `Download error: ${msg}`);
       } finally {
         setDownloadingPdf(false);
       }
@@ -87,10 +85,8 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
       }
     } catch (err) {
       const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।');
-      pushToast('error', msg);
+        err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      pushToast('error', `Download error: ${msg}`);
     } finally {
       setDownloadingPdf(false);
     }

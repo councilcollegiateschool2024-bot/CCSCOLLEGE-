@@ -30,7 +30,10 @@ import {
   renderMarksheetToPngDataUrl,
 } from '../../lib/marksheetImage';
 import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
-import { downloadMarksheetPdfFromElement } from '../../lib/universalDownload';
+import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  downloadMarksheetPdfFromElement,
+} from '../../lib/universalDownload';
 import {
   buildExaminationOptions,
   compareRollAsc,
@@ -1137,29 +1140,25 @@ export const ResultsPage: React.FC = () => {
             results,
             assignedCt
           );
-          return renderMarksheetToPngDataUrl(payload, language);
+          return renderMarksheetToPngDataUrl(payload, 'en');
         },
       });
-      pushToast(
-        'success',
-        outcome === 'shared'
-          ? tx(
-              language,
-              'Marksheet PDF saved & ready to open/share ✓',
-              'নম্বরপত্রের PDF সংরক্ষিত হয়েছে ও শেয়ার/খোলার জন্য প্রস্তুত ✓'
-            )
-          : tx(language, 'Marksheet PDF downloaded ✓', 'নম্বরপত্রের PDF ডাউনলোড হয়েছে ✓')
-      );
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(
+                language,
+                'Marksheet PDF saved & ready to open/share ✓',
+                'নম্বরপত্রের PDF সংরক্ষিত হয়েছে ও শেয়ার/খোলার জন্য প্রস্তুত ✓'
+              )
+            : tx(language, 'Marksheet PDF downloaded ✓', 'নম্বরপত্রের PDF ডাউনলোড হয়েছে ✓')
+        );
+      }
     } catch (error) {
       console.error('Marksheet download error:', error);
-      pushToast(
-        'error',
-        tx(
-          language,
-          'Marksheet download failed. Please try again.',
-          'মার্কশিট ডাউনলোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
-        )
-      );
+      const exactMessage = error instanceof Error && error.message ? error.message : String(error || 'Unknown error');
+      pushToast('error', `Download error: ${exactMessage}`);
     } finally {
       setIsDownloading(false);
     }
@@ -2799,9 +2798,9 @@ export const ResultsPage: React.FC = () => {
           <div className="w-full overflow-x-auto pb-2">
             <div
               id="marksheet-print-area"
-              className="print-a4-sheet w-[794px] min-w-[794px] mx-auto bg-[#FFFFFF] rounded-2xl border-2 border-[#0B3B8C] p-6 space-y-5 shadow-sm print:rounded-none print:shadow-none"
+              className="print-a4-sheet w-[794px] min-w-[794px] mx-auto bg-[#FFFFFF] text-[#050505] p-8 box-border print:shadow-none"
             >
-              <>
+              <div className="border-2 border-[#0B3B8C] rounded-xl p-5 space-y-4 bg-[#FFFFFF]">
               {(() => {
                 const msStudent =
                   students.find((s) => s.id === activeMarksheet.studentId) ||
@@ -2901,9 +2900,9 @@ export const ResultsPage: React.FC = () => {
 
                 return (
                   <>
-                    {/* 1. Top Header (English Only | Top Code Strip + Left: Logo & School Info | Right: Exam Title + Compact Grading Scale) */}
-                    <div className="border-b-2 border-[#1E3A8A] pb-2.5 mb-3">
-                      <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#E2E8F0] text-[11px]">
+                    {/* 1. Clean Top Header (English Only | Top Code Strip + Logo & School Info + Transcript Title) */}
+                    <div className="border-b-2 border-[#1E3A8A] pb-3">
+                      <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#E2E8F0] text-[11px]">
                         <span className="font-mono-num font-bold text-[#0B3B8C]">
                           School Code: {schoolCodeVal}
                         </span>
@@ -2912,17 +2911,22 @@ export const ResultsPage: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex justify-between items-start gap-4">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
                           <img
-                            src={schoolLogoUrl}
+                            src={schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
                             alt={settings.schoolName || 'Council Collegiate School and College'}
+                            data-pdf-logo="true"
                             crossOrigin="anonymous"
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+                            }}
                             className="w-14 h-14 object-contain shrink-0"
                           />
                           <div className="min-w-0">
-                            <h1 className="text-lg font-bold text-[#172554] leading-tight whitespace-nowrap">
+                            <h1 className="text-[18px] font-extrabold text-[#172554] leading-tight">
                               {settings.schoolName || 'Council Collegiate School and College'}
                             </h1>
                             <p className="text-[11px] font-medium text-[#374151] mt-0.5 leading-snug">
@@ -2931,70 +2935,29 @@ export const ResultsPage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <div className="text-right">
+                        <div className="text-right shrink-0 pl-2">
                           <span
                             data-marksheet-transcript-badge="true"
-                            className="inline-block leading-none pt-[4px] pb-[7px] px-[10px] bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold rounded"
+                            className="inline-block leading-none py-1.5 px-2.5 bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold tracking-wide rounded"
                           >
                             ACADEMIC TRANSCRIPT
                           </span>
-                          <p className="text-xs font-bold text-[#1F2937] mt-0.5">
+                          <p className="text-xs font-bold text-[#1F2937] mt-1">
                             {examDisplayTitle}
                           </p>
-                          <p className="text-[10px] text-[#4B5563] font-mono-num">
+                          <p className="text-[11px] text-[#4B5563] font-mono-num">
                             Session: {msSession}
                           </p>
-                        </div>
-
-                        {/* Compact Grading Scale (html2canvas-compensated vertical centering) */}
-                        <table
-                          data-marksheet-grade-table="true"
-                          className="border-collapse border border-[#D1D5DB] text-[7.5px] text-center bg-[#FFFFFF]"
-                        >
-                          <thead>
-                            <tr className="bg-[#1E3A8A] text-[#FFFFFF]">
-                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                                Grade
-                              </th>
-                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                                Marks %
-                              </th>
-                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
-                                GPA
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {gradeScaleRows.map((row) => (
-                              <tr key={row.grade}>
-                                <td
-                                  className={`border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold ${
-                                    row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#111827]'
-                                  }`}
-                                >
-                                  {row.grade}
-                                </td>
-                                <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#374151]">
-                                  {row.minPercent}-{row.maxPercent}%
-                                </td>
-                                <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#111827]">
-                                  {row.gpa.toFixed(2)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
                         </div>
                       </div>
                     </div>
 
-                    {/* 2. Student Info Box (bg-transparent | English Only | Left: Student Info | Right: Passport Photo) */}
-                    <div className="flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3 mb-4 relative z-10">
-                      <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs flex-1 min-w-0">
+                    {/* 2. Student Info Box (English Only | Left: Student Info | Right: Passport Photo) */}
+                    <div className="flex justify-between items-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg p-3.5">
+                      <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs flex-1 min-w-0">
                         <div className="col-span-2">
                           <span className="text-[10px] text-[#6B7280] block">Student&apos;s Name</span>
-                          <span className="font-bold text-[#111827]">
+                          <span className="font-bold text-[#111827] text-[13px]">
                             {activeMarksheet.studentName}
                           </span>
                         </div>
@@ -3055,13 +3018,19 @@ export const ResultsPage: React.FC = () => {
                       </div>
 
                       {/* Passport-Size Photo Box */}
-                      <div className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4">
+                      <div
+                        data-keep-overflow-hidden="true"
+                        className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4"
+                      >
                         {studentPhotoSrc ? (
                           <img
                             src={studentPhotoSrc}
                             alt={activeMarksheet.studentName}
                             crossOrigin="anonymous"
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
                             className="w-full h-full object-cover object-top"
                           />
                         ) : (
@@ -3070,6 +3039,33 @@ export const ResultsPage: React.FC = () => {
                             <span>PHOTO</span>
                           </div>
                         )}
+                      </div>
+                    </div>
+
+                    {/* 3. Compact Horizontal Grade Scale Positioned Cleanly Above Marks Table */}
+                    <div className="border border-[#CBD5E1] rounded-lg overflow-hidden bg-[#FFFFFF]">
+                      <div className="bg-[#1E3A8A] text-[#FFFFFF] px-3 py-1 text-[10px] font-bold tracking-wider uppercase flex items-center justify-between">
+                        <span>Grading Scale</span>
+                        <span className="font-normal opacity-90">Grade · Marks % · GPA</span>
+                      </div>
+                      <div className="grid grid-cols-7 divide-x divide-[#CBD5E1] text-center bg-[#F8FAFC]">
+                        {gradeScaleRows.map((row) => (
+                          <div key={row.grade} className="py-1.5 px-1">
+                            <div
+                              className={`text-[11px] font-extrabold leading-tight ${
+                                row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0B3B8C]'
+                              }`}
+                            >
+                              {row.grade}
+                            </div>
+                            <div className="text-[9px] font-mono-num text-[#374151] leading-tight mt-0.5">
+                              {row.minPercent}-{row.maxPercent}%
+                            </div>
+                            <div className="text-[9px] font-mono-num font-bold text-[#111827] leading-tight">
+                              {row.gpa.toFixed(2)}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </>
@@ -3101,120 +3097,108 @@ export const ResultsPage: React.FC = () => {
                 const showPracticalCol = enrichedSubjects.some((s) => s.practicalFull > 0);
 
                 return (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs sm:text-sm border-collapse border border-[#CED0D4]">
+                  <div className="w-full">
+                    <table className="w-full text-xs border-collapse border border-[#94A3B8]">
                       <thead>
-                        <tr className="bg-[#F0F2F5] text-left text-xs font-bold">
-                          <th className="border border-[#CED0D4] px-3 py-2">
-                            {tx(language, 'Subject (Code & Name)', 'বিষয় (কোড ও নাম)')}
+                        <tr className="bg-[#EFF6FF] text-[#0B3B8C] text-left font-extrabold">
+                          <th className="border border-[#94A3B8] px-3 py-2">
+                            Subject (Code &amp; Name)
                           </th>
-                          <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                            {tx(language, 'Full', 'পূর্ণমান')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                            {tx(language, 'Pass', 'পাশ')}
-                          </th>
+                          <th className="border border-[#94A3B8] px-2 py-2 text-center">Full</th>
+                          <th className="border border-[#94A3B8] px-2 py-2 text-center">Pass</th>
                           {showWrittenCol && (
-                            <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                              {tx(language, 'Written', 'লিখিত')}
-                            </th>
+                            <th className="border border-[#94A3B8] px-2 py-2 text-center">Written</th>
                           )}
                           {showOralCol && (
-                            <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                              {tx(language, 'Oral', 'মৌখিক')}
-                            </th>
+                            <th className="border border-[#94A3B8] px-2 py-2 text-center">Oral</th>
                           )}
                           {showPracticalCol && (
-                            <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                              {tx(language, 'Practical', 'ব্যবহারিক')}
-                            </th>
+                            <th className="border border-[#94A3B8] px-2 py-2 text-center">Practical</th>
                           )}
-                          <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                            {tx(language, 'Obtained', 'প্রাপ্ত')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                            {tx(language, 'Grade', 'গ্রেড')}
-                          </th>
-                          <th className="border border-[#CED0D4] px-2 py-2 text-center">
-                            {tx(language, 'GP', 'জিপি')}
-                          </th>
+                          <th className="border border-[#94A3B8] px-2 py-2 text-center">Obtained</th>
+                          <th className="border border-[#94A3B8] px-2 py-2 text-center">Grade</th>
+                          <th className="border border-[#94A3B8] px-2 py-2 text-center">GP</th>
                         </tr>
                       </thead>
                       <tbody>
                         {enrichedSubjects.map((sub, i) => (
-                          <tr key={i}>
-                            <td className="border border-[#CED0D4] px-3 py-2 font-semibold">
+                          <tr key={i} className={i % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}>
+                            <td className="border border-[#CBD5E1] px-3 py-2 font-semibold text-[#050505]">
                               {formatSubjectLabel(sub.subject, sub.subjectCode)}
                             </td>
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
-                              {fmtDigits(sub.fullMarks, language)}
+                            <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
+                              {sub.fullMarks}
                             </td>
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
-                              {fmtDigits(sub.passMarks, language)}
+                            <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
+                              {sub.passMarks}
                             </td>
                             {showWrittenCol && (
-                              <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
+                              <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                                 {sub.writtenFull > 0
-                                  ? `${fmtDigits(sub.writtenMarks ?? sub.obtainedMarks, language)}/${fmtDigits(sub.writtenFull, language)}`
+                                  ? `${sub.writtenMarks ?? sub.obtainedMarks}/${sub.writtenFull}`
                                   : '—'}
                               </td>
                             )}
                             {showOralCol && (
-                              <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
+                              <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                                 {sub.oralFull > 0
-                                  ? `${fmtDigits(sub.oralMarks ?? 0, language)}/${fmtDigits(sub.oralFull, language)}`
+                                  ? `${sub.oralMarks ?? 0}/${sub.oralFull}`
                                   : '—'}
                               </td>
                             )}
                             {showPracticalCol && (
-                              <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
+                              <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
                                 {sub.practicalFull > 0
-                                  ? `${fmtDigits(sub.practicalMarks ?? 0, language)}/${fmtDigits(sub.practicalFull, language)}`
+                                  ? `${sub.practicalMarks ?? 0}/${sub.practicalFull}`
                                   : '—'}
                               </td>
                             )}
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num font-bold">
-                              {fmtDigits(sub.obtainedMarks, language)}
+                            <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-bold text-[#050505]">
+                              {sub.obtainedMarks}
                             </td>
                             <td
-                              className={`border border-[#CED0D4] px-2 py-2 text-center font-bold ${
-                                sub.grade === 'F' ? 'text-[#E41E3F]' : ''
+                              className={`border border-[#CBD5E1] px-2 py-2 text-center font-bold ${
+                                sub.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#047857]'
                               }`}
                             >
                               {sub.grade}
                             </td>
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
-                              {fmtDigits(sub.gpa.toFixed(2), language)}
+                            <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-semibold text-[#0B3B8C]">
+                              {Number(sub.gpa || 0).toFixed(2)}
                             </td>
                           </tr>
                         ))}
                       </tbody>
                       <tfoot>
-                        <tr className="bg-[#F7F8FA] font-bold">
-                          <td className="border border-[#CED0D4] px-3 py-2">
-                            {tx(language, 'Grand Total', 'সর্বমোট')}
+                        <tr className="bg-[#EFF6FF] font-extrabold text-[#050505]">
+                          <td className="border border-[#94A3B8] px-3 py-2">Grand Total</td>
+                          <td className="border border-[#94A3B8] px-2 py-2 text-center font-mono-num">
+                            {activeMarksheet.totalMarks}
                           </td>
-                          <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
-                            {fmtDigits(activeMarksheet.totalMarks, language)}
-                          </td>
-                          <td className="border border-[#CED0D4] px-2 py-2 text-center">—</td>
+                          <td className="border border-[#94A3B8] px-2 py-2 text-center">—</td>
                           {showWrittenCol && (
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center">—</td>
+                            <td className="border border-[#94A3B8] px-2 py-2 text-center">—</td>
                           )}
                           {showOralCol && (
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center">—</td>
+                            <td className="border border-[#94A3B8] px-2 py-2 text-center">—</td>
                           )}
                           {showPracticalCol && (
-                            <td className="border border-[#CED0D4] px-2 py-2 text-center">—</td>
+                            <td className="border border-[#94A3B8] px-2 py-2 text-center">—</td>
                           )}
-                          <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num">
-                            {fmtDigits(activeMarksheet.obtainedTotal, language)}
+                          <td className="border border-[#94A3B8] px-2 py-2 text-center font-mono-num text-[#0B3B8C]">
+                            {activeMarksheet.obtainedTotal}
                           </td>
-                          <td className="border border-[#CED0D4] px-2 py-2 text-center text-emerald-700">
+                          <td
+                            className={`border border-[#94A3B8] px-2 py-2 text-center ${
+                              activeMarksheet.letterGrade === 'F'
+                                ? 'text-[#E41E3F]'
+                                : 'text-[#047857]'
+                            }`}
+                          >
                             {activeMarksheet.letterGrade}
                           </td>
-                          <td className="border border-[#CED0D4] px-2 py-2 text-center font-mono-num text-[#0B3B8C]">
-                            {fmtDigits(activeMarksheet.gpa.toFixed(2), language)}
+                          <td className="border border-[#94A3B8] px-2 py-2 text-center font-mono-num text-[#0B3B8C]">
+                            {activeMarksheet.gpa.toFixed(2)}
                           </td>
                         </tr>
                       </tfoot>
@@ -3231,21 +3215,21 @@ export const ResultsPage: React.FC = () => {
                   staff,
                   users
                 );
-                const ctDisplayName = assignedCt
-                  ? language === 'bn'
-                    ? assignedCt.nameBn || assignedCt.name
-                    : assignedCt.name
-                  : '';
+                const ctDisplayName = assignedCt ? assignedCt.name || assignedCt.nameBn || '' : '';
                 return (
-                  <div className="pt-6 grid grid-cols-3 items-end gap-6 text-xs border-t border-[#E2E8F0] mt-4">
+                  <div className="pt-5 grid grid-cols-3 items-end gap-4 text-xs border-t border-[#E2E8F0] mt-3">
                     {/* Left: Class Teacher Signature */}
                     <div className="flex flex-col items-start text-center">
                       <div className="w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
                         {assignedCt?.signatureDataUrl ? (
                           <img
                             src={assignedCt.signatureDataUrl}
-                            alt={tx(language, 'Class Teacher Signature', 'শ্রেণি শিক্ষকের স্বাক্ষর')}
+                            alt="Class Teacher Signature"
+                            crossOrigin="anonymous"
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
                             className="max-h-10 object-contain"
                           />
                         ) : ctDisplayName ? (
@@ -3256,27 +3240,21 @@ export const ResultsPage: React.FC = () => {
                         {ctDisplayName && (
                           <p className="font-bold text-[#050505] leading-tight">{ctDisplayName}</p>
                         )}
-                        <p className="font-semibold text-[#65676B]">
-                          {tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক')}
-                        </p>
+                        <p className="font-semibold text-[#65676B]">Class Teacher</p>
                       </div>
                     </div>
 
                     {/* Center: Verification QR Code Centered Between Signatures */}
                     <div className="flex justify-center">
-                      <div className="flex flex-col items-center text-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl px-4 py-2.5 shadow-xs">
+                      <div className="flex flex-col items-center text-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl px-4 py-2">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D1FAE5] text-[#065F46] text-[10px] font-extrabold mb-1.5">
                           <ShieldCheck className="w-3 h-3" />
-                          {tx(language, 'Scan to Verify', 'স্ক্যান করে যাচাই করুন')}
+                          Scan to Verify
                         </span>
                         {marksheetQrUrl ? (
                           <img
                             src={marksheetQrUrl}
-                            alt={tx(
-                              language,
-                              'MarkSheet Verification QR Code',
-                              'নম্বরপত্র যাচাই QR কোড'
-                            )}
+                            alt="MarkSheet Verification QR Code"
                             className="w-20 h-20 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-1"
                           />
                         ) : (
@@ -3296,8 +3274,12 @@ export const ResultsPage: React.FC = () => {
                         {settings.headteacherSignature ? (
                           <img
                             src={settings.headteacherSignature}
-                            alt={tx(language, 'Headteacher Signature', 'প্রধান শিক্ষকের স্বাক্ষর')}
+                            alt="Headteacher Signature"
+                            crossOrigin="anonymous"
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
                             className="max-h-10 object-contain"
                           />
                         ) : (
@@ -3310,15 +3292,13 @@ export const ResultsPage: React.FC = () => {
                         <p className="font-bold text-[#050505] leading-tight">
                           {getLocalizedHeadteacherName(settings)}
                         </p>
-                        <p className="font-semibold text-[#65676B]">
-                          {tx(language, 'Headteacher', 'প্রধান শিক্ষক')}
-                        </p>
+                        <p className="font-semibold text-[#65676B]">Headteacher</p>
                       </div>
                     </div>
                   </div>
                 );
               })()}
-            </>
+              </div>
             </div>
           </div>
         </div>

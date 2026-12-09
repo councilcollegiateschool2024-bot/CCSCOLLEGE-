@@ -9,8 +9,10 @@ import {
   toBanglaDigits,
 } from './utils';
 import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadUniversalBlob,
   downloadUniversalDataUrl,
+  loadSafeCanvasImage,
   renderImageDataUrlToA4PdfDataUrl,
 } from './universalDownload';
 
@@ -298,8 +300,8 @@ export function getCertificateEnglishHeader(settings: SchoolSettings): {
   const schoolName =
     stripEstd(String(settings.schoolName || '')) || 'Council Collegiate School and College';
   const locationLine = 'Council Bazar, Ranishankail, Thakurgaon';
-  const headteacherName =
-    String(settings.headteacherName || '').trim() || 'Md. Sohel Rana';
+  // Official Headteacher name permanently locked for all issued & downloaded Certificates
+  const headteacherName = 'Md Sohel Rana';
 
   return {
     schoolCodeLabel: `School Code: ${schoolCodeVal}`,
@@ -424,15 +426,11 @@ export function buildCertificateBodyContent(
   };
 }
 
-function loadCanvasImage(src?: string): Promise<HTMLImageElement | null> {
-  if (!src) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
+function loadCanvasImage(
+  src?: string,
+  fallbackDataUrl?: string
+): Promise<HTMLImageElement | null> {
+  return loadSafeCanvasImage(src, fallbackDataUrl);
 }
 
 function wrapCanvasText(
@@ -702,7 +700,7 @@ export async function renderLandscapeCertificateAssets(params: {
   drawCorner(W - 74, H - 74, -1, -1);
 
   const [logoImg, sigImg] = await Promise.all([
-    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl)),
+    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
@@ -908,11 +906,11 @@ export async function renderLandscapeCertificateAssets(params: {
   ctx.stroke();
 
   ctx.fillStyle = '#0F172A';
-  ctx.font = '800 20px Inter, sans-serif';
-  ctx.fillText(`Headteacher · ${header.headteacherName}`, htCenterX, sigLineY + 32);
+  ctx.font = '800 21px Inter, sans-serif';
+  ctx.fillText(header.headteacherName, htCenterX, sigLineY + 32);
   ctx.fillStyle = '#475569';
-  ctx.font = '600 16px Inter, sans-serif';
-  ctx.fillText(header.schoolName, htCenterX, sigLineY + 58);
+  ctx.font = '600 15px Inter, sans-serif';
+  ctx.fillText(`Headteacher, ${header.schoolName}`, htCenterX, sigLineY + 58);
 
   return {
     pngDataUrl: canvas.toDataURL('image/png'),
@@ -979,7 +977,7 @@ export async function renderAdmitCardToPngDataUrl(params: {
   ctx.strokeRect(32, 32, W - 64, H - 64);
 
   const [logoImg, sigImg, studentPhotoImg] = await Promise.all([
-    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl)),
+    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
     loadCanvasImage(settings.headteacherSignature),
     loadCanvasImage(student.avatarUrl),
   ]);
@@ -1264,7 +1262,7 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   ctx.strokeRect(32, 32, W - 64, H - 64);
 
   const [logoImg, sigImg] = await Promise.all([
-    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl)),
+    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
     loadCanvasImage(settings.headteacherSignature),
   ]);
 

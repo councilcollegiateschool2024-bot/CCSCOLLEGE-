@@ -16,9 +16,11 @@ import {
   resolveOfficialSubject,
 } from './utils';
 import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   buildSinglePageA4PdfBlobFromJpeg,
   downloadUniversalBlob,
   downloadUniversalDataUrl,
+  loadSafeCanvasImage,
   sanitizeDownloadFilename,
 } from './universalDownload';
 
@@ -263,15 +265,11 @@ export function createEmptySubjectsMap(): Record<string, string> {
   return map;
 }
 
-function loadCanvasImage(src?: string): Promise<HTMLImageElement | null> {
-  if (!src) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
+function loadCanvasImage(
+  src?: string,
+  fallbackDataUrl?: string
+): Promise<HTMLImageElement | null> {
+  return loadSafeCanvasImage(src, fallbackDataUrl);
 }
 
 function wrapCanvasText(
@@ -351,7 +349,7 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   ctx.lineWidth = 1.25;
   ctx.strokeRect(30, 30, width - 60, height - 60);
 
-  const logoImg = await loadCanvasImage(schoolLogoUrl);
+  const logoImg = await loadCanvasImage(schoolLogoUrl, FALLBACK_SCHOOL_LOGO_SVG_DATA_URL);
   const sigImg = await loadCanvasImage(settings.headteacherSignature);
 
   // Logo on top-left
@@ -590,7 +588,7 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   ctx.lineWidth = 1.5;
   ctx.strokeRect(34, 34, width - 68, height - 68);
 
-  const logoImg = await loadCanvasImage(schoolLogoUrl);
+  const logoImg = await loadCanvasImage(schoolLogoUrl, FALLBACK_SCHOOL_LOGO_SVG_DATA_URL);
   const sigImg = await loadCanvasImage(settings.headteacherSignature);
 
   // School Logo on top-left

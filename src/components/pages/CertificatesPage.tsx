@@ -1177,7 +1177,7 @@ export const CertificatesPage: React.FC = () => {
               </div>
 
               <div className="text-center">
-                <div className="w-52 border-b-2 border-[#0F172A] h-11 flex items-end justify-center pb-1">
+                <div className="w-56 border-b-2 border-[#0F172A] h-11 flex items-end justify-center pb-1">
                   {settings.headteacherSignature ? (
                     <img
                       src={settings.headteacherSignature}
@@ -1187,14 +1187,14 @@ export const CertificatesPage: React.FC = () => {
                     />
                   ) : (
                     <span className="italic text-sm text-[#0B3B8C] font-serif">
-                      {englishHeader.headteacherName}
+                      Md Sohel Rana
                     </span>
                   )}
                 </div>
-                <p className="mt-1.5 font-extrabold text-[#0F172A]">
-                  Headteacher · {englishHeader.headteacherName}
+                <p className="mt-1.5 font-extrabold text-[#0F172A]">Md Sohel Rana</p>
+                <p className="text-[11px] font-semibold text-[#475569]">
+                  Headteacher, {englishHeader.schoolName}
                 </p>
-                <p className="text-[11px] text-[#475569]">{englishHeader.schoolName}</p>
               </div>
             </div>
           </div>

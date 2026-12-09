@@ -8,7 +8,6 @@ import {
   ImagePlus,
   Loader2,
   MapPin,
-  Pencil,
   Phone,
   Plus,
   Search,
@@ -19,7 +18,6 @@ import {
   createEmptyAddress,
   formatStructuredAddress,
   hasAddressData,
-  normalizeStructuredAddress,
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import {
@@ -326,51 +324,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleStartEdit = (s: StudentRecord) => {
-    const nextPresent = normalizeStructuredAddress(s.presentAddress);
-    const nextSame = Boolean(s.sameAsPresentAddress);
-    const hasDaf =
-      s.customAdmissionFee !== undefined && s.customAdmissionFee !== null;
-    const hasDmf =
-      s.customMonthlyFee !== undefined && s.customMonthlyFee !== null;
-    setEditingId(s.id);
-    setForm({
-      fullName: s.fullName,
-      fullNameBn: s.fullNameBn || '',
-      fatherName: s.fatherName || '',
-      fatherNameBn: s.fatherNameBn || '',
-      motherName: s.motherName || '',
-      motherNameBn: s.motherNameBn || '',
-      className: CLASS_LIST.includes(s.className as (typeof CLASS_LIST)[number])
-        ? s.className
-        : CLASS_LIST[0],
-      section: s.section || 'A',
-      rollNumber: s.rollNumber,
-      session: s.session || settings.academicSession,
-      guardianName: s.guardianName,
-      phoneCode: s.phoneCode || '+880',
-      phoneNumber: s.phoneNumber || '',
-      address: s.address || '',
-      presentAddress: nextPresent,
-      permanentAddress: nextSame ? nextPresent : normalizeStructuredAddress(s.permanentAddress),
-      sameAsPresentAddress: nextSame,
-      avatarUrl: s.avatarUrl || '',
-      identityDocType: s.identityDocType || 'birth_certificate',
-      identityDoc: s.identityDoc || null,
-      fatherNidDoc: s.fatherNidDoc || null,
-      motherNidDoc: s.motherNidDoc || null,
-      nidDocuments: s.nidDocuments || [],
-      bloodGroup: s.bloodGroup || '',
-      dateOfBirth: s.dateOfBirth || '',
-      gender: s.gender || 'Male',
-      dafEnabled: hasDaf,
-      customAdmissionFee: hasDaf ? String(s.customAdmissionFee) : '',
-      dmfEnabled: hasDmf,
-      customMonthlyFee: hasDmf ? String(s.customMonthlyFee) : '',
-    });
-    setShowForm(true);
   };
 
   return (
@@ -1057,16 +1010,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                             ? tx(language, 'Downloading...', 'ডাউনলোড হচ্ছে...')
                             : tx(language, 'Download QR', 'QR ডাউনলোড')}
                         </button>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(s)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            {tx(language, 'Edit', 'সম্পাদনা')}
-                          </button>
-                        )}
                         {canDelete && (
                           pendingDeleteStudentIds.has(s.id) ? (
                             <span className="min-h-[36px] px-3 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap">

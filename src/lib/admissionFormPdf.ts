@@ -13,21 +13,17 @@ import {
   normalizeOfficialSchoolAddress,
   resolveSchoolLogoUrl,
 } from './utils';
-import { downloadUniversalBlob } from './universalDownload';
+import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  downloadUniversalBlob,
+  loadSafeCanvasImage,
+} from './universalDownload';
 
-function loadCanvasImage(src?: string | null): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const clean = String(src || '').trim();
-    if (!clean) {
-      resolve(null);
-      return;
-    }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = clean;
-  });
+function loadCanvasImage(
+  src?: string | null,
+  fallbackDataUrl?: string
+): Promise<HTMLImageElement | null> {
+  return loadSafeCanvasImage(src, fallbackDataUrl);
 }
 
 function wrapCanvasText(
@@ -393,7 +389,7 @@ export async function renderAdmissionFormA4(
   const headteacherName = settings.headteacherName || '';
 
   const [logoImg, studentPhotoImg, htSignImg] = await Promise.all([
-    loadCanvasImage(resolveSchoolLogoUrl(settings.schoolLogoUrl)),
+    loadCanvasImage(resolveSchoolLogoUrl(settings.schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
     loadCanvasImage(data.studentPhotoUrl),
     loadCanvasImage(settings.headteacherSignature),
   ]);
