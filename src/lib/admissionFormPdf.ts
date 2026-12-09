@@ -15,7 +15,7 @@ import {
 } from './utils';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
-  downloadUniversalBlob,
+  downloadPDF,
   loadSafeCanvasImage,
 } from './universalDownload';
 
@@ -943,10 +943,13 @@ export function downloadAdmissionFormPdf(
   filename: string
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
-  const pdfBlob = createA4PdfBlobFromJpegDataUrl(
-    rendered.jpegDataUrl,
-    rendered.width,
-    rendered.height
+  const sourceImage = rendered.jpegDataUrl || rendered.pngDataUrl;
+  if (!sourceImage) {
+    return Promise.reject(new Error('Rendered admission form image is empty.'));
+  }
+  return downloadPDF(
+    { imageDataUrl: sourceImage, orientation: 'portrait', marginMm: 0 },
+    safeName,
+    { dialogTitle: 'Open or Save Admission Form PDF' }
   );
-  return downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
 }

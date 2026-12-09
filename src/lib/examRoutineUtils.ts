@@ -7,7 +7,6 @@ import {
   type MasterExamRoutineRecord,
   type SchoolSettings,
 } from '../types';
-import { createA4LandscapePdfBlobFromJpegDataUrl } from './documentExport';
 import { fmtDigits, localizeClassName, type AppLang } from './i18n';
 import {
   formatDateDMY,
@@ -17,8 +16,7 @@ import {
 } from './utils';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
-  buildSinglePageA4PdfBlobFromJpeg,
-  downloadUniversalBlob,
+  downloadPDF,
   downloadUniversalDataUrl,
   loadSafeCanvasImage,
   sanitizeDownloadFilename,
@@ -971,13 +969,6 @@ export async function downloadStudentsCopyPng(params: {
   );
 }
 
-function triggerPdfBlobDownload(
-  blob: Blob,
-  filename: string
-): Promise<'shared' | 'downloaded' | 'cancelled'> {
-  return downloadUniversalBlob(blob, filename, 'application/pdf');
-}
-
 export async function downloadTeachersCopyA4Pdf(params: {
   sheet: MasterExamRoutineRecord;
   settings: SchoolSettings;
@@ -989,13 +980,16 @@ export async function downloadTeachersCopyA4Pdf(params: {
     copyType: 'teachers',
   });
   if (!assets) return;
-  const pdfBlob = createA4LandscapePdfBlobFromJpegDataUrl(
-    assets.jpegDataUrl,
-    assets.width,
-    assets.height
-  );
   const filename = buildMasterRoutinePdfFilename(params.sheet.examName);
-  return triggerPdfBlobDownload(pdfBlob, filename);
+  return downloadPDF(
+    {
+      imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
+      orientation: 'landscape',
+      marginMm: 0,
+    },
+    filename,
+    { dialogTitle: 'Open or Save Exam Routine PDF' }
+  );
 }
 
 export const downloadMasterRoutineA4Pdf = downloadTeachersCopyA4Pdf;
@@ -1018,12 +1012,14 @@ export async function downloadStudentsCopyA4Pdf(params: {
     language: params.language,
   });
   if (!assets) return;
-  const pdfBlob = buildSinglePageA4PdfBlobFromJpeg(
-    assets.jpegDataUrl,
-    assets.width,
-    assets.height,
-    'portrait'
-  );
   const filename = buildStudentsCopyPdfFilename(targetClass, params.sheet.examName);
-  return triggerPdfBlobDownload(pdfBlob, filename);
+  return downloadPDF(
+    {
+      imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
+      orientation: 'portrait',
+      marginMm: 0,
+    },
+    filename,
+    { dialogTitle: 'Open or Save Exam Routine PDF' }
+  );
 }

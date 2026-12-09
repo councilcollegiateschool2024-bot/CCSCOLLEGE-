@@ -354,22 +354,29 @@ export const AdmissionPage: React.FC = () => {
     if (cardId) setDownloadingCardId(cardId);
     try {
       const rendered = await renderAdmissionFormA4(pdfInput, settings);
-      downloadAdmissionFormPdf(rendered, buildAdmissionPdfFilename(pdfInput.applicantName));
-      pushToast(
-        'success',
-        tx(
-          language,
-          'Official A4 Admission Form PDF downloaded!',
-          'অফিসিয়াল A4 ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
-        )
+      const outcome = await downloadAdmissionFormPdf(
+        rendered,
+        buildAdmissionPdfFilename(pdfInput.applicantName)
       );
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(
+                language,
+                'Admission Form PDF ready to open or save!',
+                'ভর্তি ফরম PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!'
+              )
+            : tx(
+                language,
+                'Official A4 Admission Form PDF downloaded!',
+                'অফিসিয়াল A4 ভর্তি ফরম PDF ডাউনলোড হয়েছে!'
+              )
+        );
+      }
     } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Unable to generate PDF', 'PDF তৈরি করা যায়নি')
-      );
+      const msg = err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      pushToast('error', `Download error: ${msg}`);
     } finally {
       if (cardId) setDownloadingCardId(null);
     }

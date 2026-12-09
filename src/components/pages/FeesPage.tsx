@@ -33,7 +33,7 @@ import {
   renderFeeReceiptToPdfDataUrl,
   renderFeeReceiptToPngDataUrl,
 } from '../../lib/documentExport';
-import { downloadUniversalDataUrl, shareUniversalFile } from '../../lib/universalDownload';
+import { downloadPDF, shareUniversalFile } from '../../lib/universalDownload';
 import {
   ADMIN_APPROVAL_ALERT_MESSAGES,
   getAdminApprovalAlertMessage,
@@ -804,7 +804,7 @@ export const FeesPage: React.FC = () => {
   const handleDownloadReceiptPdf = async (receipt: FeeReceiptRecord) => {
     setDownloadingReceiptId(receipt.id);
     try {
-      const { pdfDataUrl } = await renderFeeReceiptToPdfDataUrl({
+      const pngDataUrl = await renderFeeReceiptToPngDataUrl({
         receipt,
         settings,
         schoolLogoUrl,
@@ -812,17 +812,26 @@ export const FeesPage: React.FC = () => {
         localizedFeeType: localizeFeeType(receipt.feeType, language),
         localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
       });
+      if (!pngDataUrl) {
+        throw new Error('Could not render receipt image for PDF export.');
+      }
       const pdfName = `${buildReceiptBaseName(receipt)}.pdf`;
-      await downloadUniversalDataUrl(pdfDataUrl, pdfName, 'application/pdf');
-      pushToast(
-        'success',
-        tx(language, 'Fee Money Receipt PDF downloaded!', 'ফি মানি রসিদ PDF ডাউনলোড হয়েছে!')
+      const outcome = await downloadPDF(
+        { imageDataUrl: pngDataUrl, orientation: 'portrait', marginMm: 6 },
+        pdfName,
+        { dialogTitle: 'Open or Save Fee Receipt PDF' }
       );
-    } catch {
-      pushToast(
-        'error',
-        tx(language, 'Could not generate receipt PDF', 'রসিদ PDF তৈরি করা যায়নি')
-      );
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(language, 'Fee Receipt PDF ready to open or save!', 'ফি রসিদ PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!')
+            : tx(language, 'Fee Money Receipt PDF downloaded!', 'ফি মানি রসিদ PDF ডাউনলোড হয়েছে!')
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      pushToast('error', `Download error: ${msg}`);
     } finally {
       setDownloadingReceiptId('');
     }

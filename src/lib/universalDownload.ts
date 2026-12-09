@@ -172,23 +172,37 @@ async function tryCapacitorNativeSaveAndShare(
   filename: string,
   dialogTitle = 'Open or Save File'
 ): Promise<'shared' | 'downloaded' | 'cancelled' | null> {
-  if (!Capacitor.isNativePlatform()) return null;
+  if (!isCapacitorNative()) return null;
   const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
   if (!base64Data) {
     throw new Error('Generated file data is empty.');
   }
 
   const safePath = sanitizeDownloadFilename(filename, 'document.pdf');
-  const savedFile = await Filesystem.writeFile({
-    path: safePath,
-    data: base64Data,
-    directory: Directory.Cache,
-  });
+  let savedUri = '';
+
+  try {
+    const savedFile = await Filesystem.writeFile({
+      path: safePath,
+      data: base64Data,
+      directory: Directory.Cache,
+    });
+    savedUri = savedFile.uri;
+  } catch {
+    // Fallback to Directory.Documents if Cache is unavailable on certain Android builds
+    const savedFile = await Filesystem.writeFile({
+      path: safePath,
+      data: base64Data,
+      directory: Directory.Documents,
+    });
+    savedUri = savedFile.uri;
+  }
 
   try {
     await Share.share({
       title: safePath,
-      url: savedFile.uri,
+      url: savedUri,
+      files: [savedUri],
       dialogTitle,
     });
     return 'shared';
@@ -197,7 +211,20 @@ async function tryCapacitorNativeSaveAndShare(
     if (/cancel|dismiss/i.test(msg)) {
       return 'cancelled';
     }
-    return 'downloaded';
+    try {
+      await Share.share({
+        title: safePath,
+        url: savedUri,
+        dialogTitle,
+      });
+      return 'shared';
+    } catch (retryErr) {
+      const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+      if (/cancel|dismiss/i.test(retryMsg)) {
+        return 'cancelled';
+      }
+      return 'downloaded';
+    }
   }
 }
 
@@ -247,7 +274,7 @@ export async function downloadUniversalFile({
 
   // Only convert to Base64 data URL when needed (Capacitor native, Android WebView, or no blob)
   const needsBase64 =
-    Capacitor.isNativePlatform() || isAndroidWebView() || !workingBlob;
+    isCapacitorNative() || isAndroidWebView() || !workingBlob;
 
   if (needsBase64 && !workingDataUrl && workingBlob) {
     workingDataUrl = await blobToBase64DataUrl(workingBlob, resolvedMime);
@@ -264,7 +291,7 @@ export async function downloadUniversalFile({
   }
 
   // 1. Capacitor Native Android/iOS APK (writes to Directory.Cache & opens Share/Save sheet)
-  if (Capacitor.isNativePlatform() && workingDataUrl) {
+  if (isCapacitorNative() && workingDataUrl) {
     const capacitorOutcome = await tryCapacitorNativeSaveAndShare(
       workingDataUrl,
       safeName,
@@ -346,7 +373,7 @@ export async function shareUniversalFile({
     }
   }
 
-  if (Capacitor.isNativePlatform()) {
+  if (isCapacitorNative()) {
     const resolvedDataUrl =
       dataUrl && dataUrl.startsWith('data:')
         ? dataUrl
@@ -576,6 +603,45 @@ export function isCapacitorNative(): boolean {
   }
 }
 
+const UNSUPPORTED_CSS_COLOR_RE = /(oklch|oklab|lab|lch|color-mix)\(/i;
+
+function scrubUnsupportedColorFunctionsInCssText(cssText: string): string {
+  if (!UNSUPPORTED_CSS_COLOR_RE.test(cssText)) return cssText;
+  // Replace balanced nested parentheses for color-mix(...) / oklch(...) / oklab(...) / lab(...) / lch(...)
+  let out = cssText;
+  let guard = 0;
+  while (UNSUPPORTED_CSS_COLOR_RE.test(out) && guard < 200) {
+    guard += 1;
+    const match = UNSUPPORTED_CSS_COLOR_RE.exec(out);
+    if (!match || match.index === undefined) break;
+    const start = match.index;
+    let depth = 0;
+    let end = start + match[0].length - 1;
+    for (let i = end; i < out.length; i += 1) {
+      if (out[i] === '(') depth += 1;
+      else if (out[i] === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    out = `${out.slice(0, start)}#0f172a${out.slice(end + 1)}`;
+  }
+  return out;
+}
+
+function sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc: Document): void {
+  const styleNodes = Array.from(clonedDoc.querySelectorAll('style'));
+  for (const styleEl of styleNodes) {
+    const raw = styleEl.textContent || '';
+    if (UNSUPPORTED_CSS_COLOR_RE.test(raw)) {
+      styleEl.textContent = scrubUnsupportedColorFunctionsInCssText(raw);
+    }
+  }
+}
+
 function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: HTMLElement): void {
   const view = clonedDoc.defaultView;
   if (!view) return;
@@ -587,13 +653,16 @@ function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: H
     'borderRightColor',
     'borderBottomColor',
     'borderLeftColor',
+    'outlineColor',
+    'textDecorationColor',
+    'caretColor',
   ] as const;
   const nodes: HTMLElement[] = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
   for (const node of nodes) {
     const computed = view.getComputedStyle(node);
     for (const prop of colorProps) {
       const val = computed[prop];
-      if (typeof val === 'string' && /(oklch|oklab|lab|lch|color-mix)\(/i.test(val)) {
+      if (typeof val === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(val)) {
         if (prop === 'backgroundColor') {
           node.style.backgroundColor = '#ffffff';
         } else if (prop === 'color') {
@@ -602,6 +671,22 @@ function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: H
           node.style[prop] = '#cbd5e1';
         }
       }
+    }
+    const shadow = computed.boxShadow;
+    if (typeof shadow === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(shadow)) {
+      node.style.boxShadow = 'none';
+    }
+    const bgImg = computed.backgroundImage;
+    if (typeof bgImg === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(bgImg)) {
+      node.style.backgroundImage = 'none';
+    }
+    const fill = computed.fill;
+    if (typeof fill === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(fill)) {
+      node.style.fill = '#0f172a';
+    }
+    const stroke = computed.stroke;
+    if (typeof stroke === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(stroke)) {
+      node.style.stroke = '#0f172a';
     }
   }
 }
@@ -915,7 +1000,7 @@ async function captureElementInOffscreenA4(
     // 2. Replace unsupported Tailwind v4 oklch/oklab/color-mix values with safe hex
     sanitizeUnsupportedCssColorsForHtml2Canvas(document, offscreenHost);
 
-    // 3. Render with strict CORS-safe html2canvas options
+    // 3. Render with strict CORS-safe html2canvas options + Tailwind v4 CSS sanitizer on clone
     const renderHeight = Math.max(offscreenHost.scrollHeight, offscreenHost.offsetHeight, 400);
     return await html2canvas(offscreenHost, {
       useCORS: true,
@@ -927,6 +1012,10 @@ async function captureElementInOffscreenA4(
       height: renderHeight,
       windowWidth: targetWidth,
       windowHeight: renderHeight,
+      onclone: (clonedDoc, clonedHost) => {
+        sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
+        sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
+      },
     });
   } finally {
     if (offscreenHost.parentNode) {
@@ -1011,40 +1100,34 @@ async function deliverPdfDocument(
   // 1. Capacitor Native Android/iOS APK: write Base64 PDF to Directory.Cache & open Share sheet
   if (isCapacitorNative()) {
     const dataUri = pdf.output('datauristring');
-    const base64Data = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
-    if (!base64Data) {
-      throw new Error('Generated PDF data is empty.');
+    const outcome = await tryCapacitorNativeSaveAndShare(dataUri, safeName, dialogTitle);
+    if (outcome) {
+      return outcome;
     }
-    const savedFile = await Filesystem.writeFile({
-      path: safeName,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
-    try {
-      await Share.share({
-        title: safeName,
-        url: savedFile.uri,
-        dialogTitle,
-      });
-      return 'shared';
-    } catch (shareErr) {
-      const msg = shareErr instanceof Error ? shareErr.message : '';
-      if (/cancel|dismiss/i.test(msg)) {
-        return 'cancelled';
-      }
+  }
+
+  // 2. Native Android WebView JS bridge (only encode Base64 if bridge exists)
+  if (typeof window !== 'undefined' && (window.Android || window.AndroidInterface)) {
+    const pdfDataUri = pdf.output('datauristring');
+    if (tryNativeAndroidBridge(pdfDataUri, safeName, 'application/pdf')) {
       return 'downloaded';
     }
   }
 
-  // 2. Native Android WebView JS bridge (if host WebView exposes one)
-  const pdfDataUri = pdf.output('datauristring');
-  if (tryNativeAndroidBridge(pdfDataUri, safeName, 'application/pdf')) {
-    return 'downloaded';
+  // 3. Legacy Android WebView without Capacitor or JS bridge: Base64 Data URI download
+  if (isAndroidWebView()) {
+    const pdfDataUri = pdf.output('datauristring');
+    return downloadUniversalDataUrl(pdfDataUri, safeName, 'application/pdf');
   }
 
-  // 3. Standard Web browsers (Desktop & Mobile): direct jsPDF download
-  pdf.save(safeName);
-  return 'downloaded';
+  // 4. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox & iFrames): direct jsPDF save with Blob anchor fallback
+  try {
+    pdf.save(safeName);
+    return 'downloaded';
+  } catch {
+    const pdfBlob = pdf.output('blob');
+    return downloadUniversalBlob(pdfBlob, safeName, 'application/pdf');
+  }
 }
 
 /**

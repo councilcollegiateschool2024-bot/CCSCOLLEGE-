@@ -34,6 +34,10 @@ import {
   resolveCertificatePronouns,
   type RenderedLandscapeCertificate,
 } from '../../lib/documentExport';
+import {
+  FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  exportDocumentToPDF,
+} from '../../lib/universalDownload';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import { formatDisplayMobile } from '../../lib/utils';
 import { CLASS_LIST, type CertificateRecord, type StudentRecord } from '../../types';
@@ -513,12 +517,10 @@ export const CertificatesPage: React.FC = () => {
         rendered,
         loading: false,
       }));
-    } catch {
+    } catch (err) {
       setPreviewState((prev) => ({ ...prev, loading: false }));
-      pushToast(
-        'error',
-        tx(language, 'Could not render certificate preview', 'সনদপত্রের প্রিভিউ তৈরি করা যায়নি')
-      );
+      const msg = err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      pushToast('error', `Preview error: ${msg}`);
     }
   };
 
@@ -528,36 +530,45 @@ export const CertificatesPage: React.FC = () => {
 
     setExportBusy(true);
     try {
-      const rendered = await renderLandscapeCertificateAssets({
-        cert: enriched,
-        settings,
-        schoolLogoUrl,
-      });
-      if (rendered.jpegDataUrl) {
-        const outcome = await downloadLandscapeCertificatePdf(rendered, pdfFilename);
-        if (outcome !== 'cancelled') {
-          pushToast(
-            'success',
-            outcome === 'shared'
-              ? tx(
-                  language,
-                  'Certificate PDF ready to open or save!',
-                  'সনদপত্র PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!'
-                )
-              : tx(
-                  language,
-                  `Downloaded successfully! (${formatCertificateRefDisplay(enriched.certificateNo)})`,
-                  `সফলভাবে ডাউনলোড হয়েছে! (${formatCertificateRefDisplay(enriched.certificateNo)})`
-                )
-          );
-        }
+      let outcome: 'shared' | 'downloaded' | 'cancelled' = 'downloaded';
+      try {
+        const rendered = await renderLandscapeCertificateAssets({
+          cert: enriched,
+          settings,
+          schoolLogoUrl,
+        });
+        outcome = await downloadLandscapeCertificatePdf(rendered, pdfFilename);
+      } catch (canvasErr) {
+        // Fallback to direct off-screen DOM capture if Canvas renderer encounters any device issue
+        const certDomEl = document.getElementById('certificate-print-area');
+        if (!certDomEl) throw canvasErr;
+        outcome = await exportDocumentToPDF(certDomEl, pdfFilename, {
+          orientation: 'landscape',
+          minCaptureWidth: 1122,
+          marginMm: 4,
+          multiPage: false,
+          dialogTitle: 'Open or Save Certificate PDF',
+        });
+      }
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(
+                language,
+                'Certificate PDF ready to open or save!',
+                'সনদপত্র PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!'
+              )
+            : tx(
+                language,
+                `Downloaded successfully! (${formatCertificateRefDisplay(enriched.certificateNo)})`,
+                `সফলভাবে ডাউনলোড হয়েছে! (${formatCertificateRefDisplay(enriched.certificateNo)})`
+              )
+        );
       }
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : tx(language, 'Could not download Certificate PDF.', 'সনদপত্র PDF ডাউনলোড করা যায়নি।');
-      pushToast('error', msg);
+      const msg = err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+      pushToast('error', `Download error: ${msg}`);
     } finally {
       setExportBusy(false);
     }
@@ -1084,7 +1095,10 @@ export const CertificatesPage: React.FC = () => {
       {/* Printable Formal A4 Landscape Certificate Preview — Strictly English */}
       {displayCert && displayBody && (
         <div className="overflow-x-auto pb-1">
-          <div className="print-landscape-sheet relative bg-[#FFFDF7] rounded-2xl border-[6px] border-double border-[#0B3B8C] p-6 sm:p-9 shadow-sm min-w-[780px] aspect-[297/210] flex flex-col justify-between print:rounded-none print:shadow-none print:min-w-0">
+          <div
+            id="certificate-print-area"
+            className="print-landscape-sheet relative bg-[#FFFDF7] rounded-2xl border-[6px] border-double border-[#0B3B8C] p-6 sm:p-9 shadow-sm min-w-[780px] aspect-[297/210] flex flex-col justify-between print:rounded-none print:shadow-none print:min-w-0"
+          >
             {/* Inner Gold Ornamental Frame */}
             <div className="pointer-events-none absolute inset-2.5 rounded-xl border-2 border-[#D4A017]" />
             <div className="pointer-events-none absolute inset-4 rounded-lg border border-[#0B3B8C]/25" />
@@ -1108,9 +1122,15 @@ export const CertificatesPage: React.FC = () => {
               <div className="mt-1.5 text-center flex flex-col items-center">
                 <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white p-1 border-2 border-[#D4A017] overflow-hidden shadow-xs">
                   <img
-                    src={schoolLogoUrl}
+                    src={schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
                     alt={englishHeader.schoolName}
+                    data-pdf-logo="true"
+                    crossOrigin="anonymous"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+                    }}
                     className="w-full h-full rounded-full object-contain"
                   />
                 </div>
