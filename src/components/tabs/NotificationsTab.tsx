@@ -1874,11 +1874,6 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                             {tx(language, 'Requested Role', 'পদবি')}
                           </span>
                           <span className="font-bold">{localizeRole(u.role, language)}</span>
-                          {u.designation && (
-                            <span className="block text-[11px] text-[#65676B]">
-                              {u.designation}
-                            </span>
-                          )}
                         </div>
                         <div>
                           <span className="text-[#65676B] block">

@@ -529,7 +529,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                             )}
                           </div>
                           <p className="text-xs text-[#65676B] truncate">
-                            {m.designation} · {localizeRole(m.roleType, language)}
+                            {localizeRole(m.roleType, language)}
+                            {m.qualification ? ` · ${m.qualification}` : ''}
                           </p>
                         </div>
                         {permissions.canViewMobile && (

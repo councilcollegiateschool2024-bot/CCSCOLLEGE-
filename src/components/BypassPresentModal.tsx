@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ShieldAlert, X, UserCheck, AlertCircle } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
-import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
+import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import { compareRollAsc, formatDateDMY, sortPersonnelHeadteacherFirst } from '../lib/utils';
 import { CLASS_LIST } from '../types';
 
@@ -263,7 +263,7 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
                   ) : (
                     activeStaff.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.fullName} ({m.designation || m.roleType})
+                        {m.fullName} ({localizeRole(m.roleType, language)})
                       </option>
                     ))
                   )}

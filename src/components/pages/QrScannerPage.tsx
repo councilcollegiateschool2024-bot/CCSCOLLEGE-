@@ -677,8 +677,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           language === 'bn'
             ? matchedStaff.fullNameBn || matchedStaff.fullName
             : matchedStaff.fullName;
-        const roleLabel =
-          matchedStaff.designation || localizeRole(matchedStaff.roleType, language);
+        const roleLabel = localizeRole(matchedStaff.roleType, language);
         const staffIdLabel = `ID: ${matchedStaff.id}`;
 
         const linkedStaffUser = users.find(
@@ -1207,7 +1206,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     : staff.map((m) => (
                         <option key={m.id} value={m.id}>
                           {language === 'bn' ? m.fullNameBn || m.fullName : m.fullName} (
-                          {m.designation || localizeRole(m.roleType, language)})
+                          {localizeRole(m.roleType, language)})
                         </option>
                       ))}
                 </select>
@@ -1289,7 +1288,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                         : selectedStaff.fullName}
                     </p>
                     <p className="text-xs font-semibold text-emerald-700">
-                      {selectedStaff.designation || localizeRole(selectedStaff.roleType, language)}
+                      {localizeRole(selectedStaff.roleType, language)}
                     </p>
                     {selectedStaff.qualification && (
                       <p className="text-xs text-[#65676B] mt-1">{selectedStaff.qualification}</p>

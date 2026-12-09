@@ -142,6 +142,12 @@ export interface UserProfile {
   subjects?: string[];
   assignedClasses?: string[];
   bio?: string;
+  bloodGroup?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  nidNumber?: string;
+  joiningDate?: string;
+  address?: string;
   guardianName?: string;
   studentClass?: string;
   studentRoll?: string;
@@ -359,11 +365,13 @@ export interface StaffMember {
   motherName?: string;
   motherNameBn?: string;
   roleType: 'headteacher' | 'assistant_headteacher' | 'admin' | 'teacher' | 'staff' | 'accountant';
-  designation: string;
+  designation?: string;
   qualification?: string;
   subjects?: string[];
   assignedClasses?: string[];
   bio?: string;
+  bloodGroup?: string;
+  nidNumber?: string;
   avatarUrl?: string;
   signatureDataUrl?: string;
   address?: string;

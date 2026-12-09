@@ -472,7 +472,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
       kind: 'staff',
       id: st.id,
       name: (isBn && st.fullNameBn ? st.fullNameBn : st.fullName) || st.fullName,
-      subtitle: st.designation || localizeRole(st.roleType, language),
+      subtitle: localizeRole(st.roleType, language),
       phoneDisplay,
       telHref: sanitizeTelHref(rawPhone),
       avatarUrl: st.avatarUrl || linked?.avatarUrl,
@@ -1587,7 +1587,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 </option>
                 {activeStaff.map((st) => {
                   const displayName = isBn && st.fullNameBn ? st.fullNameBn : st.fullName;
-                  const roleText = st.designation || localizeRole(st.roleType, language);
+                  const roleText = localizeRole(st.roleType, language);
                   return (
                     <option key={st.id} value={st.id}>
                       {displayName} — {roleText}

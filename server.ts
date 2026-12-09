@@ -302,6 +302,12 @@ interface StoredUser {
   subjects?: string[];
   assignedClasses?: string[];
   bio?: string;
+  bloodGroup?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  nidNumber?: string;
+  joiningDate?: string;
+  address?: string;
   guardianName?: string;
   studentClass?: string;
   studentRoll?: string;
@@ -860,8 +866,40 @@ function normalizePhoneServer(phoneCode: string, phoneNumber: string): string {
   return `${codePart}${subscriber}`;
 }
 
+function canonicalPhoneKeyServer(rawOrCode: unknown, phoneNumber?: unknown): string {
+  const input =
+    phoneNumber !== undefined
+      ? normalizePhoneServer(String(rawOrCode || '+880'), String(phoneNumber || ''))
+      : String(rawOrCode || '').trim();
+  let digits = input.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length > 10) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('8800') && digits.length === 14 && digits[4] === '1') {
+    return `880${digits.slice(4)}`;
+  }
+  if (digits.startsWith('8801') && digits.length === 13) {
+    return digits;
+  }
+  if (digits.startsWith('01') && digits.length === 11 && /^01[3-9]\d{8}$/.test(digits)) {
+    return `880${digits.slice(1)}`;
+  }
+  if (digits.startsWith('1') && digits.length === 10 && /^1[3-9]\d{8}$/.test(digits)) {
+    return `880${digits}`;
+  }
+  return digits;
+}
+
+function isSamePhoneServer(a?: unknown, b?: unknown): boolean {
+  const ka = canonicalPhoneKeyServer(a ?? '');
+  const kb = canonicalPhoneKeyServer(b ?? '');
+  return Boolean(ka && kb && ka === kb);
+}
+
 function phoneToRegistryId(normalizedPhone: string): string {
-  return `p_${normalizedPhone.replace(/\D/g, '')}`;
+  const key = canonicalPhoneKeyServer(normalizedPhone);
+  return `p_${key || normalizedPhone.replace(/\D/g, '')}`;
 }
 
 function hashPassword(password: string): { salt: string; hash: string } {
@@ -1268,7 +1306,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const norm = rawNorm || normalizePhoneServer(phoneCode, rawLocal);
     if (!norm || norm.length < 10) continue;
 
-    const existing = state.users.find((u) => u.normalizedPhone === norm);
+    const existing = state.users.find((u) => isSamePhoneServer(u.normalizedPhone, norm));
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
       const roleRaw = String(member.roleType || 'teacher');
@@ -1315,6 +1353,9 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         updatedAt: nowIso,
       });
       modified = true;
+    } else if (member.avatarUrl && !existing.avatarUrl) {
+      existing.avatarUrl = String(member.avatarUrl);
+      modified = true;
     }
   }
 
@@ -1328,7 +1369,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const norm = rawNorm || normalizePhoneServer(phoneCode, rawLocal);
     if (!norm || norm.length < 10) continue;
 
-    const existing = state.users.find((u) => u.normalizedPhone === norm);
+    const existing = state.users.find((u) => isSamePhoneServer(u.normalizedPhone, norm));
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
       const uid = `usr_stu_${String(stu.id || generateId('s')).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
@@ -1373,6 +1414,9 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         updatedAt: nowIso,
       });
       modified = true;
+    } else if (stu.avatarUrl && !existing.avatarUrl) {
+      existing.avatarUrl = String(stu.avatarUrl);
+      modified = true;
     }
   }
 
@@ -1409,9 +1453,9 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
 
     const existing = state.staff.find(
       (s) =>
-        String(s.normalizedPhone || '') === u.normalizedPhone ||
+        isSamePhoneServer(s.normalizedPhone, u.normalizedPhone) ||
         (u.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel') ||
-        String(s.ownerId || '') === u.uid && String(s.id || '').startsWith('stf_usr_')
+        (String(s.ownerId || '') === u.uid && String(s.id || '').startsWith('stf_usr_'))
     );
 
     if (!existing) {
@@ -1438,7 +1482,12 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
         ...(u.fatherNameBn ? { fatherNameBn: u.fatherNameBn } : {}),
         ...(u.motherName ? { motherName: u.motherName } : {}),
         ...(u.motherNameBn ? { motherNameBn: u.motherNameBn } : {}),
-        ...(u.presentAddress ? { presentAddress: u.presentAddress, address: formatAddressServer(u.presentAddress) } : {}),
+        ...(u.presentAddress
+          ? { presentAddress: u.presentAddress, address: u.address || formatAddressServer(u.presentAddress) }
+          : u.address
+            ? { address: u.address }
+            : {}),
+        ...(u.bloodGroup ? { bloodGroup: u.bloodGroup } : {}),
         ...(u.permanentAddress ? { permanentAddress: u.permanentAddress } : {}),
         ...(u.sameAsPresentAddress !== undefined ? { sameAsPresentAddress: Boolean(u.sameAsPresentAddress) } : {}),
         ...(u.identityDocType ? { identityDocType: u.identityDocType } : {}),
@@ -1492,7 +1541,7 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
         u.signatureDataUrl = String(existing.signatureDataUrl);
         modified = true;
       }
-      const mirrorStrFields = ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn'] as const;
+      const mirrorStrFields = ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn', 'bloodGroup', 'address'] as const;
       for (const f of mirrorStrFields) {
         const uVal = u[f];
         const sVal = typeof existing[f] === 'string' ? (existing[f] as string) : '';
@@ -2198,39 +2247,124 @@ function isStaffOrAbove(u: StoredUser): boolean {
   );
 }
 
-function isDuplicatePhoneInDb(normalized: string, excludeEntityId?: string): string | null {
-  if (!normalized || normalized.length < 6) return null;
-  const regId = phoneToRegistryId(normalized);
-  const regMatch = dbState.phoneRegistry.find(
-    (r) => r.id === regId && r.entityId !== excludeEntityId
-  );
-  if (regMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already registered to another ${String(regMatch.entityType)} record.`;
+function buildExcludeIdSet(excludeEntityIds?: string | string[] | Set<string>): Set<string> {
+  const set = new Set<string>();
+  if (!excludeEntityIds) return set;
+  if (typeof excludeEntityIds === 'string') {
+    if (excludeEntityIds.trim()) set.add(excludeEntityIds.trim());
+    return set;
   }
+  for (const id of excludeEntityIds) {
+    const clean = String(id || '').trim();
+    if (clean) set.add(clean);
+  }
+  return set;
+}
+
+function isEntityActiveInDb(entityId: string): boolean {
+  const cleanId = String(entityId || '').trim();
+  if (!cleanId) return false;
+  if (dbState.users.some((u) => u.uid === cleanId || u.id === cleanId)) return true;
+  if (dbState.students.some((s) => String(s.id || '') === cleanId)) return true;
+  if (dbState.staff.some((s) => String(s.id || '') === cleanId)) return true;
+  if (
+    dbState.admissions.some(
+      (a) => String(a.id || '') === cleanId && String(a.status || 'pending') === 'pending'
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDuplicatePhoneInDb(
+  normalized: string,
+  excludeEntityIds?: string | string[] | Set<string>
+): string | null {
+  const targetKey = canonicalPhoneKeyServer(normalized);
+  if (!targetKey || targetKey.length < 6) return null;
+  const excludeSet = buildExcludeIdSet(excludeEntityIds);
+
+  // Check active user accounts (excluding the user being edited and their linked IDs)
   const userMatch = dbState.users.find(
-    (u) => u.normalizedPhone === normalized && u.uid !== excludeEntityId
+    (u) =>
+      !excludeSet.has(u.uid) &&
+      !excludeSet.has(u.id) &&
+      isSamePhoneServer(
+        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+        normalized
+      )
   );
   if (userMatch) {
     return `Duplicate mobile number blocked: ${normalized} is already registered to another account.`;
   }
+
+  // Check active student records (excluding self & linked IDs)
   const studentMatch = dbState.students.find(
-    (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+    (s) =>
+      !excludeSet.has(String(s.id || '')) &&
+      isSamePhoneServer(
+        s.normalizedPhone ||
+          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+        normalized
+      )
   );
   if (studentMatch) {
     return `Duplicate mobile number blocked: ${normalized} is already used by student ${String(studentMatch.fullName)}.`;
   }
+
+  // Check active staff records (excluding self & linked IDs)
   const staffMatch = dbState.staff.find(
-    (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+    (s) =>
+      !excludeSet.has(String(s.id || '')) &&
+      isSamePhoneServer(
+        s.normalizedPhone ||
+          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+        normalized
+      )
   );
   if (staffMatch) {
     return `Duplicate mobile number blocked: ${normalized} is already used by ${String(staffMatch.fullName)}.`;
   }
+
+  // Only pending admissions can hold a phone reservation (approved/deleted admissions never block)
   const admMatch = dbState.admissions.find(
-    (a) => a.normalizedPhone === normalized && a.id !== excludeEntityId
+    (a) =>
+      String(a.status || 'pending') === 'pending' &&
+      !excludeSet.has(String(a.id || '')) &&
+      isSamePhoneServer(
+        a.normalizedPhone ||
+          normalizePhoneServer(String(a.phoneCode || '+880'), String(a.phoneNumber || '')),
+        normalized
+      )
   );
   if (admMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already used in an admission application.`;
+    return `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`;
   }
+
+  // Auto-prune any orphaned phoneRegistry entries left behind by deleted records
+  const regId = phoneToRegistryId(normalized);
+  const matchingLocks = dbState.phoneRegistry.filter(
+    (r) => r.id === regId || isSamePhoneServer(r.normalizedPhone, normalized)
+  );
+  if (matchingLocks.length > 0) {
+    const staleLockIds = new Set<string>();
+    for (const lock of matchingLocks) {
+      const lockEntityId = String(lock.entityId || '');
+      if (excludeSet.has(lockEntityId)) continue;
+      if (!isEntityActiveInDb(lockEntityId)) {
+        staleLockIds.add(String(lock.id || ''));
+        continue;
+      }
+      return `Duplicate mobile number blocked: ${normalized} is already registered to another ${String(lock.entityType)} record.`;
+    }
+    if (staleLockIds.size > 0) {
+      dbState.phoneRegistry = dbState.phoneRegistry.filter(
+        (r) => !staleLockIds.has(String(r.id || ''))
+      );
+    }
+  }
+
   return null;
 }
 
@@ -2242,7 +2376,9 @@ function registerPhoneInDb(
 ): void {
   if (!normalized) return;
   const regId = phoneToRegistryId(normalized);
-  dbState.phoneRegistry = dbState.phoneRegistry.filter((r) => r.id !== regId);
+  dbState.phoneRegistry = dbState.phoneRegistry.filter(
+    (r) => r.id !== regId && !isSamePhoneServer(r.normalizedPhone, normalized)
+  );
   dbState.phoneRegistry.push({
     id: regId,
     normalizedPhone: normalized,
@@ -2254,10 +2390,20 @@ function registerPhoneInDb(
   });
 }
 
-function releasePhoneInDb(normalized?: string): void {
-  if (!normalized) return;
-  const regId = phoneToRegistryId(normalized);
-  dbState.phoneRegistry = dbState.phoneRegistry.filter((r) => r.id !== regId);
+function releasePhoneInDb(normalized?: string, entityIds?: string | string[]): void {
+  const cleanNorm = String(normalized || '').trim();
+  const idSet = buildExcludeIdSet(entityIds);
+  if (!cleanNorm && idSet.size === 0) return;
+  const regId = cleanNorm ? phoneToRegistryId(cleanNorm) : '';
+  dbState.phoneRegistry = dbState.phoneRegistry.filter((r) => {
+    if (cleanNorm && (r.id === regId || isSamePhoneServer(r.normalizedPhone, cleanNorm))) {
+      return false;
+    }
+    if (idSet.size > 0 && idSet.has(String(r.entityId || ''))) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function pushNotificationInDb(
@@ -3058,46 +3204,47 @@ function buildApiRouter(): express.Router {
     const studentClass = String(body.studentClass || '').trim().slice(0, 40);
     const studentRoll = String(body.studentRoll || '').trim().slice(0, 30);
 
-    // Strictly allow ONLY Teacher, Staff, and For my child (student) self-registration
-    const allowedSelfRoles: Array<'teacher' | 'staff' | 'student'> = ['teacher', 'staff', 'student'];
-    if (!allowedSelfRoles.includes(requestedRoleRaw as 'teacher' | 'staff' | 'student')) {
-      res.status(400).json({ error: 'Please select a valid Account Type (Teacher, Staff, or For my child).' });
+    // Allow Student, Teacher, Headteacher, Admin (and legacy Staff) self-registration into approval queue
+    const allowedSelfRoles: Array<'student' | 'teacher' | 'headteacher' | 'admin' | 'staff'> = [
+      'student',
+      'teacher',
+      'headteacher',
+      'admin',
+      'staff',
+    ];
+    if (
+      !allowedSelfRoles.includes(
+        requestedRoleRaw as 'student' | 'teacher' | 'headteacher' | 'admin' | 'staff'
+      )
+    ) {
+      res.status(400).json({
+        error: 'Please select a valid Role (Student, Teacher, Headteacher, or Admin).',
+      });
       return;
     }
-    const assignedRole = requestedRoleRaw as 'teacher' | 'staff' | 'student';
+    const assignedRole = requestedRoleRaw as
+      | 'student'
+      | 'teacher'
+      | 'headteacher'
+      | 'admin'
+      | 'staff';
 
-    if (fullName.length < 2) {
+    if (fullName.length < 2 || !/^[A-Za-z\s.-]+$/.test(fullName) || !/[A-Za-z]{2,}/.test(fullName)) {
       res.status(400).json({
-        error:
-          assignedRole === 'student'
-            ? "Please enter the child's / student's full name."
-            : 'Please enter your full name.',
+        error: 'Full Name must contain English letters only (A-Z, spaces, dots, or hyphens).',
       });
       return;
     }
 
-    if (assignedRole === 'teacher' && designationInput.length < 2) {
-      res.status(400).json({ error: 'Please enter your Designation / Subject.' });
-      return;
-    }
-    if (assignedRole === 'staff' && designationInput.length < 2) {
-      res.status(400).json({ error: 'Please enter your Staff Role / Position.' });
-      return;
-    }
-    if (assignedRole === 'student') {
-      if (!studentClass || !isValidClassName(studentClass)) {
-        res.status(400).json({ error: "Please select a valid Class (Play, Nursery, One, Two, Three, Four, or Five)." });
-        return;
-      }
-      if (guardianName.length < 2) {
-        res.status(400).json({ error: "Please enter the Guardian's Name." });
-        return;
-      }
-    }
-
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
-    if (!normalizedPhone || normalizedPhone.length < 10) {
-      res.status(400).json({ error: 'Please enter a valid mobile number (e.g. 01712345678).' });
+    const isValidBdMobile =
+      phoneCode === '+880'
+        ? /^\+8801[3-9]\d{8}$/.test(normalizedPhone)
+        : normalizedPhone.length >= 10;
+    if (!normalizedPhone || !isValidBdMobile) {
+      res.status(400).json({
+        error: 'Please enter a valid 11-digit Bangladeshi mobile number (e.g. 01712345678).',
+      });
       return;
     }
     if (password.length < 6 || password.length > 128) {
@@ -3105,18 +3252,24 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    // Check if the mobile number already exists in the Students Directory or Teachers & Staff Directory
+    // Check if the mobile number already exists in the active Students Directory or Teachers & Staff Directory
     const inStudentDirectory = dbState.students.some(
       (s) =>
         String(s.status || 'active') !== 'alumni' &&
-        (String(s.normalizedPhone || '') === normalizedPhone ||
-          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')) === normalizedPhone)
+        isSamePhoneServer(
+          s.normalizedPhone ||
+            normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+          normalizedPhone
+        )
     );
     const inStaffDirectory = dbState.staff.some(
       (s) =>
         String(s.status || 'active') === 'active' &&
-        (String(s.normalizedPhone || '') === normalizedPhone ||
-          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')) === normalizedPhone)
+        isSamePhoneServer(
+          s.normalizedPhone ||
+            normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+          normalizedPhone
+        )
     );
 
     if (inStudentDirectory || inStaffDirectory) {
@@ -3130,8 +3283,13 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    // Block duplicate registrations across normalized phone formats (017..., 17..., +88017...)
-    const existingAccount = dbState.users.find((u) => u.normalizedPhone === normalizedPhone);
+    // Block duplicate registrations ONLY against currently active accounts (deleted accounts & orphaned locks never block)
+    const existingAccount = dbState.users.find((u) =>
+      isSamePhoneServer(
+        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+        normalizedPhone
+      )
+    );
     if (existingAccount) {
       const isDirectoryProvisioned =
         existingAccount.uid.startsWith('usr_stu_') || existingAccount.uid.startsWith('usr_stf_');
@@ -3142,6 +3300,9 @@ function buildApiRouter(): express.Router {
       });
       return;
     }
+
+    // Clean any orphaned phoneRegistry lock for this number before creating the fresh account
+    releasePhoneInDb(normalizedPhone);
 
     const uid = generateId('usr');
     const nowIso = new Date().toISOString();
@@ -3187,11 +3348,14 @@ function buildApiRouter(): express.Router {
       phoneCode,
       phoneNumber: cleanSubscriber,
       normalizedPhone,
-      designation:
-        assignedRole === 'student' ? 'Guardian / Student' : designationInput,
+      designation: '',
       qualification: '',
       ...(assignedRole === 'student'
-        ? { guardianName, studentClass, studentRoll }
+        ? {
+            ...(guardianName ? { guardianName } : {}),
+            ...(studentClass ? { studentClass } : {}),
+            ...(studentRoll ? { studentRoll } : {}),
+          }
         : {}),
       ...(presentAddress ? { presentAddress } : {}),
       ...(permanentAddress ? { permanentAddress } : {}),
@@ -3220,10 +3384,17 @@ function buildApiRouter(): express.Router {
       registerPhoneInDb(normalizedPhone, 'user', uid, uid);
     }
 
-    const notifMessage =
+    const roleDisplayName =
       assignedRole === 'student'
-        ? `${guardianName} registered for child ${fullName} (${studentClass}${studentRoll ? `, Roll ${studentRoll}` : ''}, ${normalizedPhone}) and awaits Headteacher/Admin approval.`
-        : `${fullName} (${designationInput}, ${normalizedPhone}) registered as ${assignedRole === 'teacher' ? 'Teacher' : 'Staff'} and awaits Headteacher/Admin approval.`;
+        ? 'Student'
+        : assignedRole === 'headteacher'
+          ? 'Headteacher'
+          : assignedRole === 'admin'
+            ? 'Admin'
+            : assignedRole === 'teacher'
+              ? 'Teacher'
+              : 'Staff';
+    const notifMessage = `${fullName} (${normalizedPhone}) registered as ${roleDisplayName} and awaits Headteacher/Admin approval.`;
 
     pushNotificationInDb(
       'New Account Approval Request',
@@ -3908,7 +4079,13 @@ function buildApiRouter(): express.Router {
     const normalizedPhone = phoneNumber ? normalizePhoneServer(phoneCode, phoneNumber) : '';
     if (normalizedPhone) {
       const conflict = dbState.users.find(
-        (u) => u.normalizedPhone === normalizedPhone && u.uid !== verifiedUid
+        (u) =>
+          u.uid !== verifiedUid &&
+          u.id !== verifiedUid &&
+          isSamePhoneServer(
+            u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+            normalizedPhone
+          )
       );
       if (conflict) {
         res.status(409).json({
@@ -4900,24 +5077,40 @@ function buildApiRouter(): express.Router {
         }
 
         case 'updateOwnProfile': {
-          if (user.role === 'student') {
-            res.status(403).json({
-              error: 'Student profiles are strictly read-only and cannot be edited or modified.',
-            });
-            return;
-          }
+          const isStudentRole = user.role === 'student';
           const prevNorm = user.normalizedPhone;
           const newCode = String(payload.phoneCode ?? user.phoneCode ?? '+880').slice(0, 10);
           const newNum = String(payload.phoneNumber ?? user.phoneNumber ?? '').slice(0, 24);
           const newNorm = newNum ? normalizePhoneServer(newCode, newNum) : '';
 
-          if (newNorm && newNorm !== user.normalizedPhone) {
-            const dup = isDuplicatePhoneInDb(newNorm, user.uid);
+          if (newNorm && !isSamePhoneServer(newNorm, prevNorm)) {
+            const ownExcludeIds: string[] = [user.uid, user.id];
+            for (const s of dbState.staff) {
+              if (
+                (prevNorm && isSamePhoneServer(s.normalizedPhone, prevNorm)) ||
+                String(s.id || '') === `stf_usr_${user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+                (user.uid === 'core_headteacher_sohel' && String(s.id || '') === 'stf_headteacher_sohel') ||
+                user.uid === `usr_stf_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+              ) {
+                ownExcludeIds.push(String(s.id || ''));
+              }
+            }
+            if (isStudentRole) {
+              for (const stu of dbState.students) {
+                if (
+                  (prevNorm && isSamePhoneServer(stu.normalizedPhone, prevNorm)) ||
+                  user.uid === `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+                ) {
+                  ownExcludeIds.push(String(stu.id || ''));
+                }
+              }
+            }
+            const dup = isDuplicatePhoneInDb(newNorm, ownExcludeIds);
             if (dup) {
               res.status(409).json({ error: dup });
               return;
             }
-            if (user.normalizedPhone) releasePhoneInDb(user.normalizedPhone);
+            if (prevNorm) releasePhoneInDb(prevNorm, ownExcludeIds);
             registerPhoneInDb(newNorm, 'user', user.uid, user.uid);
           }
 
@@ -4933,6 +5126,7 @@ function buildApiRouter(): express.Router {
             user.usingDefaultPassword = false;
           }
 
+          // Personal details editable by ALL roles (including Student)
           if (typeof payload.fullName === 'string' && payload.fullName.trim()) {
             user.fullName = payload.fullName.trim().slice(0, 120);
           }
@@ -4941,8 +5135,30 @@ function buildApiRouter(): express.Router {
           if (typeof payload.fatherNameBn === 'string') user.fatherNameBn = payload.fatherNameBn.trim().slice(0, 120);
           if (typeof payload.motherName === 'string') user.motherName = payload.motherName.trim().slice(0, 120);
           if (typeof payload.motherNameBn === 'string') user.motherNameBn = payload.motherNameBn.trim().slice(0, 120);
+          if (typeof payload.guardianName === 'string') user.guardianName = payload.guardianName.trim().slice(0, 120);
+          if (typeof payload.email === 'string') {
+            const trimmedEmail = payload.email.trim().slice(0, 160);
+            if (trimmedEmail && trimmedEmail.includes('@')) {
+              user.email = trimmedEmail;
+            }
+          }
+          if (typeof payload.bloodGroup === 'string') {
+            user.bloodGroup = payload.bloodGroup.trim().slice(0, 10);
+          }
+          if (typeof payload.dateOfBirth === 'string') {
+            user.dateOfBirth = payload.dateOfBirth.trim().slice(0, 24);
+          }
+          if (typeof payload.gender === 'string') {
+            user.gender = payload.gender.trim().slice(0, 20);
+          }
+          if (typeof payload.bio === 'string') user.bio = payload.bio.trim().slice(0, 500);
+          if (typeof payload.address === 'string') user.address = payload.address.trim().slice(0, 320);
           if (payload.presentAddress !== undefined) {
             user.presentAddress = sanitizeAddressServer(payload.presentAddress);
+            if (user.presentAddress && typeof payload.address !== 'string') {
+              const formatted = formatAddressServer(user.presentAddress);
+              if (formatted) user.address = formatted;
+            }
           }
           if (payload.sameAsPresentAddress !== undefined) {
             user.sameAsPresentAddress = Boolean(payload.sameAsPresentAddress);
@@ -4952,27 +5168,7 @@ function buildApiRouter(): express.Router {
               ? user.presentAddress
               : sanitizeAddressServer(payload.permanentAddress);
           }
-          if (payload.identityDocType !== undefined) {
-            user.identityDocType = sanitizeIdentityDocTypeServer(payload.identityDocType);
-          }
-          if (payload.identityDoc !== undefined) {
-            user.identityDoc = payload.identityDoc === null ? null : sanitizeDocumentServer(payload.identityDoc, nowIso);
-          }
-          if (payload.fatherNidDoc !== undefined) {
-            user.fatherNidDoc = payload.fatherNidDoc === null ? null : sanitizeDocumentServer(payload.fatherNidDoc, nowIso);
-          }
-          if (payload.motherNidDoc !== undefined) {
-            user.motherNidDoc = payload.motherNidDoc === null ? null : sanitizeDocumentServer(payload.motherNidDoc, nowIso);
-          }
-          if (payload.nidDocuments !== undefined) {
-            user.nidDocuments = sanitizeDocumentListServer(payload.nidDocuments, nowIso);
-          }
-          if (payload.academicCertificates !== undefined) {
-            user.academicCertificates = sanitizeDocumentListServer(payload.academicCertificates, nowIso);
-          }
-          if (payload.trainingCertificates !== undefined) {
-            user.trainingCertificates = sanitizeDocumentListServer(payload.trainingCertificates, nowIso);
-          }
+          if (typeof payload.avatarUrl === 'string') user.avatarUrl = payload.avatarUrl.slice(0, 160000);
 
           user.phoneCode = newCode;
           user.phoneNumber =
@@ -4980,73 +5176,144 @@ function buildApiRouter(): express.Router {
               ? newNorm.slice(newCode.length)
               : newNum.replace(/\D/g, '').replace(/^0+/, '');
           if (newNorm) user.normalizedPhone = newNorm;
-          if (typeof payload.designation === 'string') user.designation = payload.designation.slice(0, 100);
-          if (typeof payload.qualification === 'string') user.qualification = payload.qualification.slice(0, 160);
-          if (typeof payload.bio === 'string') user.bio = payload.bio.trim().slice(0, 500);
-          if (typeof payload.avatarUrl === 'string') user.avatarUrl = payload.avatarUrl.slice(0, 160000);
-          if (Array.isArray(payload.subjects)) {
-            user.subjects = payload.subjects
-              .map((s) => String(s || '').trim().slice(0, 60))
-              .filter(Boolean)
-              .slice(0, 10);
-          }
-          if (Array.isArray(payload.assignedClasses)) {
-            user.assignedClasses = payload.assignedClasses
-              .map((c) => String(c || '').trim().slice(0, 40))
-              .filter(Boolean)
-              .slice(0, 15);
-          }
-          if (typeof payload.signatureDataUrl === 'string') {
-            user.signatureDataUrl = payload.signatureDataUrl.slice(0, 120000);
-            if (isHeadteacher(user)) {
-              dbState.settings.headteacherSignature = user.signatureDataUrl;
+
+          // Professional & credential fields editable only by non-student roles (Admin, Headteacher, Teacher, Staff, Accountant)
+          if (!isStudentRole) {
+            if (payload.identityDocType !== undefined) {
+              user.identityDocType = sanitizeIdentityDocTypeServer(payload.identityDocType);
+            }
+            if (payload.identityDoc !== undefined) {
+              user.identityDoc = payload.identityDoc === null ? null : sanitizeDocumentServer(payload.identityDoc, nowIso);
+            }
+            if (payload.fatherNidDoc !== undefined) {
+              user.fatherNidDoc = payload.fatherNidDoc === null ? null : sanitizeDocumentServer(payload.fatherNidDoc, nowIso);
+            }
+            if (payload.motherNidDoc !== undefined) {
+              user.motherNidDoc = payload.motherNidDoc === null ? null : sanitizeDocumentServer(payload.motherNidDoc, nowIso);
+            }
+            if (payload.nidDocuments !== undefined) {
+              user.nidDocuments = sanitizeDocumentListServer(payload.nidDocuments, nowIso);
+            }
+            if (payload.academicCertificates !== undefined) {
+              user.academicCertificates = sanitizeDocumentListServer(payload.academicCertificates, nowIso);
+            }
+            if (payload.trainingCertificates !== undefined) {
+              user.trainingCertificates = sanitizeDocumentListServer(payload.trainingCertificates, nowIso);
+            }
+            if (typeof payload.qualification === 'string') user.qualification = payload.qualification.slice(0, 160);
+            if (typeof payload.nidNumber === 'string') user.nidNumber = payload.nidNumber.trim().slice(0, 40);
+            if (typeof payload.joiningDate === 'string') user.joiningDate = payload.joiningDate.trim().slice(0, 24);
+            if (Array.isArray(payload.subjects)) {
+              user.subjects = payload.subjects
+                .map((s) => String(s || '').trim().slice(0, 60))
+                .filter(Boolean)
+                .slice(0, 10);
+            }
+            if (Array.isArray(payload.assignedClasses)) {
+              user.assignedClasses = payload.assignedClasses
+                .map((c) => String(c || '').trim().slice(0, 40))
+                .filter(Boolean)
+                .slice(0, 15);
+            }
+            if (typeof payload.signatureDataUrl === 'string') {
+              user.signatureDataUrl = payload.signatureDataUrl.slice(0, 120000);
+              if (isHeadteacher(user)) {
+                dbState.settings.headteacherSignature = user.signatureDataUrl;
+                dbState.settings.headteacherName = user.fullName;
+                if (user.fullNameBn) dbState.settings.headteacherNameBn = user.fullNameBn;
+              }
+            } else if (isHeadteacher(user)) {
               dbState.settings.headteacherName = user.fullName;
               if (user.fullNameBn) dbState.settings.headteacherNameBn = user.fullNameBn;
             }
-          } else if (isHeadteacher(user)) {
-            dbState.settings.headteacherName = user.fullName;
-            if (user.fullNameBn) dbState.settings.headteacherNameBn = user.fullNameBn;
           }
+
+          // Institutional fields (role, status, studentClass, studentRoll, schoolId) remain strictly protected from self-edit
           user.updatedAt = nowIso;
 
           // Mirror saved profile changes onto linked Teachers & Staff directory card immediately
-          const linkedStaff = dbState.staff.find(
-            (s) =>
-              String(s.normalizedPhone || '') === prevNorm ||
-              String(s.normalizedPhone || '') === user.normalizedPhone ||
-              (user.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel')
-          );
-          if (linkedStaff) {
-            linkedStaff.fullName = user.fullName;
-            if (user.fullNameBn !== undefined) linkedStaff.fullNameBn = user.fullNameBn;
-            if (user.fatherName !== undefined) linkedStaff.fatherName = user.fatherName;
-            if (user.fatherNameBn !== undefined) linkedStaff.fatherNameBn = user.fatherNameBn;
-            if (user.motherName !== undefined) linkedStaff.motherName = user.motherName;
-            if (user.motherNameBn !== undefined) linkedStaff.motherNameBn = user.motherNameBn;
-            if (user.presentAddress !== undefined) {
-              linkedStaff.presentAddress = user.presentAddress;
-              linkedStaff.address = formatAddressServer(user.presentAddress);
+          if (!isStudentRole) {
+            const linkedStaff = dbState.staff.find(
+              (s) =>
+                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
+                (user.normalizedPhone && String(s.normalizedPhone || '') === user.normalizedPhone) ||
+                String(s.ownerId || '') === user.uid ||
+                (user.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel')
+            );
+            if (linkedStaff) {
+              linkedStaff.fullName = user.fullName;
+              if (user.fullNameBn !== undefined) linkedStaff.fullNameBn = user.fullNameBn;
+              if (user.fatherName !== undefined) linkedStaff.fatherName = user.fatherName;
+              if (user.fatherNameBn !== undefined) linkedStaff.fatherNameBn = user.fatherNameBn;
+              if (user.motherName !== undefined) linkedStaff.motherName = user.motherName;
+              if (user.motherNameBn !== undefined) linkedStaff.motherNameBn = user.motherNameBn;
+              if (user.bloodGroup !== undefined) linkedStaff.bloodGroup = user.bloodGroup;
+              if (user.email && !user.email.endsWith('@ccs.school')) linkedStaff.email = user.email;
+              if (user.presentAddress !== undefined) {
+                linkedStaff.presentAddress = user.presentAddress;
+                linkedStaff.address = user.address || formatAddressServer(user.presentAddress);
+              } else if (user.address !== undefined) {
+                linkedStaff.address = user.address;
+              }
+              if (user.permanentAddress !== undefined) linkedStaff.permanentAddress = user.permanentAddress;
+              if (user.sameAsPresentAddress !== undefined) linkedStaff.sameAsPresentAddress = user.sameAsPresentAddress;
+              if (user.identityDocType !== undefined) linkedStaff.identityDocType = user.identityDocType;
+              if (payload.identityDoc !== undefined) linkedStaff.identityDoc = user.identityDoc;
+              if (payload.nidDocuments !== undefined) linkedStaff.nidDocuments = user.nidDocuments;
+              if (payload.academicCertificates !== undefined) linkedStaff.academicCertificates = user.academicCertificates;
+              if (payload.trainingCertificates !== undefined) linkedStaff.trainingCertificates = user.trainingCertificates;
+              linkedStaff.qualification = user.qualification || '';
+              if (user.nidNumber !== undefined) linkedStaff.nidNumber = user.nidNumber;
+              if (user.joiningDate !== undefined) linkedStaff.joiningDate = user.joiningDate;
+              linkedStaff.phoneCode = user.phoneCode;
+              linkedStaff.phoneNumber = user.phoneNumber;
+              linkedStaff.normalizedPhone = user.normalizedPhone;
+              if (typeof payload.avatarUrl === 'string') linkedStaff.avatarUrl = user.avatarUrl;
+              if (typeof payload.signatureDataUrl === 'string') linkedStaff.signatureDataUrl = user.signatureDataUrl;
+              if (typeof payload.bio === 'string') linkedStaff.bio = user.bio || '';
+              if (Array.isArray(payload.subjects)) linkedStaff.subjects = user.subjects || [];
+              if (Array.isArray(payload.assignedClasses)) {
+                linkedStaff.assignedClasses = user.assignedClasses || [];
+              }
+              linkedStaff.updatedAt = nowIso;
             }
-            if (user.permanentAddress !== undefined) linkedStaff.permanentAddress = user.permanentAddress;
-            if (user.sameAsPresentAddress !== undefined) linkedStaff.sameAsPresentAddress = user.sameAsPresentAddress;
-            if (user.identityDocType !== undefined) linkedStaff.identityDocType = user.identityDocType;
-            if (payload.identityDoc !== undefined) linkedStaff.identityDoc = user.identityDoc;
-            if (payload.nidDocuments !== undefined) linkedStaff.nidDocuments = user.nidDocuments;
-            if (payload.academicCertificates !== undefined) linkedStaff.academicCertificates = user.academicCertificates;
-            if (payload.trainingCertificates !== undefined) linkedStaff.trainingCertificates = user.trainingCertificates;
-            if (user.designation) linkedStaff.designation = user.designation;
-            linkedStaff.qualification = user.qualification || '';
-            linkedStaff.phoneCode = user.phoneCode;
-            linkedStaff.phoneNumber = user.phoneNumber;
-            linkedStaff.normalizedPhone = user.normalizedPhone;
-            if (typeof payload.avatarUrl === 'string') linkedStaff.avatarUrl = user.avatarUrl;
-            if (typeof payload.signatureDataUrl === 'string') linkedStaff.signatureDataUrl = user.signatureDataUrl;
-            if (typeof payload.bio === 'string') linkedStaff.bio = user.bio || '';
-            if (Array.isArray(payload.subjects)) linkedStaff.subjects = user.subjects || [];
-            if (Array.isArray(payload.assignedClasses)) {
-              linkedStaff.assignedClasses = user.assignedClasses || [];
+          }
+
+          // Mirror saved student personal details onto linked Student record(s) (never touching class, section, roll, status, or fees)
+          if (isStudentRole) {
+            const linkedStudents = dbState.students.filter(
+              (s) =>
+                String(s.ownerId || '') === user.uid ||
+                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
+                (user.normalizedPhone && String(s.normalizedPhone || '') === user.normalizedPhone)
+            );
+            for (const stu of linkedStudents) {
+              stu.fullName = user.fullName;
+              if (user.fullNameBn !== undefined) stu.fullNameBn = user.fullNameBn;
+              if (user.fatherName !== undefined) stu.fatherName = user.fatherName;
+              if (user.fatherNameBn !== undefined) stu.fatherNameBn = user.fatherNameBn;
+              if (user.motherName !== undefined) stu.motherName = user.motherName;
+              if (user.motherNameBn !== undefined) stu.motherNameBn = user.motherNameBn;
+              if (user.guardianName !== undefined && user.guardianName.trim()) {
+                stu.guardianName = user.guardianName.trim();
+              }
+              if (user.bloodGroup !== undefined) stu.bloodGroup = user.bloodGroup;
+              if (user.dateOfBirth !== undefined) stu.dateOfBirth = user.dateOfBirth;
+              if (user.gender !== undefined) stu.gender = user.gender;
+              stu.phoneCode = user.phoneCode;
+              stu.phoneNumber = user.phoneNumber;
+              stu.normalizedPhone = user.normalizedPhone;
+              if (user.presentAddress !== undefined) {
+                stu.presentAddress = user.presentAddress;
+                stu.address = user.address || formatAddressServer(user.presentAddress);
+              } else if (user.address !== undefined) {
+                stu.address = user.address;
+              }
+              if (user.permanentAddress !== undefined) stu.permanentAddress = user.permanentAddress;
+              if (user.sameAsPresentAddress !== undefined) stu.sameAsPresentAddress = user.sameAsPresentAddress;
+              if (typeof payload.avatarUrl === 'string') stu.avatarUrl = user.avatarUrl;
+              stu.updatedAt = nowIso;
             }
-            linkedStaff.updatedAt = nowIso;
           }
 
           syncPersonnelDirectoryFromUsers(dbState);
@@ -5109,9 +5376,108 @@ function buildApiRouter(): express.Router {
             }
           }
 
+          const prevNorm = target.normalizedPhone || '';
           const wasPending = target.status === 'pending';
           target.role = nextRole;
           target.status = nextStatus;
+
+          // Handle mobile number update with duplicate guard (excluding target user & their own linked records)
+          if (payload.phoneCode !== undefined || payload.phoneNumber !== undefined) {
+            const newCode = String(payload.phoneCode ?? target.phoneCode ?? '+880').slice(0, 10);
+            const newNum = String(payload.phoneNumber ?? target.phoneNumber ?? '').slice(0, 24);
+            const newNorm = newNum ? normalizePhoneServer(newCode, newNum) : '';
+            if (newNorm && !isSamePhoneServer(newNorm, prevNorm)) {
+              const targetExcludeIds: string[] = [target.uid, target.id];
+              for (const s of dbState.staff) {
+                if (
+                  (prevNorm && isSamePhoneServer(s.normalizedPhone, prevNorm)) ||
+                  String(s.id || '') === `stf_usr_${target.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+                  (target.uid === 'core_headteacher_sohel' && String(s.id || '') === 'stf_headteacher_sohel') ||
+                  target.uid === `usr_stf_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+                ) {
+                  targetExcludeIds.push(String(s.id || ''));
+                }
+              }
+              for (const stu of dbState.students) {
+                if (
+                  (prevNorm && isSamePhoneServer(stu.normalizedPhone, prevNorm)) ||
+                  target.uid === `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+                ) {
+                  targetExcludeIds.push(String(stu.id || ''));
+                }
+              }
+              const dup = isDuplicatePhoneInDb(newNorm, targetExcludeIds);
+              if (dup) {
+                res.status(409).json({ error: dup });
+                return;
+              }
+              if (prevNorm) releasePhoneInDb(prevNorm, targetExcludeIds);
+              registerPhoneInDb(newNorm, 'user', target.uid, user.uid);
+              target.normalizedPhone = newNorm;
+            } else if (newNorm) {
+              target.normalizedPhone = newNorm;
+            }
+            target.phoneCode = newCode;
+            target.phoneNumber =
+              newNorm && newNorm.startsWith(newCode)
+                ? newNorm.slice(newCode.length)
+                : newNum.replace(/\D/g, '').replace(/^0+/, '');
+          }
+
+          if (typeof payload.fullName === 'string' && payload.fullName.trim()) {
+            target.fullName = payload.fullName.trim().slice(0, 120);
+          }
+          if (typeof payload.fullNameBn === 'string') target.fullNameBn = payload.fullNameBn.trim().slice(0, 120);
+          if (typeof payload.fatherName === 'string') target.fatherName = payload.fatherName.trim().slice(0, 120);
+          if (typeof payload.fatherNameBn === 'string') target.fatherNameBn = payload.fatherNameBn.trim().slice(0, 120);
+          if (typeof payload.motherName === 'string') target.motherName = payload.motherName.trim().slice(0, 120);
+          if (typeof payload.motherNameBn === 'string') target.motherNameBn = payload.motherNameBn.trim().slice(0, 120);
+          if (typeof payload.guardianName === 'string') target.guardianName = payload.guardianName.trim().slice(0, 120);
+          if (typeof payload.email === 'string') {
+            const trimmedEmail = payload.email.trim().slice(0, 160);
+            if (trimmedEmail && trimmedEmail.includes('@')) {
+              target.email = trimmedEmail;
+            }
+          }
+          if (typeof payload.qualification === 'string') target.qualification = payload.qualification.trim().slice(0, 160);
+          if (Array.isArray(payload.subjects)) {
+            target.subjects = payload.subjects
+              .map((s) => String(s || '').trim().slice(0, 60))
+              .filter(Boolean)
+              .slice(0, 10);
+          }
+          if (typeof payload.bloodGroup === 'string') target.bloodGroup = payload.bloodGroup.trim().slice(0, 10);
+          if (typeof payload.dateOfBirth === 'string') target.dateOfBirth = payload.dateOfBirth.trim().slice(0, 24);
+          if (typeof payload.gender === 'string') target.gender = payload.gender.trim().slice(0, 20);
+          if (typeof payload.nidNumber === 'string') target.nidNumber = payload.nidNumber.trim().slice(0, 40);
+          if (typeof payload.joiningDate === 'string') target.joiningDate = payload.joiningDate.trim().slice(0, 24);
+          if (typeof payload.address === 'string') target.address = payload.address.trim().slice(0, 320);
+          if (payload.presentAddress !== undefined) {
+            target.presentAddress = sanitizeAddressServer(payload.presentAddress);
+          }
+          if (payload.sameAsPresentAddress !== undefined) {
+            target.sameAsPresentAddress = Boolean(payload.sameAsPresentAddress);
+          }
+          if (payload.permanentAddress !== undefined || target.sameAsPresentAddress) {
+            target.permanentAddress = target.sameAsPresentAddress
+              ? target.presentAddress
+              : sanitizeAddressServer(payload.permanentAddress);
+          }
+          if (typeof payload.bio === 'string') target.bio = payload.bio.trim().slice(0, 500);
+          if (typeof payload.studentClass === 'string') target.studentClass = payload.studentClass.trim().slice(0, 40);
+          if (typeof payload.studentRoll === 'string') target.studentRoll = payload.studentRoll.trim().slice(0, 30);
+          if (typeof payload.avatarUrl === 'string') target.avatarUrl = payload.avatarUrl.slice(0, 160000);
+          if (typeof payload.newPassword === 'string' && payload.newPassword.trim()) {
+            const cleanPwd = payload.newPassword.trim();
+            if (cleanPwd.length < 6 || cleanPwd.length > 128) {
+              res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+              return;
+            }
+            const { salt, hash } = hashPassword(cleanPwd);
+            target.passwordSalt = salt;
+            target.passwordHash = hash;
+            target.usingDefaultPassword = false;
+          }
 
           if (wasPending && nextStatus === 'approved') {
             pushNotificationInDb(
@@ -5127,21 +5493,80 @@ function buildApiRouter(): express.Router {
 
           if (nextRole === 'headteacher' && nextStatus === 'approved') {
             dbState.settings.headteacherName = target.fullName;
+            if (target.fullNameBn) dbState.settings.headteacherNameBn = target.fullNameBn;
             if (target.signatureDataUrl) {
               dbState.settings.headteacherSignature = target.signatureDataUrl;
             }
           }
 
-          if (typeof payload.fullName === 'string' && payload.fullName.trim()) {
-            target.fullName = payload.fullName.trim().slice(0, 120);
-          }
-          if (typeof payload.newPassword === 'string' && payload.newPassword.length >= 6) {
-            const { salt, hash } = hashPassword(payload.newPassword);
-            target.passwordSalt = salt;
-            target.passwordHash = hash;
-            target.usingDefaultPassword = false;
-          }
           target.updatedAt = nowIso;
+
+          // Mirror updates to linked Student record(s) when editing a Student user
+          if (target.role === 'student') {
+            const linkedStudents = dbState.students.filter(
+              (s) =>
+                String(s.ownerId || '') === target.uid ||
+                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
+                (target.normalizedPhone && String(s.normalizedPhone || '') === target.normalizedPhone)
+            );
+            for (const stu of linkedStudents) {
+              stu.fullName = target.fullName;
+              if (target.fullNameBn !== undefined) stu.fullNameBn = target.fullNameBn;
+              if (target.fatherName !== undefined) stu.fatherName = target.fatherName;
+              if (target.fatherNameBn !== undefined) stu.fatherNameBn = target.fatherNameBn;
+              if (target.motherName !== undefined) stu.motherName = target.motherName;
+              if (target.motherNameBn !== undefined) stu.motherNameBn = target.motherNameBn;
+              if (target.guardianName) stu.guardianName = target.guardianName;
+              if (target.studentClass && isValidClassName(target.studentClass)) {
+                stu.className = target.studentClass;
+              }
+              if (target.studentRoll) stu.rollNumber = target.studentRoll;
+              if (target.bloodGroup !== undefined) stu.bloodGroup = target.bloodGroup;
+              if (target.dateOfBirth !== undefined) stu.dateOfBirth = target.dateOfBirth;
+              if (target.gender !== undefined) stu.gender = target.gender;
+              if (target.address !== undefined) stu.address = target.address;
+              if (target.presentAddress !== undefined) stu.presentAddress = target.presentAddress;
+              if (target.permanentAddress !== undefined) stu.permanentAddress = target.permanentAddress;
+              if (target.sameAsPresentAddress !== undefined) stu.sameAsPresentAddress = target.sameAsPresentAddress;
+              stu.phoneCode = target.phoneCode;
+              stu.phoneNumber = target.phoneNumber;
+              stu.normalizedPhone = target.normalizedPhone;
+              if (typeof payload.avatarUrl === 'string') stu.avatarUrl = target.avatarUrl;
+              stu.updatedAt = nowIso;
+            }
+          } else {
+            // Mirror updates to linked Teachers & Staff directory card
+            const linkedStaff = dbState.staff.find(
+              (s) =>
+                String(s.ownerId || '') === target.uid ||
+                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
+                (target.normalizedPhone && String(s.normalizedPhone || '') === target.normalizedPhone) ||
+                (target.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel')
+            );
+            if (linkedStaff) {
+              linkedStaff.fullName = target.fullName;
+              if (target.fullNameBn !== undefined) linkedStaff.fullNameBn = target.fullNameBn;
+              if (target.fatherName !== undefined) linkedStaff.fatherName = target.fatherName;
+              if (target.fatherNameBn !== undefined) linkedStaff.fatherNameBn = target.fatherNameBn;
+              if (target.motherName !== undefined) linkedStaff.motherName = target.motherName;
+              if (target.motherNameBn !== undefined) linkedStaff.motherNameBn = target.motherNameBn;
+              if (target.email && !target.email.endsWith('@ccs.school')) linkedStaff.email = target.email;
+              if (target.qualification !== undefined) linkedStaff.qualification = target.qualification;
+              if (Array.isArray(target.subjects)) linkedStaff.subjects = target.subjects;
+              if (target.bloodGroup !== undefined) linkedStaff.bloodGroup = target.bloodGroup;
+              if (target.nidNumber !== undefined) linkedStaff.nidNumber = target.nidNumber;
+              if (target.joiningDate !== undefined) linkedStaff.joiningDate = target.joiningDate;
+              if (target.address !== undefined) linkedStaff.address = target.address;
+              if (target.bio !== undefined) linkedStaff.bio = target.bio;
+              linkedStaff.roleType = target.role;
+              linkedStaff.phoneCode = target.phoneCode;
+              linkedStaff.phoneNumber = target.phoneNumber;
+              linkedStaff.normalizedPhone = target.normalizedPhone;
+              if (typeof payload.avatarUrl === 'string') linkedStaff.avatarUrl = target.avatarUrl;
+              linkedStaff.updatedAt = nowIso;
+            }
+          }
+
           syncPersonnelDirectoryFromUsers(dbState);
           saveDb();
           res.json({ ok: true, user: sanitizeUser(target) });
@@ -5242,9 +5667,59 @@ function buildApiRouter(): express.Router {
                 return;
               }
             }
-            releasePhoneInDb(target.normalizedPhone);
-            dbState.users = dbState.users.filter((u) => u.uid !== target.uid);
+
+            const targetNorm =
+              target.normalizedPhone || normalizePhoneServer(target.phoneCode, target.phoneNumber);
+            const removedIds: string[] = [target.uid, target.id];
+
+            // Permanently remove any linked staff or student directory records so no orphan remains
+            if (target.role === 'student') {
+              const linkedStudents = dbState.students.filter(
+                (s) =>
+                  (targetNorm &&
+                    isSamePhoneServer(
+                      s.normalizedPhone ||
+                        normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+                      targetNorm
+                    )) ||
+                  target.uid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+              );
+              for (const stu of linkedStudents) {
+                removedIds.push(String(stu.id || ''));
+              }
+              if (linkedStudents.length > 0) {
+                const stuIdSet = new Set(linkedStudents.map((s) => String(s.id || '')));
+                dbState.students = dbState.students.filter((s) => !stuIdSet.has(String(s.id || '')));
+              }
+            } else {
+              const linkedStaff = dbState.staff.filter(
+                (s) =>
+                  (targetNorm &&
+                    isSamePhoneServer(
+                      s.normalizedPhone ||
+                        normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+                      targetNorm
+                    )) ||
+                  String(s.id || '') === `stf_usr_${target.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+                  target.uid === `usr_stf_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                  (target.uid === 'core_headteacher_sohel' && String(s.id || '') === 'stf_headteacher_sohel')
+              );
+              for (const stf of linkedStaff) {
+                removedIds.push(String(stf.id || ''));
+              }
+              if (linkedStaff.length > 0) {
+                const stfIdSet = new Set(linkedStaff.map((s) => String(s.id || '')));
+                dbState.staff = dbState.staff.filter((s) => !stfIdSet.has(String(s.id || '')));
+              }
+            }
+
+            // Hard delete user account, sessions, and release all phone locks immediately
+            dbState.users = dbState.users.filter((u) => u.uid !== target.uid && u.id !== target.id);
             dbState.sessions = dbState.sessions.filter((s) => s.uid !== target.uid);
+            releasePhoneInDb(targetNorm, removedIds);
+            for (const rid of removedIds) {
+              recordServerDeletion(rid);
+            }
             saveDb();
           }
           res.json({ ok: true });
@@ -5376,21 +5851,35 @@ function buildApiRouter(): express.Router {
             }
             patch.className = nextCls;
           }
+          const existingNorm =
+            String(existing.normalizedPhone || '') ||
+            normalizePhoneServer(String(existing.phoneCode || '+880'), String(existing.phoneNumber || ''));
           const newNorm =
             patch.phoneNumber !== undefined || patch.phoneCode !== undefined
               ? normalizePhoneServer(
                   String(patch.phoneCode ?? existing.phoneCode ?? '+880'),
                   String(patch.phoneNumber ?? existing.phoneNumber ?? '')
                 )
-              : String(existing.normalizedPhone || '');
+              : existingNorm;
 
-          if (newNorm && newNorm !== existing.normalizedPhone) {
-            const dup = isDuplicatePhoneInDb(newNorm, studentId);
+          const linkedStuUserBefore = dbState.users.find(
+            (u) =>
+              u.role === 'student' &&
+              ((existingNorm && isSamePhoneServer(u.normalizedPhone, existingNorm)) ||
+                u.uid === `usr_stu_${studentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
+          );
+
+          if (newNorm && !isSamePhoneServer(newNorm, existingNorm)) {
+            const stuExcludeIds = [
+              studentId,
+              ...(linkedStuUserBefore ? [linkedStuUserBefore.uid, linkedStuUserBefore.id] : []),
+            ];
+            const dup = isDuplicatePhoneInDb(newNorm, stuExcludeIds);
             if (dup) {
               res.status(409).json({ error: dup });
               return;
             }
-            releasePhoneInDb(String(existing.normalizedPhone || ''));
+            releasePhoneInDb(existingNorm, stuExcludeIds);
             registerPhoneInDb(newNorm, 'student', studentId, user.uid);
           }
 
@@ -5566,12 +6055,47 @@ function buildApiRouter(): express.Router {
             }
           }
 
-          dbState.students[idx] = {
+          const prevStuNorm = String(existing.normalizedPhone || '');
+          const updatedStudent: Record<string, unknown> = {
             ...existing,
             ...cleanStuPatch,
             normalizedPhone: newNorm,
             updatedAt: nowIso,
           };
+          dbState.students[idx] = updatedStudent;
+
+          // Mirror Admin/Headteacher/Teacher student edits onto linked Student login account
+          const linkedStuUser =
+            linkedStuUserBefore ||
+            dbState.users.find(
+              (u) =>
+                u.role === 'student' &&
+                ((prevStuNorm && isSamePhoneServer(u.normalizedPhone, prevStuNorm)) ||
+                  (newNorm && isSamePhoneServer(u.normalizedPhone, newNorm)))
+            );
+          if (linkedStuUser) {
+            if (typeof updatedStudent.fullName === 'string' && updatedStudent.fullName.trim()) {
+              linkedStuUser.fullName = updatedStudent.fullName.trim().slice(0, 120);
+            }
+            if (typeof updatedStudent.fullNameBn === 'string') linkedStuUser.fullNameBn = updatedStudent.fullNameBn;
+            if (typeof updatedStudent.fatherName === 'string') linkedStuUser.fatherName = updatedStudent.fatherName;
+            if (typeof updatedStudent.fatherNameBn === 'string') linkedStuUser.fatherNameBn = updatedStudent.fatherNameBn;
+            if (typeof updatedStudent.motherName === 'string') linkedStuUser.motherName = updatedStudent.motherName;
+            if (typeof updatedStudent.motherNameBn === 'string') linkedStuUser.motherNameBn = updatedStudent.motherNameBn;
+            if (typeof updatedStudent.guardianName === 'string') linkedStuUser.guardianName = updatedStudent.guardianName;
+            if (typeof updatedStudent.className === 'string') linkedStuUser.studentClass = updatedStudent.className;
+            if (typeof updatedStudent.rollNumber === 'string') linkedStuUser.studentRoll = updatedStudent.rollNumber;
+            if (typeof updatedStudent.bloodGroup === 'string') linkedStuUser.bloodGroup = updatedStudent.bloodGroup;
+            if (typeof updatedStudent.address === 'string') linkedStuUser.address = updatedStudent.address;
+            if (typeof patch.avatarUrl === 'string') linkedStuUser.avatarUrl = String(cleanStuPatch.avatarUrl || '');
+            if (newNorm) {
+              linkedStuUser.phoneCode = String(updatedStudent.phoneCode || '+880');
+              linkedStuUser.phoneNumber = String(updatedStudent.phoneNumber || '');
+              linkedStuUser.normalizedPhone = newNorm;
+            }
+            linkedStuUser.updatedAt = nowIso;
+          }
+
           ensureDirectoryLoginAccounts(dbState);
           saveDb();
           res.json({ ok: true });
@@ -5586,9 +6110,51 @@ function buildApiRouter(): express.Router {
           const studentId = String(payload.studentId || '');
           const existing = dbState.students.find((s) => s.id === studentId);
           if (existing) {
-            releasePhoneInDb(String(existing.normalizedPhone || ''));
+            const existingNorm =
+              String(existing.normalizedPhone || '') ||
+              normalizePhoneServer(String(existing.phoneCode || '+880'), String(existing.phoneNumber || ''));
             dbState.students = dbState.students.filter((s) => s.id !== studentId);
-            recordServerDeletion(studentId);
+            const removedIds: string[] = [studentId];
+
+            // Only delete linked student login & release phone if no sibling student still holds this exact number
+            const siblingStillUsesPhone =
+              Boolean(existingNorm) &&
+              dbState.students.some((s) =>
+                isSamePhoneServer(
+                  s.normalizedPhone ||
+                    normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+                  existingNorm
+                )
+              );
+
+            if (!siblingStillUsesPhone) {
+              const linkedUsers = dbState.users.filter(
+                (u) =>
+                  u.role === 'student' &&
+                  !isProtectedAdminAccount(u) &&
+                  ((existingNorm &&
+                    isSamePhoneServer(
+                      u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+                      existingNorm
+                    )) ||
+                    u.uid === `usr_stu_${studentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
+              );
+              const linkedUids = new Set(linkedUsers.map((u) => u.uid));
+              for (const lu of linkedUsers) {
+                removedIds.push(lu.uid);
+              }
+              if (linkedUids.size > 0) {
+                dbState.users = dbState.users.filter((u) => !linkedUids.has(u.uid));
+                dbState.sessions = dbState.sessions.filter((s) => !linkedUids.has(s.uid));
+              }
+              releasePhoneInDb(existingNorm, removedIds);
+            } else {
+              releasePhoneInDb('', [studentId]);
+            }
+
+            for (const rid of removedIds) {
+              recordServerDeletion(rid);
+            }
             saveDb();
           }
           res.json({ ok: true });
@@ -5814,6 +6380,8 @@ function buildApiRouter(): express.Router {
               ? payload.assignedClasses.map((c) => String(c || '').trim().slice(0, 40)).filter(Boolean).slice(0, 15)
               : [],
             bio: String(payload.bio || '').trim().slice(0, 500),
+            bloodGroup: String(payload.bloodGroup || '').trim().slice(0, 10),
+            nidNumber: String(payload.nidNumber || '').trim().slice(0, 40),
             avatarUrl: String(payload.avatarUrl || '').slice(0, 160000),
             signatureDataUrl: String(payload.signatureDataUrl || '').slice(0, 120000),
             address: String(payload.address || '').trim().slice(0, 240) || formatAddressServer(stfPresent),
@@ -5834,7 +6402,7 @@ function buildApiRouter(): express.Router {
               ? Math.max(0, Math.min(10000000, Math.round(Number(payload.monthlySalary))))
               : 0,
             status: 'active',
-            qrCodeValue: `CCS|STAFF|${id}|${String(payload.fullName || '').slice(0, 40)}|${String(payload.designation || '')}`.slice(0, 120),
+            qrCodeValue: `CCS|STAFF|${id}|${String(payload.fullName || '').slice(0, 40)}|${String(payload.roleType || 'teacher')}`.slice(0, 120),
             schoolId: SCHOOL_ID,
             ownerId: user.uid,
             createdAt: nowIso,
@@ -5861,7 +6429,9 @@ function buildApiRouter(): express.Router {
             return;
           }
           const existing = dbState.staff[idx];
-          const prevNorm = String(existing.normalizedPhone || '');
+          const prevNorm =
+            String(existing.normalizedPhone || '') ||
+            normalizePhoneServer(String(existing.phoneCode || '+880'), String(existing.phoneNumber || ''));
           const patch = (payload.patch || {}) as Record<string, unknown>;
           const newNorm =
             patch.phoneNumber !== undefined || patch.phoneCode !== undefined
@@ -5873,7 +6443,13 @@ function buildApiRouter(): express.Router {
 
           const linkedUser = dbState.users.find(
             (u) =>
-              u.normalizedPhone === prevNorm ||
+              (prevNorm &&
+                isSamePhoneServer(
+                  u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+                  prevNorm
+                )) ||
+              u.uid === `usr_stf_${staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+              staffId === `stf_usr_${u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
               (staffId === 'stf_headteacher_sohel' && u.uid === 'core_headteacher_sohel')
           );
 
@@ -5893,13 +6469,17 @@ function buildApiRouter(): express.Router {
             return;
           }
 
-          if (newNorm && newNorm !== prevNorm) {
-            const dup = isDuplicatePhoneInDb(newNorm, linkedUser ? linkedUser.uid : staffId);
-            if (dup && !(linkedUser && linkedUser.normalizedPhone === newNorm)) {
+          if (newNorm && !isSamePhoneServer(newNorm, prevNorm)) {
+            const staffExcludeIds = [
+              staffId,
+              ...(linkedUser ? [linkedUser.uid, linkedUser.id] : []),
+            ];
+            const dup = isDuplicatePhoneInDb(newNorm, staffExcludeIds);
+            if (dup) {
               res.status(409).json({ error: dup });
               return;
             }
-            releasePhoneInDb(prevNorm);
+            releasePhoneInDb(prevNorm, staffExcludeIds);
             registerPhoneInDb(newNorm, 'staff', staffId, user.uid);
           }
 
@@ -5948,6 +6528,8 @@ function buildApiRouter(): express.Router {
               .slice(0, 15);
           }
           if (typeof patch.bio === 'string') cleanPatch.bio = patch.bio.trim().slice(0, 500);
+          if (typeof patch.bloodGroup === 'string') cleanPatch.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
+          if (typeof patch.nidNumber === 'string') cleanPatch.nidNumber = patch.nidNumber.trim().slice(0, 40);
           if (typeof patch.avatarUrl === 'string') cleanPatch.avatarUrl = patch.avatarUrl.slice(0, 160000);
           if (typeof patch.signatureDataUrl === 'string') cleanPatch.signatureDataUrl = patch.signatureDataUrl.slice(0, 120000);
           if (typeof patch.joiningDate === 'string') {
@@ -6038,13 +6620,29 @@ function buildApiRouter(): express.Router {
           const staffId = String(payload.staffId || '');
           const existing = dbState.staff.find((s) => s.id === staffId);
           if (existing) {
-            const linkedUser = dbState.users.find(
+            const existingNorm =
+              String(existing.normalizedPhone || '') ||
+              normalizePhoneServer(String(existing.phoneCode || '+880'), String(existing.phoneNumber || ''));
+            const linkedUsers = dbState.users.filter(
               (u) =>
-                u.normalizedPhone === String(existing.normalizedPhone || '') ||
-                (staffId === 'stf_headteacher_sohel' && u.uid === 'core_headteacher_sohel')
+                u.role !== 'student' &&
+                ((existingNorm &&
+                  isSamePhoneServer(
+                    u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+                    existingNorm
+                  )) ||
+                  u.uid === `usr_stf_${staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                  staffId === `stf_usr_${u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+                  (staffId === 'stf_headteacher_sohel' && u.uid === 'core_headteacher_sohel'))
             );
+
+            if (linkedUsers.some((u) => isProtectedAdminAccount(u))) {
+              res.status(403).json({ error: 'Core Admin account cannot be deleted.' });
+              return;
+            }
             if (
-              (existing.roleType === 'headteacher' || linkedUser?.role === 'headteacher') &&
+              (existing.roleType === 'headteacher' ||
+                linkedUsers.some((u) => u.role === 'headteacher' && u.status === 'approved')) &&
               countApprovedHeadteachers(dbState.users) <= 1
             ) {
               res.status(400).json({
@@ -6053,9 +6651,26 @@ function buildApiRouter(): express.Router {
               });
               return;
             }
-            releasePhoneInDb(String(existing.normalizedPhone || ''));
+
+            // Hard delete staff record + linked login accounts + sessions + phone locks
             dbState.staff = dbState.staff.filter((s) => s.id !== staffId);
-            recordServerDeletion(staffId);
+            const removedIds: string[] = [staffId];
+            const linkedUids = new Set<string>();
+            for (const lu of linkedUsers) {
+              if (lu.uid !== user.uid && !isProtectedAdminAccount(lu)) {
+                linkedUids.add(lu.uid);
+                removedIds.push(lu.uid);
+                if (lu.normalizedPhone) releasePhoneInDb(lu.normalizedPhone, [lu.uid, staffId]);
+              }
+            }
+            if (linkedUids.size > 0) {
+              dbState.users = dbState.users.filter((u) => !linkedUids.has(u.uid));
+              dbState.sessions = dbState.sessions.filter((s) => !linkedUids.has(s.uid));
+            }
+            releasePhoneInDb(existingNorm, removedIds);
+            for (const rid of removedIds) {
+              recordServerDeletion(rid);
+            }
             saveDb();
           }
           res.json({ ok: true });
@@ -7002,6 +7617,16 @@ function buildApiRouter(): express.Router {
           dbState.students.push(enrolledStudent);
           registerPhoneInDb(String(adm.normalizedPhone || ''), 'student', stuId, user.uid);
           ensureDirectoryLoginAccounts(dbState);
+          // Ensure student photo from Admission Form transfers cleanly into the linked Student user account
+          if (adm.studentPhotoUrl) {
+            const linkedUser = dbState.users.find(
+              (u) => u.normalizedPhone === String(adm.normalizedPhone || '') && u.role === 'student'
+            );
+            if (linkedUser) {
+              linkedUser.avatarUrl = String(adm.studentPhotoUrl);
+              linkedUser.updatedAt = nowIso;
+            }
+          }
 
           // Auto-sync Admission Fee payment into Student Fee Ledger & generate receipt when Paid or Partial
           let createdReceipt: Record<string, unknown> | undefined;

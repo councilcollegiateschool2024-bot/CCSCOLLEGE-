@@ -43,7 +43,13 @@ import {
 } from '../../lib/documentExport';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import { downloadUniversalDataUrl } from '../../lib/universalDownload';
-import { formatTimestamp, getOfficialPrintableMeta, resolveClassFeeStructure } from '../../lib/utils';
+import {
+  formatTimestamp,
+  getOfficialPrintableMeta,
+  isImageFileCandidate,
+  optimizeProfilePhotoFile,
+  resolveClassFeeStructure,
+} from '../../lib/utils';
 import {
   CLASS_LIST,
   COUNTRY_CODES,
@@ -245,35 +251,47 @@ export const AdmissionPage: React.FC = () => {
     clearFieldError('guardianPhoneNumber');
   };
 
-  const handleStudentPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  const [photoSuccess, setPhotoSuccess] = useState('');
+
+  const handleStudentPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      pushToast(
-        'error',
-        tx(language, 'Please select a valid image file (JPG/PNG).', 'অনুগ্রহ করে সঠিক ছবি (JPG/PNG) নির্বাচন করুন।')
+    setPhotoError('');
+    setPhotoSuccess('');
+    if (!isImageFileCandidate(file)) {
+      const msg = tx(
+        language,
+        'Please select a valid image file (JPG, PNG, or WEBP).',
+        'অনুগ্রহ করে সঠিক ছবি (JPG, PNG বা WEBP) নির্বাচন করুন।'
       );
+      setPhotoError(msg);
+      pushToast('error', msg);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 480;
-        const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setForm((prev) => ({ ...prev, studentPhotoUrl: canvas.toDataURL('image/jpeg', 0.85) }));
-        }
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    setProcessingPhoto(true);
+    try {
+      const compressed = await optimizeProfilePhotoFile(file);
+      setForm((prev) => ({ ...prev, studentPhotoUrl: compressed }));
+      const okMsg = tx(
+        language,
+        'Student photo ready and optimized.',
+        'শিক্ষার্থীর ছবি সফলভাবে প্রস্তুত হয়েছে।'
+      );
+      setPhotoSuccess(okMsg);
+      pushToast('success', okMsg);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Failed to read or compress photo. Please try again.', 'ছবি প্রক্রিয়াকরণ করা যায়নি। আবার চেষ্টা করুন।');
+      setPhotoError(msg);
+      pushToast('error', msg);
+    } finally {
+      setProcessingPhoto(false);
+    }
   };
 
   const buildPdfInputFromForm = (overrideId?: string): AdmissionFormPdfInput => ({
@@ -1008,47 +1026,98 @@ export const AdmissionPage: React.FC = () => {
                   )}
                 </h3>
 
-                {/* Optional Passport Photo Upload for A4 Form */}
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={photoInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleStudentPhotoUpload}
-                    className="hidden"
-                  />
-                  {form.studentPhotoUrl ? (
-                    <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-2 py-1">
-                      <img
-                        src={form.studentPhotoUrl}
-                        alt="Student"
-                        className="w-7 h-7 rounded-lg object-cover border border-slate-200"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => photoInputRef.current?.click()}
-                        className="text-[11px] font-bold text-[#1877F2] hover:underline"
-                      >
-                        {tx(language, 'Change Photo', 'ছবি পরিবর্তন')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, studentPhotoUrl: '' }))}
-                        className="text-rose-500 hover:text-rose-700"
-                        aria-label={tx(language, 'Remove photo', 'ছবি মুছুন')}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => photoInputRef.current?.click()}
-                      className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-[#1877F2] text-[11px] font-bold text-slate-700 inline-flex items-center gap-1.5"
-                    >
-                      <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
-                      {tx(language, 'Student Photo (Optional)', 'শিক্ষার্থীর ছবি (ঐচ্ছিক)')}
-                    </button>
+                {/* Student Passport Photo Upload (Web + Android WebView compatible) */}
+                <div className="flex flex-col items-end gap-1.5">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    {form.studentPhotoUrl ? (
+                      <div className="flex items-center gap-2.5 bg-white border border-[#CED0D4] rounded-xl p-1.5 pr-2.5">
+                        <img
+                          src={form.studentPhotoUrl}
+                          alt="Student preview"
+                          referrerPolicy="no-referrer"
+                          className="w-12 h-12 rounded-lg object-cover border border-[#E4E6EB] shrink-0"
+                        />
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <label className="relative min-h-[34px] px-2.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[11px] font-bold text-[#1877F2] inline-flex items-center gap-1 cursor-pointer transition-colors">
+                            {processingPhoto ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Camera className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {processingPhoto
+                                ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
+                                : tx(language, 'Change Photo', 'ছবি পরিবর্তন')}
+                            </span>
+                            <input
+                              ref={photoInputRef}
+                              type="file"
+                              accept="image/*"
+                              onChange={handleStudentPhotoUpload}
+                              className="sr-only"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForm((p) => ({ ...p, studentPhotoUrl: '' }));
+                              setPhotoSuccess('');
+                              setPhotoError('');
+                            }}
+                            className="min-h-[34px] px-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold inline-flex items-center gap-1"
+                            aria-label={tx(language, 'Remove photo', 'ছবি মুছুন')}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            {tx(language, 'Remove', 'মুছুন')}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <label className="relative min-h-[38px] px-3 rounded-xl bg-white border border-[#CED0D4] hover:border-[#1877F2] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                          {processingPhoto ? (
+                            <Loader2 className="w-3.5 h-3.5 text-[#1877F2] animate-spin" />
+                          ) : (
+                            <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
+                          )}
+                          <span>
+                            {processingPhoto
+                              ? tx(language, 'Compressing Photo...', 'ছবি প্রস্তুত হচ্ছে...')
+                              : tx(language, 'Upload Photo', 'ছবি আপলোড')}
+                          </span>
+                          <input
+                            ref={photoInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleStudentPhotoUpload}
+                            className="sr-only"
+                          />
+                        </label>
+                        <label className="relative min-h-[38px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <Camera className="w-3.5 h-3.5 text-[#65676B]" />
+                          <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={handleStudentPhotoUpload}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                  {photoSuccess && !photoError && (
+                    <p className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      {photoSuccess}
+                    </p>
+                  )}
+                  {photoError && (
+                    <p className="text-[11px] font-semibold text-rose-600 inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      {photoError}
+                    </p>
                   )}
                 </div>
               </div>

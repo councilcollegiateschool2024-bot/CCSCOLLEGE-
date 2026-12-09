@@ -69,25 +69,21 @@ import {
   getOfficialPrintableMeta,
   getRoleLabel,
   getUiText,
+  hasNonEnglishNameChars,
+  isValidBangladeshMobile,
+  isValidEnglishName,
   parseSmartPhoneInput,
 } from './lib/utils';
 import {
   isNotificationSeenByUser,
   isNotificationVisibleToUser,
 } from './lib/notificationEngine';
-import { fmtDigits, localizeClassName, tx } from './lib/i18n';
+import { fmtDigits, tx } from './lib/i18n';
 import {
-  CLASS_LIST,
   COUNTRY_CODES,
-  type IdentityDocType,
-  type StructuredAddress,
   type SubPageId,
   type TabId,
-  type UploadedDocumentFile,
 } from './types';
-import { createEmptyAddress, hasAddressData } from './lib/bdLocations';
-import { AddressFieldsGroup } from './components/AddressFieldsGroup';
-import { DocumentUploadSection } from './components/DocumentUploadSection';
 import { EntityProfileModal } from './components/EntityProfileModal';
 import { MarksheetVerifyView } from './components/MarksheetVerifyView';
 import {
@@ -182,27 +178,9 @@ const PortalShell: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
-  const [fullNameBn, setFullNameBn] = useState('');
-  const [fatherName, setFatherName] = useState('');
-  const [fatherNameBn, setFatherNameBn] = useState('');
-  const [motherName, setMotherName] = useState('');
-  const [motherNameBn, setMotherNameBn] = useState('');
-  const [registerAccountType, setRegisterAccountType] = useState<'teacher' | 'staff' | 'student'>('teacher');
-  const [designation, setDesignation] = useState('');
-  const [studentClass, setStudentClass] = useState<string>(CLASS_LIST[0]);
-  const [guardianName, setGuardianName] = useState('');
-  const [regPresentAddress, setRegPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
-  const [regPermanentAddress, setRegPermanentAddress] = useState<StructuredAddress>(createEmptyAddress());
-  const [regSameAsPresent, setRegSameAsPresent] = useState(false);
-  const [regIdentityDocType, setRegIdentityDocType] = useState<IdentityDocType>('nid');
-  const [regIdentityDoc, setRegIdentityDoc] = useState<UploadedDocumentFile | null>(null);
-  const [regFatherNidDoc, setRegFatherNidDoc] = useState<UploadedDocumentFile | null>(null);
-  const [regMotherNidDoc, setRegMotherNidDoc] = useState<UploadedDocumentFile | null>(null);
-  const [regNidDocuments, setRegNidDocuments] = useState<UploadedDocumentFile[]>([]);
-  const [regAcademicCerts, setRegAcademicCerts] = useState<UploadedDocumentFile[]>([]);
-  const [regTrainingCerts, setRegTrainingCerts] = useState<UploadedDocumentFile[]>([]);
-  const [showRegAddress, setShowRegAddress] = useState(false);
-  const [showRegDocs, setShowRegDocs] = useState(false);
+  const [registerAccountType, setRegisterAccountType] = useState<
+    'student' | 'teacher' | 'headteacher' | 'admin'
+  >('student');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
@@ -414,35 +392,25 @@ const PortalShell: React.FC = () => {
       return;
     }
 
-    if (fullName.trim().length < 2) {
+    if (!isValidEnglishName(fullName)) {
       setAuthError(
-        registerAccountType === 'student'
-          ? tx(language, "Please enter the student's English full name.", 'অনুগ্রহ করে শিক্ষার্থীর ইংরেজি পূর্ণ নাম লিখুন।')
-          : tx(language, 'Please enter your English full name.', 'অনুগ্রহ করে আপনার ইংরেজি পূর্ণ নাম লিখুন।')
+        tx(
+          language,
+          'Full Name must be written in English letters only (A-Z, spaces, dots, or hyphens).',
+          'পূর্ণ নাম শুধুমাত্র ইংরেজি অক্ষরে (A-Z) লিখতে হবে।'
+        )
       );
       return;
     }
-    if (registerAccountType === 'teacher' && designation.trim().length < 2) {
+    if (!isValidBangladeshMobile(phoneCode, phoneNumber)) {
       setAuthError(
-        tx(language, 'Please enter your Designation / Subject.', 'অনুগ্রহ করে আপনার পদবি / বিষয় লিখুন।')
+        tx(
+          language,
+          'Please enter a valid 11-digit Bangladeshi mobile number (e.g., 01712345678).',
+          'অনুগ্রহ করে একটি সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 01712345678)।'
+        )
       );
       return;
-    }
-    if (registerAccountType === 'staff' && designation.trim().length < 2) {
-      setAuthError(
-        tx(language, 'Please enter your Staff Role / Position.', 'অনুগ্রহ করে আপনার কর্মচারীর পদবি লিখুন।')
-      );
-      return;
-    }
-    if (registerAccountType === 'student') {
-      if (!studentClass) {
-        setAuthError(tx(language, "Please select the child's Class.", 'অনুগ্রহ করে শ্রেণি নির্বাচন করুন।'));
-        return;
-      }
-      if (guardianName.trim().length < 2) {
-        setAuthError(tx(language, "Please enter the Guardian's Name.", 'অনুগ্রহ করে অভিভাবকের নাম লিখুন।'));
-        return;
-      }
     }
     if (password.length < 6) {
       setAuthError(tx(language, 'Password must be at least 6 characters.', 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'));
@@ -453,52 +421,16 @@ const PortalShell: React.FC = () => {
       return;
     }
     try {
-      const resolvedPermanent = regSameAsPresent ? regPresentAddress : regPermanentAddress;
       const result = await registerWithMobile({
         fullName: fullName.trim(),
-        fullNameBn: fullNameBn.trim() || undefined,
-        fatherName: fatherName.trim() || undefined,
-        fatherNameBn: fatherNameBn.trim() || undefined,
-        motherName: motherName.trim() || undefined,
-        motherNameBn: motherNameBn.trim() || undefined,
         phoneCode,
         phoneNumber,
         password,
         role: registerAccountType,
-        designation: registerAccountType !== 'student' ? designation.trim() : undefined,
-        guardianName: registerAccountType === 'student' ? guardianName.trim() : undefined,
-        studentClass: registerAccountType === 'student' ? studentClass : undefined,
-        presentAddress: hasAddressData(regPresentAddress) ? regPresentAddress : undefined,
-        permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
-        sameAsPresentAddress: regSameAsPresent,
-        identityDocType: regIdentityDocType,
-        identityDoc: regIdentityDoc,
-        nidDocuments: regNidDocuments,
-        ...(registerAccountType === 'student'
-          ? { fatherNidDoc: regFatherNidDoc, motherNidDoc: regMotherNidDoc }
-          : { academicCertificates: regAcademicCerts, trainingCertificates: regTrainingCerts }),
       });
       setPassword('');
       setConfirmPassword('');
       setFullName('');
-      setFullNameBn('');
-      setFatherName('');
-      setFatherNameBn('');
-      setMotherName('');
-      setMotherNameBn('');
-      setDesignation('');
-      setGuardianName('');
-      setRegPresentAddress(createEmptyAddress());
-      setRegPermanentAddress(createEmptyAddress());
-      setRegSameAsPresent(false);
-      setRegIdentityDoc(null);
-      setRegFatherNidDoc(null);
-      setRegMotherNidDoc(null);
-      setRegNidDocuments([]);
-      setRegAcademicCerts([]);
-      setRegTrainingCerts([]);
-      setShowRegAddress(false);
-      setShowRegDocs(false);
       if (result.pendingApproval) {
         setAuthSuccess(result.message);
         setAuthMode('login');
@@ -988,286 +920,68 @@ const PortalShell: React.FC = () => {
                 <>
                   <div>
                     <label className="text-xs font-semibold text-[#65676B]">
-                      {tx(language, 'Account Type', 'অ্যাকাউন্টের ধরন')}
+                      {tx(language, 'Account Role *', 'অ্যাকাউন্টের ভূমিকা *')}
                     </label>
                     <select
                       value={registerAccountType}
                       onChange={(e) => {
-                        setRegisterAccountType(e.target.value as 'teacher' | 'staff' | 'student');
+                        setRegisterAccountType(
+                          e.target.value as 'student' | 'teacher' | 'headteacher' | 'admin'
+                        );
                         setAuthError('');
                       }}
                       className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                     >
+                      <option value="student">{tx(language, 'Student', 'শিক্ষার্থী')}</option>
                       <option value="teacher">{tx(language, 'Teacher', 'শিক্ষক')}</option>
-                      <option value="staff">{tx(language, 'Staff', 'কর্মচারী')}</option>
-                      <option value="student">{tx(language, 'For my child', 'আমার সন্তানের জন্য')}</option>
+                      <option value="headteacher">{tx(language, 'Headteacher', 'প্রধান শিক্ষক')}</option>
+                      <option value="admin">{tx(language, 'Admin', 'অ্যাডমিন')}</option>
                     </select>
                   </div>
 
-                  {/* Bilingual Name Block: Bangla Name FIRST, English Name immediately below */}
-                  <div className="space-y-2.5">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {registerAccountType === 'student'
-                          ? tx(language, "Student's Full Name (Bangla)", 'শিক্ষার্থীর পূর্ণ নাম (বাংলায়)')
-                          : tx(language, 'Full Name (Bangla)', 'পূর্ণ নাম (বাংলায়)')}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={fullNameBn}
-                        onChange={(e) => setFullNameBn(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'Enter full name in Bangla',
-                          'বাংলায় পূর্ণ নাম লিখুন'
-                        )}
-                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {registerAccountType === 'student'
-                          ? tx(language, "Student's Full Name (English) *", 'শিক্ষার্থীর পূর্ণ নাম (ইংরেজিতে) *')
-                          : tx(language, 'Full Name (English) *', 'পূর্ণ নাম (ইংরেজিতে) *')}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={120}
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'Enter full name in English',
-                          'ইংরেজিতে পূর্ণ নাম লিখুন'
-                        )}
-                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                  </div>
-
-                  {registerAccountType === 'teacher' && (
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Designation / Subject *', 'পদবি / বিষয় *')}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={100}
-                        value={designation}
-                        onChange={(e) => setDesignation(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'e.g., Assistant Teacher — Mathematics',
-                          'যেমন: সহকারী শিক্ষক — গণিত'
-                        )}
-                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                  )}
-
-                  {registerAccountType === 'staff' && (
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Staff Role / Position *', 'কর্মচারীর পদবি *')}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={100}
-                        value={designation}
-                        onChange={(e) => setDesignation(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'e.g., Office Assistant, Computer Operator',
-                          'যেমন: অফিস সহকারী, কম্পিউটার অপারেটর'
-                        )}
-                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                  )}
-
-                  {registerAccountType === 'student' && (
-                    <>
-                      <div>
-                        <label className="text-xs font-semibold text-[#65676B]">
-                          {tx(language, 'Class *', 'শ্রেণি *')}
-                        </label>
-                        <select
-                          required
-                          value={studentClass}
-                          onChange={(e) => setStudentClass(e.target.value)}
-                          className="mt-1 w-full h-11 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                        >
-                          {CLASS_LIST.map((cls) => (
-                            <option key={cls} value={cls}>
-                              {localizeClassName(cls, language)}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-[#65676B]">
-                          {tx(language, "Guardian's Name *", 'অভিভাবকের নাম *')}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          maxLength={120}
-                          value={guardianName}
-                          onChange={(e) => setGuardianName(e.target.value)}
-                          placeholder={tx(
-                            language,
-                            'Enter parent or guardian full name',
-                            'অভিভাবকের পূর্ণ নাম লিখুন'
-                          )}
-                          className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {/* Parents' Names: Bangla first, English immediately below */}
-                  <div className="space-y-2.5 pt-1">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, "Father's Name (Bangla)", 'পিতার নাম (বাংলায়)')}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={fatherNameBn}
-                        onChange={(e) => setFatherNameBn(e.target.value)}
-                        placeholder={tx(language, "Enter father's name in Bangla", 'পিতার নাম বাংলায় লিখুন')}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, "Father's Name (English)", 'পিতার নাম (ইংরেজিতে)')}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={fatherName}
-                        onChange={(e) => setFatherName(e.target.value)}
-                        placeholder={tx(language, "Enter father's name in English", 'পিতার নাম ইংরেজিতে লিখুন')}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, "Mother's Name (Bangla)", 'মাতার নাম (বাংলায়)')}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={motherNameBn}
-                        onChange={(e) => setMotherNameBn(e.target.value)}
-                        placeholder={tx(language, "Enter mother's name in Bangla", 'মাতার নাম বাংলায় লিখুন')}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, "Mother's Name (English)", 'মাতার নাম (ইংরেজিতে)')}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={motherName}
-                        onChange={(e) => setMotherName(e.target.value)}
-                        placeholder={tx(language, "Enter mother's name in English", 'মাতার নাম ইংরেজিতে লিখুন')}
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Collapsible Present & Permanent Address */}
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowRegAddress((p) => !p)}
-                      className="w-full py-2 px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#1877F2] flex items-center justify-between"
-                    >
-                      <span>{tx(language, 'Present & Permanent Address', 'বর্তমান ও স্থায়ী ঠিকানা')}</span>
-                      <span>
-                        {showRegAddress
-                          ? tx(language, '▲ Hide', '▲ লুকান')
-                          : tx(language, '▼ Fill Address', '▼ ঠিকানা পূরণ করুন')}
-                      </span>
-                    </button>
-                    {showRegAddress && (
-                      <div className="mt-2">
-                        <AddressFieldsGroup
-                          presentAddress={regPresentAddress}
-                          permanentAddress={regPermanentAddress}
-                          sameAsPresent={regSameAsPresent}
-                          onChangePresent={setRegPresentAddress}
-                          onChangePermanent={setRegPermanentAddress}
-                          onToggleSameAsPresent={setRegSameAsPresent}
-                          compact
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Collapsible Identity & Certificate Uploads */}
                   <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowRegDocs((p) => !p)}
-                      className="w-full py-2 px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#1877F2] flex items-center justify-between"
-                    >
-                      <span>
-                        {registerAccountType === 'student'
-                          ? tx(
-                              language,
-                              'Upload Birth Certificate / NID & Parents NID',
-                              'জন্ম নিবন্ধন / এনআইডি ও পিতামাতার এনআইডি আপলোড'
-                            )
-                          : tx(
-                              language,
-                              'Upload NID & Academic / Training Certificates',
-                              'এনআইডি ও শিক্ষাগত / প্রশিক্ষণ সনদ আপলোড'
-                            )}
-                      </span>
-                      <span>
-                        {showRegDocs
-                          ? tx(language, '▲ Hide', '▲ লুকান')
-                          : tx(language, '▼ Upload Files', '▼ ফাইল আপলোড')}
-                      </span>
-                    </button>
-                    {showRegDocs && (
-                      <div className="mt-2">
-                        <DocumentUploadSection
-                          mode={registerAccountType === 'student' ? 'student' : 'staff'}
-                          identityDocType={regIdentityDocType}
-                          identityDoc={regIdentityDoc}
-                          onChangeIdentityDocType={setRegIdentityDocType}
-                          onChangeIdentityDoc={setRegIdentityDoc}
-                          nidDocuments={regNidDocuments}
-                          onChangeNidDocuments={setRegNidDocuments}
-                          fatherNidDoc={regFatherNidDoc}
-                          motherNidDoc={regMotherNidDoc}
-                          onChangeFatherNidDoc={
-                            registerAccountType === 'student' ? setRegFatherNidDoc : undefined
-                          }
-                          onChangeMotherNidDoc={
-                            registerAccountType === 'student' ? setRegMotherNidDoc : undefined
-                          }
-                          academicCertificates={regAcademicCerts}
-                          trainingCertificates={regTrainingCerts}
-                          onChangeAcademicCertificates={
-                            registerAccountType !== 'student' ? setRegAcademicCerts : undefined
-                          }
-                          onChangeTrainingCertificates={
-                            registerAccountType !== 'student' ? setRegTrainingCerts : undefined
-                          }
-                        />
-                      </div>
+                    <label className="text-xs font-semibold text-[#65676B]">
+                      {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={fullName}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        if (authError) setAuthError('');
+                      }}
+                      placeholder={tx(
+                        language,
+                        'e.g., Md. Rahim Uddin',
+                        'যেমন: Md. Rahim Uddin (ইংরেজিতে লিখুন)'
+                      )}
+                      className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
+                        hasNonEnglishNameChars(fullName)
+                          ? 'bg-red-50 border border-red-400 focus:ring-red-500'
+                          : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
+                      }`}
+                    />
+                    {hasNonEnglishNameChars(fullName) ? (
+                      <p className="text-[11px] font-semibold text-red-600 mt-1 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {tx(
+                            language,
+                            'Only English letters (A-Z), spaces, dots, and hyphens are allowed. Do not type Bangla or numbers.',
+                            'শুধুমাত্র ইংরেজি অক্ষর (A-Z), স্পেস, ডট ও হাইফেন ব্যবহার করুন। বাংলা বা সংখ্যা লিখবেন না।'
+                          )}
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-[#65676B] mt-1">
+                        {tx(
+                          language,
+                          'Use English letters only (you can add additional profile details later in Settings → Profile).',
+                          'শুধুমাত্র ইংরেজি অক্ষরে নাম লিখুন (বাকি তথ্য পরে প্রোফাইল এডিট থেকে যুক্ত করা যাবে)।'
+                        )}
+                      </p>
                     )}
                   </div>
                 </>
@@ -1276,9 +990,7 @@ const PortalShell: React.FC = () => {
               <div>
                 <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
                   <Phone className="w-3.5 h-3.5" />
-                  {authMode === 'register' && registerAccountType === 'student'
-                    ? tx(language, "Guardian's Mobile Number", 'অভিভাবকের মোবাইল নম্বর')
-                    : tx(language, 'Mobile Number', 'মোবাইল নম্বর')}
+                  {tx(language, 'Phone Number (11-digit BD Mobile) *', 'মোবাইল নম্বর (১১ ডিজিট) *')}
                 </label>
                 <div className="mt-1 flex items-center gap-2">
                   <select
@@ -1301,17 +1013,38 @@ const PortalShell: React.FC = () => {
                     value={phoneNumber}
                     onChange={(e) => handleSmartPhoneChange(e.target.value)}
                     onPaste={handleSmartPhonePaste}
-                    placeholder="1712345678"
-                    className="flex-1 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    placeholder="01712345678"
+                    className={`flex-1 h-11 px-3.5 rounded-xl text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 ${
+                      authMode === 'register' &&
+                      phoneNumber.trim().length > 0 &&
+                      !isValidBangladeshMobile(phoneCode, phoneNumber)
+                        ? 'bg-red-50 border border-red-400 focus:ring-red-500'
+                        : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
+                    }`}
                   />
                 </div>
-                <p className="text-[11px] text-[#65676B] mt-1">
-                  {tx(
-                    language,
-                    'Typing or pasting 017..., 17..., or +88017... formats automatically.',
-                    '017..., 17... অথবা +88017... লিখলে বা পেস্ট করলে স্বয়ংক্রিয়ভাবে ফরম্যাট হবে।'
-                  )}
-                </p>
+                {authMode === 'register' &&
+                phoneNumber.trim().length > 0 &&
+                !isValidBangladeshMobile(phoneCode, phoneNumber) ? (
+                  <p className="text-[11px] font-semibold text-red-600 mt-1 flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {tx(
+                        language,
+                        'Enter a valid 11-digit Bangladeshi mobile number starting with 013–019.',
+                        '০১৩–০১৯ দিয়ে শুরু হওয়া সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন।'
+                      )}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#65676B] mt-1">
+                    {tx(
+                      language,
+                      'Typing or pasting 017..., 17..., or +88017... formats automatically.',
+                      '017..., 17... অথবা +88017... লিখলে বা পেস্ট করলে স্বয়ংক্রিয়ভাবে ফরম্যাট হবে।'
+                    )}
+                  </p>
+                )}
               </div>
 
               <div>

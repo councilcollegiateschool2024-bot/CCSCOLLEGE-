@@ -109,3 +109,70 @@ export async function persistPasswordChangeLocally(
   writeLocalStorageRegistry(record);
   await writeIndexedDbRecord(record);
 }
+
+export async function clearPasswordChangeLocally(
+  normalizedPhone?: string,
+  uid?: string
+): Promise<void> {
+  const cleanPhone = (normalizedPhone || '').trim();
+  const cleanDigits = cleanPhone.replace(/\D/g, '');
+  const last10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : cleanDigits;
+  const cleanUid = (uid || '').trim();
+  if (!cleanPhone && !cleanUid) return;
+
+  const matchesKey = (phoneKey: string, recUid?: string): boolean => {
+    if (cleanUid && recUid && recUid === cleanUid) return true;
+    if (!cleanDigits) return false;
+    const keyDigits = String(phoneKey || '').replace(/\D/g, '');
+    if (!keyDigits) return false;
+    return keyDigits === cleanDigits || (last10.length === 10 && keyDigits.endsWith(last10));
+  };
+
+  try {
+    const raw = window.localStorage.getItem(LS_KEY);
+    if (raw) {
+      const map: Record<string, CredentialSyncRecord> = JSON.parse(raw);
+      let changed = false;
+      for (const [key, rec] of Object.entries(map)) {
+        if (matchesKey(key, rec?.uid)) {
+          delete map[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        window.localStorage.setItem(LS_KEY, JSON.stringify(map));
+      }
+    }
+  } catch {
+    // Ignore localStorage restrictions
+  }
+
+  const db = await openSecurityIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const items = Array.isArray(req.result) ? (req.result as CredentialSyncRecord[]) : [];
+        for (const item of items) {
+          if (matchesKey(item.normalizedPhone, item.uid)) {
+            store.delete(item.normalizedPhone);
+          }
+        }
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}

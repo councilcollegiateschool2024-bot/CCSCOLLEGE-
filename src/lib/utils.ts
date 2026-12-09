@@ -127,47 +127,105 @@ export function optimizeLogoImageFile(file: File): Promise<string> {
   });
 }
 
+export function isImageFileCandidate(file: File): boolean {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('image/')) return true;
+  // Android WebView / MediaStore gallery pickers sometimes return an empty MIME type
+  if (!file.type || file.type === 'application/octet-stream') {
+    return /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '') || file.size > 0;
+  }
+  return false;
+}
+
 export function optimizeProfilePhotoFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported or corrupted image file'));
-      img.onload = () => {
-        const size = 256;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable'));
-          return;
+    if (!isImageFileCandidate(file)) {
+      reject(new Error('Please select a valid image file (JPG, PNG, or WEBP).'));
+      return;
+    }
+
+    const compressImageElement = (img: HTMLImageElement) => {
+      const renderAt = (maxDim: number, quality: number): string => {
+        const naturalW = img.naturalWidth || img.width;
+        const naturalH = img.naturalHeight || img.height;
+        if (!naturalW || !naturalH) {
+          throw new Error('Selected image has invalid dimensions.');
         }
+        const scale = Math.min(maxDim / naturalW, maxDim / naturalH, 1);
+        const targetW = Math.max(1, Math.round(naturalW * scale));
+        const targetH = Math.max(1, Math.round(naturalH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas context unavailable');
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, size, size);
-        // Center-crop portrait cleanly into square avatar
-        const scale = Math.max(size / img.width, size / img.height);
-        const drawW = img.width * scale;
-        const drawH = img.height * scale;
-        const dx = (size - drawW) / 2;
-        const dy = (size - drawH) / 2;
+        ctx.fillRect(0, 0, targetW, targetH);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, dx, dy, drawW, drawH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        // Always output lightweight JPEG for 100% Web + Capacitor Android WebView + PDF compatibility
+        return canvas.toDataURL('image/jpeg', quality);
+      };
 
-        let dataUrl = canvas.toDataURL('image/webp', 0.86);
+      try {
+        let dataUrl = renderAt(400, 0.75);
         if (dataUrl.length > 140000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+          dataUrl = renderAt(320, 0.7);
         }
         if (dataUrl.length > 150000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+          dataUrl = renderAt(260, 0.65);
+        }
+        if (dataUrl.length > 155000) {
+          dataUrl = renderAt(200, 0.6);
         }
         resolve(dataUrl);
-      };
-      img.src = String(reader.result || '');
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Failed to compress image photo.'));
+      }
     };
-    reader.readAsDataURL(file);
+
+    const loadViaFileReader = () => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(new Error('Failed to read the selected image file. Please try another photo.'));
+      reader.onload = () => {
+        const resultStr = String(reader.result || '');
+        if (!resultStr) {
+          reject(new Error('Selected image file was empty.'));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () =>
+          reject(new Error('Unsupported or corrupted image file. Please select a JPG or PNG image.'));
+        img.onload = () => compressImageElement(img);
+        img.src = resultStr;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    // Prefer ObjectURL first to avoid WebView memory spikes on large 12MP Android camera photos
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      let objectUrl = '';
+      try {
+        objectUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(objectUrl);
+          compressImageElement(img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          loadViaFileReader();
+        };
+        img.src = objectUrl;
+        return;
+      } catch {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      }
+    }
+
+    loadViaFileReader();
   });
 }
 
@@ -356,6 +414,42 @@ export function normalizePhone(phoneCode: string, phoneNumber: string): string {
   return `${codePart}${subscriber}`;
 }
 
+/**
+ * Canonical digits-only comparison key for mobile numbers so that
+ * "01353162972", "1353162972", "8801353162972", "+8801353162972",
+ * and "+88001353162972" all resolve to the exact same key ("8801353162972").
+ */
+export function canonicalPhoneKey(rawOrCode: string, phoneNumber?: string): string {
+  const input =
+    phoneNumber !== undefined
+      ? normalizePhone(rawOrCode, phoneNumber)
+      : String(rawOrCode || '').trim();
+  let digits = input.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length > 10) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('8800') && digits.length === 14 && digits[4] === '1') {
+    return `880${digits.slice(4)}`;
+  }
+  if (digits.startsWith('8801') && digits.length === 13) {
+    return digits;
+  }
+  if (digits.startsWith('01') && digits.length === 11 && /^01[3-9]\d{8}$/.test(digits)) {
+    return `880${digits.slice(1)}`;
+  }
+  if (digits.startsWith('1') && digits.length === 10 && /^1[3-9]\d{8}$/.test(digits)) {
+    return `880${digits}`;
+  }
+  return digits;
+}
+
+export function isSamePhoneNumber(a?: string | null, b?: string | null): boolean {
+  const ka = canonicalPhoneKey(a || '');
+  const kb = canonicalPhoneKey(b || '');
+  return Boolean(ka && kb && ka === kb);
+}
+
 const SORTED_COUNTRY_CODES = [...COUNTRY_CODES].sort(
   (a, b) => b.code.length - a.code.length
 );
@@ -424,7 +518,7 @@ export function parseSmartPhoneInput(
 }
 
 export function phoneToRegistryId(normalizedPhone: string): string {
-  const digits = normalizedPhone.replace(/\D/g, '');
+  const digits = canonicalPhoneKey(normalizedPhone) || normalizedPhone.replace(/\D/g, '');
   return `p_${digits}`;
 }
 
@@ -3036,6 +3130,34 @@ export function computeClassMeritRanks(
   return rankMap;
 }
 
+/**
+ * Validates that a full name uses English letters (A-Z, a-z), spaces, dots, or hyphens only
+ * and contains at least 2 English letters.
+ */
+export function isValidEnglishName(value: string): boolean {
+  const trimmed = String(value || '').trim();
+  if (trimmed.length < 2) return false;
+  return /^[A-Za-z\s.-]+$/.test(trimmed) && /[A-Za-z]{2,}/.test(trimmed);
+}
 
+/**
+ * Returns true when the user has typed any character outside English letters, spaces, dots, or hyphens.
+ */
+export function hasNonEnglishNameChars(value: string): boolean {
+  if (!value) return false;
+  return /[^A-Za-z\s.-]/.test(value);
+}
 
-
+/**
+ * Validates an 11-digit Bangladeshi mobile number (01[3-9]XXXXXXXX / +8801[3-9]XXXXXXXX)
+ * or a valid international phone number for other country codes.
+ */
+export function isValidBangladeshMobile(phoneCode: string, phoneNumber: string): boolean {
+  const norm = normalizePhone(phoneCode || '+880', phoneNumber || '');
+  if (!norm) return false;
+  if ((phoneCode || '+880') === '+880') {
+    return /^\+8801[3-9]\d{8}$/.test(norm);
+  }
+  const digits = norm.replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 15;
+}

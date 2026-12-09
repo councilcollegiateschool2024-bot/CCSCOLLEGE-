@@ -600,7 +600,7 @@ export const TeacherSalaryPage: React.FC = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-[#65676B] truncate">
-                        {member.designation || localizeRole(member.roleType, language)}
+                        {localizeRole(member.roleType, language)}
                       </p>
                       {l && (
                         <div className="flex items-center gap-2.5 mt-1 text-[11px] font-mono-num flex-wrap">
@@ -668,7 +668,7 @@ export const TeacherSalaryPage: React.FC = () => {
                       : selectedMember.fullName}
                   </h3>
                   <p className="text-xs text-[#65676B]">
-                    {selectedMember.designation || localizeRole(selectedMember.roleType, language)}
+                    {localizeRole(selectedMember.roleType, language)}
                     {selectedMember.joiningDate
                       ? ` · ${tx(language, 'Joined', 'যোগদান')}: ${formatDateDMYDash(selectedMember.joiningDate, language)}`
                       : ''}

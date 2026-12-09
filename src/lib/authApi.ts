@@ -22,6 +22,7 @@ import type {
   UserRole,
 } from '../types';
 import { appendCacheBustParams } from './appVersion';
+import { isSamePhoneNumber } from './utils';
 
 export interface SessionResponse {
   authenticated: boolean;
@@ -364,7 +365,9 @@ export async function loginWithMobileApi(input: {
     if (!norm || pwd.length < 4) {
       throw new Error('Please enter a valid mobile number and password (at least 4 characters).');
     }
-    let user = store.users.find((u) => u.normalizedPhone === norm);
+    let user = store.users.find((u) =>
+      isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    );
     if (!user) {
       throw new Error('No account found with this mobile number. Please tap "Create Account" first.');
     }
@@ -392,7 +395,7 @@ export async function registerWithMobileApi(input: {
   phoneCode: string;
   phoneNumber: string;
   password: string;
-  role: 'teacher' | 'staff' | 'student';
+  role: 'student' | 'teacher' | 'headteacher' | 'admin' | 'staff';
   designation?: string;
   guardianName?: string;
   studentClass?: string;
@@ -423,19 +426,41 @@ export async function registerWithMobileApi(input: {
   } catch (err) {
     if (!isOfflineServerError(err)) throw err;
     const store = readLocalStore();
-    const norm = normBdPhone(input.phoneCode, input.phoneNumber);
-    if (!norm || norm.length < 10) {
-      throw new Error('Please enter a valid +880 mobile number.');
+    const cleanName = input.fullName.trim();
+    if (cleanName.length < 2 || !/^[A-Za-z\s.-]+$/.test(cleanName) || !/[A-Za-z]{2,}/.test(cleanName)) {
+      throw new Error('Full Name must contain English letters only (A-Z, spaces, dots, or hyphens).');
     }
-    if (store.users.some((u) => u.normalizedPhone === norm)) {
+    const norm = normBdPhone(input.phoneCode, input.phoneNumber);
+    const isValidBd =
+      (input.phoneCode || '+880') === '+880'
+        ? /^\+8801[3-9]\d{8}$/.test(norm)
+        : norm.length >= 10;
+    if (!norm || !isValidBd) {
+      throw new Error('Please enter a valid 11-digit Bangladeshi mobile number (e.g. 01712345678).');
+    }
+    const existingActiveUser = store.users.find((u) =>
+      isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    );
+    const existingActiveStaff = store.staff.find(
+      (s) =>
+        (s.status || 'active') === 'active' &&
+        isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
+    );
+    const existingActiveStudent = store.students.find(
+      (s) =>
+        (s.status || 'active') !== 'alumni' &&
+        isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
+    );
+    if (existingActiveUser || existingActiveStaff || existingActiveStudent) {
       throw new Error('This mobile number is already registered. Please log in.');
     }
+    // Clear any stale phoneRegistry lock left behind from a previously deleted account
+    store.phoneRegistry = store.phoneRegistry.filter((r) => !isSamePhoneNumber(r.normalizedPhone, norm));
     const uid = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const isAutoApproved = (input.role as string) === 'admin' || (input.role as string) === 'headteacher';
     const newUser: UserProfile & { password?: string } = {
       id: uid,
       uid,
-      fullName: input.fullName.trim(),
+      fullName: cleanName,
       fullNameBn: input.fullNameBn || '',
       fatherName: input.fatherName || '',
       fatherNameBn: input.fatherNameBn || '',
@@ -443,11 +468,11 @@ export async function registerWithMobileApi(input: {
       motherNameBn: input.motherNameBn || '',
       email: `${norm.replace(/\D/g, '')}@ccs.school`,
       role: input.role,
-      status: isAutoApproved ? 'approved' : 'pending',
+      status: 'pending',
       phoneCode: input.phoneCode || '+880',
       phoneNumber: input.phoneNumber.trim(),
       normalizedPhone: norm,
-      designation: input.designation || input.role,
+      designation: '',
       guardianName: input.guardianName || '',
       studentClass: input.studentClass || '',
       studentRoll: input.studentRoll || '',
@@ -458,10 +483,6 @@ export async function registerWithMobileApi(input: {
     };
     store.users.push(newUser);
     writeLocalStore(store);
-    if (isAutoApproved) {
-      localStorage.setItem(LOCAL_SESSION_KEY, uid);
-      return { user: stripPassword(newUser), pendingApproval: false, message: 'Account created and signed in.' };
-    }
     return {
       user: stripPassword(newUser),
       pendingApproval: true,
@@ -685,25 +706,225 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'updateOwnProfile') {
       const idx = store.users.findIndex((u) => u.uid === activeUid || u.id === activeUid);
       if (idx >= 0) {
-        const { newPassword, ...rest } = payload;
-        store.users[idx] = { ...store.users[idx], ...rest } as UserProfile & { password?: string };
+        const existingUser = store.users[idx];
+        const prevNorm = existingUser.normalizedPhone || '';
+        const {
+          newPassword,
+          role: _ignoredRole,
+          status: _ignoredStatus,
+          schoolId: _ignoredSchoolId,
+          studentClass: _ignoredClass,
+          studentRoll: _ignoredRoll,
+          ...rest
+        } = payload;
+        const nextCode = String(rest.phoneCode ?? existingUser.phoneCode ?? '+880');
+        const nextNum = String(rest.phoneNumber ?? existingUser.phoneNumber ?? '');
+        const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        const updatedUser: UserProfile & { password?: string } = {
+          ...existingUser,
+          ...rest,
+          phoneCode: nextCode,
+          phoneNumber: nextNum,
+          normalizedPhone: nextNorm,
+          updatedAt: now,
+        };
         if (typeof newPassword === 'string' && newPassword.trim()) {
-          store.users[idx].password = newPassword.trim();
+          updatedUser.password = newPassword.trim();
         }
+        store.users[idx] = updatedUser;
+
+        if (existingUser.role === 'student') {
+          store.students = store.students.map((stu) => {
+            const matches =
+              stu.ownerId === existingUser.uid ||
+              (prevNorm && isSamePhoneNumber(stu.normalizedPhone, prevNorm)) ||
+              (nextNorm && isSamePhoneNumber(stu.normalizedPhone, nextNorm));
+            if (!matches) return stu;
+            return {
+              ...stu,
+              fullName: updatedUser.fullName || stu.fullName,
+              ...(updatedUser.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn } : {}),
+              ...(updatedUser.fatherName !== undefined ? { fatherName: updatedUser.fatherName } : {}),
+              ...(updatedUser.fatherNameBn !== undefined ? { fatherNameBn: updatedUser.fatherNameBn } : {}),
+              ...(updatedUser.motherName !== undefined ? { motherName: updatedUser.motherName } : {}),
+              ...(updatedUser.motherNameBn !== undefined ? { motherNameBn: updatedUser.motherNameBn } : {}),
+              ...(updatedUser.guardianName ? { guardianName: updatedUser.guardianName } : {}),
+              ...(updatedUser.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup } : {}),
+              ...(updatedUser.dateOfBirth !== undefined ? { dateOfBirth: updatedUser.dateOfBirth } : {}),
+              ...(updatedUser.gender !== undefined ? { gender: updatedUser.gender } : {}),
+              ...(updatedUser.address !== undefined ? { address: updatedUser.address } : {}),
+              ...(updatedUser.presentAddress !== undefined ? { presentAddress: updatedUser.presentAddress } : {}),
+              ...(updatedUser.permanentAddress !== undefined ? { permanentAddress: updatedUser.permanentAddress } : {}),
+              ...(updatedUser.sameAsPresentAddress !== undefined
+                ? { sameAsPresentAddress: updatedUser.sameAsPresentAddress }
+                : {}),
+              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              phoneCode: nextCode,
+              phoneNumber: nextNum,
+              normalizedPhone: nextNorm,
+              updatedAt: now,
+            };
+          });
+        } else {
+          store.staff = store.staff.map((stf) => {
+            const matches =
+              stf.ownerId === existingUser.uid ||
+              (prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
+              (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm));
+            if (!matches) return stf;
+            return {
+              ...stf,
+              fullName: updatedUser.fullName || stf.fullName,
+              ...(updatedUser.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn } : {}),
+              ...(updatedUser.email && !updatedUser.email.endsWith('@ccs.school')
+                ? { email: updatedUser.email }
+                : {}),
+              ...(updatedUser.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup } : {}),
+              ...(updatedUser.nidNumber !== undefined ? { nidNumber: updatedUser.nidNumber } : {}),
+              ...(updatedUser.joiningDate !== undefined ? { joiningDate: updatedUser.joiningDate } : {}),
+              ...(updatedUser.address !== undefined ? { address: updatedUser.address } : {}),
+              ...(updatedUser.qualification !== undefined ? { qualification: updatedUser.qualification } : {}),
+              ...(updatedUser.bio !== undefined ? { bio: updatedUser.bio } : {}),
+              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              ...(updatedUser.signatureDataUrl !== undefined ? { signatureDataUrl: updatedUser.signatureDataUrl } : {}),
+              ...(updatedUser.subjects !== undefined ? { subjects: updatedUser.subjects } : {}),
+              ...(updatedUser.assignedClasses !== undefined ? { assignedClasses: updatedUser.assignedClasses } : {}),
+              phoneCode: nextCode,
+              phoneNumber: nextNum,
+              normalizedPhone: nextNorm,
+              updatedAt: now,
+            };
+          });
+        }
+
         writeLocalStore(store);
+        return { ok: true, user: stripPassword(updatedUser) } as unknown as T;
       }
       return { ok: true } as unknown as T;
     }
     if (action === 'updateUserAccount') {
       const idx = store.users.findIndex((u) => u.uid === payload.userId || u.id === payload.userId);
       if (idx >= 0) {
-        store.users[idx] = { ...store.users[idx], ...payload } as UserProfile & { password?: string };
+        const existingUser = store.users[idx];
+        const prevNorm = existingUser.normalizedPhone || '';
+        const { userId: _uid, newPassword, ...rest } = payload;
+        const nextCode = String(rest.phoneCode ?? existingUser.phoneCode ?? '+880');
+        const nextNum = String(rest.phoneNumber ?? existingUser.phoneNumber ?? '');
+        const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        const updatedUser: UserProfile & { password?: string } = {
+          ...existingUser,
+          ...rest,
+          phoneCode: nextCode,
+          phoneNumber: nextNum,
+          normalizedPhone: nextNorm,
+          updatedAt: now,
+        };
+        if (typeof newPassword === 'string' && newPassword.trim()) {
+          updatedUser.password = newPassword.trim();
+        }
+        store.users[idx] = updatedUser;
+
+        if (updatedUser.role === 'student') {
+          store.students = store.students.map((stu) => {
+            const matches =
+              stu.ownerId === updatedUser.uid ||
+              (prevNorm && isSamePhoneNumber(stu.normalizedPhone, prevNorm)) ||
+              (nextNorm && isSamePhoneNumber(stu.normalizedPhone, nextNorm));
+            if (!matches) return stu;
+            return {
+              ...stu,
+              fullName: updatedUser.fullName || stu.fullName,
+              ...(updatedUser.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn } : {}),
+              ...(updatedUser.fatherName !== undefined ? { fatherName: updatedUser.fatherName } : {}),
+              ...(updatedUser.motherName !== undefined ? { motherName: updatedUser.motherName } : {}),
+              ...(updatedUser.guardianName ? { guardianName: updatedUser.guardianName } : {}),
+              ...(updatedUser.studentClass ? { className: updatedUser.studentClass } : {}),
+              ...(updatedUser.studentRoll ? { rollNumber: updatedUser.studentRoll } : {}),
+              ...(updatedUser.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup } : {}),
+              ...(updatedUser.dateOfBirth !== undefined ? { dateOfBirth: updatedUser.dateOfBirth } : {}),
+              ...(updatedUser.gender !== undefined ? { gender: updatedUser.gender } : {}),
+              ...(updatedUser.address !== undefined ? { address: updatedUser.address } : {}),
+              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              phoneCode: nextCode,
+              phoneNumber: nextNum,
+              normalizedPhone: nextNorm,
+              updatedAt: now,
+            };
+          });
+        } else {
+          store.staff = store.staff.map((stf) => {
+            const matches =
+              stf.ownerId === updatedUser.uid ||
+              (prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
+              (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm));
+            if (!matches) return stf;
+            return {
+              ...stf,
+              fullName: updatedUser.fullName || stf.fullName,
+              ...(updatedUser.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn } : {}),
+              ...(updatedUser.email && !updatedUser.email.endsWith('@ccs.school')
+                ? { email: updatedUser.email }
+                : {}),
+              ...(updatedUser.qualification !== undefined ? { qualification: updatedUser.qualification } : {}),
+              ...(updatedUser.subjects !== undefined ? { subjects: updatedUser.subjects } : {}),
+              ...(updatedUser.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup } : {}),
+              ...(updatedUser.nidNumber !== undefined ? { nidNumber: updatedUser.nidNumber } : {}),
+              ...(updatedUser.joiningDate !== undefined ? { joiningDate: updatedUser.joiningDate } : {}),
+              ...(updatedUser.address !== undefined ? { address: updatedUser.address } : {}),
+              ...(updatedUser.bio !== undefined ? { bio: updatedUser.bio } : {}),
+              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              roleType: updatedUser.role as typeof stf.roleType,
+              phoneCode: nextCode,
+              phoneNumber: nextNum,
+              normalizedPhone: nextNorm,
+              updatedAt: now,
+            };
+          });
+        }
+
         writeLocalStore(store);
+        return { ok: true, user: stripPassword(updatedUser) } as unknown as T;
       }
       return { ok: true } as unknown as T;
     }
     if (action === 'rejectAndDeleteUser') {
-      store.users = store.users.filter((u) => u.uid !== payload.userId && u.id !== payload.userId);
+      const targetId = String(payload.userId || '');
+      const target = store.users.find((u) => u.uid === targetId || u.id === targetId);
+      const targetNorm = target
+        ? target.normalizedPhone || normBdPhone(target.phoneCode || '+880', target.phoneNumber || '')
+        : '';
+      const removedIds = new Set<string>([targetId]);
+      if (target) {
+        removedIds.add(target.uid);
+        removedIds.add(target.id);
+        if (target.role === 'student') {
+          store.students = store.students.filter((stu) => {
+            const match =
+              (targetNorm && isSamePhoneNumber(stu.normalizedPhone, targetNorm)) ||
+              target.uid === `usr_stu_${stu.id}`;
+            if (match) removedIds.add(stu.id);
+            return !match;
+          });
+        } else {
+          store.staff = store.staff.filter((stf) => {
+            const match =
+              (targetNorm && isSamePhoneNumber(stf.normalizedPhone, targetNorm)) ||
+              stf.id === `stf_usr_${target.uid}` ||
+              target.uid === `usr_stf_${stf.id}`;
+            if (match) removedIds.add(stf.id);
+            return !match;
+          });
+        }
+      }
+      store.users = store.users.filter((u) => u.uid !== targetId && u.id !== targetId);
+      store.phoneRegistry = store.phoneRegistry.filter(
+        (r) =>
+          !(targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
+          !removedIds.has(r.entityId)
+      );
+      for (const rid of removedIds) {
+        if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
+      }
       writeLocalStore(store);
       return { ok: true } as unknown as T;
     }
@@ -717,13 +938,69 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'updateStudent') {
       const idx = store.students.findIndex((s) => s.id === payload.studentId);
       if (idx >= 0) {
-        store.students[idx] = { ...store.students[idx], ...(payload.patch as object), updatedAt: now };
+        const existing = store.students[idx];
+        const patch = (payload.patch || {}) as Record<string, unknown>;
+        const prevNorm = existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '');
+        const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
+        const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
+        const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        store.students[idx] = {
+          ...existing,
+          ...(patch as Partial<StudentRecord>),
+          phoneCode: nextCode,
+          phoneNumber: nextNum,
+          normalizedPhone: nextNorm,
+          updatedAt: now,
+        };
+        store.users = store.users.map((u) => {
+          if (u.role !== 'student') return u;
+          const matches =
+            (prevNorm && isSamePhoneNumber(u.normalizedPhone, prevNorm)) ||
+            u.uid === `usr_stu_${existing.id}`;
+          if (!matches) return u;
+          return {
+            ...u,
+            fullName: String(patch.fullName ?? u.fullName),
+            phoneCode: nextCode,
+            phoneNumber: nextNum,
+            normalizedPhone: nextNorm,
+            ...(patch.avatarUrl !== undefined ? { avatarUrl: String(patch.avatarUrl) } : {}),
+            updatedAt: now,
+          };
+        });
         writeLocalStore(store);
       }
       return { ok: true } as unknown as T;
     }
     if (action === 'deleteStudent') {
-      store.students = store.students.filter((s) => s.id !== payload.studentId);
+      const studentId = String(payload.studentId || '');
+      const existing = store.students.find((s) => s.id === studentId);
+      const existingNorm = existing
+        ? existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '')
+        : '';
+      store.students = store.students.filter((s) => s.id !== studentId);
+      const removedIds = new Set<string>([studentId]);
+      const siblingUsesPhone =
+        Boolean(existingNorm) &&
+        store.students.some((s) => isSamePhoneNumber(s.normalizedPhone, existingNorm));
+      if (!siblingUsesPhone) {
+        store.users = store.users.filter((u) => {
+          if (u.role !== 'student') return true;
+          const match =
+            (existingNorm && isSamePhoneNumber(u.normalizedPhone, existingNorm)) ||
+            u.uid === `usr_stu_${studentId}`;
+          if (match) removedIds.add(u.uid);
+          return !match;
+        });
+        store.phoneRegistry = store.phoneRegistry.filter(
+          (r) =>
+            !(existingNorm && isSamePhoneNumber(r.normalizedPhone, existingNorm)) &&
+            !removedIds.has(r.entityId)
+        );
+      }
+      for (const rid of removedIds) {
+        if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
+      }
       writeLocalStore(store);
       return { ok: true } as unknown as T;
     }
@@ -737,13 +1014,66 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'updateStaff') {
       const idx = store.staff.findIndex((s) => s.id === payload.staffId);
       if (idx >= 0) {
-        store.staff[idx] = { ...store.staff[idx], ...(payload.patch as object), updatedAt: now };
+        const existing = store.staff[idx];
+        const patch = (payload.patch || {}) as Record<string, unknown>;
+        const prevNorm = existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '');
+        const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
+        const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
+        const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        store.staff[idx] = {
+          ...existing,
+          ...(patch as Partial<StaffMember>),
+          phoneCode: nextCode,
+          phoneNumber: nextNum,
+          normalizedPhone: nextNorm,
+          updatedAt: now,
+        };
+        store.users = store.users.map((u) => {
+          if (u.role === 'student') return u;
+          const matches =
+            (prevNorm && isSamePhoneNumber(u.normalizedPhone, prevNorm)) ||
+            u.uid === `usr_stf_${existing.id}` ||
+            existing.id === `stf_usr_${u.uid}`;
+          if (!matches) return u;
+          return {
+            ...u,
+            fullName: String(patch.fullName ?? u.fullName),
+            phoneCode: nextCode,
+            phoneNumber: nextNum,
+            normalizedPhone: nextNorm,
+            ...(patch.avatarUrl !== undefined ? { avatarUrl: String(patch.avatarUrl) } : {}),
+            updatedAt: now,
+          };
+        });
         writeLocalStore(store);
       }
       return { ok: true } as unknown as T;
     }
     if (action === 'deleteStaff') {
-      store.staff = store.staff.filter((s) => s.id !== payload.staffId);
+      const staffId = String(payload.staffId || '');
+      const existing = store.staff.find((s) => s.id === staffId);
+      const existingNorm = existing
+        ? existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '')
+        : '';
+      store.staff = store.staff.filter((s) => s.id !== staffId);
+      const removedIds = new Set<string>([staffId]);
+      store.users = store.users.filter((u) => {
+        if (u.role === 'student' || u.isProtected || u.uid === 'core_admin_main') return true;
+        const match =
+          (existingNorm && isSamePhoneNumber(u.normalizedPhone, existingNorm)) ||
+          u.uid === `usr_stf_${staffId}` ||
+          staffId === `stf_usr_${u.uid}`;
+        if (match) removedIds.add(u.uid);
+        return !match;
+      });
+      store.phoneRegistry = store.phoneRegistry.filter(
+        (r) =>
+          !(existingNorm && isSamePhoneNumber(r.normalizedPhone, existingNorm)) &&
+          !removedIds.has(r.entityId)
+      );
+      for (const rid of removedIds) {
+        if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
+      }
       writeLocalStore(store);
       return { ok: true } as unknown as T;
     }
@@ -1145,7 +1475,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         };
 
         const stuId = `stu-${Date.now().toString(36)}`;
-        store.students.push({
+        const enrolledStudent: StudentRecord = {
           id: stuId,
           fullName: adm.applicantName,
           fullNameBn: adm.applicantNameBn,
@@ -1153,6 +1483,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           fatherNameBn: adm.fatherNameBn,
           motherName: adm.motherName,
           motherNameBn: adm.motherNameBn,
+          ...(adm.studentPhotoUrl ? { avatarUrl: adm.studentPhotoUrl } : {}),
           className: adm.appliedClass,
           section: assignedSection,
           rollNumber: assignedRoll,
@@ -1162,6 +1493,16 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           phoneNumber: adm.phoneNumber || '',
           normalizedPhone: adm.normalizedPhone,
           address: adm.address || '',
+          ...(adm.presentAddress ? { presentAddress: adm.presentAddress } : {}),
+          ...(adm.permanentAddress ? { permanentAddress: adm.permanentAddress } : {}),
+          ...(adm.sameAsPresentAddress !== undefined
+            ? { sameAsPresentAddress: adm.sameAsPresentAddress }
+            : {}),
+          ...(adm.identityDocType ? { identityDocType: adm.identityDocType } : {}),
+          ...(adm.identityDoc ? { identityDoc: adm.identityDoc } : {}),
+          ...(adm.fatherNidDoc ? { fatherNidDoc: adm.fatherNidDoc } : {}),
+          ...(adm.motherNidDoc ? { motherNidDoc: adm.motherNidDoc } : {}),
+          ...(adm.nidDocuments ? { nidDocuments: adm.nidDocuments } : {}),
           dateOfBirth: adm.dateOfBirth || '',
           gender: adm.gender || 'Male',
           status: 'active',
@@ -1179,7 +1520,16 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           ownerId: activeUid || 'admin',
           createdAt: now,
           updatedAt: now,
-        });
+        };
+        store.students.push(enrolledStudent);
+
+        if (adm.studentPhotoUrl && adm.normalizedPhone) {
+          store.users = store.users.map((u) =>
+            u.normalizedPhone === adm.normalizedPhone && u.role === 'student'
+              ? { ...u, avatarUrl: adm.studentPhotoUrl, updatedAt: now }
+              : u
+          );
+        }
 
         if (feePaid > 0 && receiptNo) {
           const activeUser =
@@ -1213,6 +1563,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         }
 
         writeLocalStore(store);
+        return { ok: true, student: enrolledStudent, receipt: createdReceipt } as unknown as T;
       }
       return { ok: true, receipt: createdReceipt } as unknown as T;
     }

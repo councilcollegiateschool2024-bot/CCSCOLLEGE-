@@ -8,6 +8,8 @@ import {
   Eye,
   FileText,
   GraduationCap,
+  ImagePlus,
+  Loader2,
   MapPin,
   PenTool,
   Pencil,
@@ -43,6 +45,7 @@ import {
   formatDisplayMobile,
   getRoleLabel,
   getTodayISO,
+  isImageFileCandidate,
   optimizeProfilePhotoFile,
   sortPersonnelHeadteacherFirst,
 } from '../../lib/utils';
@@ -105,7 +108,7 @@ export const StaffPage: React.FC = () => {
     motherName: '',
     motherNameBn: '',
     roleType: 'teacher' as StaffMember['roleType'],
-    designation: '',
+    nidNumber: '',
     qualification: '',
     assignedClassesText: '',
     subjectsText: '',
@@ -203,7 +206,8 @@ export const StaffPage: React.FC = () => {
           motherName: u.motherName || '',
           motherNameBn: u.motherNameBn || '',
           roleType: 'headteacher',
-          designation: u.designation || 'Headteacher',
+          designation: '',
+          nidNumber: u.nidNumber || '',
           qualification: u.qualification || '',
           subjects: u.subjects || [],
           assignedClasses: u.assignedClasses || [],
@@ -256,7 +260,7 @@ export const StaffPage: React.FC = () => {
         return [
           m.fullName,
           m.fullNameBn,
-          m.designation,
+          m.nidNumber,
           m.qualification,
           m.roleType,
           m.bio,
@@ -281,7 +285,7 @@ export const StaffPage: React.FC = () => {
       motherName: '',
       motherNameBn: '',
       roleType: 'teacher',
-      designation: '',
+      nidNumber: '',
       qualification: '',
       assignedClassesText: '',
       subjectsText: '',
@@ -308,7 +312,7 @@ export const StaffPage: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!isImageFileCandidate(file)) {
       pushToast(
         'error',
         tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে একটি সঠিক ছবি নির্বাচন করুন।')
@@ -377,7 +381,8 @@ export const StaffPage: React.FC = () => {
       motherName: form.motherName.trim(),
       motherNameBn: form.motherNameBn.trim(),
       roleType: form.roleType,
-      designation: form.designation,
+      designation: '',
+      nidNumber: form.nidNumber.trim().slice(0, 40),
       qualification: form.qualification,
       subjects,
       assignedClasses,
@@ -433,7 +438,7 @@ export const StaffPage: React.FC = () => {
       motherName: m.motherName || '',
       motherNameBn: m.motherNameBn || '',
       roleType: m.roleType,
-      designation: m.designation,
+      nidNumber: m.nidNumber || '',
       qualification: m.qualification || '',
       assignedClassesText: (m.assignedClasses || []).join(', '),
       subjectsText: (m.subjects || []).join(', '),
@@ -552,18 +557,37 @@ export const StaffPage: React.FC = () => {
               </div>
             )}
             <div className="flex items-center gap-2 flex-wrap">
-              <label className="min-h-[34px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
-                <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
-                {processingPhoto
-                  ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
-                  : form.avatarUrl
-                    ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
-                    : tx(language, 'Upload Photo', 'ছবি আপলোড করুন')}
+              <label className="relative min-h-[36px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                {processingPhoto ? (
+                  <Loader2 className="w-3.5 h-3.5 text-[#1877F2] animate-spin" />
+                ) : (
+                  <ImagePlus className="w-3.5 h-3.5 text-[#1877F2]" />
+                )}
+                <span>
+                  {processingPhoto
+                    ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+                    : form.avatarUrl
+                      ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
+                      : tx(language, 'Upload Photo', 'ছবি আপলোড করুন')}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
+                  disabled={processingPhoto}
                   onChange={handlePhotoUpload}
-                  className="hidden"
+                  className="sr-only"
+                />
+              </label>
+              <label className="relative min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                <Camera className="w-3.5 h-3.5 text-[#65676B]" />
+                <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  disabled={processingPhoto}
+                  onChange={handlePhotoUpload}
+                  className="sr-only"
                 />
               </label>
               {form.avatarUrl && (
@@ -679,19 +703,19 @@ export const StaffPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                {tx(language, 'Designation *', 'পদবি *')}
+                {tx(language, 'National ID (NID)', 'জাতীয় পরিচয়পত্র (NID)')}
               </label>
               <input
                 type="text"
-                required
+                maxLength={40}
                 placeholder={tx(
                   language,
-                  'e.g. Headteacher / Senior Teacher *',
-                  'যেমন: প্রধান শিক্ষক / সিনিয়র শিক্ষক *'
+                  'Optional, e.g. 19901234567890123',
+                  'ঐচ্ছিক, যেমন: 19901234567890123'
                 )}
-                value={form.designation}
-                onChange={(e) => setForm((p) => ({ ...p, designation: e.target.value }))}
-                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+                value={form.nidNumber}
+                onChange={(e) => setForm((p) => ({ ...p, nidNumber: e.target.value }))}
+                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
               />
             </div>
             <div>
@@ -1005,7 +1029,7 @@ export const StaffPage: React.FC = () => {
                         <p className="text-xs font-semibold text-[#65676B]">{secondaryName}</p>
                       )}
 
-                      {/* 3. Teacher Type / Designation + Class Teacher */}
+                      {/* 3. Role + Class Teacher */}
                       <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                         <span
                           className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
@@ -1016,13 +1040,6 @@ export const StaffPage: React.FC = () => {
                         >
                           {getRoleLabel(m.roleType, language)}
                         </span>
-                        {m.designation &&
-                          m.designation.toLowerCase() !==
-                            getRoleLabel(m.roleType, language).toLowerCase() && (
-                            <span className="text-[11px] font-semibold text-[#050505] bg-[#F0F2F5] px-2 py-0.5 rounded-md">
-                              {m.designation}
-                            </span>
-                          )}
                         {classTeacherFor.map((cls) => (
                           <span
                             key={cls}
@@ -1244,7 +1261,7 @@ export const StaffPage: React.FC = () => {
                 language === 'bn'
                   ? deleteTarget.fullNameBn || deleteTarget.fullName
                   : deleteTarget.fullName
-              } · ${deleteTarget.designation})`
+              } · ${localizeRole(deleteTarget.roleType, language)})`
             : ''
         }
         confirmLabel={tx(
@@ -1259,10 +1276,11 @@ export const StaffPage: React.FC = () => {
           if (!deleteTarget) return;
           setBusy(true);
           try {
+            const roleLabel = localizeRole(deleteTarget.roleType, language);
             const details =
               language === 'bn'
-                ? `টিচার/স্টাফ: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${deleteTarget.designation} (ID: ${deleteTarget.id})`
-                : `Teacher/Staff: ${deleteTarget.fullName} · ${deleteTarget.designation} (ID: ${deleteTarget.id})`;
+                ? `টিচার/স্টাফ: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`
+                : `Teacher/Staff: ${deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`;
             await submitAdminApprovalRequest({
               actionType: 'DELETE_TEACHER',
               targetId: deleteTarget.id,
@@ -1271,7 +1289,6 @@ export const StaffPage: React.FC = () => {
                 kind: 'DELETE_TEACHER',
                 staffId: deleteTarget.id,
                 fullName: deleteTarget.fullName,
-                designation: deleteTarget.designation,
               },
             });
             setDeleteTarget(null);

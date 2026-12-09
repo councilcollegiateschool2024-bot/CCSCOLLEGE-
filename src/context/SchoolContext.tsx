@@ -43,6 +43,7 @@ import {
   getCurrentHHMM,
   getTodayISO,
   isSameExamBucket,
+  isSamePhoneNumber,
   isSchoolHolidayDate,
   makeExamSubjectKey,
   mergeExamResultLists,
@@ -149,7 +150,7 @@ import {
   setStoredGdriveLastSyncAt,
   setStoredGdriveUrl,
 } from '../lib/googleDriveSync';
-import { persistPasswordChangeLocally } from '../lib/credentialPersistence';
+import { clearPasswordChangeLocally, persistPasswordChangeLocally } from '../lib/credentialPersistence';
 import {
   getSavedUiLanguage,
   localizeToastMessage,
@@ -310,7 +311,7 @@ interface SchoolContextValue {
     phoneCode: string;
     phoneNumber: string;
     password: string;
-    role: 'teacher' | 'staff' | 'student';
+    role: 'student' | 'teacher' | 'headteacher' | 'admin' | 'staff';
     designation?: string;
     guardianName?: string;
     studentClass?: string;
@@ -353,7 +354,7 @@ interface SchoolContextValue {
   updateOwnProfile: (patch: Partial<UserProfile> & { newPassword?: string }) => Promise<void>;
   updateUserAccount: (
     userId: string,
-    patch: Partial<Pick<UserProfile, 'role' | 'status' | 'fullName' | 'designation' | 'qualification'>>
+    patch: Partial<UserProfile> & { newPassword?: string }
   ) => Promise<void>;
   transferHeadteacherRole: (targetUserId: string) => Promise<void>;
   rejectAndDeleteUser: (user: UserProfile) => Promise<void>;
@@ -2059,51 +2060,126 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     users,
   ]);
 
-  // Duplicate Mobile Number Protection (strict across all records & Firestore phoneRegistry)
+  // Duplicate Mobile Number Protection (strict across active records; excludes self/linked records & auto-prunes orphaned locks)
   const checkDuplicatePhone = useCallback(
-    async (normalized: string, excludeEntityId?: string) => {
+    async (normalized: string, excludeEntityIds?: string | string[]) => {
       if (!normalized || normalized.length < 6) return;
-      const regId = phoneToRegistryId(normalized);
-      const localMatch = phoneRegistry.find(
-        (r) => r.id === regId && r.entityId !== excludeEntityId
+      const excludeSet = new Set<string>(
+        (Array.isArray(excludeEntityIds)
+          ? excludeEntityIds
+          : excludeEntityIds
+            ? [excludeEntityIds]
+            : []
+        )
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
       );
-      if (localMatch) {
+
+      const isEntityActive = (entityId: string): boolean => {
+        const cleanId = String(entityId || '').trim();
+        if (!cleanId) return false;
+        if (users.some((u) => u.uid === cleanId || u.id === cleanId)) return true;
+        if (students.some((s) => s.id === cleanId)) return true;
+        if (staff.some((s) => s.id === cleanId)) return true;
+        if (admissions.some((a) => a.id === cleanId && a.status === 'pending')) return true;
+        return false;
+      };
+
+      const userMatch = users.find(
+        (u) =>
+          !excludeSet.has(u.uid) &&
+          !excludeSet.has(u.id) &&
+          isSamePhoneNumber(
+            u.normalizedPhone || normalizePhone(u.phoneCode || '+880', u.phoneNumber || ''),
+            normalized
+          )
+      );
+      if (userMatch) {
         throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
+          `Duplicate mobile number blocked: ${normalized} is already registered to another account.`
         );
       }
+
       const studentMatch = students.find(
-        (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+        (s) =>
+          !excludeSet.has(s.id) &&
+          isSamePhoneNumber(
+            s.normalizedPhone || normalizePhone(s.phoneCode || '+880', s.phoneNumber || ''),
+            normalized
+          )
       );
       if (studentMatch) {
         throw new Error(
           `Duplicate mobile number blocked: ${normalized} is already used by student ${studentMatch.fullName}.`
         );
       }
+
       const staffMatch = staff.find(
-        (s) => s.normalizedPhone === normalized && s.id !== excludeEntityId
+        (s) =>
+          !excludeSet.has(s.id) &&
+          isSamePhoneNumber(
+            s.normalizedPhone || normalizePhone(s.phoneCode || '+880', s.phoneNumber || ''),
+            normalized
+          )
       );
       if (staffMatch) {
         throw new Error(
           `Duplicate mobile number blocked: ${normalized} is already used by ${staffMatch.fullName}.`
         );
       }
+
+      // Only pending admissions can hold a phone reservation
       const admMatch = admissions.find(
-        (a) => a.normalizedPhone === normalized && a.id !== excludeEntityId
+        (a) =>
+          a.status === 'pending' &&
+          !excludeSet.has(a.id) &&
+          isSamePhoneNumber(
+            a.normalizedPhone || normalizePhone(a.phoneCode || '+880', a.phoneNumber || ''),
+            normalized
+          )
       );
       if (admMatch) {
         throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already used in an admission application.`
+          `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`
         );
       }
+
+      const regId = phoneToRegistryId(normalized);
+      const localMatch = phoneRegistry.find(
+        (r) => (r.id === regId || isSamePhoneNumber(r.normalizedPhone, normalized)) && !excludeSet.has(r.entityId)
+      );
+      if (localMatch) {
+        if (isEntityActive(localMatch.entityId)) {
+          throw new Error(
+            `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
+          );
+        }
+        // Orphaned lock from a previously deleted account — clean it automatically
+        try {
+          await deleteDoc(doc(db, 'phoneRegistry', localMatch.id));
+        } catch {
+          // Non-fatal cleanup
+        }
+      }
+
       const regSnap = await getDoc(doc(db, 'phoneRegistry', regId));
-      if (regSnap.exists() && regSnap.data().entityId !== excludeEntityId) {
-        throw new Error(
-          `Duplicate mobile number blocked: ${normalized} already exists in school records.`
-        );
+      if (regSnap.exists()) {
+        const regEntityId = String(regSnap.data().entityId || '');
+        if (!excludeSet.has(regEntityId)) {
+          if (isEntityActive(regEntityId)) {
+            throw new Error(
+              `Duplicate mobile number blocked: ${normalized} already exists in school records.`
+            );
+          }
+          try {
+            await deleteDoc(doc(db, 'phoneRegistry', regId));
+          } catch {
+            // Non-fatal cleanup
+          }
+        }
       }
     },
-    [admissions, phoneRegistry, staff, students]
+    [admissions, phoneRegistry, staff, students, users]
   );
 
   const registerPhoneLock = useCallback(
@@ -2130,15 +2206,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [authUser]
   );
 
-  const releasePhoneLock = useCallback(async (normalized?: string) => {
-    if (!normalized) return;
-    const regId = phoneToRegistryId(normalized);
-    try {
-      await deleteDoc(doc(db, 'phoneRegistry', regId));
-    } catch {
-      // Ignore if lock was not present
-    }
-  }, []);
+  const releasePhoneLock = useCallback(
+    async (normalized?: string, entityIds?: string | string[]) => {
+      const idSet = new Set<string>(
+        (Array.isArray(entityIds) ? entityIds : entityIds ? [entityIds] : [])
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      );
+      const regIdsToDelete = new Set<string>();
+      if (normalized) {
+        regIdsToDelete.add(phoneToRegistryId(normalized));
+      }
+      for (const r of phoneRegistry) {
+        if (
+          (normalized && isSamePhoneNumber(r.normalizedPhone, normalized)) ||
+          (idSet.size > 0 && idSet.has(r.entityId))
+        ) {
+          regIdsToDelete.add(r.id);
+        }
+      }
+      for (const regId of regIdsToDelete) {
+        try {
+          await deleteDoc(doc(db, 'phoneRegistry', regId));
+        } catch {
+          // Ignore if lock was not present
+        }
+      }
+    },
+    [phoneRegistry]
+  );
 
   const pushNotificationDoc = useCallback(
     async (
@@ -2824,34 +2920,86 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateOwnProfile: SchoolContextValue['updateOwnProfile'] = useCallback(
     async (patch) => {
       if (!authUser || !currentProfile) return;
-      if (effectiveRole === 'student' || currentProfile.role === 'student') {
-        throw new Error('Student profiles are strictly read-only and cannot be edited.');
-      }
+      const isStudentRole = effectiveRole === 'student' || currentProfile.role === 'student';
+      const canEditInstitutional = actualRole === 'admin' || actualRole === 'headteacher' || isBootstrappedHT;
+
+      const prevNorm = currentProfile.normalizedPhone || '';
       const newCode = patch.phoneCode ?? currentProfile.phoneCode ?? '+880';
       const newNum = patch.phoneNumber ?? currentProfile.phoneNumber ?? '';
       const newNorm = newNum ? normalizePhone(newCode, newNum) : '';
+
+      const nextFullName = (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120) || currentProfile.fullName;
+      const nextEmailCandidate = (patch.email ?? currentProfile.email ?? '').trim().slice(0, 160);
+      const nextEmail =
+        nextEmailCandidate && nextEmailCandidate.includes('@') ? nextEmailCandidate : currentProfile.email;
+      const nextBloodGroup = (patch.bloodGroup ?? currentProfile.bloodGroup ?? '').trim().slice(0, 10);
+      const nextAddressText =
+        patch.address !== undefined
+          ? patch.address.trim().slice(0, 320)
+          : patch.presentAddress
+            ? [
+                patch.presentAddress.village,
+                patch.presentAddress.postOffice ? `P.O: ${patch.presentAddress.postOffice}` : '',
+                patch.presentAddress.upazila,
+                patch.presentAddress.district,
+                patch.presentAddress.division ? `${patch.presentAddress.division} Division` : '',
+              ]
+                .filter(Boolean)
+                .join(', ')
+                .slice(0, 320)
+            : (currentProfile.address ?? '');
 
       const nextAvatarUrl =
         patch.avatarUrl !== undefined
           ? patch.avatarUrl.slice(0, 160000)
           : currentProfile.avatarUrl ?? '';
-      const nextSignatureUrl =
-        patch.signatureDataUrl !== undefined
+      const nextSignatureUrl = !isStudentRole
+        ? patch.signatureDataUrl !== undefined
           ? patch.signatureDataUrl.slice(0, 120000)
-          : currentProfile.signatureDataUrl ?? '';
+          : currentProfile.signatureDataUrl ?? ''
+        : currentProfile.signatureDataUrl ?? '';
+
+      const linkedStudentsList = isStudentRole ? findLinkedStudentsForProfile(currentProfile, students) : [];
+      const linkedStaffRecord = !isStudentRole
+        ? staff.find(
+            (s) =>
+              s.ownerId === authUser.uid ||
+              (prevNorm && s.normalizedPhone === prevNorm) ||
+              (newNorm && s.normalizedPhone === newNorm)
+          )
+        : undefined;
 
       // Immediately persist profile photo, digital signature & uploaded documents to localStorage + IndexedDB
       await persistProfileMediaLocally(authUser.uid, {
         avatarUrl: nextAvatarUrl,
-        signatureDataUrl: nextSignatureUrl,
-        ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
-        ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
-        ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
-        ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
-        ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
-        ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+        ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
+        ...(!isStudentRole && patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+        ...(!isStudentRole && patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+        ...(!isStudentRole && patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+        ...(!isStudentRole && patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+        ...(!isStudentRole && patch.academicCertificates !== undefined
+          ? { academicCertificates: patch.academicCertificates }
+          : {}),
+        ...(!isStudentRole && patch.trainingCertificates !== undefined
+          ? { trainingCertificates: patch.trainingCertificates }
+          : {}),
       });
+
+      // Mirror avatar media cache onto linked Student / Staff IDs so Marksheets, Admit Cards & ID Cards sync instantly
+      if (patch.avatarUrl !== undefined) {
+        if (linkedStaffRecord?.id) {
+          await persistProfileMediaLocally(linkedStaffRecord.id, {
+            avatarUrl: nextAvatarUrl,
+            ...(patch.signatureDataUrl !== undefined ? { signatureDataUrl: nextSignatureUrl } : {}),
+          });
+        }
+        for (const stu of linkedStudentsList) {
+          await persistProfileMediaLocally(stu.id, { avatarUrl: nextAvatarUrl });
+        }
+      }
+
       if (
+        !isStudentRole &&
         patch.signatureDataUrl !== undefined &&
         (actualRole === 'headteacher' || isBootstrappedHT)
       ) {
@@ -2859,7 +3007,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const updated = {
             ...prev,
             headteacherSignature: nextSignatureUrl,
-            headteacherName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
+            headteacherName: nextFullName,
             ...(patch.fullNameBn !== undefined ? { headteacherNameBn: patch.fullNameBn.trim().slice(0, 120) } : {}),
           };
           void persistSchoolSettingsLocally(updated);
@@ -2867,46 +3015,201 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
       }
 
-      if (isMobileMode) {
-        await runSchoolActionApi('updateOwnProfile', {
-          fullName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
+      const nowIso = new Date().toISOString();
+      const applyImmediateUiSync = (updatedUserFromServer?: Partial<UserProfile>) => {
+        const mergedProfile: UserProfile = {
+          ...currentProfile,
+          fullName: nextFullName,
           ...(patch.fullNameBn !== undefined ? { fullNameBn: patch.fullNameBn.trim().slice(0, 120) } : {}),
           ...(patch.fatherName !== undefined ? { fatherName: patch.fatherName.trim().slice(0, 120) } : {}),
           ...(patch.fatherNameBn !== undefined ? { fatherNameBn: patch.fatherNameBn.trim().slice(0, 120) } : {}),
           ...(patch.motherName !== undefined ? { motherName: patch.motherName.trim().slice(0, 120) } : {}),
           ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.guardianName !== undefined ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+          ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
+          ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
+          email: nextEmail,
+          bloodGroup: nextBloodGroup,
+          address: nextAddressText,
           ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
           ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
-          ...(patch.sameAsPresentAddress !== undefined ? { sameAsPresentAddress: Boolean(patch.sameAsPresentAddress) } : {}),
-          ...(patch.identityDocType !== undefined ? { identityDocType: patch.identityDocType } : {}),
-          ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
-          ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
-          ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
-          ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
-          ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
-          ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+          ...(patch.sameAsPresentAddress !== undefined
+            ? { sameAsPresentAddress: Boolean(patch.sameAsPresentAddress) }
+            : {}),
           phoneCode: newCode.slice(0, 10),
           phoneNumber: newNum.slice(0, 24),
-          designation: (patch.designation ?? currentProfile.designation ?? '').slice(0, 100),
-          qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+          normalizedPhone: newNorm || prevNorm,
+          ...(patch.bio !== undefined ? { bio: patch.bio.slice(0, 500) } : {}),
+          avatarUrl: nextAvatarUrl,
+          ...(!isStudentRole
+            ? {
+                designation: '',
+                qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+                ...(patch.nidNumber !== undefined ? { nidNumber: patch.nidNumber.trim().slice(0, 40) } : {}),
+                ...(patch.joiningDate !== undefined ? { joiningDate: patch.joiningDate.trim().slice(0, 24) } : {}),
+                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
+                ...(patch.assignedClasses !== undefined ? { assignedClasses: patch.assignedClasses.slice(0, 15) } : {}),
+                ...(patch.identityDocType !== undefined ? { identityDocType: patch.identityDocType } : {}),
+                ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+                ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+                ...(patch.academicCertificates !== undefined
+                  ? { academicCertificates: patch.academicCertificates }
+                  : {}),
+                ...(patch.trainingCertificates !== undefined
+                  ? { trainingCertificates: patch.trainingCertificates }
+                  : {}),
+                signatureDataUrl: nextSignatureUrl,
+              }
+            : {}),
+          ...updatedUserFromServer,
+          updatedAt: nowIso,
+        };
+
+        setCurrentProfile(mergedProfile);
+        if (isMobileMode) {
+          setMobileUser(mergedProfile);
+        }
+        setUsers((prev) =>
+          prev.map((u) => (u.uid === authUser.uid || u.id === authUser.uid ? { ...u, ...mergedProfile } : u))
+        );
+
+        if (isStudentRole && linkedStudentsList.length > 0) {
+          const linkedIds = new Set(linkedStudentsList.map((s) => s.id));
+          setStudents((prev) =>
+            prev.map((s) =>
+              linkedIds.has(s.id)
+                ? {
+                    ...s,
+                    fullName: mergedProfile.fullName,
+                    ...(mergedProfile.fullNameBn !== undefined ? { fullNameBn: mergedProfile.fullNameBn } : {}),
+                    ...(mergedProfile.fatherName !== undefined ? { fatherName: mergedProfile.fatherName } : {}),
+                    ...(mergedProfile.fatherNameBn !== undefined ? { fatherNameBn: mergedProfile.fatherNameBn } : {}),
+                    ...(mergedProfile.motherName !== undefined ? { motherName: mergedProfile.motherName } : {}),
+                    ...(mergedProfile.motherNameBn !== undefined ? { motherNameBn: mergedProfile.motherNameBn } : {}),
+                    ...(mergedProfile.guardianName ? { guardianName: mergedProfile.guardianName } : {}),
+                    ...(mergedProfile.dateOfBirth !== undefined ? { dateOfBirth: mergedProfile.dateOfBirth } : {}),
+                    ...(mergedProfile.gender !== undefined ? { gender: mergedProfile.gender } : {}),
+                    bloodGroup: nextBloodGroup,
+                    address: nextAddressText || s.address,
+                    ...(mergedProfile.presentAddress !== undefined
+                      ? { presentAddress: mergedProfile.presentAddress }
+                      : {}),
+                    ...(mergedProfile.permanentAddress !== undefined
+                      ? { permanentAddress: mergedProfile.permanentAddress }
+                      : {}),
+                    ...(mergedProfile.sameAsPresentAddress !== undefined
+                      ? { sameAsPresentAddress: mergedProfile.sameAsPresentAddress }
+                      : {}),
+                    phoneCode: mergedProfile.phoneCode || s.phoneCode,
+                    phoneNumber: mergedProfile.phoneNumber || s.phoneNumber,
+                    normalizedPhone: mergedProfile.normalizedPhone || s.normalizedPhone,
+                    avatarUrl: nextAvatarUrl,
+                    updatedAt: nowIso,
+                  }
+                : s
+            )
+          );
+        } else if (!isStudentRole && linkedStaffRecord) {
+          setStaff((prev) =>
+            prev.map((s) =>
+              s.id === linkedStaffRecord.id
+                ? {
+                    ...s,
+                    fullName: mergedProfile.fullName,
+                    ...(mergedProfile.fullNameBn !== undefined ? { fullNameBn: mergedProfile.fullNameBn } : {}),
+                    email:
+                      mergedProfile.email && !mergedProfile.email.endsWith('@ccs.school')
+                        ? mergedProfile.email
+                        : s.email,
+                    bloodGroup: nextBloodGroup,
+                    address: nextAddressText || s.address,
+                    designation: '',
+                    qualification: mergedProfile.qualification ?? s.qualification,
+                    ...(mergedProfile.nidNumber !== undefined ? { nidNumber: mergedProfile.nidNumber } : {}),
+                    ...(mergedProfile.joiningDate !== undefined ? { joiningDate: mergedProfile.joiningDate } : {}),
+                    bio: mergedProfile.bio ?? s.bio,
+                    ...(mergedProfile.subjects !== undefined ? { subjects: mergedProfile.subjects } : {}),
+                    ...(mergedProfile.assignedClasses !== undefined
+                      ? { assignedClasses: mergedProfile.assignedClasses }
+                      : {}),
+                    phoneCode: mergedProfile.phoneCode || s.phoneCode,
+                    phoneNumber: mergedProfile.phoneNumber || s.phoneNumber,
+                    normalizedPhone: mergedProfile.normalizedPhone || s.normalizedPhone,
+                    avatarUrl: nextAvatarUrl,
+                    signatureDataUrl: nextSignatureUrl,
+                    updatedAt: nowIso,
+                  }
+                : s
+            )
+          );
+        }
+      };
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok?: boolean; user?: UserProfile }>('updateOwnProfile', {
+          fullName: nextFullName,
+          ...(patch.fullNameBn !== undefined ? { fullNameBn: patch.fullNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.fatherName !== undefined ? { fatherName: patch.fatherName.trim().slice(0, 120) } : {}),
+          ...(patch.fatherNameBn !== undefined ? { fatherNameBn: patch.fatherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.motherName !== undefined ? { motherName: patch.motherName.trim().slice(0, 120) } : {}),
+          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.guardianName !== undefined ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+          ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
+          ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
+          ...(patch.email !== undefined ? { email: nextEmail } : {}),
+          ...(patch.bloodGroup !== undefined ? { bloodGroup: nextBloodGroup } : {}),
+          ...(patch.address !== undefined ? { address: nextAddressText } : {}),
+          ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+          ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+          ...(patch.sameAsPresentAddress !== undefined
+            ? { sameAsPresentAddress: Boolean(patch.sameAsPresentAddress) }
+            : {}),
+          phoneCode: newCode.slice(0, 10),
+          phoneNumber: newNum.slice(0, 24),
           ...(patch.avatarUrl !== undefined ? { avatarUrl: nextAvatarUrl } : {}),
           ...(patch.bio !== undefined ? { bio: patch.bio.slice(0, 500) } : {}),
-          ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
-          ...(patch.assignedClasses !== undefined
-            ? { assignedClasses: patch.assignedClasses.slice(0, 15) }
+          ...(!isStudentRole
+            ? {
+                ...(patch.identityDocType !== undefined ? { identityDocType: patch.identityDocType } : {}),
+                ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+                ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+                ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+                ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+                ...(patch.academicCertificates !== undefined
+                  ? { academicCertificates: patch.academicCertificates }
+                  : {}),
+                ...(patch.trainingCertificates !== undefined
+                  ? { trainingCertificates: patch.trainingCertificates }
+                  : {}),
+                designation: '',
+                qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+                ...(patch.nidNumber !== undefined ? { nidNumber: patch.nidNumber.trim().slice(0, 40) } : {}),
+                ...(patch.joiningDate !== undefined ? { joiningDate: patch.joiningDate.trim().slice(0, 24) } : {}),
+                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
+                ...(patch.assignedClasses !== undefined
+                  ? { assignedClasses: patch.assignedClasses.slice(0, 15) }
+                  : {}),
+                signatureDataUrl: nextSignatureUrl,
+              }
             : {}),
-          signatureDataUrl: nextSignatureUrl,
           newPassword: patch.newPassword || '',
         });
-        await refreshServerState();
+
+        applyImmediateUiSync(res?.user);
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already synced immediately
+        }
+
         if (actualRole !== 'headteacher') {
-          const editedName = (patch.fullName ?? currentProfile.fullName).trim();
           triggerNotification({
-            title: `Profile Updated: ${editedName}`,
-            message: `${editedName} (${actualRole.replace(/_/g, ' ')}) submitted profile edits for review.`,
+            title: `Profile Updated: ${nextFullName}`,
+            message: `${nextFullName} (${actualRole.replace(/_/g, ' ')}) updated their profile details.`,
             type: 'profile',
             targetRoles: ['headteacher', 'admin'],
-            actionTab: 'staff',
+            actionTab: isStudentRole ? 'students' : 'staff',
             referenceId: authUser.uid,
             relatedEntityType: 'profile',
           });
@@ -2914,96 +3217,226 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pushToast(
           'success',
           patch.newPassword
-            ? 'Profile and login password updated permanently'
-            : 'Profile photo, signature, documents & details saved permanently'
+            ? 'Profile and login password updated successfully!'
+            : 'Profile updated successfully!'
         );
         return;
       }
 
-      if (newNorm && newNorm !== currentProfile.normalizedPhone) {
-        await checkDuplicatePhone(newNorm, authUser.uid);
+      if (newNorm && !isSamePhoneNumber(newNorm, currentProfile.normalizedPhone)) {
+        const ownExcludeIds: string[] = [authUser.uid, currentProfile.id];
+        for (const s of staff) {
+          if (
+            isSamePhoneNumber(s.normalizedPhone, currentProfile.normalizedPhone) ||
+            s.id === `stf_usr_${authUser.uid}` ||
+            authUser.uid === `usr_stf_${s.id}`
+          ) {
+            ownExcludeIds.push(s.id);
+          }
+        }
+        if (isStudentRole) {
+          for (const stu of students) {
+            if (
+              isSamePhoneNumber(stu.normalizedPhone, currentProfile.normalizedPhone) ||
+              authUser.uid === `usr_stu_${stu.id}`
+            ) {
+              ownExcludeIds.push(stu.id);
+            }
+          }
+        }
+        await checkDuplicatePhone(newNorm, ownExcludeIds);
         if (currentProfile.normalizedPhone) {
-          await releasePhoneLock(currentProfile.normalizedPhone);
+          await releasePhoneLock(currentProfile.normalizedPhone, ownExcludeIds);
         }
         await registerPhoneLock(newNorm, 'user', authUser.uid);
       }
 
-      const payload: Record<string, unknown> = {
-        fullName: (patch.fullName ?? currentProfile.fullName).trim().slice(0, 120),
-        fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
-        fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
-        fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
-        motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
-        motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
-        ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
-        ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
-        sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
-        identityDocType: patch.identityDocType ?? currentProfile.identityDocType ?? 'nid',
-        ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
-        ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
-        ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
-        ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
-        ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
-        ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
-        phoneCode: newCode.slice(0, 10),
-        phoneNumber: newNum.slice(0, 24),
-        normalizedPhone: newNorm.slice(0, 32),
-        designation: (patch.designation ?? currentProfile.designation ?? '').slice(0, 100),
-        qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
-        subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
-        assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
-        bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
-        studentClass: (patch.studentClass ?? currentProfile.studentClass ?? '').slice(0, 40),
-        studentRoll: (patch.studentRoll ?? currentProfile.studentRoll ?? '').slice(0, 30),
-        avatarUrl: (patch.avatarUrl ?? currentProfile.avatarUrl ?? '').slice(0, 160000),
-        signatureDataUrl: (patch.signatureDataUrl ?? currentProfile.signatureDataUrl ?? '').slice(0, 120000),
-        securityPin: '',
-        updatedAt: serverTimestamp(),
-      };
+      const payload: Record<string, unknown> = isStudentRole
+        ? {
+            fullName: nextFullName,
+            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+            fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
+            fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
+            motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            guardianName: (patch.guardianName ?? currentProfile.guardianName ?? '').trim().slice(0, 120),
+            dateOfBirth: (patch.dateOfBirth ?? currentProfile.dateOfBirth ?? '').trim().slice(0, 24),
+            gender: (patch.gender ?? currentProfile.gender ?? '').trim().slice(0, 20),
+            email: nextEmail,
+            bloodGroup: nextBloodGroup,
+            address: nextAddressText,
+            ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+            ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+            sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
+            phoneCode: newCode.slice(0, 10),
+            phoneNumber: newNum.slice(0, 24),
+            normalizedPhone: newNorm.slice(0, 32),
+            bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
+            avatarUrl: nextAvatarUrl,
+            updatedAt: serverTimestamp(),
+          }
+        : {
+            fullName: nextFullName,
+            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+            fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
+            fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
+            motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            guardianName: (patch.guardianName ?? currentProfile.guardianName ?? '').trim().slice(0, 120),
+            email: nextEmail,
+            bloodGroup: nextBloodGroup,
+            address: nextAddressText,
+            ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+            ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+            sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
+            identityDocType: patch.identityDocType ?? currentProfile.identityDocType ?? 'nid',
+            ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
+            ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
+            ...(patch.motherNidDoc !== undefined ? { motherNidDoc: patch.motherNidDoc } : {}),
+            ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
+            ...(patch.academicCertificates !== undefined
+              ? { academicCertificates: patch.academicCertificates }
+              : {}),
+            ...(patch.trainingCertificates !== undefined
+              ? { trainingCertificates: patch.trainingCertificates }
+              : {}),
+            phoneCode: newCode.slice(0, 10),
+            phoneNumber: newNum.slice(0, 24),
+            normalizedPhone: newNorm.slice(0, 32),
+            designation: '',
+            qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+            nidNumber: (patch.nidNumber ?? currentProfile.nidNumber ?? '').trim().slice(0, 40),
+            joiningDate: (patch.joiningDate ?? currentProfile.joiningDate ?? '').trim().slice(0, 24),
+            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
+            assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
+            bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
+            ...(canEditInstitutional && patch.studentClass !== undefined
+              ? { studentClass: patch.studentClass.slice(0, 40) }
+              : {}),
+            ...(canEditInstitutional && patch.studentRoll !== undefined
+              ? { studentRoll: patch.studentRoll.slice(0, 30) }
+              : {}),
+            avatarUrl: nextAvatarUrl,
+            signatureDataUrl: nextSignatureUrl,
+            securityPin: '',
+            updatedAt: serverTimestamp(),
+          };
 
       try {
         await updateDoc(doc(db, 'users', authUser.uid), payload);
+
+        // Mirror personal fields to linked Student or Staff document in Firestore (non-fatal)
+        if (isStudentRole && linkedStudentsList.length > 0) {
+          const studentMirrorPayload: Record<string, unknown> = {
+            fullName: nextFullName,
+            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+            fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
+            fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
+            motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            ...(patch.guardianName?.trim() ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+            ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
+            ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
+            bloodGroup: nextBloodGroup,
+            address: nextAddressText,
+            ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+            ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+            sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
+            phoneCode: newCode.slice(0, 10),
+            phoneNumber: newNum.slice(0, 24),
+            normalizedPhone: newNorm.slice(0, 32),
+            avatarUrl: nextAvatarUrl,
+            updatedAt: serverTimestamp(),
+          };
+          for (const stu of linkedStudentsList) {
+            try {
+              await updateDoc(doc(db, 'students', stu.id), studentMirrorPayload);
+            } catch {
+              // Non-fatal mirror failure
+            }
+          }
+        } else if (!isStudentRole && linkedStaffRecord) {
+          const staffMirrorPayload: Record<string, unknown> = {
+            fullName: nextFullName,
+            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+            ...(nextEmail && !nextEmail.endsWith('@ccs.school') ? { email: nextEmail } : {}),
+            bloodGroup: nextBloodGroup,
+            address: nextAddressText,
+            ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
+            ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
+            sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? currentProfile.sameAsPresentAddress ?? false),
+            designation: '',
+            qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
+            nidNumber: (patch.nidNumber ?? currentProfile.nidNumber ?? linkedStaffRecord.nidNumber ?? '')
+              .trim()
+              .slice(0, 40),
+            joiningDate: (patch.joiningDate ?? currentProfile.joiningDate ?? linkedStaffRecord.joiningDate ?? '')
+              .trim()
+              .slice(0, 24),
+            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
+            assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
+            bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
+            phoneCode: newCode.slice(0, 10),
+            phoneNumber: newNum.slice(0, 24),
+            normalizedPhone: newNorm.slice(0, 32),
+            avatarUrl: nextAvatarUrl,
+            signatureDataUrl: nextSignatureUrl,
+            updatedAt: serverTimestamp(),
+          };
+          try {
+            await updateDoc(doc(db, 'staff', linkedStaffRecord.id), staffMirrorPayload);
+          } catch {
+            // Non-fatal mirror failure
+          }
+        }
+
+        applyImmediateUiSync();
+
         if (firebaseUser && (patch.newPassword || newNorm)) {
-          const idToken = await firebaseUser.getIdToken();
-          await syncCredentialsApi(
-            {
-              fullName: payload.fullName as string,
-              phoneCode: newCode,
-              phoneNumber: newNum,
-              newPassword: patch.newPassword || undefined,
-              designation: payload.designation as string,
-              qualification: payload.qualification as string,
-              signatureDataUrl: payload.signatureDataUrl as string,
-            },
-            idToken
-          );
+          try {
+            const idToken = await firebaseUser.getIdToken();
+            await syncCredentialsApi(
+              {
+                fullName: nextFullName,
+                phoneCode: newCode,
+                phoneNumber: newNum,
+                newPassword: patch.newPassword || undefined,
+                designation: !isStudentRole ? String(payload.designation || '') : undefined,
+                qualification: !isStudentRole ? String(payload.qualification || '') : undefined,
+                signatureDataUrl: !isStudentRole ? nextSignatureUrl : undefined,
+              },
+              idToken
+            );
+          } catch {
+            // Credential mirror is best-effort when running pure Firestore mode
+          }
         }
         if (actualRole !== 'headteacher') {
-          const editedName = String(payload.fullName || currentProfile.fullName).trim();
           triggerNotification({
-            title: `Profile Updated: ${editedName}`,
-            message: `${editedName} (${actualRole.replace(/_/g, ' ')}) submitted profile edits for review.`,
+            title: `Profile Updated: ${nextFullName}`,
+            message: `${nextFullName} (${actualRole.replace(/_/g, ' ')}) updated their profile details.`,
             type: 'profile',
             targetRoles: ['headteacher', 'admin'],
-            actionTab: 'staff',
+            actionTab: isStudentRole ? 'students' : 'staff',
             referenceId: authUser.uid,
             relatedEntityType: 'profile',
           });
         }
         if (
+          !isStudentRole &&
           patch.signatureDataUrl !== undefined &&
           (actualRole === 'headteacher' || isBootstrappedHT)
         ) {
           await saveSettings({
             headteacherSignature: patch.signatureDataUrl,
-            headteacherName: payload.fullName as string,
+            headteacherName: nextFullName,
           });
         } else {
           pushToast(
             'success',
             patch.newPassword
-              ? 'Profile and login password updated successfully'
-              : 'Profile updated successfully'
+              ? 'Profile and login password updated successfully!'
+              : 'Profile updated successfully!'
           );
         }
       } catch (err) {
@@ -3015,6 +3448,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authUser,
       checkDuplicatePhone,
       currentProfile,
+      effectiveRole,
       firebaseUser,
       isBootstrappedHT,
       isMobileMode,
@@ -3023,6 +3457,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       registerPhoneLock,
       releasePhoneLock,
       saveSettings,
+      staff,
+      students,
       triggerNotification,
     ]
   );
@@ -3030,35 +3466,380 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateUserAccount = useCallback(
     async (
       userId: string,
-      patch: Partial<Pick<UserProfile, 'role' | 'status' | 'fullName' | 'designation' | 'qualification'>>
+      patch: Partial<UserProfile> & { newPassword?: string }
     ) => {
+      const targetUser = users.find((u) => u.id === userId || u.uid === userId) || null;
+      const targetUid = targetUser?.uid || targetUser?.id || userId;
+      const isQuickRoleStatusOnly =
+        Object.keys(patch).every((k) => k === 'role' || k === 'status') &&
+        Object.keys(patch).length > 0;
+
+      // Persist updated profile photo locally for target user & linked student/staff records
+      if ('avatarUrl' in patch || 'signatureDataUrl' in patch) {
+        const mediaPayload: { avatarUrl?: string; signatureDataUrl?: string } = {};
+        if ('avatarUrl' in patch) mediaPayload.avatarUrl = patch.avatarUrl || '';
+        if ('signatureDataUrl' in patch) mediaPayload.signatureDataUrl = patch.signatureDataUrl || '';
+        await persistProfileMediaLocally(targetUid, mediaPayload);
+
+        const matchPhones = [
+          targetUser?.normalizedPhone,
+          patch.phoneNumber
+            ? normalizePhone(patch.phoneCode ?? targetUser?.phoneCode ?? '+880', patch.phoneNumber)
+            : undefined,
+        ].filter(Boolean) as string[];
+
+        if ((patch.role ?? targetUser?.role) === 'student') {
+          const linkedStu = students.find(
+            (s) =>
+              (s.normalizedPhone && matchPhones.includes(s.normalizedPhone)) ||
+              (targetUser?.fullName &&
+                s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
+                (!targetUser.studentClass || s.className === targetUser.studentClass))
+          );
+          if (linkedStu && 'avatarUrl' in patch) {
+            await persistProfileMediaLocally(linkedStu.id, { avatarUrl: patch.avatarUrl || '' });
+          }
+        } else {
+          const linkedStf = staff.find(
+            (m) =>
+              (m.normalizedPhone && matchPhones.includes(m.normalizedPhone)) ||
+              m.ownerId === targetUid ||
+              (targetUser?.fullName &&
+                m.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase())
+          );
+          if (linkedStf) {
+            await persistProfileMediaLocally(linkedStf.id, mediaPayload);
+          }
+        }
+      }
+
       if (isMobileMode) {
-        await runSchoolActionApi('updateUserAccount', { userId, ...patch });
-        await refreshServerState();
-        pushToast('success', 'Account role & status updated');
+        const apiRes = await runSchoolActionApi<{ ok?: boolean; user?: UserProfile }>(
+          'updateUserAccount',
+          { userId: targetUid, ...patch }
+        );
+        const nowIso = new Date().toISOString();
+        const updatedUser: UserProfile | null = apiRes?.user
+          ? apiRes.user
+          : targetUser
+            ? {
+                ...targetUser,
+                ...patch,
+                updatedAt: nowIso,
+              }
+            : null;
+        if (updatedUser) {
+          setUsers((prev) =>
+            prev.map((u) => (u.id === targetUid || u.uid === targetUid ? { ...u, ...updatedUser } : u))
+          );
+          if (authUser && (authUser.uid === targetUid || currentProfile?.id === targetUid)) {
+            setCurrentProfile((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
+            setMobileUser((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
+          }
+          // Immediately reflect photo/name/class/roll changes in local students/staff state
+          const targetRole = updatedUser.role;
+          if (targetRole === 'student') {
+            setStudents((prev) =>
+              prev.map((s) => {
+                const match =
+                  (targetUser?.normalizedPhone && s.normalizedPhone === targetUser.normalizedPhone) ||
+                  (updatedUser.normalizedPhone && s.normalizedPhone === updatedUser.normalizedPhone);
+                if (!match) return s;
+                return {
+                  ...s,
+                  ...(updatedUser.fullName ? { fullName: updatedUser.fullName } : {}),
+                  ...(patch.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn || '' } : {}),
+                  ...(patch.fatherName !== undefined ? { fatherName: updatedUser.fatherName || '' } : {}),
+                  ...(patch.fatherNameBn !== undefined ? { fatherNameBn: updatedUser.fatherNameBn || '' } : {}),
+                  ...(patch.motherName !== undefined ? { motherName: updatedUser.motherName || '' } : {}),
+                  ...(patch.motherNameBn !== undefined ? { motherNameBn: updatedUser.motherNameBn || '' } : {}),
+                  ...(patch.guardianName !== undefined ? { guardianName: updatedUser.guardianName || '' } : {}),
+                  ...(patch.dateOfBirth !== undefined ? { dateOfBirth: updatedUser.dateOfBirth || '' } : {}),
+                  ...(patch.gender !== undefined ? { gender: updatedUser.gender || '' } : {}),
+                  ...(patch.studentClass ? { className: updatedUser.studentClass || s.className } : {}),
+                  ...(patch.studentRoll ? { rollNumber: updatedUser.studentRoll || s.rollNumber } : {}),
+                  ...(patch.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup || '' } : {}),
+                  ...(patch.address !== undefined ? { address: updatedUser.address || '' } : {}),
+                  ...(patch.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl || '' } : {}),
+                  ...(patch.phoneNumber !== undefined
+                    ? {
+                        phoneCode: updatedUser.phoneCode || s.phoneCode,
+                        phoneNumber: updatedUser.phoneNumber || s.phoneNumber,
+                        normalizedPhone: updatedUser.normalizedPhone || s.normalizedPhone,
+                      }
+                    : {}),
+                  updatedAt: nowIso,
+                };
+              })
+            );
+          } else {
+            setStaff((prev) =>
+              prev.map((m) => {
+                const match =
+                  m.ownerId === targetUid ||
+                  (targetUser?.normalizedPhone && m.normalizedPhone === targetUser.normalizedPhone) ||
+                  (updatedUser.normalizedPhone && m.normalizedPhone === updatedUser.normalizedPhone);
+                if (!match) return m;
+                return {
+                  ...m,
+                  ...(updatedUser.fullName ? { fullName: updatedUser.fullName } : {}),
+                  ...(patch.fullNameBn !== undefined ? { fullNameBn: updatedUser.fullNameBn || '' } : {}),
+                  ...(patch.fatherName !== undefined ? { fatherName: updatedUser.fatherName || '' } : {}),
+                  ...(patch.fatherNameBn !== undefined ? { fatherNameBn: updatedUser.fatherNameBn || '' } : {}),
+                  ...(patch.motherName !== undefined ? { motherName: updatedUser.motherName || '' } : {}),
+                  ...(patch.motherNameBn !== undefined ? { motherNameBn: updatedUser.motherNameBn || '' } : {}),
+                  designation: '',
+                  ...(patch.qualification !== undefined ? { qualification: updatedUser.qualification || '' } : {}),
+                  ...(patch.subjects !== undefined ? { subjects: updatedUser.subjects || [] } : {}),
+                  ...(patch.nidNumber !== undefined ? { nidNumber: updatedUser.nidNumber || '' } : {}),
+                  ...(patch.joiningDate !== undefined ? { joiningDate: updatedUser.joiningDate || '' } : {}),
+                  ...(patch.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup || '' } : {}),
+                  ...(patch.address !== undefined ? { address: updatedUser.address || '' } : {}),
+                  ...(patch.bio !== undefined ? { bio: updatedUser.bio || '' } : {}),
+                  ...(patch.email !== undefined ? { email: updatedUser.email || '' } : {}),
+                  ...(patch.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl || '' } : {}),
+                  ...(patch.phoneNumber !== undefined
+                    ? {
+                        phoneCode: updatedUser.phoneCode || m.phoneCode,
+                        phoneNumber: updatedUser.phoneNumber || m.phoneNumber,
+                        normalizedPhone: updatedUser.normalizedPhone || m.normalizedPhone,
+                      }
+                    : {}),
+                  updatedAt: nowIso,
+                };
+              })
+            );
+          }
+        }
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state & storage already updated
+        }
+        pushToast(
+          'success',
+          isQuickRoleStatusOnly ? 'Account role & status updated' : 'Profile & Photo Saved Successfully!'
+        );
         return;
       }
+
       try {
-        await updateDoc(doc(db, 'users', userId), {
-          ...patch,
+        const nextPhoneCode = (patch.phoneCode ?? targetUser?.phoneCode ?? '+880').slice(0, 10);
+        const nextPhoneNumber =
+          patch.phoneNumber !== undefined
+            ? patch.phoneNumber.trim().slice(0, 24)
+            : targetUser?.phoneNumber || '';
+        const nextNormalizedPhone = nextPhoneNumber
+          ? normalizePhone(nextPhoneCode, nextPhoneNumber)
+          : targetUser?.normalizedPhone || '';
+
+        if (
+          patch.phoneNumber !== undefined &&
+          nextNormalizedPhone &&
+          !isSamePhoneNumber(nextNormalizedPhone, targetUser?.normalizedPhone || '')
+        ) {
+          const targetExcludeIds: string[] = [targetUid, ...(targetUser?.id ? [targetUser.id] : [])];
+          for (const s of staff) {
+            if (
+              (targetUser?.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, targetUser.normalizedPhone)) ||
+              s.id === `stf_usr_${targetUid}` ||
+              targetUid === `usr_stf_${s.id}`
+            ) {
+              targetExcludeIds.push(s.id);
+            }
+          }
+          for (const stu of students) {
+            if (
+              (targetUser?.normalizedPhone && isSamePhoneNumber(stu.normalizedPhone, targetUser.normalizedPhone)) ||
+              targetUid === `usr_stu_${stu.id}`
+            ) {
+              targetExcludeIds.push(stu.id);
+            }
+          }
+          await checkDuplicatePhone(nextNormalizedPhone, targetExcludeIds);
+          if (targetUser?.normalizedPhone) {
+            await releasePhoneLock(targetUser.normalizedPhone, targetExcludeIds);
+          }
+          await registerPhoneLock(nextNormalizedPhone, 'user', targetUid);
+        }
+
+        const firestorePatch: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (patch.role !== undefined) firestorePatch.role = patch.role;
+        if (patch.status !== undefined) firestorePatch.status = patch.status;
+        if (patch.fullName !== undefined && patch.fullName.trim()) {
+          firestorePatch.fullName = patch.fullName.trim().slice(0, 120);
+        }
+        if (patch.fullNameBn !== undefined) firestorePatch.fullNameBn = patch.fullNameBn.trim().slice(0, 160);
+        if (patch.fatherName !== undefined) firestorePatch.fatherName = patch.fatherName.trim().slice(0, 120);
+        if (patch.fatherNameBn !== undefined) firestorePatch.fatherNameBn = patch.fatherNameBn.trim().slice(0, 160);
+        if (patch.motherName !== undefined) firestorePatch.motherName = patch.motherName.trim().slice(0, 120);
+        if (patch.motherNameBn !== undefined) firestorePatch.motherNameBn = patch.motherNameBn.trim().slice(0, 160);
+        if (patch.guardianName !== undefined) firestorePatch.guardianName = patch.guardianName.trim().slice(0, 120);
+        if (patch.email !== undefined && patch.email.trim()) {
+          firestorePatch.email = patch.email.trim().slice(0, 160);
+        }
+        if (patch.phoneCode !== undefined || patch.phoneNumber !== undefined) {
+          firestorePatch.phoneCode = nextPhoneCode;
+          firestorePatch.phoneNumber = nextPhoneNumber;
+          firestorePatch.normalizedPhone = nextNormalizedPhone;
+        }
+        if (patch.designation !== undefined) firestorePatch.designation = '';
+        if (patch.qualification !== undefined) firestorePatch.qualification = patch.qualification.trim().slice(0, 160);
+        if (patch.subjects !== undefined) firestorePatch.subjects = patch.subjects.slice(0, 10);
+        if (patch.dateOfBirth !== undefined) firestorePatch.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
+        if (patch.gender !== undefined) firestorePatch.gender = patch.gender.trim().slice(0, 20);
+        if (patch.nidNumber !== undefined) firestorePatch.nidNumber = patch.nidNumber.trim().slice(0, 40);
+        if (patch.joiningDate !== undefined) firestorePatch.joiningDate = patch.joiningDate.trim().slice(0, 24);
+        if (patch.bloodGroup !== undefined) firestorePatch.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
+        if (patch.address !== undefined) firestorePatch.address = patch.address.trim().slice(0, 320);
+        if (patch.presentAddress !== undefined) firestorePatch.presentAddress = patch.presentAddress;
+        if (patch.permanentAddress !== undefined) firestorePatch.permanentAddress = patch.permanentAddress;
+        if (patch.sameAsPresentAddress !== undefined) {
+          firestorePatch.sameAsPresentAddress = Boolean(patch.sameAsPresentAddress);
+        }
+        if (patch.bio !== undefined) firestorePatch.bio = patch.bio.trim().slice(0, 500);
+        if (patch.studentClass !== undefined) firestorePatch.studentClass = patch.studentClass.trim().slice(0, 40);
+        if (patch.studentRoll !== undefined) firestorePatch.studentRoll = patch.studentRoll.trim().slice(0, 30);
+        if (patch.avatarUrl !== undefined) firestorePatch.avatarUrl = (patch.avatarUrl || '').slice(0, 350000);
+        if (patch.signatureDataUrl !== undefined) {
+          firestorePatch.signatureDataUrl = (patch.signatureDataUrl || '').slice(0, 180000);
+        }
+
+        await updateDoc(doc(db, 'users', targetUid), firestorePatch);
+
+        // Mirror edits to linked student or staff record in Firestore (non-fatal)
+        const effectiveTargetRole = patch.role ?? targetUser?.role;
+        if (effectiveTargetRole === 'student') {
+          const linkedStu = students.find(
+            (s) =>
+              (targetUser?.normalizedPhone && s.normalizedPhone === targetUser.normalizedPhone) ||
+              (nextNormalizedPhone && s.normalizedPhone === nextNormalizedPhone)
+          );
+          if (linkedStu) {
+            try {
+              const stuSync: Record<string, unknown> = { updatedAt: serverTimestamp() };
+              if (patch.fullName !== undefined && patch.fullName.trim()) {
+                stuSync.fullName = patch.fullName.trim().slice(0, 120);
+              }
+              if (patch.fullNameBn !== undefined) stuSync.fullNameBn = patch.fullNameBn.trim().slice(0, 120);
+              if (patch.fatherName !== undefined) stuSync.fatherName = patch.fatherName.trim().slice(0, 120);
+              if (patch.fatherNameBn !== undefined) stuSync.fatherNameBn = patch.fatherNameBn.trim().slice(0, 120);
+              if (patch.motherName !== undefined) stuSync.motherName = patch.motherName.trim().slice(0, 120);
+              if (patch.motherNameBn !== undefined) stuSync.motherNameBn = patch.motherNameBn.trim().slice(0, 120);
+              if (patch.guardianName !== undefined && patch.guardianName.trim()) {
+                stuSync.guardianName = patch.guardianName.trim().slice(0, 120);
+              }
+              if (patch.dateOfBirth !== undefined) stuSync.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
+              if (patch.gender !== undefined) stuSync.gender = patch.gender.trim().slice(0, 20);
+              if (patch.studentClass !== undefined && patch.studentClass.trim()) {
+                stuSync.className = patch.studentClass.trim().slice(0, 40);
+              }
+              if (patch.studentRoll !== undefined && patch.studentRoll.trim()) {
+                stuSync.rollNumber = patch.studentRoll.trim().slice(0, 30);
+              }
+              if (patch.bloodGroup !== undefined) stuSync.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
+              if (patch.address !== undefined) stuSync.address = patch.address.trim().slice(0, 240);
+              if (patch.presentAddress !== undefined) stuSync.presentAddress = patch.presentAddress;
+              if (patch.permanentAddress !== undefined) stuSync.permanentAddress = patch.permanentAddress;
+              if (patch.sameAsPresentAddress !== undefined) {
+                stuSync.sameAsPresentAddress = Boolean(patch.sameAsPresentAddress);
+              }
+              if (patch.avatarUrl !== undefined) stuSync.avatarUrl = (patch.avatarUrl || '').slice(0, 350000);
+              if (patch.phoneNumber !== undefined) {
+                stuSync.phoneCode = nextPhoneCode;
+                stuSync.phoneNumber = nextPhoneNumber;
+                stuSync.normalizedPhone = nextNormalizedPhone;
+              }
+              if (Object.keys(stuSync).length > 1) {
+                await updateDoc(doc(db, 'students', linkedStu.id), stuSync);
+              }
+            } catch {
+              // Non-fatal student directory sync
+            }
+          }
+        } else if (effectiveTargetRole) {
+          const linkedStf = staff.find(
+            (m) =>
+              m.ownerId === targetUid ||
+              (targetUser?.normalizedPhone && m.normalizedPhone === targetUser.normalizedPhone) ||
+              (nextNormalizedPhone && m.normalizedPhone === nextNormalizedPhone)
+          );
+          if (linkedStf) {
+            try {
+              const stfSync: Record<string, unknown> = { updatedAt: serverTimestamp() };
+              if (patch.fullName !== undefined && patch.fullName.trim()) {
+                stfSync.fullName = patch.fullName.trim().slice(0, 120);
+              }
+              if (patch.fullNameBn !== undefined) stfSync.fullNameBn = patch.fullNameBn.trim().slice(0, 120);
+              if (patch.fatherName !== undefined) stfSync.fatherName = patch.fatherName.trim().slice(0, 120);
+              if (patch.fatherNameBn !== undefined) stfSync.fatherNameBn = patch.fatherNameBn.trim().slice(0, 120);
+              if (patch.motherName !== undefined) stfSync.motherName = patch.motherName.trim().slice(0, 120);
+              if (patch.motherNameBn !== undefined) stfSync.motherNameBn = patch.motherNameBn.trim().slice(0, 120);
+              if (patch.designation !== undefined) stfSync.designation = '';
+              if (patch.qualification !== undefined) stfSync.qualification = patch.qualification.trim().slice(0, 160);
+              if (patch.subjects !== undefined) stfSync.subjects = patch.subjects.slice(0, 10);
+              if (patch.nidNumber !== undefined) stfSync.nidNumber = patch.nidNumber.trim().slice(0, 40);
+              if (patch.joiningDate !== undefined) stfSync.joiningDate = patch.joiningDate.trim().slice(0, 24);
+              if (patch.bloodGroup !== undefined) stfSync.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
+              if (patch.address !== undefined) stfSync.address = patch.address.trim().slice(0, 240);
+              if (patch.presentAddress !== undefined) stfSync.presentAddress = patch.presentAddress;
+              if (patch.permanentAddress !== undefined) stfSync.permanentAddress = patch.permanentAddress;
+              if (patch.sameAsPresentAddress !== undefined) {
+                stfSync.sameAsPresentAddress = Boolean(patch.sameAsPresentAddress);
+              }
+              if (patch.bio !== undefined) stfSync.bio = patch.bio.trim().slice(0, 500);
+              if (patch.email !== undefined) stfSync.email = patch.email.trim().slice(0, 160);
+              if (patch.avatarUrl !== undefined) stfSync.avatarUrl = (patch.avatarUrl || '').slice(0, 350000);
+              if (patch.phoneNumber !== undefined) {
+                stfSync.phoneCode = nextPhoneCode;
+                stfSync.phoneNumber = nextPhoneNumber;
+                stfSync.normalizedPhone = nextNormalizedPhone;
+              }
+              if (Object.keys(stfSync).length > 1) {
+                await updateDoc(doc(db, 'staff', linkedStf.id), stfSync);
+              }
+            } catch {
+              // Non-fatal staff directory sync
+            }
+          }
+        }
+
         if (patch.status === 'approved') {
           void pushNotificationDoc(
             'Account Approved',
             `Your account has been approved by ${currentProfile?.fullName || 'School Administration'}.`,
             'account',
-            userId,
+            targetUid,
             'user',
-            userId
+            targetUid
           );
         }
-        pushToast('success', 'Account role & status updated');
+        pushToast(
+          'success',
+          isQuickRoleStatusOnly ? 'Account role & status updated' : 'Profile & Photo Saved Successfully!'
+        );
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
       }
     },
-    [currentProfile?.fullName, isMobileMode, pushNotificationDoc, pushToast, refreshServerState]
+    [
+      authUser,
+      checkDuplicatePhone,
+      currentProfile?.fullName,
+      currentProfile?.id,
+      isMobileMode,
+      pushNotificationDoc,
+      pushToast,
+      refreshServerState,
+      registerPhoneLock,
+      releasePhoneLock,
+      staff,
+      students,
+      users,
+    ]
   );
 
   const transferHeadteacherRole = useCallback(
@@ -3119,21 +3900,81 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const rejectAndDeleteUser = useCallback(
     async (user: UserProfile) => {
+      const targetUid = user.uid || user.id;
+      const targetNorm =
+        user.normalizedPhone || normalizePhone(user.phoneCode || '+880', user.phoneNumber || '');
+      const linkedStaffIds =
+        user.role !== 'student'
+          ? staff
+              .filter(
+                (s) =>
+                  (targetNorm && isSamePhoneNumber(s.normalizedPhone, targetNorm)) ||
+                  s.id === `stf_usr_${targetUid}` ||
+                  targetUid === `usr_stf_${s.id}`
+              )
+              .map((s) => s.id)
+          : [];
+      const linkedStudentIds =
+        user.role === 'student'
+          ? students
+              .filter(
+                (s) =>
+                  (targetNorm && isSamePhoneNumber(s.normalizedPhone, targetNorm)) ||
+                  targetUid === `usr_stu_${s.id}`
+              )
+              .map((s) => s.id)
+          : [];
+      const allRemovedIds = [targetUid, user.id, ...linkedStaffIds, ...linkedStudentIds].filter(Boolean);
+
       if (isMobileMode) {
-        await runSchoolActionApi('rejectAndDeleteUser', { userId: user.uid || user.id });
+        await runSchoolActionApi('rejectAndDeleteUser', { userId: targetUid });
+        await recordExplicitDeletionLocally(allRemovedIds);
+        await clearPasswordChangeLocally(targetNorm, targetUid);
+        setUsers((prev) => prev.filter((u) => u.uid !== targetUid && u.id !== user.id));
+        if (linkedStaffIds.length > 0) {
+          const stfSet = new Set(linkedStaffIds);
+          setStaff((prev) => prev.filter((s) => !stfSet.has(s.id)));
+        }
+        if (linkedStudentIds.length > 0) {
+          const stuSet = new Set(linkedStudentIds);
+          setStudents((prev) => prev.filter((s) => !stuSet.has(s.id)));
+        }
+        setPhoneRegistry((prev) =>
+          prev.filter(
+            (r) =>
+              !(targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
+              !allRemovedIds.includes(r.entityId)
+          )
+        );
         await refreshServerState();
         pushToast('info', `Account "${user.fullName}" permanently deleted`);
         return;
       }
       try {
         await deleteDoc(doc(db, 'users', user.id));
-        if (user.normalizedPhone) await releasePhoneLock(user.normalizedPhone);
+        for (const sid of linkedStaffIds) {
+          try {
+            await deleteDoc(doc(db, 'staff', sid));
+          } catch {
+            // Non-fatal linked staff cleanup
+          }
+        }
+        for (const stid of linkedStudentIds) {
+          try {
+            await deleteDoc(doc(db, 'students', stid));
+          } catch {
+            // Non-fatal linked student cleanup
+          }
+        }
+        await releasePhoneLock(targetNorm, allRemovedIds);
+        await recordExplicitDeletionLocally(allRemovedIds);
+        await clearPasswordChangeLocally(targetNorm, targetUid);
         pushToast('info', `Account "${user.fullName}" permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `users/${user.id}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock, staff, students]
   );
 
   const addStudent: SchoolContextValue['addStudent'] = useCallback(
@@ -3246,6 +4087,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
       };
 
+      if ('avatarUrl' in patch) {
+        await persistProfileMediaLocally(studentId, { avatarUrl: patch.avatarUrl || '' });
+        const linkedStuUser = existing
+          ? users.find(
+              (u) =>
+                u.role === 'student' &&
+                existing.normalizedPhone &&
+                u.normalizedPhone === existing.normalizedPhone
+            )
+          : null;
+        if (linkedStuUser) {
+          await persistProfileMediaLocally(linkedStuUser.uid || linkedStuUser.id, {
+            avatarUrl: patch.avatarUrl || '',
+          });
+        }
+      }
+
       if (isMobileMode) {
         await runSchoolActionApi('updateStudent', { studentId, patch });
         setStudents((prev) =>
@@ -3260,16 +4118,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // Local state + storage already committed
         }
         notifyDiscountIfChanged();
-        pushToast('success', 'Saved successfully! Student profile updated.');
+        pushToast('success', 'Profile & Photo Saved Successfully!');
         return;
       }
       if (!existing) return;
       const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
       const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
-      if (norm !== existing.normalizedPhone) {
-        await checkDuplicatePhone(norm, studentId);
-        await releasePhoneLock(existing.normalizedPhone);
+      if (norm && !isSamePhoneNumber(norm, existing.normalizedPhone)) {
+        const linkedStuUserPre = users.find(
+          (u) =>
+            u.role === 'student' &&
+            (isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone) ||
+              u.uid === `usr_stu_${studentId}`)
+        );
+        const stuExcludeIds = [
+          studentId,
+          ...(linkedStuUserPre ? [linkedStuUserPre.uid, linkedStuUserPre.id] : []),
+        ];
+        await checkDuplicatePhone(norm, stuExcludeIds);
+        await releasePhoneLock(existing.normalizedPhone, stuExcludeIds);
         await registerPhoneLock(norm, 'student', studentId);
       }
       const updatePayload: Record<string, unknown> = {
@@ -3291,7 +4159,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
         ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
         sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
-        avatarUrl: (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 160000),
+        avatarUrl: (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 350000),
         identityDocType: patch.identityDocType ?? existing.identityDocType ?? 'birth_certificate',
         ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
         ...(patch.fatherNidDoc !== undefined ? { fatherNidDoc: patch.fatherNidDoc } : {}),
@@ -3384,8 +4252,39 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       try {
         await updateDoc(doc(db, 'students', studentId), updatePayload);
+        // Mirror student profile/photo updates onto linked student user account (non-fatal)
+        const linkedStuUser = users.find(
+          (u) =>
+            u.role === 'student' &&
+            ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
+              (norm && u.normalizedPhone === norm))
+        );
+        if (linkedStuUser) {
+          try {
+            await updateDoc(doc(db, 'users', linkedStuUser.uid || linkedStuUser.id), {
+              fullName: updatePayload.fullName,
+              fullNameBn: updatePayload.fullNameBn,
+              fatherName: updatePayload.fatherName,
+              fatherNameBn: updatePayload.fatherNameBn,
+              motherName: updatePayload.motherName,
+              motherNameBn: updatePayload.motherNameBn,
+              guardianName: updatePayload.guardianName,
+              studentClass: updatePayload.className,
+              studentRoll: updatePayload.rollNumber,
+              bloodGroup: updatePayload.bloodGroup,
+              address: updatePayload.address,
+              avatarUrl: updatePayload.avatarUrl,
+              phoneCode: updatePayload.phoneCode,
+              phoneNumber: updatePayload.phoneNumber,
+              normalizedPhone: updatePayload.normalizedPhone,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal mirror
+          }
+        }
         notifyDiscountIfChanged();
-        pushToast('success', 'Student record updated');
+        pushToast('success', 'Profile & Photo Saved Successfully!');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
       }
@@ -3402,27 +4301,70 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       settings,
       students,
       triggerNotification,
+      users,
     ]
   );
 
   const deleteStudent = useCallback(
     async (student: StudentRecord) => {
-      await recordExplicitDeletionLocally(student.id);
+      const stuNorm =
+        student.normalizedPhone || normalizePhone(student.phoneCode || '+880', student.phoneNumber || '');
+      const siblingUsesPhone =
+        Boolean(stuNorm) &&
+        students.some((s) => s.id !== student.id && isSamePhoneNumber(s.normalizedPhone, stuNorm));
+      const linkedUsers = !siblingUsesPhone
+        ? users.filter(
+            (u) =>
+              u.role === 'student' &&
+              !u.isProtected &&
+              u.uid !== 'core_admin_main' &&
+              ((stuNorm && isSamePhoneNumber(u.normalizedPhone, stuNorm)) ||
+                u.uid === `usr_stu_${student.id}`)
+          )
+        : [];
+      const removedIds = [student.id, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean);
+
+      await recordExplicitDeletionLocally(removedIds);
       if (isMobileMode) {
         await runSchoolActionApi('deleteStudent', { studentId: student.id });
+        if (!siblingUsesPhone) {
+          await clearPasswordChangeLocally(stuNorm, linkedUsers[0]?.uid);
+        }
+        setStudents((prev) => prev.filter((s) => s.id !== student.id));
+        if (linkedUsers.length > 0) {
+          const uidSet = new Set(linkedUsers.map((u) => u.uid));
+          setUsers((prev) => prev.filter((u) => !uidSet.has(u.uid)));
+        }
+        if (!siblingUsesPhone && stuNorm) {
+          setPhoneRegistry((prev) =>
+            prev.filter(
+              (r) => !isSamePhoneNumber(r.normalizedPhone, stuNorm) && !removedIds.includes(r.entityId)
+            )
+          );
+        }
         await refreshServerState();
         pushToast('info', `Student "${student.fullName}" permanently deleted`);
         return;
       }
       try {
         await deleteDoc(doc(db, 'students', student.id));
-        await releasePhoneLock(student.normalizedPhone);
+        if (!siblingUsesPhone) {
+          for (const lu of linkedUsers) {
+            try {
+              await deleteDoc(doc(db, 'users', lu.id));
+            } catch {
+              // Non-fatal linked student login cleanup
+            }
+          }
+          await releasePhoneLock(stuNorm, removedIds);
+          await clearPasswordChangeLocally(stuNorm, linkedUsers[0]?.uid);
+        }
         pushToast('info', `Student "${student.fullName}" permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `students/${student.id}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+    [isMobileMode, pushToast, refreshServerState, releasePhoneLock, students, users]
   );
 
   const promoteStudents = useCallback(
@@ -3595,8 +4537,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         motherName: (input.motherName || '').trim().slice(0, 120),
         motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
         roleType: input.roleType,
-        designation: input.designation.trim().slice(0, 100),
+        designation: '',
         qualification: (input.qualification || '').trim().slice(0, 160),
+        nidNumber: (input.nidNumber || '').trim().slice(0, 40),
+        bloodGroup: (input.bloodGroup || '').trim().slice(0, 10),
         subjects,
         assignedClasses,
         bio: (input.bio || '').trim().slice(0, 500),
@@ -3617,7 +4561,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         email: (input.email || '').trim().slice(0, 160),
         joiningDate: (input.joiningDate || getTodayISO()).slice(0, 24),
         status: input.status || 'active',
-        qrCodeValue: `CCS|STAFF|${id}|${input.fullName.trim()}|${input.designation.trim()}`.slice(0, 120),
+        qrCodeValue: `CCS|STAFF|${id}|${input.fullName.trim()}|${input.roleType}`.slice(0, 120),
         schoolId: SCHOOL_ID,
         ownerId: authUser.uid,
         createdAt: serverTimestamp(),
@@ -3636,24 +4580,65 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateStaff = useCallback(
     async (staffId: string, patch: Partial<StaffMember>) => {
+      const existing = staff.find((s) => s.id === staffId);
+      if ('avatarUrl' in patch || 'signatureDataUrl' in patch) {
+        const mediaPayload: { avatarUrl?: string; signatureDataUrl?: string } = {};
+        if ('avatarUrl' in patch) mediaPayload.avatarUrl = patch.avatarUrl || '';
+        if ('signatureDataUrl' in patch) mediaPayload.signatureDataUrl = patch.signatureDataUrl || '';
+        await persistProfileMediaLocally(staffId, mediaPayload);
+        const linkedStaffUser = existing
+          ? users.find(
+              (u) =>
+                u.role !== 'student' &&
+                ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
+                  u.uid === existing.ownerId)
+            )
+          : null;
+        if (linkedStaffUser) {
+          await persistProfileMediaLocally(linkedStaffUser.uid || linkedStaffUser.id, mediaPayload);
+        }
+      }
+
       if (isMobileMode) {
         await runSchoolActionApi('updateStaff', { staffId, patch });
-        await refreshServerState();
-        pushToast('success', 'Teacher/Staff profile updated');
+        setStaff((prev) =>
+          prev.map((m) =>
+            m.id === staffId ? { ...m, ...patch, updatedAt: new Date().toISOString() } : m
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state & storage already updated
+        }
+        pushToast('success', 'Profile & Photo Saved Successfully!');
         return;
       }
-      const existing = staff.find((s) => s.id === staffId);
       if (!existing) return;
       const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
       const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
-      if (norm !== existing.normalizedPhone) {
-        await checkDuplicatePhone(norm, staffId);
-        await releasePhoneLock(existing.normalizedPhone);
+      if (norm && !isSamePhoneNumber(norm, existing.normalizedPhone)) {
+        const linkedStaffUserPre = users.find(
+          (u) =>
+            u.role !== 'student' &&
+            (isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone) ||
+              u.uid === `usr_stf_${staffId}` ||
+              staffId === `stf_usr_${u.uid}`)
+        );
+        const staffExcludeIds = [
+          staffId,
+          ...(linkedStaffUserPre ? [linkedStaffUserPre.uid, linkedStaffUserPre.id] : []),
+        ];
+        await checkDuplicatePhone(norm, staffExcludeIds);
+        await releasePhoneLock(existing.normalizedPhone, staffExcludeIds);
         await registerPhoneLock(norm, 'staff', staffId);
       }
       const subjects = (patch.subjects ?? existing.subjects ?? []).slice(0, 10);
       const assignedClasses = (patch.assignedClasses ?? existing.assignedClasses ?? []).slice(0, 15);
+      const nextAvatarUrl = (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 350000);
+      const nextSignatureUrl = (patch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 180000);
       try {
         await updateDoc(doc(db, 'staff', staffId), {
           fullName: (patch.fullName ?? existing.fullName).slice(0, 120),
@@ -3663,13 +4648,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           motherName: (patch.motherName ?? existing.motherName ?? '').slice(0, 120),
           motherNameBn: (patch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
           roleType: patch.roleType ?? existing.roleType,
-          designation: (patch.designation ?? existing.designation).slice(0, 100),
+          designation: '',
           qualification: (patch.qualification ?? existing.qualification ?? '').slice(0, 160),
+          nidNumber: (patch.nidNumber ?? existing.nidNumber ?? '').trim().slice(0, 40),
+          bloodGroup: (patch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
           subjects,
           assignedClasses,
           bio: (patch.bio ?? existing.bio ?? '').slice(0, 500),
-          avatarUrl: (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 160000),
-          signatureDataUrl: (patch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 120000),
+          avatarUrl: nextAvatarUrl,
+          signatureDataUrl: nextSignatureUrl,
           address: (patch.address ?? existing.address ?? '').slice(0, 240),
           ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
           ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
@@ -3693,35 +4680,137 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             : {}),
           status: patch.status ?? existing.status,
-          qrCodeValue: `CCS|STAFF|${staffId}|${(patch.fullName ?? existing.fullName)}|${(patch.designation ?? existing.designation)}`.slice(0, 120),
+          qrCodeValue: `CCS|STAFF|${staffId}|${(patch.fullName ?? existing.fullName)}|${(patch.roleType ?? existing.roleType)}`.slice(0, 120),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', 'Teacher/Staff profile updated');
+        // Mirror edits to linked user account (non-fatal)
+        const linkedStaffUser = users.find(
+          (u) =>
+            u.role !== 'student' &&
+            ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
+              (norm && u.normalizedPhone === norm) ||
+              u.uid === existing.ownerId)
+        );
+        if (linkedStaffUser) {
+          try {
+            await updateDoc(doc(db, 'users', linkedStaffUser.uid || linkedStaffUser.id), {
+              fullName: (patch.fullName ?? existing.fullName).slice(0, 120),
+              fullNameBn: (patch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 160),
+              fatherName: (patch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
+              fatherNameBn: (patch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 160),
+              motherName: (patch.motherName ?? existing.motherName ?? '').slice(0, 120),
+              motherNameBn: (patch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 160),
+              designation: '',
+              qualification: (patch.qualification ?? existing.qualification ?? '').slice(0, 160),
+              nidNumber: (patch.nidNumber ?? existing.nidNumber ?? '').trim().slice(0, 40),
+              joiningDate: (patch.joiningDate ?? existing.joiningDate ?? '').trim().slice(0, 24),
+              bloodGroup: (patch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
+              subjects,
+              bio: (patch.bio ?? existing.bio ?? '').slice(0, 500),
+              avatarUrl: nextAvatarUrl,
+              signatureDataUrl: nextSignatureUrl,
+              address: (patch.address ?? existing.address ?? '').slice(0, 320),
+              phoneCode: code.slice(0, 10),
+              phoneNumber: num.slice(0, 24),
+              normalizedPhone: norm,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal mirror
+          }
+        }
+        pushToast('success', 'Profile & Photo Saved Successfully!');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
       }
     },
-    [checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock, releasePhoneLock, staff]
+    [
+      checkDuplicatePhone,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      registerPhoneLock,
+      releasePhoneLock,
+      staff,
+      users,
+    ]
   );
 
   const deleteStaff = useCallback(
     async (member: StaffMember) => {
-      await recordExplicitDeletionLocally(member.id);
+      const memberNorm =
+        member.normalizedPhone || normalizePhone(member.phoneCode || '+880', member.phoneNumber || '');
+      const linkedUsers = users.filter(
+        (u) =>
+          u.role !== 'student' &&
+          !u.isProtected &&
+          u.uid !== 'core_admin_main' &&
+          u.uid !== authUser?.uid &&
+          ((memberNorm && isSamePhoneNumber(u.normalizedPhone, memberNorm)) ||
+            u.uid === `usr_stf_${member.id}` ||
+            member.id === `stf_usr_${u.uid}`)
+      );
+      const removedIds = [member.id, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean);
+
+      await recordExplicitDeletionLocally(removedIds);
       if (isMobileMode) {
         await runSchoolActionApi('deleteStaff', { staffId: member.id });
+        await clearPasswordChangeLocally(memberNorm, linkedUsers[0]?.uid);
+        setStaff((prev) => prev.filter((s) => s.id !== member.id));
+        if (linkedUsers.length > 0) {
+          const uidSet = new Set(linkedUsers.map((u) => u.uid));
+          setUsers((prev) => prev.filter((u) => !uidSet.has(u.uid)));
+        }
+        setPhoneRegistry((prev) =>
+          prev.filter(
+            (r) =>
+              !(memberNorm && isSamePhoneNumber(r.normalizedPhone, memberNorm)) &&
+              !removedIds.includes(r.entityId)
+          )
+        );
         await refreshServerState();
         pushToast('info', `${member.fullName} permanently deleted`);
         return;
       }
+      const allMatchingUsers = users.filter(
+        (u) =>
+          u.role !== 'student' &&
+          ((memberNorm && isSamePhoneNumber(u.normalizedPhone, memberNorm)) ||
+            u.uid === `usr_stf_${member.id}` ||
+            member.id === `stf_usr_${u.uid}`)
+      );
+      if (allMatchingUsers.some((u) => u.isProtected || u.uid === 'core_admin_main')) {
+        throw new Error('Core Admin account cannot be deleted.');
+      }
+      const approvedHeadteachersCount = users.filter(
+        (u) => u.role === 'headteacher' && u.status === 'approved'
+      ).length;
+      if (
+        (member.roleType === 'headteacher' ||
+          allMatchingUsers.some((u) => u.role === 'headteacher' && u.status === 'approved')) &&
+        approvedHeadteachersCount <= 1
+      ) {
+        throw new Error(
+          'Cannot delete the active Headteacher profile. Transfer the Headteacher role to another approved teacher first.'
+        );
+      }
       try {
         await deleteDoc(doc(db, 'staff', member.id));
-        await releasePhoneLock(member.normalizedPhone);
+        for (const lu of linkedUsers) {
+          try {
+            await deleteDoc(doc(db, 'users', lu.id));
+          } catch {
+            // Non-fatal linked login cleanup
+          }
+        }
+        await releasePhoneLock(memberNorm, removedIds);
+        await clearPasswordChangeLocally(memberNorm, linkedUsers[0]?.uid);
         pushToast('info', `${member.fullName} permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `staff/${member.id}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, releasePhoneLock]
+    [authUser?.uid, isMobileMode, pushToast, refreshServerState, releasePhoneLock, users]
   );
 
   const triggerThreeDayLateAlarmFirestore = useCallback(
@@ -4811,22 +5900,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : 0;
 
       if (isMobileMode) {
-        const apiRes = await runSchoolActionApi<{ ok: boolean; receipt?: FeeReceiptRecord }>(
-          'approveAdmission',
-          {
-            admissionId: admission.id,
-            rollNumber: assignedRoll,
-            section: assignedSection,
-            session: assignedSession,
-            ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
-            ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
-            ...(cleanDiscountNote ? { discountNote: cleanDiscountNote } : {}),
-            admissionFeeStatus: finalFeeStatus,
-            admissionFeePaidAmount: finalFeePaid,
-            paymentMethod: finalPaymentMethod,
-            ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
-          }
-        );
+        const apiRes = await runSchoolActionApi<{
+          ok: boolean;
+          student?: StudentRecord;
+          receipt?: FeeReceiptRecord;
+        }>('approveAdmission', {
+          admissionId: admission.id,
+          rollNumber: assignedRoll,
+          section: assignedSection,
+          session: assignedSession,
+          ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
+          ...(cleanDiscountNote ? { discountNote: cleanDiscountNote } : {}),
+          admissionFeeStatus: finalFeeStatus,
+          admissionFeePaidAmount: finalFeePaid,
+          paymentMethod: finalPaymentMethod,
+          ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
+        });
+        if (admission.studentPhotoUrl && apiRes?.student?.id) {
+          await persistProfileMediaLocally(apiRes.student.id, {
+            avatarUrl: admission.studentPhotoUrl,
+          });
+        }
         await refreshServerState();
         const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
         const admUserIds = [
@@ -4963,6 +6058,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        // Persist student photo locally & mirror to any linked student login account so it never disappears on refresh
+        if (admission.studentPhotoUrl) {
+          await persistProfileMediaLocally(stuId, { avatarUrl: admission.studentPhotoUrl });
+          const linkedStuUser = users.find(
+            (u) =>
+              u.role === 'student' &&
+              admission.normalizedPhone &&
+              u.normalizedPhone === admission.normalizedPhone
+          );
+          if (linkedStuUser) {
+            await persistProfileMediaLocally(linkedStuUser.uid || linkedStuUser.id, {
+              avatarUrl: admission.studentPhotoUrl,
+            });
+            try {
+              await updateDoc(doc(db, 'users', linkedStuUser.uid || linkedStuUser.id), {
+                avatarUrl: admission.studentPhotoUrl.slice(0, 350000),
+                studentClass: admission.appliedClass.slice(0, 40),
+                studentRoll: assignedRoll,
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Non-fatal student account photo sync
+            }
+          }
+        }
 
         // Auto-sync Admission Fee payment into student's Fee Ledger & generate receipt when Paid or Partial
         let createdReceipt: FeeReceiptRecord | undefined;

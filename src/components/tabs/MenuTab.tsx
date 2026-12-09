@@ -29,6 +29,7 @@ import {
   Megaphone,
   MessageSquareCode,
   Navigation,
+  Pencil,
   Plus,
   QrCode,
   RefreshCw,
@@ -83,6 +84,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../../types';
+import { AdminEditUserModal } from '../AdminEditUserModal';
 import { ChangePasswordSection } from '../ChangePasswordSection';
 import { ConfirmModal } from '../ConfirmModal';
 import { FeeStructureEditor } from '../FeeStructureEditor';
@@ -185,6 +187,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   const [confirmGdriveRestoreOpen, setConfirmGdriveRestoreOpen] = useState(false);
   const [showAppsScriptCode, setShowAppsScriptCode] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [editUserTarget, setEditUserTarget] = useState<UserProfile | null>(null);
 
   // Local editable settings state synced from Firestore settings
   const [gpsForm, setGpsForm] = useState({
@@ -1343,8 +1346,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                                     u.phoneNumber ||
                                     tx(language, 'No mobile', 'মোবাইল নম্বর নেই'),
                                   language
-                                )}
-                                {u.designation ? ` · ${u.designation}` : ''} ·{' '}
+                                )} ·{' '}
                                 {tx(language, 'Status:', 'অবস্থা:')}{' '}
                                 <span
                                   className={
@@ -1373,6 +1375,15 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                             </div>
 
                             <div className="flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => setEditUserTarget(u)}
+                                className="min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                {tx(language, 'Edit Profile', 'প্রোফাইল এডিট')}
+                              </button>
+
                               <select
                                 disabled={isProtectedAdmin || isSoleHeadteacher}
                                 title={
@@ -3189,6 +3200,13 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           }
         }}
       />
+      {/* Admin / Headteacher Universal Profile Edit Modal */}
+      {editUserTarget && (
+        <AdminEditUserModal
+          user={editUserTarget}
+          onClose={() => setEditUserTarget(null)}
+        />
+      )}
     </div>
   );
 };

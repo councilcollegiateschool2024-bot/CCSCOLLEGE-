@@ -54,6 +54,7 @@ import {
   isNewAdmissionForEducationYear,
 } from '../lib/utils';
 import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
+import { AdminEditUserModal } from './AdminEditUserModal';
 import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
 import { StudentFeeLedgerView } from './StudentFeeLedgerView';
 
@@ -81,9 +82,13 @@ export const EntityProfileModal: React.FC = () => {
   } = useSchool();
 
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editingJoinDate, setEditingJoinDate] = useState(false);
   const [joinDateDraft, setJoinDateDraft] = useState('');
   const [savingJoinDate, setSavingJoinDate] = useState(false);
+
+  const canAdminEditProfile =
+    effectiveRole === 'admin' || effectiveRole === 'headteacher';
 
   // Quick inline Teacher Due Salary & Pay Due forms inside Profile Modal
   const [profileSalaryAction, setProfileSalaryAction] = useState<'none' | 'add_due' | 'pay_due'>('none');
@@ -95,6 +100,7 @@ export const EntityProfileModal: React.FC = () => {
   const [profSalaryBusy, setProfSalaryBusy] = useState(false);
 
   useEffect(() => {
+    setEditProfileOpen(false);
     setEditingJoinDate(false);
     setJoinDateDraft('');
     setProfileSalaryAction('none');
@@ -376,8 +382,8 @@ export const EntityProfileModal: React.FC = () => {
     const avatarUrl = m?.avatarUrl || u?.avatarUrl || '';
     const signatureDataUrl = m?.signatureDataUrl || u?.signatureDataUrl || '';
     const roleType = m?.roleType || u?.role || 'staff';
-    const designation = m?.designation || u?.designation || localizeRole(roleType, language);
     const qualification = m?.qualification || u?.qualification || '';
+    const nidNumber = m?.nidNumber || u?.nidNumber || '';
     const bio = m?.bio || u?.bio || '';
     const subjects = m?.subjects?.length ? m.subjects : u?.subjects || [];
     const assignedClasses = m?.assignedClasses?.length
@@ -389,7 +395,7 @@ export const EntityProfileModal: React.FC = () => {
     );
     const telHref = phoneDisplay ? `tel:${phoneDisplay.replace(/[^\d+]/g, '')}` : '';
     const email = m?.email || u?.email || '';
-    const joiningDate = m?.joiningDate || '';
+    const joiningDate = m?.joiningDate || u?.joiningDate || '';
     const status = m?.status || u?.status || 'active';
     const presentAddr =
       formatStructuredAddress(m?.presentAddress || u?.presentAddress) || m?.address || '';
@@ -417,14 +423,26 @@ export const EntityProfileModal: React.FC = () => {
                 {tx(language, 'Full Teacher & Staff Profile', 'শিক্ষক ও কর্মচারীর পূর্ণ প্রোফাইল')}
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={closeEntityProfile}
-              className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
-            >
-              <X className="w-4 h-4" />
-              {tx(language, 'Close', 'বন্ধ করুন')}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {canAdminEditProfile && (
+                <button
+                  type="button"
+                  onClick={() => setEditProfileOpen(true)}
+                  className="min-h-[34px] px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {tx(language, 'Edit Profile', 'প্রোফাইল এডিট')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeEntityProfile}
+                className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
+              >
+                <X className="w-4 h-4" />
+                {tx(language, 'Close', 'বন্ধ করুন')}
+              </button>
+            </div>
           </div>
 
           {/* Scrollable Body */}
@@ -481,17 +499,11 @@ export const EntityProfileModal: React.FC = () => {
                   )}
                 </div>
 
-                {/* Role, Designation, Class Teacher & Status Badges */}
+                {/* Role, Class Teacher & Status Badges */}
                 <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                   <span className="px-2.5 py-0.5 rounded-full bg-[#1877F2] text-white text-[11px] font-bold">
                     {localizeRole(roleType, language)}
                   </span>
-                  {designation &&
-                    designation.toLowerCase() !== localizeRole(roleType, language).toLowerCase() && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold">
-                        {designation}
-                      </span>
-                    )}
                   {resolved.classTeacherFor.map((cls) => (
                     <span
                       key={cls}
@@ -607,6 +619,11 @@ export const EntityProfileModal: React.FC = () => {
                       </div>
                     )}
                   </div>
+                  {nidNumber && (
+                    <span className="text-[11px] font-mono-num font-semibold text-[#050505]">
+                      {tx(language, 'NID:', 'এনআইডি:')} {nidNumber}
+                    </span>
+                  )}
                   {(m?.id || u?.uid) && (
                     <span className="text-[11px] font-mono-num text-[#65676B]">
                       ID: {m?.id || u?.uid}
@@ -1260,6 +1277,13 @@ export const EntityProfileModal: React.FC = () => {
         </div>
 
         <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+        {editProfileOpen && canAdminEditProfile && (
+          <AdminEditUserModal
+            user={u}
+            staffMember={m}
+            onClose={() => setEditProfileOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -1293,14 +1317,26 @@ export const EntityProfileModal: React.FC = () => {
               {tx(language, 'Full Student Profile', 'শিক্ষার্থীর পূর্ণ প্রোফাইল')}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={closeEntityProfile}
-            className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
-          >
-            <X className="w-4 h-4" />
-            {tx(language, 'Close', 'বন্ধ করুন')}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canAdminEditProfile && (
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(true)}
+                className="min-h-[34px] px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {tx(language, 'Edit Profile', 'প্রোফাইল এডিট')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={closeEntityProfile}
+              className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
+            >
+              <X className="w-4 h-4" />
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}
@@ -1594,6 +1630,13 @@ export const EntityProfileModal: React.FC = () => {
       </div>
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      {editProfileOpen && canAdminEditProfile && (
+        <AdminEditUserModal
+          user={resolved.linkedUser}
+          student={s}
+          onClose={() => setEditProfileOpen(false)}
+        />
+      )}
     </div>
   );
 };

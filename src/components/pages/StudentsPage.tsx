@@ -5,6 +5,8 @@ import {
   Eye,
   FileText,
   GraduationCap,
+  ImagePlus,
+  Loader2,
   MapPin,
   Pencil,
   Phone,
@@ -29,6 +31,7 @@ import { buildStudentQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrD
 import {
   compareRollAsc,
   extractEducationYear,
+  isImageFileCandidate,
   optimizeProfilePhotoFile,
   resolveClassFeeStructure,
 } from '../../lib/utils';
@@ -214,7 +217,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!isImageFileCandidate(file)) {
       pushToast(
         'error',
         tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে একটি সঠিক ছবি নির্বাচন করুন।')
@@ -225,6 +228,14 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     try {
       const optimized = await optimizeProfilePhotoFile(file);
       setForm((p) => ({ ...p, avatarUrl: optimized }));
+      pushToast(
+        'info',
+        tx(
+          language,
+          'Student photo compressed & ready. Save to apply permanently.',
+          'শিক্ষার্থীর ছবি প্রস্তুত হয়েছে। সংরক্ষণ করতে ফর্মটি সেভ করুন।'
+        )
+      );
     } catch (err) {
       pushToast(
         'error',
@@ -462,18 +473,37 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </div>
                 )}
                 <div className="flex items-center gap-2 flex-wrap">
-                  <label className="min-h-[34px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
-                    <Camera className="w-3.5 h-3.5 text-[#1877F2]" />
-                    {processingPhoto
-                      ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
-                      : form.avatarUrl
-                        ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
-                        : tx(language, 'Upload Student Photo', 'শিক্ষার্থীর ছবি আপলোড করুন')}
+                  <label className="relative min-h-[36px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                    {processingPhoto ? (
+                      <Loader2 className="w-3.5 h-3.5 text-[#1877F2] animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-[#1877F2]" />
+                    )}
+                    <span>
+                      {processingPhoto
+                        ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+                        : form.avatarUrl
+                          ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
+                          : tx(language, 'Upload Student Photo', 'শিক্ষার্থীর ছবি আপলোড করুন')}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
+                      disabled={processingPhoto}
                       onChange={handlePhotoUpload}
-                      className="hidden"
+                      className="sr-only"
+                    />
+                  </label>
+                  <label className="relative min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                    <Camera className="w-3.5 h-3.5 text-[#65676B]" />
+                    <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="user"
+                      disabled={processingPhoto}
+                      onChange={handlePhotoUpload}
+                      className="sr-only"
                     />
                   </label>
                   {form.avatarUrl && (

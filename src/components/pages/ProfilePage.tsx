@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArrowLeft,
+  CheckCircle2,
   Download,
   Eye,
+  Mail,
+  Pencil,
   Phone,
   Printer,
   QrCode,
   Settings,
+  X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { formatStructuredAddress } from '../../lib/bdLocations';
@@ -27,6 +32,7 @@ import {
   DocumentPreviewModal,
   triggerDocumentDownload,
 } from '../DocumentUploadSection';
+import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
 
 interface ProfilePageProps {
   onOpenPersonalSettings?: () => void;
@@ -49,6 +55,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     pushToast,
   } = useSchool();
 
+  const [isEditing, setIsEditing] = useState(false);
+  const [justSavedBanner, setJustSavedBanner] = useState(false);
   const [qrPreviewUrl, setQrPreviewUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
@@ -175,27 +183,85 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
       ? `${fmtDigits(ownAttendanceStats.presentPercent, language)}% (${fmtDigits(ownAttendanceStats.present, language)}/${fmtDigits(ownAttendanceStats.totalDays, language)})`
       : '—';
 
-  // UNIFIED SINGLE-CARD READ-ONLY STUDENT PROFILE
+  // INTERACTIVE EDIT MODE FOR ALL USER ROLES (Admin, Headteacher, Teacher, Staff, Accountant, Student)
+  if (isEditing) {
+    return (
+      <div className="pb-6 w-full max-w-full">
+        <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden">
+          <div className="px-5 py-4 flex items-center justify-between gap-3 bg-white">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsEditing(false)}
+                className="w-9 h-9 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] flex items-center justify-center shrink-0 transition-colors"
+                aria-label={tx(language, 'Back to Profile', 'প্রোফাইলে ফিরে যান')}
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold text-[#050505] truncate">
+                  {tx(language, 'Edit Profile', 'প্রোফাইল সম্পাদনা')}
+                </h2>
+                <p className="text-xs text-[#65676B] truncate">
+                  {tx(
+                    language,
+                    'Update your photo, personal details, or password',
+                    'আপনার ছবি, ব্যক্তিগত তথ্য বা পাসওয়ার্ড হালনাগাদ করুন'
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsEditing(false)}
+              className="min-h-[38px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
+          </div>
+          <PersonalInfoSettingsSection
+            mode="both"
+            initialTab="profile"
+            onCancel={() => setIsEditing(false)}
+            onSaved={() => {
+              setIsEditing(false);
+              setJustSavedBanner(true);
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // UNIFIED STUDENT PROFILE CARD WITH INTERACTIVE EDIT BUTTON
   if (isStudentAccount) {
     const stu = linkedStudent;
-    const stuNameEn = stu?.fullName || currentProfile?.fullName || '';
-    const stuNameBn = stu?.fullNameBn || currentProfile?.fullNameBn || '';
-    const stuFatherEn = stu?.fatherName || currentProfile?.fatherName || '';
-    const stuFatherBn = stu?.fatherNameBn || currentProfile?.fatherNameBn || '';
-    const stuMotherEn = stu?.motherName || currentProfile?.motherName || '';
-    const stuMotherBn = stu?.motherNameBn || currentProfile?.motherNameBn || '';
-    const stuAvatar = stu?.avatarUrl || currentProfile?.avatarUrl || '';
+    const stuNameEn = currentProfile?.fullName || stu?.fullName || '';
+    const stuNameBn = currentProfile?.fullNameBn || stu?.fullNameBn || '';
+    const stuFatherEn = currentProfile?.fatherName || stu?.fatherName || '';
+    const stuFatherBn = currentProfile?.fatherNameBn || stu?.fatherNameBn || '';
+    const stuMotherEn = currentProfile?.motherName || stu?.motherName || '';
+    const stuMotherBn = currentProfile?.motherNameBn || stu?.motherNameBn || '';
+    const stuAvatar = currentProfile?.avatarUrl || stu?.avatarUrl || '';
+    const stuBloodGroup = currentProfile?.bloodGroup || stu?.bloodGroup || '';
+    const stuEmail =
+      currentProfile?.email && !currentProfile.email.endsWith('@ccs.school')
+        ? currentProfile.email
+        : '';
+    const stuBio = currentProfile?.bio || '';
     const stuPresentText =
-      formatStructuredAddress(stu?.presentAddress || currentProfile?.presentAddress) ||
+      currentProfile?.address ||
+      formatStructuredAddress(currentProfile?.presentAddress || stu?.presentAddress) ||
       stu?.address ||
       '';
     const stuPermanentText =
-      stu?.sameAsPresentAddress || currentProfile?.sameAsPresentAddress
+      currentProfile?.sameAsPresentAddress || stu?.sameAsPresentAddress
         ? stuPresentText
-        : formatStructuredAddress(stu?.permanentAddress || currentProfile?.permanentAddress) || '';
+        : formatStructuredAddress(currentProfile?.permanentAddress || stu?.permanentAddress) || '';
     const stuMobile = formatDisplayMobile(
-      stu?.normalizedPhone || currentProfile?.normalizedPhone,
-      stu?.phoneNumber || currentProfile?.phoneNumber
+      currentProfile?.normalizedPhone || stu?.normalizedPhone,
+      currentProfile?.phoneNumber || stu?.phoneNumber
     );
     const stuDocs = collectPersonNidDocuments({
       nidDocuments: stu?.nidDocuments?.length ? stu.nidDocuments : currentProfile?.nidDocuments,
@@ -213,7 +279,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
         : settings.schoolName || 'Council Collegiate School and College';
 
     return (
-      <div className="pb-6 w-full max-w-full">
+      <div className="pb-6 w-full max-w-full space-y-3">
+        {justSavedBanner && (
+          <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-emerald-800">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              {tx(language, 'Profile updated successfully!', 'প্রোফাইল সফলভাবে হালনাগাদ হয়েছে!')}
+            </span>
+            <button
+              type="button"
+              onClick={() => setJustSavedBanner(false)}
+              className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden divide-y divide-[#E4E6EB]">
           {/* Section 1: Identity Header & Printable Official ID Card */}
           <div className="p-5 sm:p-6 space-y-4">
@@ -225,19 +308,32 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                 <p className="text-xs text-[#65676B]">
                   {tx(
                     language,
-                    'Official read-only student identity and academic record',
-                    'অফিসিয়াল শিক্ষার্থী পরিচয় ও একাডেমিক তথ্য (শুধুমাত্র দেখার জন্য)'
+                    'Official student identity & personal profile',
+                    'অফিসিয়াল শিক্ষার্থী পরিচয় ও ব্যক্তিগত প্রোফাইল'
                   )}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-4 h-4" />
-                {tx(language, 'Print ID Card', 'পরিচয়পত্র প্রিন্ট')}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJustSavedBanner(false);
+                    setIsEditing(true);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {tx(language, 'Edit Profile', 'প্রোফাইল সম্পাদনা')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Printer className="w-4 h-4" />
+                  {tx(language, 'Print ID Card', 'পরিচয়পত্র প্রিন্ট')}
+                </button>
+              </div>
             </div>
 
             {/* Official Printable Student ID Card */}
@@ -287,6 +383,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                   <p className="text-[#65676B] font-mono-num">
                     {tx(language, 'Session', 'শিক্ষাবর্ষ')}{' '}
                     {fmtDigits(stu?.session || settings.academicSession, language)}
+                    {stuBloodGroup ? ` · ${stuBloodGroup}` : ''}
                   </p>
                 </div>
               </div>
@@ -310,7 +407,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                 </dt>
                 <dd className="mt-0.5 font-bold text-[#050505]">
                   {localizeStatus(stu?.status || currentProfile?.status || 'approved', language)}
-                  {stu?.bloodGroup ? ` · ${stu.bloodGroup}` : ''}
+                  {stuBloodGroup ? ` · ${stuBloodGroup}` : ''}
                 </dd>
               </div>
               <div>
@@ -350,7 +447,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                   {tx(language, 'Guardian Name', 'অভিভাবকের নাম')}
                 </dt>
                 <dd className="mt-0.5 font-bold text-[#050505]">
-                  {stu?.guardianName || currentProfile?.guardianName || '—'}
+                  {currentProfile?.guardianName || stu?.guardianName || '—'}
                 </dd>
               </div>
               <div>
@@ -361,6 +458,42 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                   {stuMobile || '—'}
                 </dd>
               </div>
+              {(currentProfile?.dateOfBirth || stu?.dateOfBirth) && (
+                <div>
+                  <dt className="text-[#65676B] font-medium">
+                    {tx(language, 'Date of Birth', 'জন্ম তারিখ')}
+                  </dt>
+                  <dd className="mt-0.5 font-bold font-mono-num text-[#050505]">
+                    {formatDateDMYDash(currentProfile?.dateOfBirth || stu?.dateOfBirth || '', language)}
+                  </dd>
+                </div>
+              )}
+              {(currentProfile?.gender || stu?.gender) && (
+                <div>
+                  <dt className="text-[#65676B] font-medium">
+                    {tx(language, 'Gender', 'লিঙ্গ')}
+                  </dt>
+                  <dd className="mt-0.5 font-bold text-[#050505]">
+                    {currentProfile?.gender || stu?.gender}
+                  </dd>
+                </div>
+              )}
+              {stuEmail && (
+                <div>
+                  <dt className="text-[#65676B] font-medium">
+                    {tx(language, 'Email Address', 'ইমেইল ঠিকানা')}
+                  </dt>
+                  <dd className="mt-0.5 font-bold text-[#050505] break-all">{stuEmail}</dd>
+                </div>
+              )}
+              {stuBio && (
+                <div className="sm:col-span-2">
+                  <dt className="text-[#65676B] font-medium">
+                    {tx(language, 'Bio', 'সংক্ষিপ্ত পরিচিতি')}
+                  </dt>
+                  <dd className="mt-0.5 font-semibold text-[#050505] leading-relaxed">{stuBio}</dd>
+                </div>
+              )}
               {stuPresentText && (
                 <div className="sm:col-span-2">
                   <dt className="text-[#65676B] font-medium">
@@ -369,7 +502,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                   <dd className="mt-0.5 font-semibold text-[#050505]">{stuPresentText}</dd>
                 </div>
               )}
-              {stuPermanentText && (
+              {stuPermanentText && stuPermanentText !== stuPresentText && (
                 <div className="sm:col-span-2">
                   <dt className="text-[#65676B] font-medium">
                     {tx(language, 'Permanent Address', 'স্থায়ী ঠিকানা')}
@@ -425,8 +558,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
             <span>
               {tx(
                 language,
-                'Need to change your login password? Visit Menu → Settings → My Personal Information.',
-                'পাসওয়ার্ড পরিবর্তন করতে Menu → Settings → আমার ব্যক্তিগত তথ্য অপশনে যান।'
+                'Tap "Edit Profile" above to update your photo, contact details, or password.',
+                'ছবি, যোগাযোগের তথ্য বা পাসওয়ার্ড পরিবর্তন করতে উপরের "প্রোফাইল সম্পাদনা" বাটনে ক্লিক করুন।'
               )}
             </span>
             {onOpenPersonalSettings && (
@@ -447,15 +580,23 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     );
   }
 
-  // UNIFIED SINGLE-CARD READ-ONLY PROFILE FOR HEADTEACHER / ADMIN / TEACHER / STAFF / ACCOUNTANT
+  // UNIFIED PROFILE FOR HEADTEACHER / ADMIN / TEACHER / STAFF / ACCOUNTANT WITH INTERACTIVE EDIT MODE
   const displayFullNameEn = currentProfile?.fullName || authUser?.displayName || '';
   const displayFullNameBn = currentProfile?.fullNameBn || linkedStaff?.fullNameBn || '';
   const displayAvatar = currentProfile?.avatarUrl || linkedStaff?.avatarUrl || '';
-  const displayDesignation = currentProfile?.designation || linkedStaff?.designation || '';
   const displayRoleLabel = localizeRole(effectiveRole, language);
   const displayQualification = currentProfile?.qualification || linkedStaff?.qualification || '';
-  const displayJoiningDate = linkedStaff?.joiningDate
-    ? formatDateDMYDash(linkedStaff.joiningDate, language)
+  const displayNidNumber = currentProfile?.nidNumber || linkedStaff?.nidNumber || '';
+  const displayEmail =
+    currentProfile?.email && !currentProfile.email.endsWith('@ccs.school')
+      ? currentProfile.email
+      : linkedStaff?.email && !linkedStaff.email.endsWith('@ccs.school')
+        ? linkedStaff.email
+        : '';
+  const displayBloodGroup = currentProfile?.bloodGroup || linkedStaff?.bloodGroup || '';
+  const rawJoiningDate = currentProfile?.joiningDate || linkedStaff?.joiningDate || '';
+  const displayJoiningDate = rawJoiningDate
+    ? formatDateDMYDash(rawJoiningDate, language)
     : '—';
   const assignedClassesList =
     currentProfile?.assignedClasses && currentProfile.assignedClasses.length > 0
@@ -484,7 +625,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     language === 'bn'
       ? currentProfile?.motherNameBn || currentProfile?.motherName || ''
       : currentProfile?.motherName || currentProfile?.motherNameBn || '';
-  const presentAddressText = formatStructuredAddress(currentProfile?.presentAddress) || '';
+  const presentAddressText =
+    currentProfile?.address ||
+    formatStructuredAddress(currentProfile?.presentAddress) ||
+    linkedStaff?.address ||
+    '';
   const permanentAddressText = currentProfile?.sameAsPresentAddress
     ? presentAddressText
     : formatStructuredAddress(currentProfile?.permanentAddress) || '';
@@ -514,10 +659,27 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   ];
 
   return (
-    <div className="pb-6 w-full max-w-full">
-      {/* Single Unified Read-Only Profile Card (No Photo Edit Buttons Here) */}
+    <div className="pb-6 w-full max-w-full space-y-3">
+      {justSavedBanner && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-emerald-800">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            {tx(language, 'Profile updated successfully!', 'প্রোফাইল সফলভাবে হালনাগাদ হয়েছে!')}
+          </span>
+          <button
+            type="button"
+            onClick={() => setJustSavedBanner(false)}
+            className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700"
+            aria-label="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Single Unified Profile Card */}
       <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden divide-y divide-[#E4E6EB]">
-        {/* Section 1: Identity Header */}
+        {/* Section 1: Identity Header with Edit Profile Button */}
         <div className="p-5 sm:p-6">
           <div className="flex items-start gap-4">
             {displayAvatar ? (
@@ -534,27 +696,41 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
             )}
 
             <div className="min-w-0 flex-1 space-y-1">
-              <h2 className="text-lg sm:text-xl font-extrabold text-[#050505] leading-snug break-words">
-                {displayFullNameBn || displayFullNameEn || tx(language, 'School Member', 'সদস্য')}
-              </h2>
-              {displayFullNameBn && displayFullNameEn && (
-                <p className="text-sm font-semibold text-[#65676B] leading-snug break-words">
-                  {displayFullNameEn}
-                </p>
-              )}
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-extrabold text-[#050505] leading-snug break-words">
+                    {displayFullNameBn || displayFullNameEn || tx(language, 'School Member', 'সদস্য')}
+                  </h2>
+                  {displayFullNameBn && displayFullNameEn && (
+                    <p className="text-sm font-semibold text-[#65676B] leading-snug break-words">
+                      {displayFullNameEn}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJustSavedBanner(false);
+                    setIsEditing(true);
+                  }}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {tx(language, 'Edit Profile', 'প্রোফাইল সম্পাদনা')}
+                </button>
+              </div>
 
-              {/* Clean Unboxed Metadata Line: Role · Designation · Performance */}
+              {/* Clean Unboxed Metadata Line: Role · Blood Group · Performance */}
               <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs pt-0.5">
                 <span className="font-bold text-[#1877F2]">{displayRoleLabel}</span>
-                {displayDesignation &&
-                  displayDesignation.toLowerCase() !== displayRoleLabel.toLowerCase() && (
-                    <>
-                      <span className="text-[#CED0D4]" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="font-semibold text-[#050505]">{displayDesignation}</span>
-                    </>
-                  )}
+                {displayBloodGroup && (
+                  <>
+                    <span className="text-[#CED0D4]" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-bold text-rose-600">{displayBloodGroup}</span>
+                  </>
+                )}
                 {ownTeacherPerformance && (
                   <>
                     <span className="text-[#CED0D4]" aria-hidden="true">
@@ -581,6 +757,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                     {displayMobile}
                   </a>
                 )}
+                {displayEmail && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#65676B] break-all">
+                    <Mail className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                    {displayEmail}
+                  </span>
+                )}
               </div>
 
               {displayBio && (
@@ -599,6 +781,33 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
               </dt>
               <dd className="mt-0.5 font-bold font-mono-num tabular-nums text-[#050505]">
                 {displayMobile || '—'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-[#65676B] font-medium">
+                {tx(language, 'Email Address', 'ইমেইল ঠিকানা')}
+              </dt>
+              <dd className="mt-0.5 font-bold text-[#050505] break-all">
+                {displayEmail || '—'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-[#65676B] font-medium">
+                {tx(language, 'Blood Group', 'রক্তের গ্রুপ')}
+              </dt>
+              <dd className="mt-0.5 font-bold text-[#050505]">
+                {displayBloodGroup || '—'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-[#65676B] font-medium">
+                {tx(language, 'National ID (NID)', 'জাতীয় পরিচয়পত্র (NID)')}
+              </dt>
+              <dd className="mt-0.5 font-bold font-mono-num tabular-nums text-[#050505]">
+                {displayNidNumber || '—'}
               </dd>
             </div>
 
@@ -727,7 +936,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
           </div>
         )}
 
-        {/* Section 4: Personal Attendance QR Code (Inside the Same Unified Card) */}
+        {/* Section 4: Personal Attendance QR Code */}
         {qrEntity && (
           <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-4 min-w-0">
@@ -768,13 +977,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
           </div>
         )}
 
-        {/* Section 5: Quiet Read-Only Footer Directing to Settings -> My Personal Information */}
+        {/* Section 5: Footer */}
         <div className="px-5 py-3.5 bg-[#FAFBFD] flex items-center justify-between gap-3 flex-wrap text-xs text-[#65676B]">
           <span>
             {tx(
               language,
-              'Edit photo, personal details, or password in Menu → Settings → My Personal Information.',
-              'ছবি, ব্যক্তিগত তথ্য বা পাসওয়ার্ড পরিবর্তন করতে Menu → Settings → আমার ব্যক্তিগত তথ্য অপশনে যান।'
+              'Tap "Edit Profile" above or visit Settings to update your photo, details, or password.',
+              'ছবি, ব্যক্তিগত তথ্য বা পাসওয়ার্ড পরিবর্তন করতে উপরের "প্রোফাইল সম্পাদনা" বাটনে ক্লিক করুন বা সেটিংসে যান।'
             )}
           </span>
           {onOpenPersonalSettings && (

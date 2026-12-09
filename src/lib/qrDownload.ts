@@ -180,8 +180,8 @@ export function buildStaffQrDownloadEntity(
     idLabel: `ID ${member.id.slice(0, 12)}`,
     nameEn: member.fullName,
     nameBn: member.fullNameBn,
-    subtitleEn: member.designation || localizeRole(member.roleType, 'en'),
-    subtitleBn: member.designation || localizeRole(member.roleType, 'bn'),
+    subtitleEn: localizeRole(member.roleType, 'en'),
+    subtitleBn: localizeRole(member.roleType, 'bn'),
     filePrefix: `CCS_QR_Staff_${member.fullName}`,
   };
 }
@@ -213,10 +213,10 @@ export function buildUserProfileQrEntity(
     nameBn: profile.fullNameBn,
     subtitleEn: isStudent
       ? `Class ${profile.studentClass || '—'} · Roll ${profile.studentRoll || '—'}`
-      : profile.designation || localizeRole(profile.role, 'en'),
+      : localizeRole(profile.role, 'en'),
     subtitleBn: isStudent
       ? `শ্রেণি: ${localizeClassName(profile.studentClass, 'bn')} · রোল: ${fmtDigits(profile.studentRoll || '—', 'bn')}`
-      : profile.designation || localizeRole(profile.role, 'bn'),
+      : localizeRole(profile.role, 'bn'),
     filePrefix: `CCS_QR_${isStudent ? 'Student' : 'Staff'}_${profile.fullName}`,
   };
 }

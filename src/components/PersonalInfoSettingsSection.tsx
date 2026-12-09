@@ -1,10 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Award,
+  BookOpen,
+  Calendar,
   Camera,
-  FileText,
+  CheckCircle2,
+  CreditCard,
+  Droplets,
+  ImagePlus,
   KeyRound,
+  Loader2,
   Lock,
+  Mail,
   MapPin,
   PenTool,
   Phone,
@@ -19,35 +27,48 @@ import {
   hasAddressData,
   normalizeStructuredAddress,
 } from '../lib/bdLocations';
-import { tx } from '../lib/i18n';
-import { optimizeProfilePhotoFile, parseSmartPhoneInput } from '../lib/utils';
+import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
+import {
+  hasNonEnglishNameChars,
+  isImageFileCandidate,
+  isValidEnglishName,
+  optimizeProfilePhotoFile,
+  parseSmartPhoneInput,
+} from '../lib/utils';
 import {
   COUNTRY_CODES,
-  type IdentityDocType,
   type StructuredAddress,
-  type UploadedDocumentFile,
 } from '../types';
 import { AddressFieldsGroup } from './AddressFieldsGroup';
 import { ChangePasswordSection } from './ChangePasswordSection';
-import { DocumentUploadSection } from './DocumentUploadSection';
 import { SignaturePad } from './SignaturePad';
+
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
+const GENDER_OPTIONS = ['Male', 'Female', 'Other'] as const;
+const DEFAULT_SCHOOL_ADDRESS = 'Council Bazar, Ranishankail, Thakurgaon';
 
 interface PersonalInfoSettingsSectionProps {
   initialTab?: 'profile' | 'password';
   tabNonce?: number;
   mode?: 'profile' | 'both';
+  onSaved?: () => void;
+  onCancel?: () => void;
 }
 
 export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionProps> = ({
   initialTab = 'profile',
   tabNonce = 0,
   mode = 'both',
+  onSaved,
+  onCancel,
 }) => {
   const {
     authUser,
     currentProfile,
     effectiveRole,
     language,
+    linkedStudent,
+    staff,
     settings,
     updateOwnProfile,
     pushToast,
@@ -57,104 +78,130 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     currentProfile?.role === 'headteacher' && currentProfile?.status === 'approved';
   const isStudentAccount =
     effectiveRole === 'student' || currentProfile?.role === 'student';
-  const isAcademicFaculty =
-    currentProfile?.role === 'headteacher' ||
-    currentProfile?.role === 'assistant_headteacher' ||
-    currentProfile?.role === 'teacher';
   const canHaveSignature = Boolean(currentProfile && !isStudentAccount);
 
-  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'password'>(
-    isStudentAccount ? 'password' : initialTab
-  );
+  const linkedStaff = useMemo(() => {
+    if (!currentProfile || isStudentAccount) return null;
+    return (
+      staff.find(
+        (m) =>
+          (currentProfile.normalizedPhone &&
+            m.normalizedPhone === currentProfile.normalizedPhone) ||
+          m.ownerId === currentProfile.uid ||
+          m.fullName.trim().toLowerCase() === currentProfile.fullName.trim().toLowerCase()
+      ) || null
+    );
+  }, [currentProfile, isStudentAccount, staff]);
+
+  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'password'>(initialTab);
 
   useEffect(() => {
-    if (isStudentAccount) {
-      setActiveSubTab('password');
-    } else if (tabNonce > 0) {
+    if (tabNonce > 0) {
       setActiveSubTab(initialTab);
     }
-  }, [initialTab, isStudentAccount, tabNonce]);
+  }, [initialTab, tabNonce]);
 
+  // Shared fields
   const [fullName, setFullName] = useState('');
-  const [fullNameBn, setFullNameBn] = useState('');
-  const [fatherName, setFatherName] = useState('');
-  const [fatherNameBn, setFatherNameBn] = useState('');
-  const [motherName, setMotherName] = useState('');
-  const [motherNameBn, setMotherNameBn] = useState('');
-  const [designation, setDesignation] = useState('');
-  const [qualification, setQualification] = useState('');
-  const [assignedClassesText, setAssignedClassesText] = useState('');
-  const [subjectsText, setSubjectsText] = useState('');
-  const [bio, setBio] = useState('');
-  const [avatarUrl, setAvatarUrl] = useState('');
-  const [processingPhoto, setProcessingPhoto] = useState(false);
   const [phoneCode, setPhoneCode] = useState('+880');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [signatureDataUrl, setSignatureDataUrl] = useState('');
+  const [bloodGroup, setBloodGroup] = useState('');
+  const [addressText, setAddressText] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState('');
+  const [processingPhoto, setProcessingPhoto] = useState(false);
   const [presentAddress, setPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
   const [permanentAddress, setPermanentAddress] = useState<StructuredAddress>(createEmptyAddress());
   const [sameAsPresentAddress, setSameAsPresentAddress] = useState(false);
-  const [identityDocType, setIdentityDocType] = useState<IdentityDocType>('nid');
-  const [identityDoc, setIdentityDoc] = useState<UploadedDocumentFile | null>(null);
-  const [fatherNidDoc, setFatherNidDoc] = useState<UploadedDocumentFile | null>(null);
-  const [motherNidDoc, setMotherNidDoc] = useState<UploadedDocumentFile | null>(null);
-  const [nidDocuments, setNidDocuments] = useState<UploadedDocumentFile[]>([]);
-  const [academicCertificates, setAcademicCertificates] = useState<UploadedDocumentFile[]>([]);
-  const [trainingCertificates, setTrainingCertificates] = useState<UploadedDocumentFile[]>([]);
+
+  // Student-only fields
+  const [fatherName, setFatherName] = useState('');
+  const [motherName, setMotherName] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [gender, setGender] = useState('');
+
+  // Teacher / Headteacher / Admin fields (NO Designation!)
+  const [email, setEmail] = useState('');
+  const [qualification, setQualification] = useState('');
+  const [subjectsText, setSubjectsText] = useState('');
+  const [nidNumber, setNidNumber] = useState('');
+  const [joiningDate, setJoiningDate] = useState('');
+  const [signatureDataUrl, setSignatureDataUrl] = useState('');
+
   const [saving, setSaving] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
+  const [saveErrorMsg, setSaveErrorMsg] = useState('');
 
   useEffect(() => {
     if (!currentProfile) return;
-    setFullName(currentProfile.fullName || authUser?.displayName || '');
-    setFullNameBn(currentProfile.fullNameBn || '');
-    setFatherName(currentProfile.fatherName || '');
-    setFatherNameBn(currentProfile.fatherNameBn || '');
-    setMotherName(currentProfile.motherName || '');
-    setMotherNameBn(currentProfile.motherNameBn || '');
-    setDesignation(currentProfile.designation || '');
-    setQualification(currentProfile.qualification || '');
-    setAssignedClassesText((currentProfile.assignedClasses || []).join(', '));
-    setSubjectsText((currentProfile.subjects || []).join(', '));
-    setBio(currentProfile.bio || '');
-    setAvatarUrl(currentProfile.avatarUrl || '');
-    setPhoneCode(currentProfile.phoneCode || '+880');
-    setPhoneNumber(currentProfile.phoneNumber || '');
+    const rawEmail =
+      currentProfile.email && !currentProfile.email.endsWith('@ccs.school')
+        ? currentProfile.email
+        : linkedStaff?.email && !linkedStaff.email.endsWith('@ccs.school')
+          ? linkedStaff.email
+          : '';
+
+    setFullName(currentProfile.fullName || linkedStudent?.fullName || authUser?.displayName || '');
+    setPhoneCode(currentProfile.phoneCode || linkedStudent?.phoneCode || linkedStaff?.phoneCode || '+880');
+    setPhoneNumber(currentProfile.phoneNumber || linkedStudent?.phoneNumber || linkedStaff?.phoneNumber || '');
+    setBloodGroup(currentProfile.bloodGroup || linkedStudent?.bloodGroup || linkedStaff?.bloodGroup || '');
+    setAddressText(
+      currentProfile.address || linkedStudent?.address || linkedStaff?.address || DEFAULT_SCHOOL_ADDRESS
+    );
+    setAvatarUrl(currentProfile.avatarUrl || linkedStudent?.avatarUrl || linkedStaff?.avatarUrl || '');
+
+    // Student fields
+    setFatherName(currentProfile.fatherName || linkedStudent?.fatherName || '');
+    setMotherName(currentProfile.motherName || linkedStudent?.motherName || '');
+    setDateOfBirth(currentProfile.dateOfBirth || linkedStudent?.dateOfBirth || '');
+    setGender(currentProfile.gender || linkedStudent?.gender || '');
+
+    // Teacher / Headteacher / Admin fields
+    setEmail(rawEmail);
+    setQualification(currentProfile.qualification || linkedStaff?.qualification || '');
+    setSubjectsText(
+      (currentProfile.subjects?.length
+        ? currentProfile.subjects
+        : linkedStaff?.subjects || []
+      ).join(', ')
+    );
+    setNidNumber(currentProfile.nidNumber || linkedStaff?.nidNumber || '');
+    setJoiningDate(currentProfile.joiningDate || linkedStaff?.joiningDate || '');
     setSignatureDataUrl(
       currentProfile.signatureDataUrl ||
+        linkedStaff?.signatureDataUrl ||
         (currentProfile.role === 'headteacher' && currentProfile.status === 'approved'
           ? settings.headteacherSignature || ''
           : '')
     );
-    const nextPresent = normalizeStructuredAddress(currentProfile.presentAddress);
-    const nextSame = Boolean(currentProfile.sameAsPresentAddress);
+
+    const sourcePresent =
+      currentProfile.presentAddress || linkedStudent?.presentAddress || linkedStaff?.presentAddress;
+    const sourcePermanent =
+      currentProfile.permanentAddress || linkedStudent?.permanentAddress || linkedStaff?.permanentAddress;
+    const nextPresent = normalizeStructuredAddress(sourcePresent);
+    const nextSame = Boolean(
+      currentProfile.sameAsPresentAddress ??
+        linkedStudent?.sameAsPresentAddress ??
+        linkedStaff?.sameAsPresentAddress ??
+        false
+    );
     setPresentAddress(nextPresent);
     setSameAsPresentAddress(nextSame);
-    setPermanentAddress(
-      nextSame ? nextPresent : normalizeStructuredAddress(currentProfile.permanentAddress)
-    );
-    setIdentityDocType(
-      currentProfile.identityDocType ||
-        (currentProfile.role === 'student' ? 'birth_certificate' : 'nid')
-    );
-    setIdentityDoc(currentProfile.identityDoc || null);
-    setFatherNidDoc(currentProfile.fatherNidDoc || null);
-    setMotherNidDoc(currentProfile.motherNidDoc || null);
-    setNidDocuments(currentProfile.nidDocuments || []);
-    setAcademicCertificates(currentProfile.academicCertificates || []);
-    setTrainingCertificates(currentProfile.trainingCertificates || []);
-  }, [authUser?.displayName, currentProfile, settings.headteacherSignature]);
+    setPermanentAddress(nextSame ? nextPresent : normalizeStructuredAddress(sourcePermanent));
+  }, [authUser?.displayName, currentProfile, linkedStaff, linkedStudent, settings.headteacherSignature]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      pushToast(
-        'error',
-        tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে সঠিক ছবির ফাইল নির্বাচন করুন।')
-      );
+    if (!isImageFileCandidate(file)) {
+      const msg = tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে সঠিক ছবির ফাইল নির্বাচন করুন।');
+      setSaveErrorMsg(msg);
+      pushToast('error', msg);
       return;
     }
+    setSaveErrorMsg('');
+    setSaveSuccessMsg('');
     setProcessingPhoto(true);
     try {
       const optimized = await optimizeProfilePhotoFile(file);
@@ -163,17 +210,17 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
         'info',
         tx(
           language,
-          'Profile photo updated. Tap "Save Profile Changes" to apply.',
-          'প্রোফাইল ছবি নির্বাচিত হয়েছে। সংরক্ষণ করতে "প্রোফাইল সংরক্ষণ করুন" বাটনে ক্লিক করুন।'
+          'Photo ready. Tap "Save Profile" to update everywhere.',
+          'ছবি প্রস্তুত হয়েছে। সংরক্ষণ করতে "প্রোফাইল সংরক্ষণ করুন" বাটনে ক্লিক করুন।'
         )
       );
     } catch (err) {
-      pushToast(
-        'error',
+      const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to process photo', 'ছবি প্রক্রিয়াকরণ করা যায়নি')
-      );
+          : tx(language, 'Unable to process photo', 'ছবি প্রক্রিয়াকরণ করা যায়নি');
+      setSaveErrorMsg(msg);
+      pushToast('error', msg);
     } finally {
       setProcessingPhoto(false);
     }
@@ -187,86 +234,107 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveErrorMsg('');
+    setSaveSuccessMsg('');
+
+    const trimmedName = fullName.trim();
+    if (!isValidEnglishName(trimmedName)) {
+      const msg = tx(
+        language,
+        'Full Name must be written in English letters only (A-Z, spaces, dots, or hyphens).',
+        'পূর্ণ নাম শুধুমাত্র ইংরেজি অক্ষরে (A-Z) লিখতে হবে।'
+      );
+      setSaveErrorMsg(msg);
+      return;
+    }
+
+    const trimmedEmail = email.trim();
+    if (!isStudentAccount && trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      const msg = tx(language, 'Please enter a valid email address.', 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।');
+      setSaveErrorMsg(msg);
+      return;
+    }
+
     setSaving(true);
-    const assignedClasses = assignedClassesText
-      .split(',')
-      .map((c) => c.trim())
-      .filter(Boolean)
-      .slice(0, 15);
     const subjects = subjectsText
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 10);
     const resolvedPermanent = sameAsPresentAddress ? presentAddress : permanentAddress;
+
     try {
-      await updateOwnProfile({
-        fullName,
-        fullNameBn: fullNameBn.trim(),
-        fatherName: fatherName.trim(),
-        fatherNameBn: fatherNameBn.trim(),
-        motherName: motherName.trim(),
-        motherNameBn: motherNameBn.trim(),
-        designation,
-        qualification,
-        avatarUrl,
-        bio: bio.trim().slice(0, 500),
-        ...(isAcademicFaculty ? { assignedClasses, subjects } : {}),
-        phoneCode,
-        phoneNumber,
-        presentAddress: hasAddressData(presentAddress) ? presentAddress : undefined,
-        permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
-        sameAsPresentAddress,
-        identityDocType,
-        identityDoc,
-        nidDocuments,
-        ...(isStudentAccount
-          ? { fatherNidDoc, motherNidDoc }
-          : { academicCertificates, trainingCertificates }),
-        ...(canHaveSignature ? { signatureDataUrl } : {}),
-      });
+      if (isStudentAccount) {
+        await updateOwnProfile({
+          fullName: trimmedName,
+          fatherName: fatherName.trim(),
+          motherName: motherName.trim(),
+          dateOfBirth: dateOfBirth.trim(),
+          gender: gender.trim(),
+          bloodGroup: bloodGroup.trim(),
+          address: addressText.trim() || DEFAULT_SCHOOL_ADDRESS,
+          avatarUrl,
+          phoneCode,
+          phoneNumber,
+          presentAddress: hasAddressData(presentAddress) ? presentAddress : undefined,
+          permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+          sameAsPresentAddress,
+        });
+      } else {
+        await updateOwnProfile({
+          fullName: trimmedName,
+          ...(trimmedEmail ? { email: trimmedEmail } : {}),
+          qualification: qualification.trim(),
+          subjects,
+          nidNumber: nidNumber.trim(),
+          joiningDate: joiningDate.trim(),
+          bloodGroup: bloodGroup.trim(),
+          address: addressText.trim() || DEFAULT_SCHOOL_ADDRESS,
+          avatarUrl,
+          phoneCode,
+          phoneNumber,
+          presentAddress: hasAddressData(presentAddress) ? presentAddress : undefined,
+          permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+          sameAsPresentAddress,
+          ...(canHaveSignature ? { signatureDataUrl } : {}),
+        });
+      }
+      const okMsg = tx(
+        language,
+        'Profile & Photo Saved Successfully!',
+        'প্রোফাইল ও ছবি সফলভাবে সংরক্ষিত হয়েছে!'
+      );
+      setSaveSuccessMsg(okMsg);
+      if (onSaved) {
+        onSaved();
+      }
     } catch (err) {
-      pushToast(
-        'error',
+      const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to update profile', 'প্রোফাইল হালনাগাদ করা যায়নি')
-      );
+          : tx(language, 'Unable to update profile', 'প্রোফাইল হালনাগাদ করা যায়নি');
+      setSaveErrorMsg(msg);
+      pushToast('error', msg);
     } finally {
       setSaving(false);
     }
   };
 
-  // Student accounts: profile fields are strictly read-only
-  if (isStudentAccount) {
-    return (
-      <div className="bg-[#F7F8FA] border-t border-[#E4E6EB]">
-        <div className="px-4 py-3.5">
-          <div className="rounded-xl border border-blue-200 bg-[#E7F3FF]/70 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#050505]">
-            <Lock className="w-4 h-4 text-[#1877F2] shrink-0 mt-0.5" />
-            <p className="text-[#65676B] leading-relaxed">
-              {mode === 'profile'
-                ? tx(
-                    language,
-                    'Student personal records are managed by the Headteacher/Admin. To update your password, open the "Change Password" drop-down below.',
-                    'শিক্ষার্থীর ব্যক্তিগত তথ্য প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক পরিচালিত হয়। পাসওয়ার্ড পরিবর্তন করতে নিচের "পাসওয়ার্ড পরিবর্তন" ড্রপ-ডাউনটি খুলুন।'
-                  )
-                : tx(
-                    language,
-                    'Student personal records are managed by the Headteacher/Admin. You can update your login password below.',
-                    'শিক্ষার্থীর ব্যক্তিগত তথ্য প্রধান শিক্ষক বা অ্যাডমিন কর্তৃক পরিচালিত হয়। আপনি নিচে থেকে আপনার লগইন পাসওয়ার্ড পরিবর্তন করতে পারবেন।'
-                  )}
-            </p>
-          </div>
-        </div>
-        {mode !== 'profile' && <ChangePasswordSection />}
-      </div>
-    );
-  }
+  const displayRoleLabel = localizeRole(effectiveRole, language);
+  const institutionalSchoolCode = settings.schoolCode || '491957';
+  const studentDisplayClass = localizeClassName(
+    linkedStudent?.className || currentProfile?.studentClass || '—',
+    language
+  );
+  const studentDisplayRoll = fmtDigits(
+    linkedStudent?.rollNumber || currentProfile?.studentRoll || '—',
+    language
+  );
+  const studentDisplayId = linkedStudent?.id || currentProfile?.uid || '—';
 
   return (
     <div className="bg-[#F7F8FA] border-t border-[#E4E6EB]">
-      {/* Optional Segmented Switcher when used in combined mode */}
+      {/* Segmented Switcher: Edit Profile | Change Password */}
       {mode !== 'profile' && (
         <div className="px-4 pt-3.5 pb-2">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#E4E6EB]/70">
@@ -301,38 +369,128 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       {mode !== 'profile' && activeSubTab === 'password' ? (
         <ChangePasswordSection />
       ) : (
-        <form onSubmit={handleSaveProfile} className="px-4 pb-16 pt-3.5 space-y-5">
-          {/* Profile Photo Controls (Moved here from My Profile) */}
+        <form onSubmit={handleSaveProfile} className="px-4 pb-10 pt-3.5 space-y-4">
+          {/* Role-Protected Institutional Info (Read-Only for self-edit) */}
+          <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#65676B]" />
+                {tx(language, 'Official Institutional Info (Protected)', 'প্রাতিষ্ঠানিক তথ্য (সংরক্ষিত)')}
+              </h4>
+              <span className="text-[11px] font-semibold text-[#65676B]">
+                {tx(language, 'Admin Managed', 'অ্যাডমিন নিয়ন্ত্রিত')}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                <p className="text-[10px] font-semibold text-[#65676B]">
+                  {tx(language, 'Role', 'ভূমিকা')}
+                </p>
+                <p className="font-bold text-[#050505] mt-0.5">{displayRoleLabel}</p>
+              </div>
+              <div className="rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                <p className="text-[10px] font-semibold text-[#65676B]">
+                  {tx(language, 'School Code', 'প্রতিষ্ঠান কোড')}
+                </p>
+                <p className="font-bold font-mono-num text-[#050505] mt-0.5">
+                  {fmtDigits(institutionalSchoolCode, language)}
+                </p>
+              </div>
+              {isStudentAccount ? (
+                <>
+                  <div className="rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                    <p className="text-[10px] font-semibold text-[#65676B]">
+                      {tx(language, 'Class (Play–Five)', 'শ্রেণি (প্লে–পঞ্চম)')}
+                    </p>
+                    <p className="font-bold text-[#050505] mt-0.5">
+                      {studentDisplayClass} ({linkedStudent?.section || 'A'})
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                    <p className="text-[10px] font-semibold text-[#65676B]">
+                      {tx(language, 'Roll Number', 'রোল নম্বর')}
+                    </p>
+                    <p className="font-bold font-mono-num text-[#050505] mt-0.5">
+                      {studentDisplayRoll}
+                    </p>
+                  </div>
+                  <div className="col-span-2 rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                    <p className="text-[10px] font-semibold text-[#65676B]">
+                      {tx(language, 'Student ID', 'শিক্ষার্থী আইডি')}
+                    </p>
+                    <p className="font-bold font-mono-num text-[#050505] mt-0.5 truncate">
+                      {studentDisplayId}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="col-span-2 sm:col-span-1 rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2">
+                  <p className="text-[10px] font-semibold text-[#65676B]">
+                    {tx(language, 'Account ID', 'অ্যাকাউন্ট আইডি')}
+                  </p>
+                  <p className="font-bold font-mono-num text-[#050505] mt-0.5 truncate">
+                    {currentProfile?.uid || '—'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Profile Photo (Android/Web Gallery & Camera Support with Preview) */}
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
-            <p className="text-xs font-bold text-[#050505]">
-              {tx(language, 'Profile Photo', 'প্রোফাইল ছবি')}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-[#050505]">
+                {tx(language, 'Profile Photo', 'প্রোফাইল ছবি')}
+              </p>
+              <span className="text-[11px] text-[#65676B]">
+                {tx(language, 'Syncs to Navbar, ID Card & Marksheets', 'নেভবার, আইডি কার্ড ও মার্কশিটে যুক্ত হবে')}
+              </span>
+            </div>
             <div className="flex items-center gap-3.5 flex-wrap">
               {avatarUrl ? (
                 <img
                   src={avatarUrl}
-                  alt={fullNameBn || fullName}
+                  alt={fullName}
                   referrerPolicy="no-referrer"
-                  className="w-16 h-16 rounded-2xl object-cover border border-[#E4E6EB] shrink-0"
+                  className="w-18 h-18 rounded-2xl object-cover border border-[#E4E6EB] shrink-0"
                 />
               ) : (
-                <div className="w-16 h-16 rounded-2xl bg-[#1877F2] text-white flex items-center justify-center text-2xl font-bold shrink-0">
-                  {(fullNameBn || fullName || 'C').charAt(0).toUpperCase()}
+                <div className="w-18 h-18 rounded-2xl bg-[#1877F2] text-white flex items-center justify-center text-2xl font-bold shrink-0">
+                  {(fullName || 'C').charAt(0).toUpperCase()}
                 </div>
               )}
               <div className="flex items-center gap-2 flex-wrap">
-                <label className="min-h-[40px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
-                  <Camera className="w-4 h-4 shrink-0" />
-                  {processingPhoto
-                    ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
-                    : avatarUrl
-                      ? tx(language, 'Change Photo', 'ছবি পরিবর্তন')
-                      : tx(language, 'Upload Photo', 'ছবি আপলোড')}
+                <label className="relative min-h-[40px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                  {processingPhoto ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {processingPhoto
+                      ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+                      : avatarUrl
+                        ? tx(language, 'Choose Photo', 'গ্যালারি থেকে ছবি')
+                        : tx(language, 'Upload Photo', 'ছবি আপলোড')}
+                  </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={processingPhoto}
                     onChange={handlePhotoUpload}
-                    className="hidden"
+                    className="sr-only"
+                  />
+                </label>
+                <label className="relative min-h-[40px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                  <Camera className="w-4 h-4 shrink-0 text-[#65676B]" />
+                  <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="user"
+                    disabled={processingPhoto}
+                    onChange={handlePhotoUpload}
+                    className="sr-only"
                   />
                 </label>
                 {avatarUrl && (
@@ -342,124 +500,195 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    {tx(language, 'Remove Photo', 'ছবি মুছুন')}
+                    {tx(language, 'Remove', 'মুছুন')}
                   </button>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Personal, Parents & Professional Details */}
-          <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3.5">
-            <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
-              <User className="w-4 h-4 text-[#1877F2]" />
-              {tx(language, 'Personal & Professional Details', 'ব্যক্তিগত ও পেশাগত তথ্য')}
-            </h4>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-semibold text-[#65676B]">
-                  {tx(language, 'Full Name (Bangla)', 'পূর্ণ নাম (বাংলায়)')}
-                </label>
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={fullNameBn}
-                  onChange={(e) => setFullNameBn(e.target.value)}
-                  placeholder={tx(language, 'Enter full name in Bangla', 'বাংলায় পূর্ণ নাম লিখুন')}
-                  className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-[#65676B]">
-                  {tx(language, 'Full Name (English) *', 'পূর্ণ নাম (ইংরেজিতে) *')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={120}
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder={tx(language, 'Enter full name in English', 'ইংরেজিতে পূর্ণ নাম লিখুন')}
-                  className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                />
-              </div>
+          {/* ROLE-SPECIFIC DETAILS CARD */}
+          {isStudentAccount ? (
+            <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3.5">
+              <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
+                <User className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, 'Student Profile Details', 'শিক্ষার্থীর প্রোফাইল তথ্য')}
+              </h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                <div className="sm:col-span-2">
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Father's Name (Bangla)", 'পিতার নাম (বাংলায়)')}
+                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
                   </label>
                   <input
                     type="text"
+                    required
                     maxLength={120}
-                    value={fatherNameBn}
-                    onChange={(e) => setFatherNameBn(e.target.value)}
-                    placeholder={tx(language, "Father's name in Bangla", 'পিতার নাম বাংলায়')}
-                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={tx(language, 'e.g., Md. Tanvir Ahmed', 'যেমন: Md. Tanvir Ahmed')}
+                    className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
+                      hasNonEnglishNameChars(fullName)
+                        ? 'bg-red-50 border border-red-400 focus:ring-red-500'
+                        : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
+                    }`}
                   />
+                  {hasNonEnglishNameChars(fullName) && (
+                    <p className="text-[11px] font-semibold text-red-600 mt-1">
+                      {tx(language, 'Use English letters (A-Z) only.', 'শুধুমাত্র ইংরেজি অক্ষর (A-Z) ব্যবহার করুন।')}
+                    </p>
+                  )}
                 </div>
+
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Father's Name (English)", 'পিতার নাম (ইংরেজিতে)')}
+                    {tx(language, "Father's Name", 'পিতার নাম')}
                   </label>
                   <input
                     type="text"
                     maxLength={120}
                     value={fatherName}
                     onChange={(e) => setFatherName(e.target.value)}
-                    placeholder={tx(language, "Father's name in English", 'পিতার নাম ইংরেজিতে')}
+                    placeholder={tx(language, "Enter father's name", 'পিতার নাম লিখুন')}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
+
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Mother's Name (Bangla)", 'মাতার নাম (বাংলায়)')}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={motherNameBn}
-                    onChange={(e) => setMotherNameBn(e.target.value)}
-                    placeholder={tx(language, "Mother's name in Bangla", 'মাতার নাম বাংলায়')}
-                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Mother's Name (English)", 'মাতার নাম (ইংরেজিতে)')}
+                    {tx(language, "Mother's Name", 'মাতার নাম')}
                   </label>
                   <input
                     type="text"
                     maxLength={120}
                     value={motherName}
                     onChange={(e) => setMotherName(e.target.value)}
-                    placeholder={tx(language, "Mother's name in English", 'মাতার নাম ইংরেজিতে')}
+                    placeholder={tx(language, "Enter mother's name", 'মাতার নাম লিখুন')}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Date of Birth', 'জন্ম তারিখ')}
+                  </label>
+                  <input
+                    type="date"
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, 'Designation', 'পদবি')}
+                    {tx(language, 'Gender', 'লিঙ্গ')}
+                  </label>
+                  <select
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value)}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  >
+                    <option value="">{tx(language, 'Select Gender', 'লিঙ্গ নির্বাচন করুন')}</option>
+                    {GENDER_OPTIONS.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <Droplets className="w-3.5 h-3.5 text-rose-600" />
+                    {tx(language, 'Blood Group', 'রক্তের গ্রুপ')}
+                  </label>
+                  <select
+                    value={bloodGroup}
+                    onChange={(e) => setBloodGroup(e.target.value)}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  >
+                    <option value="">{tx(language, 'Select Blood Group', 'রক্তের গ্রুপ নির্বাচন করুন')}</option>
+                    {BLOOD_GROUPS.map((bg) => (
+                      <option key={bg} value={bg}>
+                        {bg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3.5">
+              <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
+                <User className="w-4 h-4 text-[#1877F2]" />
+                {tx(language, 'Faculty & Admin Profile Details', 'শিক্ষক ও অ্যাডমিন প্রোফাইল তথ্য')}
+              </h4>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
                   </label>
                   <input
                     type="text"
-                    maxLength={100}
-                    value={designation}
-                    onChange={(e) => setDesignation(e.target.value)}
-                    placeholder={tx(
-                      language,
-                      'e.g., Headteacher / Senior Teacher',
-                      'যেমন: প্রধান শিক্ষক / সিনিয়র শিক্ষক'
-                    )}
+                    required
+                    maxLength={120}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={tx(language, 'e.g., Md. Sohel Rana', 'যেমন: Md. Sohel Rana')}
+                    className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
+                      hasNonEnglishNameChars(fullName)
+                        ? 'bg-red-50 border border-red-400 focus:ring-red-500'
+                        : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
+                    }`}
+                  />
+                  {hasNonEnglishNameChars(fullName) && (
+                    <p className="text-[11px] font-semibold text-red-600 mt-1">
+                      {tx(language, 'Use English letters (A-Z) only.', 'শুধুমাত্র ইংরেজি অক্ষর (A-Z) ব্যবহার করুন।')}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <Mail className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Email Address', 'ইমেইল ঠিকানা')}
+                  </label>
+                  <input
+                    type="email"
+                    maxLength={160}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
+
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
-                    <Award className="w-3.5 h-3.5" />
-                    {tx(language, 'Educational Qualification', 'শিক্ষাগত যোগ্যতা')}
+                    <Droplets className="w-3.5 h-3.5 text-rose-600" />
+                    {tx(language, 'Blood Group', 'রক্তের গ্রুপ')}
+                  </label>
+                  <select
+                    value={bloodGroup}
+                    onChange={(e) => setBloodGroup(e.target.value)}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  >
+                    <option value="">{tx(language, 'Select Blood Group', 'রক্তের গ্রুপ নির্বাচন করুন')}</option>
+                    {BLOOD_GROUPS.map((bg) => (
+                      <option key={bg} value={bg}>
+                        {bg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <Award className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Educational Qualification (optional)', 'শিক্ষাগত যোগ্যতা (ঐচ্ছিক)')}
                   </label>
                   <input
                     type="text"
@@ -470,70 +699,61 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
-              </div>
 
-              {isAcademicFaculty && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold text-[#65676B]">
-                      {tx(language, 'Assigned Classes (optional)', 'দায়িত্বপ্রাপ্ত শ্রেণি (ঐচ্ছিক)')}
-                    </label>
-                    <input
-                      type="text"
-                      value={assignedClassesText}
-                      onChange={(e) => setAssignedClassesText(e.target.value)}
-                      placeholder={tx(
-                        language,
-                        'e.g., Play, Nursery, One, Five',
-                        'যেমন: প্লে, নার্সারি, প্রথম, পঞ্চম'
-                      )}
-                      className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-[#65676B]">
-                      {tx(language, 'Subjects Taught (optional)', 'পাঠদানের বিষয়সমূহ (ঐচ্ছিক)')}
-                    </label>
-                    <input
-                      type="text"
-                      value={subjectsText}
-                      onChange={(e) => setSubjectsText(e.target.value)}
-                      placeholder={tx(
-                        language,
-                        'e.g., Bangla, English, Mathematics',
-                        'যেমন: বাংলা, ইংরেজি, গণিত'
-                      )}
-                      className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                    />
-                  </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <BookOpen className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Subject Specialty (optional)', 'বিষয় দক্ষতা (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={subjectsText}
+                    onChange={(e) => setSubjectsText(e.target.value)}
+                    placeholder={tx(
+                      language,
+                      'e.g., English, Mathematics, Science',
+                      'যেমন: ইংরেজি, গণিত, বিজ্ঞান'
+                    )}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
                 </div>
-              )}
 
-              <div>
-                <label className="text-xs font-semibold text-[#65676B]">
-                  {tx(language, 'Bio (optional)', 'সংক্ষিপ্ত পরিচিতি (ঐচ্ছিক)')}
-                </label>
-                <textarea
-                  rows={2}
-                  maxLength={500}
-                  value={bio}
-                  onChange={(e) => setBio(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Write a brief bio for your school directory profile...',
-                    'আপনার সংক্ষিপ্ত পরিচিতি লিখুন...'
-                  )}
-                  className="mt-1 w-full p-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2] resize-none"
-                />
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <CreditCard className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'National ID (NID)', 'জাতীয় পরিচয়পত্র (NID)')}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={nidNumber}
+                    onChange={(e) => setNidNumber(e.target.value)}
+                    placeholder={tx(language, 'e.g., 19901234567890123', 'যেমন: 19901234567890123')}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-[#1877F2]" />
+                    {tx(language, 'Joining Date', 'যোগদানের তারিখ')}
+                  </label>
+                  <input
+                    type="date"
+                    value={joiningDate}
+                    onChange={(e) => setJoiningDate(e.target.value)}
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* Mobile Number */}
+          {/* Phone Number */}
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-2.5">
             <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
               <Phone className="w-4 h-4 text-emerald-600" />
-              {tx(language, 'Mobile Number', 'মোবাইল নম্বর')}
+              {tx(language, 'Phone Number', 'মোবাইল নম্বর')}
             </h4>
             <div className="flex items-center gap-2 min-w-0">
               <select
@@ -552,7 +772,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                 maxLength={24}
                 value={phoneNumber}
                 onChange={(e) => handlePhoneChange(e.target.value)}
-                placeholder="1712345678"
+                placeholder="01712345678"
                 className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />
             </div>
@@ -569,8 +789,23 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
             <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-[#1877F2]" />
-              {tx(language, 'Address Details', 'ঠিকানার বিবরণ')}
+              {isStudentAccount
+                ? tx(language, 'Present / Permanent Address', 'বর্তমান / স্থায়ী ঠিকানা')
+                : tx(language, 'Address', 'ঠিকানা')}
             </h4>
+            <div>
+              <label className="text-xs font-semibold text-[#65676B]">
+                {tx(language, 'Street / Village Address', 'গ্রাম / মহল্লা / ঠিকানা')}
+              </label>
+              <input
+                type="text"
+                maxLength={320}
+                value={addressText}
+                onChange={(e) => setAddressText(e.target.value)}
+                placeholder={DEFAULT_SCHOOL_ADDRESS}
+                className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              />
+            </div>
             <AddressFieldsGroup
               presentAddress={presentAddress}
               permanentAddress={permanentAddress}
@@ -582,32 +817,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
             />
           </div>
 
-          {/* Identity, Academic & Training Certificates */}
-          <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
-            <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
-              <FileText className="w-4 h-4 text-[#1877F2]" />
-              {tx(
-                language,
-                'Identity, Academic & Training Certificates',
-                'পরিচয়পত্র, শিক্ষাগত ও প্রশিক্ষণ সনদ'
-              )}
-            </h4>
-            <DocumentUploadSection
-              mode="staff"
-              identityDocType={identityDocType}
-              identityDoc={identityDoc}
-              onChangeIdentityDocType={setIdentityDocType}
-              onChangeIdentityDoc={setIdentityDoc}
-              nidDocuments={nidDocuments}
-              onChangeNidDocuments={setNidDocuments}
-              academicCertificates={academicCertificates}
-              trainingCertificates={trainingCertificates}
-              onChangeAcademicCertificates={setAcademicCertificates}
-              onChangeTrainingCertificates={setTrainingCertificates}
-            />
-          </div>
-
-          {/* Digital Signature */}
+          {/* Digital Signature (Teacher / Headteacher / Admin only) */}
           {canHaveSignature && (
             <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-2.5">
               <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
@@ -618,7 +828,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                 )}
                 {isHeadteacher
                   ? tx(language, 'Head Teacher Digital Signature', 'প্রধান শিক্ষকের ডিজিটাল স্বাক্ষর')
-                  : tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+                  : tx(language, 'Digital Signature (optional)', 'ডিজিটাল স্বাক্ষর (ঐচ্ছিক)')}
               </h4>
               <p className="text-[11px] text-[#65676B]">
                 {isHeadteacher
@@ -637,16 +847,47 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-          >
-            <Save className="w-4 h-4" />
-            {saving
-              ? tx(language, 'Saving Profile...', 'প্রোফাইল সংরক্ষণ হচ্ছে...')
-              : tx(language, 'Save Profile Changes', 'প্রোফাইল সংরক্ষণ করুন')}
-          </button>
+          {/* Inline Confirmation & Error Feedback */}
+          {saveSuccessMsg && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold text-emerald-800">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{saveSuccessMsg}</span>
+            </div>
+          )}
+          {saveErrorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold text-rose-700">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{saveErrorMsg}</span>
+            </div>
+          )}
+
+          {/* Save / Cancel Action Row */}
+          <div className="flex items-center gap-2.5 pt-1">
+            {onCancel && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onCancel}
+                className="min-h-[46px] px-5 rounded-xl bg-[#E4E6EB] hover:bg-[#D8DADF] text-[#050505] text-sm font-bold transition-colors disabled:opacity-60"
+              >
+                {tx(language, 'Cancel', 'বাতিল')}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving || processingPhoto}
+              className="flex-1 min-h-[46px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+            >
+              {saving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {saving
+                ? tx(language, 'Saving Profile...', 'প্রোফাইল সংরক্ষণ হচ্ছে...')
+                : tx(language, 'Save Profile', 'প্রোফাইল সংরক্ষণ করুন')}
+            </button>
+          </div>
         </form>
       )}
     </div>
