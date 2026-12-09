@@ -1108,11 +1108,113 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'approveAdmission') {
       const admId = String(payload.admissionId || payload.id || '');
       const idx = store.admissions.findIndex((a) => a.id === admId);
+      let createdReceipt: FeeReceiptRecord | undefined;
       if (idx >= 0) {
-        store.admissions[idx] = { ...store.admissions[idx], status: 'approved', updatedAt: now };
+        const adm = store.admissions[idx];
+        const grossFee = Number(payload.admissionFeeAmount || 0) || 0;
+        const discount = Math.max(0, Math.min(grossFee, Number(payload.admissionFeeDiscount || 0) || 0));
+        const netFee = Math.max(0, grossFee - discount);
+        const feeStatus = (payload.admissionFeeStatus as AdmissionRecord['admissionFeeStatus']) || 'unpaid';
+        const feePaid =
+          feeStatus === 'paid'
+            ? netFee
+            : feeStatus === 'partial'
+              ? Math.max(0, Math.min(netFee, Number(payload.admissionFeePaidAmount || 0) || 0))
+              : 0;
+        const method =
+          payload.paymentMethod === 'bKash' ||
+          payload.paymentMethod === 'Nagad' ||
+          payload.paymentMethod === 'Bank'
+            ? payload.paymentMethod
+            : 'Cash';
+        const receiptNo = feePaid > 0 ? `CCS-${Date.now().toString().slice(-6)}` : undefined;
+        const assignedSection = String(payload.section || 'A').trim() || 'A';
+        const assignedSession = String(payload.session || store.settings.academicSession || '2026').trim();
+        const assignedRoll = String(payload.rollNumber || store.students.length + 1).trim();
+
+        store.admissions[idx] = {
+          ...adm,
+          status: 'approved',
+          admissionFeeAmount: grossFee,
+          ...(discount > 0 ? { admissionFeeDiscount: discount } : {}),
+          admissionFeeStatus: feeStatus,
+          admissionFeePaidAmount: feePaid,
+          ...(feePaid > 0 ? { admissionFeePaymentMethod: method } : {}),
+          ...(receiptNo ? { admissionFeeReceiptNo: receiptNo } : {}),
+          updatedAt: now,
+        };
+
+        const stuId = `stu-${Date.now().toString(36)}`;
+        store.students.push({
+          id: stuId,
+          fullName: adm.applicantName,
+          fullNameBn: adm.applicantNameBn,
+          fatherName: adm.fatherName,
+          fatherNameBn: adm.fatherNameBn,
+          motherName: adm.motherName,
+          motherNameBn: adm.motherNameBn,
+          className: adm.appliedClass,
+          section: assignedSection,
+          rollNumber: assignedRoll,
+          session: assignedSession,
+          guardianName: adm.guardianName,
+          phoneCode: adm.phoneCode || '+880',
+          phoneNumber: adm.phoneNumber || '',
+          normalizedPhone: adm.normalizedPhone,
+          address: adm.address || '',
+          dateOfBirth: adm.dateOfBirth || '',
+          gender: adm.gender || 'Male',
+          status: 'active',
+          admissionType: 'new_admission',
+          admissionYear: assignedSession,
+          includeAdmissionFee: true,
+          admissionFeeAmount: grossFee,
+          ...(discount > 0 ? { admissionFeeDiscount: discount } : {}),
+          admissionFeeStatus: feeStatus,
+          admissionFeePaidAmount: feePaid,
+          ...(feePaid > 0 ? { admissionFeePaymentMethod: method } : {}),
+          ...(receiptNo ? { admissionFeeReceiptNo: receiptNo } : {}),
+          ...(grossFee > 0 ? { dafEnabled: true, customAdmissionFee: netFee } : {}),
+          schoolId: 'ccs_main',
+          ownerId: activeUid || 'admin',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        if (feePaid > 0 && receiptNo) {
+          const activeUser =
+            store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+          createdReceipt = {
+            id: `fee-${Date.now().toString(36)}`,
+            receiptNo,
+            studentId: stuId,
+            studentName: adm.applicantName,
+            studentOwnerPhone: adm.normalizedPhone,
+            className: adm.appliedClass,
+            rollNumber: assignedRoll,
+            feeType: 'Admission Fee',
+            month: '',
+            session: assignedSession,
+            amount: feePaid,
+            ...(discount > 0 ? { discountApplied: discount } : {}),
+            ...(payload.discountNote ? { discountNote: String(payload.discountNote) } : {}),
+            paymentMethod: method,
+            notes:
+              feeStatus === 'partial'
+                ? `Partial Admission Fee collected at enrollment (Net Payable: ৳${netFee})`
+                : 'Admission Fee collected at enrollment',
+            collectedBy: activeUser?.uid || activeUid || 'admin',
+            collectedByName: activeUser?.fullName || 'School Admin',
+            schoolId: 'ccs_main',
+            createdAt: now,
+            updatedAt: now,
+          };
+          store.fees.unshift(createdReceipt);
+        }
+
         writeLocalStore(store);
       }
-      return { ok: true } as unknown as T;
+      return { ok: true, receipt: createdReceipt } as unknown as T;
     }
 
     if (action === 'rejectAndDeleteAdmission') {
@@ -1145,6 +1247,45 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
 
+    if (action === 'togglePostLike') {
+      const postType = String(payload.postType || '').trim();
+      const postId = String(payload.postId || '').trim();
+      const actorUid = String(activeUid || store.users[0]?.uid || '').trim();
+      if (actorUid && postId && postType === 'notice') {
+        const idx = store.notices.findIndex((n) => n.id === postId);
+        if (idx >= 0) {
+          const current = Array.isArray(store.notices[idx].likedBy) ? store.notices[idx].likedBy! : [];
+          const nextLikedBy = current.includes(actorUid)
+            ? current.filter((u) => u !== actorUid)
+            : Array.from(new Set([...current, actorUid])).slice(0, 500);
+          store.notices[idx] = {
+            ...store.notices[idx],
+            likedBy: nextLikedBy,
+            likesCount: nextLikedBy.length,
+          };
+          writeLocalStore(store);
+          return { ok: true, postType, postId, likedBy: nextLikedBy, likesCount: nextLikedBy.length } as unknown as T;
+        }
+      }
+      if (actorUid && postId && postType === 'exam_routine') {
+        const idx = store.examRoutineSheets.findIndex((s) => s.id === postId);
+        if (idx >= 0) {
+          const current = Array.isArray(store.examRoutineSheets[idx].likedBy) ? store.examRoutineSheets[idx].likedBy! : [];
+          const nextLikedBy = current.includes(actorUid)
+            ? current.filter((u) => u !== actorUid)
+            : Array.from(new Set([...current, actorUid])).slice(0, 500);
+          store.examRoutineSheets[idx] = {
+            ...store.examRoutineSheets[idx],
+            likedBy: nextLikedBy,
+            likesCount: nextLikedBy.length,
+          };
+          writeLocalStore(store);
+          return { ok: true, postType, postId, likedBy: nextLikedBy, likesCount: nextLikedBy.length } as unknown as T;
+        }
+      }
+      return { ok: false } as unknown as T;
+    }
+
     if (action === 'approveLeave' || action === 'rejectAndDeleteLeave') {
       const leaveId = String(payload.leaveId || '');
       if (action === 'rejectAndDeleteLeave') {
@@ -1159,18 +1300,125 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
 
-    if (action === 'markStudentAttendance' || action === 'markStaffCheckIn') {
-      const rec = { ...payload, id, createdAt: now, updatedAt: now } as unknown as AttendanceRecord;
+    if (
+      action === 'markStudentAttendance' ||
+      action === 'markStaffCheckIn' ||
+      action === 'markBypassPresent'
+    ) {
+      const targetType =
+        action === 'markStudentAttendance'
+          ? 'student'
+          : action === 'markStaffCheckIn'
+            ? 'staff'
+            : payload.targetType === 'staff'
+              ? 'staff'
+              : 'student';
+      const dateStr = String(payload.date || '').slice(0, 10);
+      const targetId = String(payload.targetId || '').trim();
+      const deterministicId = `${dateStr}_${targetId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const rec = {
+        ...payload,
+        id: deterministicId,
+        targetType,
+        targetId,
+        date: dateStr,
+        status: action === 'markBypassPresent' ? 'present' : payload.status || 'present',
+        isAutoAbsent: false,
+        ...(action === 'markBypassPresent' ? { isBypassPresent: true } : {}),
+        createdAt: now,
+        updatedAt: now,
+      } as unknown as AttendanceRecord;
       const existingIdx = store.attendance.findIndex(
         (a) =>
-          a.date === rec.date &&
-          a.targetType === rec.targetType &&
-          a.targetId === rec.targetId
+          a.id === deterministicId ||
+          (a.date === rec.date && a.targetType === rec.targetType && a.targetId === rec.targetId)
       );
-      if (existingIdx >= 0) store.attendance[existingIdx] = { ...store.attendance[existingIdx], ...rec };
-      else store.attendance.unshift(rec);
+      if (existingIdx >= 0) {
+        store.attendance[existingIdx] = {
+          ...store.attendance[existingIdx],
+          ...rec,
+          id: store.attendance[existingIdx].id || deterministicId,
+        };
+      } else {
+        store.attendance.unshift(rec);
+      }
       writeLocalStore(store);
       return { ok: true, record: rec } as unknown as T;
+    }
+
+    if (action === 'runAutoAbsence') {
+      const dateStr = String(payload.date || '').slice(0, 10);
+      if (!dateStr) return { ok: true, markedCount: 0 } as unknown as T;
+      const normName = (v?: string) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const hasApprovedLeave = (ids: Array<string | undefined>, fullName: string) => {
+        const idSet = new Set(ids.filter((x): x is string => Boolean(x && x.trim())));
+        const nameKey = normName(fullName);
+        return store.leaves.some((l) => {
+          if (l.status !== 'approved') return false;
+          if (!l.startDate || !l.endDate || dateStr < l.startDate || dateStr > l.endDate) return false;
+          if (l.applicantId && idSet.has(l.applicantId)) return true;
+          if (nameKey && normName(l.applicantName) === nameKey) return true;
+          return false;
+        });
+      };
+      const existingStudentIds = new Set(
+        store.attendance.filter((a) => a.date === dateStr && a.targetType === 'student').map((a) => a.targetId)
+      );
+      const existingStaffIds = new Set(
+        store.attendance.filter((a) => a.date === dateStr && a.targetType === 'staff').map((a) => a.targetId)
+      );
+      let markedCount = 0;
+      for (const s of store.students) {
+        if (s.status === 'alumni' || existingStudentIds.has(s.id)) continue;
+        if (hasApprovedLeave([s.id, s.ownerId], s.fullName)) continue;
+        const docId = `${dateStr}_${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        store.attendance.unshift({
+          id: docId,
+          date: dateStr,
+          targetType: 'student',
+          targetId: s.id,
+          targetName: s.fullName,
+          className: s.className,
+          rollNumber: s.rollNumber,
+          status: 'absent',
+          inTime: '',
+          isAutoAbsent: true,
+          markedBy: activeUid || 'system',
+          schoolId: 'ccs_main',
+          createdAt: now,
+          updatedAt: now,
+        });
+        existingStudentIds.add(s.id);
+        markedCount += 1;
+      }
+      for (const m of store.staff) {
+        if (m.status === 'inactive' || existingStaffIds.has(m.id)) continue;
+        if (hasApprovedLeave([m.id, m.ownerId], m.fullName)) continue;
+        const docId = `${dateStr}_${m.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        store.attendance.unshift({
+          id: docId,
+          date: dateStr,
+          targetType: 'staff',
+          targetId: m.id,
+          targetName: m.fullName,
+          roleType: m.roleType,
+          status: 'absent',
+          inTime: '',
+          outTime: '',
+          workMinutes: 0,
+          overtimeMinutes: 0,
+          withinGeofence: false,
+          isAutoAbsent: true,
+          markedBy: activeUid || 'system',
+          schoolId: 'ccs_main',
+          createdAt: now,
+          updatedAt: now,
+        });
+        existingStaffIds.add(m.id);
+        markedCount += 1;
+      }
+      if (markedCount > 0) writeLocalStore(store);
+      return { ok: true, markedCount } as unknown as T;
     }
 
     if (action === 'pushNotification') {

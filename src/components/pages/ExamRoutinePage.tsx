@@ -18,13 +18,18 @@ import {
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 import { useSchool } from '../../context/SchoolContext';
 import {
+  buildMasterRoutinePdfFilename,
+  buildStudentsCopyPdfFilename,
   createEmptySubjectsMap,
+  downloadMasterRoutineA4Pdf,
   downloadStudentsCopyA4Pdf,
-  downloadTeachersCopyA4Pdf,
+  extractClassRoutineEntries,
   formatCompactDateDMY,
   formatExamTimeRange,
+  formatStudentRoutineSubjectLabel,
   getClassSubjectChoices,
   getDayNameFromISO,
+  getPublishedSheetSortKey,
   localizeCompactClassName,
   localizeDayName,
   localizeMasterExamTitle,
@@ -88,17 +93,19 @@ export const ExamRoutinePage: React.FC = () => {
     examRoutineSheets,
     saveExamRoutineSheet,
     approveExamRoutineSheet,
+    rejectExamRoutineSheet,
     deleteExamRoutineSheet,
     pushToast,
   } = useSchool();
 
   const session = settings.academicSession || '2026';
-  const isStudent = effectiveRole === 'student';
+  const isStudent = effectiveRole === 'student' || String(effectiveRole) === 'guardian';
   const canBuild = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(
     effectiveRole
   );
-  const canDelete = effectiveRole === 'headteacher' || effectiveRole === 'admin';
-  const isHeadteacher = effectiveRole === 'headteacher';
+  const canPublish = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const canDelete = canPublish;
+  const isHeadteacher = canPublish;
 
   // ============================================================================
   // STEP-BY-STEP MULTI-ROW EXAM ROUTINE BUILDER STATE
@@ -402,6 +409,9 @@ export const ExamRoutinePage: React.FC = () => {
     return examRoutineSheets
       .filter((s) => s.status === 'published')
       .sort((a, b) => {
+        const at = getPublishedSheetSortKey(a);
+        const bt = getPublishedSheetSortKey(b);
+        if (at !== bt) return bt.localeCompare(at);
         if (a.session === session && b.session !== session) return -1;
         if (b.session === session && a.session !== session) return 1;
         return (orderMap.get(a.examKey) ?? 99) - (orderMap.get(b.examKey) ?? 99);
@@ -419,6 +429,8 @@ export const ExamRoutinePage: React.FC = () => {
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
     open: boolean;
+    isStudentCopy: boolean;
+    studentClass: string;
     title: string;
     subtitle: string;
     imageDataUrl: string | null;
@@ -426,10 +438,12 @@ export const ExamRoutinePage: React.FC = () => {
     loading: boolean;
   }>({
     open: false,
+    isStudentCopy: false,
+    studentClass: linkedStudent?.className || 'Play',
     title: '',
     subtitle: '',
     imageDataUrl: null,
-    filename: 'exam_routine.png',
+    filename: 'exam_routine.pdf',
     loading: false,
   });
 
@@ -442,40 +456,73 @@ export const ExamRoutinePage: React.FC = () => {
     ? linkedStudent?.className || studentCopyClass
     : studentCopyClass;
 
+  const isViewingStudentCopy = isStudent || copyTab === 'students';
+
+  const activeStudentEntries = useMemo(
+    () =>
+      activePublishedSheet
+        ? extractClassRoutineEntries(activePublishedSheet, activeStudentClass, markSystem)
+        : [],
+    [activePublishedSheet, activeStudentClass, markSystem]
+  );
+
   const meta = getOfficialPrintableMeta(settings);
 
-  const handleDownloadActiveRoutinePdf = async () => {
+  const handleDownloadActiveRoutinePdf = async (
+    overrideMode?: 'master' | 'student',
+    overrideClass?: string
+  ) => {
     if (!activePublishedSheet) return;
+    const downloadStudentMode =
+      isStudent || (overrideMode ? overrideMode === 'student' : isViewingStudentCopy);
+    const targetClass = isStudent
+      ? activeStudentClass
+      : overrideClass || activeStudentClass;
     setDownloadingPng(true);
     try {
-      if (isStudent || copyTab === 'students') {
-        await downloadStudentsCopyA4Pdf({
-          sheet: activePublishedSheet,
-          className: activeStudentClass,
-          settings,
-          schoolLogoUrl,
-          language,
-        });
-      } else {
-        await downloadTeachersCopyA4Pdf({
-          sheet: activePublishedSheet,
-          settings,
-          schoolLogoUrl,
-          language,
-        });
+      const outcome = downloadStudentMode
+        ? await downloadStudentsCopyA4Pdf({
+            sheet: activePublishedSheet,
+            className: targetClass,
+            markSystem,
+            settings,
+            schoolLogoUrl,
+            language,
+          })
+        : await downloadMasterRoutineA4Pdf({
+            sheet: activePublishedSheet,
+            settings,
+            schoolLogoUrl,
+            language,
+          });
+      if (outcome === 'shared') {
+        pushToast(
+          'success',
+          tx(language, 'Routine PDF saved & ready to open/share ✓', 'রুটিন PDF সংরক্ষিত ও শেয়ারের জন্য প্রস্তুত ✓')
+        );
+      } else if (outcome === 'downloaded') {
+        pushToast(
+          'success',
+          tx(language, 'Routine A4 PDF downloaded ✓', 'রুটিন A4 PDF ডাউনলোড হয়েছে ✓')
+        );
       }
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Could not download Routine PDF.', 'রুটিন PDF ডাউনলোড করা যায়নি।')
+      );
     } finally {
       setDownloadingPng(false);
     }
   };
 
-  const handlePreviewPublishedRoutine = async () => {
+  const openOrRefreshRoutinePreview = async (isStudentCopy: boolean, targetClass: string) => {
     if (!activePublishedSheet) return;
-    const isStudentCopy = isStudent || copyTab === 'students';
-    const safeSlug = activePublishedSheet.examName.replace(/[^a-zA-Z0-9]+/g, '_');
-    const filename = isStudentCopy
-      ? `CCSC_Students_Copy_${safeSlug}.png`
-      : `CCSC_Teachers_Copy_${safeSlug}.png`;
+    const enforcedStudentCopy = isStudent ? true : isStudentCopy;
+    const enforcedClass = isStudent ? activeStudentClass : targetClass;
+    const filename = enforcedStudentCopy
+      ? buildStudentsCopyPdfFilename(enforcedClass, activePublishedSheet.examName)
+      : buildMasterRoutinePdfFilename(activePublishedSheet.examName);
     const examTitle = localizeMasterExamTitle(
       activePublishedSheet.examKey,
       activePublishedSheet.examName,
@@ -486,13 +533,19 @@ export const ExamRoutinePage: React.FC = () => {
       activePublishedSheet.startTime,
       activePublishedSheet.endTime,
       language
-    );
+    ).replace(/\s*–\s*/g, ' - ');
 
     setPreviewState({
       open: true,
-      title: isStudentCopy
-        ? tx(language, "Student's Copy (All Classes)", 'শিক্ষার্থীর কপি (সকল শ্রেণি)')
-        : tx(language, "Teacher's Copy (All Classes)", 'শিক্ষকের কপি (সকল শ্রেণি)'),
+      isStudentCopy: enforcedStudentCopy,
+      studentClass: enforcedClass,
+      title: enforcedStudentCopy
+        ? tx(
+            language,
+            `Student's Copy - Class ${enforcedClass}`,
+            `শিক্ষার্থীর কপি - শ্রেণি ${localizeClassName(enforcedClass, 'bn')}`
+          )
+        : tx(language, 'Master Routine (All Classes)', 'মাস্টার রুটিন (সকল শ্রেণি)'),
       subtitle: `${examTitle} · ${timeRange}`,
       imageDataUrl: null,
       filename,
@@ -500,10 +553,11 @@ export const ExamRoutinePage: React.FC = () => {
     });
 
     try {
-      const dataUrl = isStudentCopy
+      const dataUrl = enforcedStudentCopy
         ? await renderStudentsCopyToPngDataUrl({
             sheet: activePublishedSheet,
-            className: activeStudentClass,
+            className: enforcedClass,
+            markSystem,
             settings,
             schoolLogoUrl,
             language,
@@ -522,6 +576,17 @@ export const ExamRoutinePage: React.FC = () => {
         tx(language, 'Could not render routine preview', 'রুটিনের প্রিভিউ তৈরি করা যায়নি')
       );
     }
+  };
+
+  const handlePreviewPublishedRoutine = async () => {
+    await openOrRefreshRoutinePreview(isViewingStudentCopy, activeStudentClass);
+  };
+
+  const handlePreviewClassChange = (nextClass: string) => {
+    if (!isStudent) {
+      setStudentCopyClass(nextClass);
+    }
+    void openOrRefreshRoutinePreview(true, nextClass);
   };
 
   const handleQuickApprovePending = async (sheetId: string) => {
@@ -1136,7 +1201,7 @@ export const ExamRoutinePage: React.FC = () => {
                             : tx(language, 'Open in Builder', 'বিল্ডারে খুলুন')}
                         </button>
 
-                        {isHeadteacher && sheet.status !== 'published' && (
+                        {canPublish && sheet.status !== 'published' && (
                           <button
                             type="button"
                             onClick={() => void approveExamRoutineSheet(sheet.id)}
@@ -1148,14 +1213,27 @@ export const ExamRoutinePage: React.FC = () => {
                         )}
 
                         {sheet.status === 'published' && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPublishedId(sheet.id)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#0B3B8C] hover:bg-[#082d6b] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5 shrink-0" />
-                            {tx(language, 'View Published', 'প্রকাশিত দেখুন')}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPublishedId(sheet.id)}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#0B3B8C] hover:bg-[#082d6b] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              {tx(language, 'View Published', 'প্রকাশিত দেখুন')}
+                            </button>
+                            {canPublish && (
+                              <button
+                                type="button"
+                                onClick={() => void rejectExamRoutineSheet(sheet.id)}
+                                className="min-h-[36px] px-3 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                                title={tx(language, 'Unpublish from Dashboards', 'ড্যাশবোর্ড থেকে আনপাবলিশ করুন')}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                {tx(language, 'Unpublish', 'আনপাবলিশ')}
+                              </button>
+                            )}
+                          </>
                         )}
 
                         {canDelete && (
@@ -1178,7 +1256,7 @@ export const ExamRoutinePage: React.FC = () => {
         </section>
       )}
 
-      {/* 4. PUBLISHED COPIES VIEWER: TEACHER'S COPY & STUDENT'S COPY */}
+      {/* 4. PUBLISHED COPIES VIEWER: ROLE-BASED MASTER ROUTINE & STUDENT'S COPY */}
       <section className="space-y-3">
         {/* Controls Bar (Hidden on Print) */}
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-3">
@@ -1195,7 +1273,7 @@ export const ExamRoutinePage: React.FC = () => {
                   }`}
                 >
                   <Users className="w-4 h-4" />
-                  {tx(language, "Teacher's Copy", 'শিক্ষকের কপি')}
+                  {tx(language, 'Master Routine (All Classes)', 'মাস্টার রুটিন (সকল শ্রেণি)')}
                 </button>
               )}
               <button
@@ -1208,7 +1286,13 @@ export const ExamRoutinePage: React.FC = () => {
                 }`}
               >
                 <GraduationCap className="w-4 h-4" />
-                {tx(language, "Student's Copy", 'শিক্ষার্থীর কপি')}
+                {isStudent
+                  ? tx(
+                      language,
+                      `My Routine (Class ${activeStudentClass})`,
+                      `আমার রুটিন (শ্রেণি ${localizeClassName(activeStudentClass, 'bn')})`
+                    )
+                  : tx(language, "Student's Copy", 'শিক্ষার্থীর কপি')}
               </button>
 
               {publishedSheets.length > 0 && (
@@ -1225,10 +1309,10 @@ export const ExamRoutinePage: React.FC = () => {
                 </select>
               )}
 
-              {(isStudent || copyTab === 'students') &&
+              {isViewingStudentCopy &&
                 (isStudent ? (
                   <span className="h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] text-[#0B3B8C] text-xs sm:text-sm font-bold inline-flex items-center">
-                    {localizeClassName(activeStudentClass, language)}
+                    {tx(language, 'Class:', 'শ্রেণি:')} {localizeClassName(activeStudentClass, language)}
                   </span>
                 ) : (
                   <select
@@ -1255,25 +1339,52 @@ export const ExamRoutinePage: React.FC = () => {
                   <Eye className="w-4 h-4" />
                   {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
                 </button>
-                <button
-                  type="button"
-                  disabled={downloadingPng}
-                  onClick={() => void handleDownloadActiveRoutinePdf()}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
-                >
-                  <Download className="w-4 h-4" />
-                  {tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="min-h-[38px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
-                >
-                  <Printer className="w-4 h-4" />
-                  {isStudent || copyTab === 'students'
-                    ? tx(language, "Print Student's Copy", 'শিক্ষার্থীর কপি প্রিন্ট')
-                    : tx(language, "Print Teacher's Copy", 'শিক্ষকের কপি প্রিন্ট')}
-                </button>
+                {isStudent ? (
+                  <button
+                    type="button"
+                    disabled={downloadingPng}
+                    onClick={() => void handleDownloadActiveRoutinePdf('student', activeStudentClass)}
+                    className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Download className="w-4 h-4" />
+                    {tx(language, 'Download Routine (PDF)', 'রুটিন ডাউনলোড (PDF)')}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={downloadingPng}
+                      onClick={() => void handleDownloadActiveRoutinePdf('master')}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Download className="w-4 h-4" />
+                      {tx(language, 'Master Routine (All Classes)', 'মাস্টার রুটিন (সকল শ্রেণি)')}
+                    </button>
+                    {copyTab === 'students' && (
+                      <button
+                        type="button"
+                        disabled={downloadingPng}
+                        onClick={() => void handleDownloadActiveRoutinePdf('student', activeStudentClass)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm"
+                      >
+                        <Download className="w-4 h-4" />
+                        {tx(
+                          language,
+                          `Download Class ${activeStudentClass} (PDF)`,
+                          `শ্রেণি ${localizeClassName(activeStudentClass, 'bn')} ডাউনলোড (PDF)`
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Printer className="w-4 h-4" />
+                      {tx(language, 'Print', 'প্রিন্ট')}
+                    </button>
+                  </>
+                )}
                 {canDelete && (
                   <button
                     type="button"
@@ -1309,7 +1420,11 @@ export const ExamRoutinePage: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="print-a4-sheet print-landscape-sheet bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-[#0B3B8C] p-2.5 sm:p-6 space-y-4 print:rounded-none print:shadow-none">
+          <div
+            className={`print-a4-sheet ${
+              isViewingStudentCopy ? '' : 'print-landscape-sheet'
+            } bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-[#0B3B8C] p-2.5 sm:p-6 space-y-4 print:rounded-none print:shadow-none`}
+          >
             {/* Official School Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b-2 border-[#0B3B8C] pb-3">
               <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
@@ -1360,46 +1475,112 @@ export const ExamRoutinePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Unified Full-Width 9-Column All-Classes Table (Consistent for Teacher's Copy & Student's Copy) */}
-            <div className="space-y-2">
-              {(isStudent || copyTab === 'students') && (
-                <div className="flex items-center justify-between bg-[#E7F3FF] px-3 py-1.5 rounded-lg border border-[#BFD9FF] text-[11px] sm:text-xs">
-                  <span className="font-extrabold text-[#0B3B8C]">
-                    {tx(language, 'All Classes Routine (Play – Five)', 'সকল শ্রেণির রুটিন (প্লে – ৫ম)')}
-                  </span>
-                  <span className="font-bold text-[#0B3B8C]">
-                    {tx(language, 'Highlighted:', 'হাইলাইট:')}{' '}
-                    {localizeClassName(activeStudentClass, language)}
-                  </span>
+            {/* Student's Copy: Single-Class 4-Column Schedule vs Teacher's Copy: All-Classes Master Schedule */}
+            {isViewingStudentCopy ? (
+              <div className="space-y-3">
+                <div className="bg-[#0B3B8C] text-white px-3.5 py-2 rounded-lg text-center">
+                  <p className="text-xs sm:text-sm font-extrabold tracking-wide">
+                    {language === 'bn'
+                      ? `পরীক্ষার রুটিন - শিক্ষার্থীর কপি (শ্রেণি: ${localizeClassName(activeStudentClass, 'bn')})`
+                      : `EXAMINATION ROUTINE - STUDENT'S COPY (CLASS: ${activeStudentClass.toUpperCase()})`}
+                  </p>
                 </div>
-              )}
 
-              <div className="w-full rounded-lg border border-[#0B3B8C]/40 overflow-hidden bg-white">
-                <table className="w-full table-fixed border-collapse text-[9px] sm:text-xs">
-                  <colgroup>
-                    <col className="w-[13%]" />
-                    <col className="w-[10%]" />
-                    {CLASS_LIST.map((cls) => (
-                      <col key={cls} className="w-[11%]" />
-                    ))}
-                  </colgroup>
-                  <thead>
-                    <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
-                      <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
-                        {tx(language, 'Date', 'তারিখ')}
-                      </th>
-                      <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
-                        {tx(language, 'Day', 'বার')}
-                      </th>
-                      {CLASS_LIST.map((cls) => {
-                        const isHighlighted =
-                          (isStudent || copyTab === 'students') && cls === activeStudentClass;
-                        return (
+                <div className="w-full rounded-lg border border-[#0B3B8C]/40 overflow-hidden bg-white">
+                  <table className="w-full border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
+                        <th className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center w-[20%]">
+                          {tx(language, 'Date', 'তারিখ')}
+                        </th>
+                        <th className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center w-[18%]">
+                          {tx(language, 'Day', 'বার')}
+                        </th>
+                        <th className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-left w-[38%]">
+                          {tx(language, 'Subject Code & Name', 'বিষয় কোড ও নাম')}
+                        </th>
+                        <th className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center w-[24%]">
+                          {tx(language, 'Exam Time', 'পরীক্ষার সময়')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeStudentEntries.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={4}
+                            className="border border-[#CED0D4] px-4 py-6 text-center text-xs sm:text-sm font-semibold text-[#65676B]"
+                          >
+                            {tx(
+                              language,
+                              `No exam dates scheduled for Class ${activeStudentClass} in this routine.`,
+                              `${localizeClassName(activeStudentClass, 'bn')} শ্রেণির জন্য এই রুটিনে কোনো পরীক্ষার তারিখ নেই।`
+                            )}
+                          </td>
+                        </tr>
+                      ) : (
+                        activeStudentEntries.map((entry, rIdx) => {
+                          const dayEn = entry.dayName || getDayNameFromISO(entry.examDate).en;
+                          const timeRange = formatExamTimeRange(
+                            entry.startTime || activePublishedSheet.startTime,
+                            entry.endTime || activePublishedSheet.endTime,
+                            language
+                          ).replace(/\s*–\s*/g, ' - ');
+                          return (
+                            <tr
+                              key={entry.id}
+                              className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
+                            >
+                              <td className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center font-mono-num font-bold text-[#0B3B8C] whitespace-nowrap">
+                                {formatDateDMY(entry.examDate, language)}
+                              </td>
+                              <td className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center font-semibold text-[#050505]">
+                                {localizeDayName(dayEn, language)}
+                              </td>
+                              <td className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-left font-bold text-[#050505]">
+                                {formatStudentRoutineSubjectLabel(entry)}
+                              </td>
+                              <td className="border border-[#CED0D4] px-2.5 sm:px-3 py-2 text-center font-mono-num font-semibold text-[#374151] whitespace-nowrap">
+                                {timeRange}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-[10px] sm:text-[11px] text-[#65676B]">
+                  {tx(
+                    language,
+                    `Showing only scheduled exam dates for Class ${activeStudentClass}. Students must arrive 15 minutes before exam time with their Admit Card.`,
+                    `শুধুমাত্র ${localizeClassName(activeStudentClass, 'bn')} শ্রেণির নির্ধারিত পরীক্ষার তারিখসমূহ প্রদর্শিত হচ্ছে। পরীক্ষা শুরুর ১৫ মিনিট পূর্বে প্রবেশপত্রসহ উপস্থিত হতে হবে।`
+                  )}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="w-full rounded-lg border border-[#0B3B8C]/40 overflow-hidden bg-white">
+                  <table className="w-full table-fixed border-collapse text-[9px] sm:text-xs">
+                    <colgroup>
+                      <col className="w-[13%]" />
+                      <col className="w-[10%]" />
+                      {CLASS_LIST.map((cls) => (
+                        <col key={cls} className="w-[11%]" />
+                      ))}
+                    </colgroup>
+                    <thead>
+                      <tr className="bg-[#E7F3FF] text-[#0B3B8C] font-bold">
+                        <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                          {tx(language, 'Date', 'তারিখ')}
+                        </th>
+                        <th className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight">
+                          {tx(language, 'Day', 'বার')}
+                        </th>
+                        {CLASS_LIST.map((cls) => (
                           <th
                             key={cls}
-                            className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight break-words ${
-                              isHighlighted ? 'bg-[#BFDBFE] text-[#0B3B8C]' : ''
-                            }`}
+                            className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center leading-tight break-words"
                           >
                             <span className="sm:hidden">
                               {localizeCompactClassName(cls, language)}
@@ -1408,78 +1589,70 @@ export const ExamRoutinePage: React.FC = () => {
                               {localizeClassName(cls, language)}
                             </span>
                           </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortRoutineRows(activePublishedSheet.rows).map((row, rIdx) => {
+                        const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
+                        return (
+                          <tr
+                            key={row.id}
+                            className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
+                          >
+                            <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-mono-num font-bold text-[#0B3B8C] leading-tight break-words">
+                              <span className="sm:hidden">
+                                {formatCompactDateDMY(row.examDate, language)}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatDateDMY(row.examDate, language)}
+                              </span>
+                            </td>
+                            <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-semibold text-[#050505] leading-tight break-words">
+                              <span className="sm:hidden">
+                                {localizeShortDayName(dayEn, language)}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {localizeDayName(dayEn, language)}
+                              </span>
+                            </td>
+                            {CLASS_LIST.map((cls) => {
+                              const sub = String(row.subjects?.[cls] || '').trim();
+                              return (
+                                <td
+                                  key={cls}
+                                  className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center align-middle leading-tight break-words"
+                                >
+                                  {sub ? (
+                                    <span className="font-semibold text-[#050505] break-words">
+                                      {sub}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="inline-flex items-center justify-center text-rose-600 font-bold text-[10px] sm:text-xs"
+                                      title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
+                                    >
+                                      ✕
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
                         );
                       })}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sortRoutineRows(activePublishedSheet.rows).map((row, rIdx) => {
-                      const dayEn = row.dayName || getDayNameFromISO(row.examDate).en;
-                      return (
-                        <tr
-                          key={row.id}
-                          className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8FAFC]'}
-                        >
-                          <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-mono-num font-bold text-[#0B3B8C] leading-tight break-words">
-                            <span className="sm:hidden">
-                              {formatCompactDateDMY(row.examDate, language)}
-                            </span>
-                            <span className="hidden sm:inline">
-                              {formatDateDMY(row.examDate, language)}
-                            </span>
-                          </td>
-                          <td className="border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center font-semibold text-[#050505] leading-tight break-words">
-                            <span className="sm:hidden">
-                              {localizeShortDayName(dayEn, language)}
-                            </span>
-                            <span className="hidden sm:inline">
-                              {localizeDayName(dayEn, language)}
-                            </span>
-                          </td>
-                          {CLASS_LIST.map((cls) => {
-                            const sub = String(row.subjects?.[cls] || '').trim();
-                            const isHighlighted =
-                              (isStudent || copyTab === 'students') && cls === activeStudentClass;
-                            return (
-                              <td
-                                key={cls}
-                                className={`border border-[#CED0D4] px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center align-middle leading-tight break-words ${
-                                  isHighlighted
-                                    ? rIdx % 2 === 0
-                                      ? 'bg-[#EFF6FF]'
-                                      : 'bg-[#E0ECFF]'
-                                    : ''
-                                }`}
-                              >
-                                {sub ? (
-                                  <span className="font-semibold text-[#050505] break-words">
-                                    {sub}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className="inline-flex items-center justify-center text-rose-600 font-bold text-[10px] sm:text-xs"
-                                    title={tx(language, 'No Exam', 'কোনো পরীক্ষা নেই')}
-                                  >
-                                    ✕
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-[10px] sm:text-[11px] text-[#65676B]">
+                  {tx(
+                    language,
+                    'Note: ✕ indicates No Exam scheduled for that class on the given date.',
+                    'বিঃদ্রঃ ✕ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
+                  )}
+                </p>
               </div>
-              <p className="text-[10px] sm:text-[11px] text-[#65676B]">
-                {tx(
-                  language,
-                  'Note: ✕ indicates No Exam scheduled for that class on the given date.',
-                  'বিঃদ্রঃ ✕ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
-                )}
-              </p>
-            </div>
+            )}
 
             {/* Official Signature Footer */}
             <div className="pt-5 sm:pt-8 flex items-end justify-between gap-4">
@@ -1522,11 +1695,44 @@ export const ExamRoutinePage: React.FC = () => {
         open={previewState.open}
         title={previewState.title}
         subtitle={previewState.subtitle}
+        orientationBadge={
+          previewState.isStudentCopy
+            ? tx(language, 'A4 Portrait', 'A4 পোর্ট্রেট')
+            : tx(language, 'A4 Landscape', 'A4 ল্যান্ডস্কেপ')
+        }
+        headerExtra={
+          previewState.isStudentCopy && !isStudent ? (
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B3B8C] bg-[#E7F3FF] px-2.5 h-10 rounded-xl border border-[#BFD9FF]">
+              <span>{tx(language, 'Class:', 'শ্রেণি:')}</span>
+              <select
+                value={previewState.studentClass}
+                onChange={(e) => handlePreviewClassChange(e.target.value)}
+                className="bg-transparent text-[#0B3B8C] font-extrabold outline-none cursor-pointer pr-1"
+              >
+                {CLASS_LIST.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {localizeClassName(cls, language)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : undefined
+        }
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.filename}
         loading={previewState.loading}
-        onDownloadPdf={() => void handleDownloadActiveRoutinePdf()}
-        downloadPdfLabel={tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
+        singlePdfActionOnly={true}
+        onDownloadPdf={() =>
+          handleDownloadActiveRoutinePdf(
+            previewState.isStudentCopy ? 'student' : 'master',
+            previewState.isStudentCopy ? previewState.studentClass : undefined
+          )
+        }
+        downloadPdfLabel={
+          previewState.isStudentCopy
+            ? tx(language, 'Download Routine (PDF)', 'রুটিন ডাউনলোড (PDF)')
+            : tx(language, 'Download Master Routine (PDF)', 'মাস্টার রুটিন ডাউনলোড (PDF)')
+        }
         onPrint={() => {
           setPreviewState((prev) => ({ ...prev, open: false }));
           setTimeout(() => window.print(), 150);

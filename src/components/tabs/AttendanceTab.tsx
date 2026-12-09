@@ -3,11 +3,12 @@ import { CalendarRange, Lock, QrCode, UserCheck } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeStatus, tx } from '../../lib/i18n';
 import {
+  evaluateAttendanceCutoffState,
   formatDateDMY,
   formatMonthYearMY,
+  formatTime12h,
   getCurrentHHMM,
   getTodayISO,
-  parseTimeToMinutes,
 } from '../../lib/utils';
 import { BypassPresentModal, type BypassTargetPreset } from '../BypassPresentModal';
 import {
@@ -54,11 +55,9 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   }, []);
 
   const canBypassPresent = effectiveRole === 'headteacher' || effectiveRole === 'admin';
-  const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
-  const cutoffTimeStr = settings.attendanceCutoffTime || '10:00';
-  const cutoffMinutes = parseTimeToMinutes(cutoffTimeStr) ?? 10 * 60;
-  const liveNowMinutes = parseTimeToMinutes(liveHHMM) ?? 9 * 60;
-  const isTimeUpNow = cutoffEnabled && liveNowMinutes > cutoffMinutes;
+  const cutoffState = evaluateAttendanceCutoffState(settings, liveHHMM);
+  const cutoffTimeStr = cutoffState.cutoffTimeStr;
+  const isTimeUpNow = cutoffState.isPastCutoff;
   const today = getTodayISO();
 
   const openBypassModal = (preset: BypassTargetPreset | null = null) => {
@@ -279,13 +278,13 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
             </span>
             <div>
               <p className="text-xs font-black text-rose-800">
-                {tx(language, 'Time Up — Regular Attendance Locked', 'নির্ধারিত সময় শেষ — সাধারণ হাজিরা বন্ধ রয়েছে')}
+                {tx(language, 'Cutoff Time Passed — Regular Attendance Locked', 'হাজিরার শেষ সময় অতিক্রান্ত — সাধারণ হাজিরা বন্ধ রয়েছে')}
               </p>
               <p className="text-[11px] font-medium text-rose-700">
                 {tx(
                   language,
-                  `Cutoff time (${cutoffTimeStr}) has passed. Only Admin or Headteacher can mark Bypass Present with a mandatory reason.`,
-                  `হাজিরার শেষ সময় (${fmtDigits(cutoffTimeStr, 'bn')}) অতিক্রান্ত হয়েছে। এখন শুধুমাত্র অ্যাডমিন বা প্রধান শিক্ষক কারণ উল্লেখ করে বিশেষ উপস্থিতি দিতে পারবেন।`
+                  `Cutoff Time Passed: QR Scanner is locked after ${formatTime12h(cutoffTimeStr, 'en')}. Contact Admin/Headteacher for Bypass.`,
+                  `সময় শেষ: ${formatTime12h(cutoffTimeStr, 'bn')}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`
                 )}
               </p>
             </div>

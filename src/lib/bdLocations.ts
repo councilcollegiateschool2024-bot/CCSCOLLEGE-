@@ -930,11 +930,10 @@ export const BD_DIVISIONS: BdDivisionSpec[] = [
 // Curated Post Office presets by Upazila (focused on Thakurgaon / Ranishankail and major local areas)
 const POST_OFFICES_BY_UPAZILA: Record<string, BdLocationOption[]> = {
   Ranishankail: [
+    { value: 'Council Bazar', bn: 'কাউন্সিল বাজার' },
     { value: 'Kadihat', bn: 'কাদিহাট' },
-    { value: 'No. 1 Dharmagarh', bn: '১নং ধর্মগড়' },
     { value: 'Ranishankail', bn: 'রানীসংকৈল' },
     { value: 'Nekmarad', bn: 'নেকমরদ' },
-    { value: 'Dharmagarh', bn: 'ধর্মগড়' },
     { value: 'Kashipur', bn: 'কাশিপুর' },
     { value: 'Lehemba', bn: 'লেহেম্বা' },
     { value: 'Bachor', bn: 'বাচোর' },
@@ -974,25 +973,25 @@ const POST_OFFICES_BY_UPAZILA: Record<string, BdLocationOption[]> = {
 
 // Curated Village / Area presets by Post Office (or Upazila fallback)
 const VILLAGES_BY_POST_OFFICE: Record<string, BdLocationOption[]> = {
-  Kadihat: [
+  'Council Bazar': [
+    { value: 'Council Bazar', bn: 'কাউন্সিল বাজার' },
     { value: 'Kadihat', bn: 'কাদিহাট' },
-    { value: 'No. 1 Dharmagarh', bn: '১নং ধর্মগড়' },
-    { value: 'Dharmagarh', bn: 'ধর্মগড়' },
+    { value: 'Bhabanipur', bn: 'ভবানীপুর' },
+    { value: 'Shahanabad', bn: 'শাহানাবাদ' },
+    { value: 'Moshidpur', bn: 'মসজিদপুর' },
+    { value: 'Cheprahari', bn: 'চেপড়াহাড়ী' },
+  ],
+  Kadihat: [
+    { value: 'Council Bazar', bn: 'কাউন্সিল বাজার' },
+    { value: 'Kadihat', bn: 'কাদিহাট' },
     { value: 'Bhabanipur', bn: 'ভবানীপুর' },
     { value: 'Cheprahari', bn: 'চেপড়াহাড়ী' },
     { value: 'Laxmipur', bn: 'লক্ষ্মীপুর' },
     { value: 'Bishnupur', bn: 'বিষ্ণুপুর' },
     { value: 'Shalbon', bn: 'শালবন' },
   ],
-  'No. 1 Dharmagarh': [
-    { value: 'No. 1 Dharmagarh', bn: '১নং ধর্মগড়' },
-    { value: 'Kadihat', bn: 'কাদিহাট' },
-    { value: 'Dharmagarh Bazar', bn: 'ধর্মগড় বাজার' },
-    { value: 'Bhabanipur', bn: 'ভবানীপুর' },
-    { value: 'Shahanabad', bn: 'শাহানাবাদ' },
-    { value: 'Moshidpur', bn: 'মসজিদপুর' },
-  ],
   Ranishankail: [
+    { value: 'Council Bazar', bn: 'কাউন্সিল বাজার' },
     { value: 'Ranishankail Bazar', bn: 'রানীসংকৈল বাজার' },
     { value: 'Shibdighi', bn: 'শিবদিঘী' },
     { value: 'Vandar', bn: 'ভান্ডার' },
@@ -1004,12 +1003,6 @@ const VILLAGES_BY_POST_OFFICE: Record<string, BdLocationOption[]> = {
     { value: 'Bhabanipur', bn: 'ভবানীপুর' },
     { value: 'Ghongra', bn: 'ঘংড়া' },
     { value: 'Bamonbari', bn: 'বামনবাড়ী' },
-  ],
-  Dharmagarh: [
-    { value: 'No. 1 Dharmagarh', bn: '১নং ধর্মগড়' },
-    { value: 'Kadihat', bn: 'কাদিহাট' },
-    { value: 'Dharmagarh', bn: 'ধর্মগড়' },
-    { value: 'Cheprahari', bn: 'চেপড়াহাড়ী' },
   ],
 };
 
@@ -1039,9 +1032,8 @@ export function getVillagesForPostOffice(postOffice: string, upazila: string): B
   }
   if (upazila === 'Ranishankail') {
     return [
-      { value: 'No. 1 Dharmagarh', bn: '১নং ধর্মগড়' },
+      { value: 'Council Bazar', bn: 'কাউন্সিল বাজার' },
       { value: 'Kadihat', bn: 'কাদিহাট' },
-      { value: 'Dharmagarh', bn: 'ধর্মগড়' },
       { value: 'Ranishankail', bn: 'রানীসংকৈল' },
       { value: 'Nekmarad', bn: 'নেকমরদ' },
     ];

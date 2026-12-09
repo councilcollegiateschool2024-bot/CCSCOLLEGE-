@@ -17,6 +17,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -28,10 +29,13 @@ import {
 } from '../lib/firebase';
 import {
   BOOTSTRAPPED_HEADTEACHER_EMAIL,
+  buildAttendanceDocId,
   calculateOverallResult,
   calculateWorkAndOvertime,
+  evaluateAttendanceCutoffState,
   findLinkedStudentsForProfile,
   formatDateDMY,
+  formatTime12h,
   generateSafeId,
   getApplicableAdmissionFee,
   getApplicableMonthlyFee,
@@ -39,12 +43,15 @@ import {
   getCurrentHHMM,
   getTodayISO,
   isSameExamBucket,
+  isSchoolHolidayDate,
   makeExamSubjectKey,
   mergeExamResultLists,
   mergeSubjectMarksList,
   normalizeMarkSystemConfig,
   normalizePhone,
   normalizeSubjectKey,
+  normalizeTimeTo24h,
+  parseTimeToMinutes,
   phoneToRegistryId,
   resolveAssignedClassTeacher,
   resolveOfficialSubject,
@@ -53,6 +60,7 @@ import {
   SCHOOL_ID,
   SCHOOL_LOGO_URL,
   setCachedSchoolLogo,
+  validateAttendanceScheduleTimes,
 } from '../lib/utils';
 import {
   buildConsecutiveLateManagementNotice,
@@ -172,6 +180,7 @@ import {
   type SchoolSettings,
   type StaffMember,
   type StudentExtraDueItem,
+  type StudentPromotionTransferItem,
   type StudentRecord,
   type SubjectMark,
   type TeacherSalaryTransaction,
@@ -210,8 +219,8 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   upazilaBn: 'রানীসংকৈল',
   cluster: 'Kadihat',
   clusterBn: 'কাদিহাট',
-  unionWard: 'No. 1 Dharmagarh',
-  unionWardBn: '১নং ধর্মগড়',
+  unionWard: 'Council Bazar',
+  unionWardBn: 'কাউন্সিল বাজার',
   schoolType: 'Kindergarten',
   schoolTypeBn: 'কিন্ডারগার্টেন',
   schoolGrade: 'Not Applicable',
@@ -221,7 +230,7 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   reservedPosts: 0,
   isModelSchool: false,
   establishedYear: '2024',
-  address: 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+  address: 'Council Bazar, Ranishankail, Thakurgaon',
   schoolLogoUrl: SCHOOL_LOGO_URL,
   language: 'en',
   academicSession: '2026',
@@ -233,8 +242,9 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   attendanceStartTime: '08:00',
   lateThresholdTime: '08:30',
   standardOutTime: '14:00',
-  attendanceCutoffTime: '10:00',
+  attendanceCutoffTime: '10:30',
   attendanceCutoffEnabled: true,
+  schoolHolidays: [],
   overtimeEnabled: false,
   headteacherName: 'Md. Sohel Rana',
   headteacherNameBn: 'মোঃ সোহেল রানা',
@@ -351,6 +361,11 @@ interface SchoolContextValue {
   updateStudent: (studentId: string, patch: Partial<StudentRecord>) => Promise<void>;
   deleteStudent: (student: StudentRecord) => Promise<void>;
   promoteStudents: (studentIds: string[], targetClass: string, targetSession: string) => Promise<void>;
+  applyPromotionDemotion: (params: {
+    mode: 'promote' | 'demote';
+    updates: StudentPromotionTransferItem[];
+    existingTargetRollUpdates?: Array<{ studentId: string; newRollNumber: string }>;
+  }) => Promise<void>;
   addStaff: (input: Omit<StaffMember, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
   updateStaff: (staffId: string, patch: Partial<StaffMember>) => Promise<void>;
   deleteStaff: (member: StaffMember) => Promise<void>;
@@ -391,6 +406,7 @@ interface SchoolContextValue {
   }) => Promise<void>;
   toggleArchiveNotice: (notice: NoticeRecord) => Promise<void>;
   deleteNotice: (noticeId: string) => Promise<void>;
+  togglePostLike: (postType: 'notice' | 'exam_routine', postId: string) => Promise<void>;
   submitAdmission: (input: {
     applicantName: string;
     applicantNameBn?: string;
@@ -478,10 +494,13 @@ interface SchoolContextValue {
       session?: string;
       overrideReason?: string;
       admissionFeeAmount?: number;
+      admissionFeeDiscount?: number;
+      discountNote?: string;
       admissionFeePaidAmount?: number;
       admissionFeeStatus?: AdmissionRecord['admissionFeeStatus'];
+      paymentMethod?: FeeReceiptRecord['paymentMethod'];
     }
-  ) => Promise<void>;
+  ) => Promise<{ receipt?: FeeReceiptRecord } | void>;
   rejectAndDeleteAdmission: (admission: AdmissionRecord) => Promise<void>;
   syncMarksheetSnapshot: (result: ExamResultRecord) => Promise<void>;
   addExamRoutine: (input: Omit<ExamRoutineRecord, 'id' | 'createdBy' | 'schoolId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
@@ -936,10 +955,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
     const resolvedAddress =
       !raw.address ||
-      raw.address === 'Council Road, Academic Zone, Dhaka, Bangladesh' ||
-      raw.address === 'Ranisonkail, Thakurgaon, Bangladesh'
+      /dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(String(raw.address))
         ? DEFAULT_SCHOOL_SETTINGS.address
         : raw.address;
+    const resolvedUnionWard =
+      !raw.unionWard || /dharmagarh/i.test(String(raw.unionWard))
+        ? DEFAULT_SCHOOL_SETTINGS.unionWard
+        : raw.unionWard;
+    const resolvedUnionWardBn =
+      !raw.unionWardBn || /ধর্মগ/i.test(String(raw.unionWardBn))
+        ? DEFAULT_SCHOOL_SETTINGS.unionWardBn
+        : raw.unionWardBn;
+    const resolvedEmisCode =
+      !raw.emisCode || String(raw.emisCode).trim() === '00702040143'
+        ? DEFAULT_SCHOOL_SETTINGS.emisCode
+        : raw.emisCode;
     const serverMarkSystem = raw.markSystem
       ? normalizeMarkSystemConfig(raw.markSystem)
       : null;
@@ -963,6 +993,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const resolvedSettings: SchoolSettings = {
       ...DEFAULT_SCHOOL_SETTINGS,
       ...raw,
+      unionWard: resolvedUnionWard,
+      unionWardBn: resolvedUnionWardBn,
+      emisCode: resolvedEmisCode,
       schoolNameBn:
         !raw.schoolNameBn || raw.schoolNameBn === 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ'
           ? DEFAULT_SCHOOL_SETTINGS.schoolNameBn
@@ -1622,10 +1655,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             );
             const resolvedAddress =
               !raw.address ||
-              raw.address === 'Council Road, Academic Zone, Dhaka, Bangladesh' ||
-              raw.address === 'Ranisonkail, Thakurgaon, Bangladesh'
+              /dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(String(raw.address))
                 ? DEFAULT_SCHOOL_SETTINGS.address
                 : raw.address;
+            const resolvedUnionWard =
+              !raw.unionWard || /dharmagarh/i.test(String(raw.unionWard))
+                ? DEFAULT_SCHOOL_SETTINGS.unionWard
+                : raw.unionWard;
+            const resolvedUnionWardBn =
+              !raw.unionWardBn || /ধর্মগ/i.test(String(raw.unionWardBn))
+                ? DEFAULT_SCHOOL_SETTINGS.unionWardBn
+                : raw.unionWardBn;
+            const resolvedEmisCode =
+              !raw.emisCode || String(raw.emisCode).trim() === '00702040143'
+                ? DEFAULT_SCHOOL_SETTINGS.emisCode
+                : raw.emisCode;
             const remoteMark = raw.markSystem
               ? normalizeMarkSystemConfig(raw.markSystem)
               : null;
@@ -1643,6 +1687,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ? DEFAULT_SCHOOL_SETTINGS.schoolNameBn
                   : raw.schoolNameBn,
               establishedYear: raw.establishedYear || '2024',
+              unionWard: resolvedUnionWard,
+              unionWardBn: resolvedUnionWardBn,
+              emisCode: resolvedEmisCode,
               address: resolvedAddress,
               schoolLogoUrl: resolvedLogo,
               markSystem: bestMark,
@@ -2132,18 +2179,155 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [authUser, triggerNotification]
   );
 
-  // Automatic daily Cutoff-Time Absent staff alert (fires once per active school day past attendanceCutoffTime)
-  useEffect(() => {
-    if (!authUser || (effectiveRole !== 'headteacher' && effectiveRole !== 'admin')) return;
-    if (settings.attendanceCutoffEnabled === false) return;
-    const cutoffHHMM = settings.attendanceCutoffTime || '10:00';
-    const checkStaffCutoffAbsent = () => {
-      const today = getTodayISO();
-      const dayOfWeek = new Date(`${today}T00:00:00`).getDay();
-      if (dayOfWeek === 5) return; // Skip Friday weekly off
-      const nowHHMM = getCurrentHHMM();
-      if (nowHHMM <= cutoffHHMM) return;
+  // Automatic Daily Auto-Absence Engine & Staff Cutoff Alert
+  // Marks all remaining ACTIVE students & staff (not Present/Late/Leave and not on approved Leave) as 'absent'
+  // strictly after a valid Attendance Cutoff Time (>= Start Time) on non-holiday school days (Asia/Dhaka).
+  const autoAbsenceLastSigRef = useRef<string>('');
+  const autoAbsenceInFlightRef = useRef<boolean>(false);
 
+  useEffect(() => {
+    const canRunAutoAbsence =
+      Boolean(authUser) &&
+      ['headteacher', 'assistant_headteacher', 'admin', 'teacher', 'staff', 'accountant'].includes(
+        effectiveRole
+      );
+    if (!canRunAutoAbsence) return;
+    if (settings.attendanceCutoffEnabled === false) return;
+
+    const runDailyAutoAbsenceCheck = async () => {
+      if (autoAbsenceInFlightRef.current) return;
+      const today = getTodayISO();
+      const holidayInfo = isSchoolHolidayDate(today, settings.schoolHolidays);
+      if (holidayInfo.isHoliday) return; // Never run on Fridays or configured school holidays
+
+      const nowHHMM = getCurrentHHMM();
+      const cutoffState = evaluateAttendanceCutoffState(settings, nowHHMM);
+      if (!cutoffState.isScheduleValid || !cutoffState.isPastCutoff) return; // Never run before Start Time or before valid Cutoff
+
+      const normalizeNameKey = (v?: string) => (v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+      const hasApprovedLeaveFor = (ids: Array<string | undefined>, fullName: string) => {
+        const idSet = new Set(ids.filter((x): x is string => Boolean(x && x.trim())));
+        const nameKey = normalizeNameKey(fullName);
+        return leaves.some((l) => {
+          if (l.status !== 'approved') return false;
+          if (!l.startDate || !l.endDate) return false;
+          if (today < l.startDate || today > l.endDate) return false;
+          if (l.applicantId && idSet.has(l.applicantId)) return true;
+          if (nameKey && normalizeNameKey(l.applicantName) === nameKey) return true;
+          return false;
+        });
+      };
+
+      const todayStudentRecordIds = new Set<string>();
+      const todayStaffRecordIds = new Set<string>();
+      for (const a of attendance) {
+        if (a.date !== today) continue;
+        if (a.targetType === 'student') todayStudentRecordIds.add(a.targetId);
+        if (a.targetType === 'staff') todayStaffRecordIds.add(a.targetId);
+      }
+
+      const activeStudents = students.filter((s) => s.status !== 'alumni');
+      const activeStaff = staff.filter((m) => m.status !== 'inactive');
+
+      const missingStudents = activeStudents.filter(
+        (s) =>
+          !todayStudentRecordIds.has(s.id) &&
+          !hasApprovedLeaveFor([s.id, s.ownerId], s.fullName)
+      );
+      const missingStaff = activeStaff.filter(
+        (m) =>
+          !todayStaffRecordIds.has(m.id) &&
+          !hasApprovedLeaveFor([m.id, m.ownerId], m.fullName)
+      );
+
+      // 1. Persist deterministic YYYY-MM-DD_MemberID Auto-Absence records when any active member is unmarked
+      if (missingStudents.length > 0 || missingStaff.length > 0) {
+        const missingSig = [
+          today,
+          cutoffState.cutoffTimeStr,
+          ...missingStudents.map((s) => `stu:${s.id}`).sort(),
+          ...missingStaff.map((m) => `stf:${m.id}`).sort(),
+        ].join('|');
+
+        if (autoAbsenceLastSigRef.current !== missingSig) {
+          autoAbsenceInFlightRef.current = true;
+          try {
+            if (isMobileMode) {
+              await runSchoolActionApi('runAutoAbsence', { date: today });
+              autoAbsenceLastSigRef.current = missingSig;
+              try {
+                await refreshServerState();
+              } catch {
+                // Non-fatal refresh error
+              }
+            } else if (authUser) {
+              const allWrites: Array<{ docId: string; payload: Record<string, unknown> }> = [];
+              for (const s of missingStudents) {
+                allWrites.push({
+                  docId: buildAttendanceDocId(today, s.id),
+                  payload: {
+                    date: today,
+                    targetType: 'student',
+                    targetId: s.id,
+                    targetName: s.fullName.slice(0, 120),
+                    className: (s.className || '').slice(0, 40),
+                    rollNumber: (s.rollNumber || '').slice(0, 30),
+                    status: 'absent',
+                    inTime: '',
+                    isAutoAbsent: true,
+                    markedBy: authUser.uid,
+                    schoolId: SCHOOL_ID,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  },
+                });
+              }
+              for (const m of missingStaff) {
+                allWrites.push({
+                  docId: buildAttendanceDocId(today, m.id),
+                  payload: {
+                    date: today,
+                    targetType: 'staff',
+                    targetId: m.id,
+                    targetName: m.fullName.slice(0, 120),
+                    roleType: (m.roleType || 'teacher').slice(0, 40),
+                    status: 'absent',
+                    inTime: '',
+                    outTime: '',
+                    workMinutes: 0,
+                    overtimeMinutes: 0,
+                    withinGeofence: false,
+                    isAutoAbsent: true,
+                    markedBy: authUser.uid,
+                    schoolId: SCHOOL_ID,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  },
+                });
+              }
+
+              // Commit in Firestore batches of 400 (well within 500-op Firestore batch limit)
+              for (let i = 0; i < allWrites.length; i += 400) {
+                const chunk = allWrites.slice(i, i + 400);
+                const batch = writeBatch(db);
+                for (const item of chunk) {
+                  batch.set(doc(db, 'attendance', item.docId), item.payload, { merge: false });
+                }
+                await batch.commit();
+              }
+              autoAbsenceLastSigRef.current = missingSig;
+            }
+          } catch {
+            // Silently retry on next 60s tick if offline or transient error
+          } finally {
+            autoAbsenceInFlightRef.current = false;
+          }
+        }
+      }
+
+      // 2. Staff Cutoff Absent Alert notification for Headteacher & Admin (once per staff/day)
+      if (effectiveRole !== 'headteacher' && effectiveRole !== 'admin') return;
       const sentKey = `ccs_cutoff_absent_alert_${today}`;
       let alreadySent: string[] = [];
       try {
@@ -2153,33 +2337,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         alreadySent = [];
       }
       const sentSet = new Set(alreadySent);
-      const activeStaff = staff.filter((m) => m.status !== 'inactive');
       let added = false;
 
       for (const member of activeStaff) {
         if (sentSet.has(member.id)) continue;
-        const hasCheckin = attendance.some(
+        const hasPresentOrLeave = attendance.some(
           (a) =>
             a.date === today &&
             a.targetType === 'staff' &&
             a.targetId === member.id &&
             (a.status === 'present' || a.status === 'late' || a.status === 'leave')
         );
-        const onApprovedLeave = leaves.some(
-          (l) =>
-            l.status === 'approved' &&
-            today >= l.startDate &&
-            today <= l.endDate &&
-            (l.applicantId === member.ownerId || l.applicantName === member.fullName)
-        );
-        if (!hasCheckin && !onApprovedLeave) {
+        const onApprovedLeave = hasApprovedLeaveFor([member.id, member.ownerId], member.fullName);
+        if (!hasPresentOrLeave && !onApprovedLeave) {
           triggerNotification({
             title: `Attendance Alert: ${member.fullName} marked Absent`,
-            message: `Attendance Alert: ${member.fullName} (${member.designation || member.roleType}) missed the ${cutoffHHMM} cutoff time on ${formatDateDMY(today, 'en')} and is marked Absent.`,
+            message: `Attendance Alert: ${member.fullName} (${member.designation || member.roleType}) missed the ${formatTime12h(cutoffState.cutoffTimeStr)} cutoff time on ${formatDateDMY(today, 'en')} and is marked Absent.`,
             type: 'attendance',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'attendance',
-            referenceId: `${today}_${member.id}`,
+            referenceId: buildAttendanceDocId(today, member.id),
             relatedEntityType: 'attendance',
           });
           sentSet.add(member.id);
@@ -2196,17 +2373,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
 
-    checkStaffCutoffAbsent();
-    const timer = window.setInterval(checkStaffCutoffAbsent, 60000);
+    void runDailyAutoAbsenceCheck();
+    const timer = window.setInterval(() => {
+      void runDailyAutoAbsenceCheck();
+    }, 60000);
     return () => window.clearInterval(timer);
   }, [
     attendance,
     authUser,
     effectiveRole,
+    isMobileMode,
     leaves,
-    settings.attendanceCutoffEnabled,
-    settings.attendanceCutoffTime,
+    refreshServerState,
+    settings,
     staff,
+    students,
     triggerNotification,
   ]);
 
@@ -2346,18 +2527,70 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const saveSettings = useCallback(
     async (patch: Partial<SchoolSettings>) => {
       if (!authUser) return;
+      const sanitizedPatch: Partial<SchoolSettings> = { ...patch };
+
+      const touchesTiming =
+        patch.attendanceStartTime !== undefined ||
+        patch.lateThresholdTime !== undefined ||
+        patch.attendanceCutoffTime !== undefined ||
+        patch.standardOutTime !== undefined;
+      if (touchesTiming) {
+        const candidateStart = patch.attendanceStartTime ?? settings.attendanceStartTime ?? '08:00';
+        const candidateLate = patch.lateThresholdTime ?? settings.lateThresholdTime ?? '08:30';
+        const candidateCutoff = patch.attendanceCutoffTime ?? settings.attendanceCutoffTime ?? '10:30';
+        const candidateOut = patch.standardOutTime ?? settings.standardOutTime ?? '14:00';
+        const validation = validateAttendanceScheduleTimes({
+          attendanceStartTime: candidateStart,
+          lateThresholdTime: candidateLate,
+          attendanceCutoffTime: candidateCutoff,
+          standardOutTime: candidateOut,
+        });
+        if (!validation.valid) {
+          throw new Error(validation.errorEn || 'Invalid school timing settings.');
+        }
+        if (patch.attendanceStartTime !== undefined) {
+          sanitizedPatch.attendanceStartTime =
+            normalizeTimeTo24h(patch.attendanceStartTime) || patch.attendanceStartTime;
+        }
+        if (patch.lateThresholdTime !== undefined) {
+          sanitizedPatch.lateThresholdTime =
+            normalizeTimeTo24h(patch.lateThresholdTime) || patch.lateThresholdTime;
+        }
+        if (patch.attendanceCutoffTime !== undefined) {
+          sanitizedPatch.attendanceCutoffTime =
+            normalizeTimeTo24h(patch.attendanceCutoffTime) || patch.attendanceCutoffTime;
+        }
+        if (patch.standardOutTime !== undefined) {
+          sanitizedPatch.standardOutTime =
+            normalizeTimeTo24h(patch.standardOutTime) || patch.standardOutTime;
+        }
+      }
+
+      if (patch.schoolHolidays !== undefined) {
+        const cleanHolidays = Array.from(
+          new Set(
+            (Array.isArray(patch.schoolHolidays) ? patch.schoolHolidays : [])
+              .map((d) => String(d || '').trim().slice(0, 10))
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          )
+        )
+          .sort()
+          .slice(0, 120);
+        sanitizedPatch.schoolHolidays = cleanHolidays;
+      }
+
       const nextLogo =
-        typeof patch.schoolLogoUrl === 'string'
-          ? patch.schoolLogoUrl.slice(0, 350000)
+        typeof sanitizedPatch.schoolLogoUrl === 'string'
+          ? sanitizedPatch.schoolLogoUrl.slice(0, 350000)
           : settings.schoolLogoUrl || SCHOOL_LOGO_URL;
       const nextEstablished =
-        typeof patch.establishedYear === 'string'
-          ? patch.establishedYear.trim().slice(0, 16) || '2024'
+        typeof sanitizedPatch.establishedYear === 'string'
+          ? sanitizedPatch.establishedYear.trim().slice(0, 16) || '2024'
           : settings.establishedYear || '2024';
 
       if (isMobileMode) {
         const res = await runSchoolActionApi('saveSettings', {
-          ...patch,
+          ...sanitizedPatch,
           establishedYear: nextEstablished,
           schoolLogoUrl: nextLogo,
         });
@@ -2365,16 +2598,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextMerged: SchoolSettings = {
           ...DEFAULT_SCHOOL_SETTINGS,
           ...settings,
-          ...patch,
+          ...sanitizedPatch,
           ...(returnedSettings || {}),
           establishedYear: nextEstablished,
           schoolLogoUrl: nextLogo,
         };
         setSettings(nextMerged);
-        if (patch.language === 'en' || patch.language === 'bn') {
-          uiLanguageRef.current = patch.language;
-          setUiLanguageState(patch.language);
-          saveUiLanguage(patch.language);
+        if (sanitizedPatch.language === 'en' || sanitizedPatch.language === 'bn') {
+          uiLanguageRef.current = sanitizedPatch.language;
+          setUiLanguageState(sanitizedPatch.language);
+          saveUiLanguage(sanitizedPatch.language);
         }
         void persistSchoolSettingsLocally(nextMerged);
         setCachedSchoolLogo(nextLogo);
@@ -2384,14 +2617,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           // Local state + storage already committed
         }
-        pushToast('success', 'Saved successfully! Settings updated across all devices.');
+        pushToast('success', 'Settings Saved Successfully!');
         return;
       }
 
       const merged: Record<string, unknown> = {
         ...DEFAULT_SCHOOL_SETTINGS,
         ...settings,
-        ...patch,
+        ...sanitizedPatch,
         establishedYear: nextEstablished,
         schoolLogoUrl: nextLogo,
         schoolId: SCHOOL_ID,
@@ -2403,24 +2636,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const localCopy: SchoolSettings = {
           ...DEFAULT_SCHOOL_SETTINGS,
           ...settings,
-          ...patch,
+          ...sanitizedPatch,
           establishedYear: nextEstablished,
           schoolLogoUrl: nextLogo,
           schoolId: SCHOOL_ID,
           updatedBy: authUser.uid,
         };
         setSettings(localCopy);
-        if (patch.language === 'en' || patch.language === 'bn') {
-          uiLanguageRef.current = patch.language;
-          setUiLanguageState(patch.language);
-          saveUiLanguage(patch.language);
+        if (sanitizedPatch.language === 'en' || sanitizedPatch.language === 'bn') {
+          uiLanguageRef.current = sanitizedPatch.language;
+          setUiLanguageState(sanitizedPatch.language);
+          saveUiLanguage(sanitizedPatch.language);
         }
         void persistSchoolSettingsLocally(localCopy);
         setCachedSchoolLogo(nextLogo);
-        if (patch.markSystem) {
-          void persistMarkSystemLocally(normalizeMarkSystemConfig(patch.markSystem));
+        if (sanitizedPatch.markSystem) {
+          void persistMarkSystemLocally(normalizeMarkSystemConfig(sanitizedPatch.markSystem));
         }
-        pushToast('success', 'Settings permanently saved across all devices');
+        pushToast('success', 'Settings Saved Successfully!');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'schoolSettings/main');
       }
@@ -3233,6 +3466,107 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [isMobileMode, pushToast, refreshServerState, students]
   );
 
+  const applyPromotionDemotion = useCallback<SchoolContextValue['applyPromotionDemotion']>(
+    async ({ mode, updates, existingTargetRollUpdates = [] }) => {
+      if (!updates || updates.length === 0) return;
+
+      const promotedCount = updates.filter((u) => u.action === 'promoted').length;
+      const retainedCount = updates.filter((u) => u.action === 'retained').length;
+      const demotedCount = updates.filter((u) => u.action === 'demoted').length;
+
+      if (isMobileMode) {
+        await runSchoolActionApi('applyMeritPromotionDemotion', {
+          mode,
+          updates,
+          existingTargetRollUpdates,
+        });
+        await refreshServerState();
+      } else {
+        // Persist directly to Firestore (historical exam results & marksheetSnapshots remain untouched)
+        for (const item of updates) {
+          const s = students.find((x) => x.id === item.studentId);
+          if (!s) continue;
+          const isGraduated = item.targetClass === 'Graduated/Passed Out';
+          const nextStatus: StudentRecord['status'] = isGraduated
+            ? 'alumni'
+            : item.action === 'promoted'
+              ? 'promoted'
+              : 'active';
+          try {
+            await updateDoc(doc(db, 'students', item.studentId), {
+              className: item.targetClass,
+              session: item.targetSession || s.session || settings.academicSession,
+              rollNumber: item.newRollNumber,
+              status: nextStatus,
+              admissionType: 'regular',
+              includeAdmissionFee: false,
+              qrCodeValue: `CCS|STUDENT|${item.studentId}|${s.fullName.slice(0, 40)}|${item.targetClass}|${item.newRollNumber}`.slice(
+                0,
+                120
+              ),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `students/${item.studentId}`);
+          }
+          // Sync linked student user account if present
+          const linkedUser = users.find(
+            (u) =>
+              u.role === 'student' &&
+              ((s.ownerId && u.uid === s.ownerId) ||
+                (s.normalizedPhone && u.normalizedPhone === s.normalizedPhone))
+          );
+          if (linkedUser) {
+            try {
+              await updateDoc(doc(db, 'users', linkedUser.uid), {
+                studentClass: item.targetClass,
+                studentRoll: item.newRollNumber,
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // ignore non-critical user mirror sync failures
+            }
+          }
+        }
+
+        // Re-sequence existing students in target class to guarantee zero duplicate roll numbers
+        for (const extra of existingTargetRollUpdates) {
+          if (updates.some((u) => u.studentId === extra.studentId)) continue;
+          const s = students.find((x) => x.id === extra.studentId);
+          if (!s) continue;
+          try {
+            await updateDoc(doc(db, 'students', extra.studentId), {
+              rollNumber: extra.newRollNumber,
+              qrCodeValue: `CCS|STUDENT|${extra.studentId}|${s.fullName.slice(0, 40)}|${s.className}|${extra.newRollNumber}`.slice(
+                0,
+                120
+              ),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `students/${extra.studentId}`);
+          }
+        }
+      }
+
+      if (mode === 'demote') {
+        pushToast(
+          'success',
+          `Demoted / reverted ${demotedCount} student(s) and recalculated sequential Roll Numbers ✓`
+        );
+      } else {
+        const parts: string[] = [];
+        if (promotedCount > 0) parts.push(`${promotedCount} promoted`);
+        if (retainedCount > 0) parts.push(`${retainedCount} retained`);
+        pushToast(
+          'success',
+          `Applied Merit Promotion (${parts.join(', ')}) and updated Roll Numbers ✓`
+        );
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState, settings.academicSession, students, users]
+  );
+
   const addStaff: SchoolContextValue['addStaff'] = useCallback(
     async (input) => {
       if (!authUser) return;
@@ -3549,22 +3883,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (existing) {
         try {
-          const effectiveTime = existing.inTime || nowTime;
+          const effectiveTime =
+            status === 'present' || status === 'late' ? existing.inTime || nowTime : existing.inTime || '';
           await updateDoc(doc(db, 'attendance', existing.id), {
             status,
             ...(status === 'present' || status === 'late'
-              ? { inTime: effectiveTime }
-              : {}),
+              ? { inTime: effectiveTime, isAutoAbsent: false }
+              : status === 'leave'
+                ? { isAutoAbsent: false }
+                : {}),
             updatedAt: serverTimestamp(),
           });
-          notifyStudentAttendance(effectiveTime);
+          notifyStudentAttendance(effectiveTime || nowTime);
           if (status === 'late') {
             void triggerThreeDayLateAlarmFirestore(
               'student',
               student.id,
               student.fullName,
               date,
-              effectiveTime,
+              effectiveTime || nowTime,
               student.className
             );
           }
@@ -3573,7 +3910,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         return;
       }
-      const id = generateSafeId('att');
+      const id = buildAttendanceDocId(date, student.id);
       try {
         await setDoc(doc(db, 'attendance', id), {
           date,
@@ -3584,6 +3921,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           rollNumber: student.rollNumber.slice(0, 30),
           status,
           inTime: status === 'present' || status === 'late' ? nowTime : '',
+          isAutoAbsent: false,
           markedBy: authUser.uid,
           schoolId: SCHOOL_ID,
           createdAt: serverTimestamp(),
@@ -3628,11 +3966,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) return;
       const date = getTodayISO();
       const inTime = getCurrentHHMM();
-      const lateThreshold = settings.lateThresholdTime || '08:30';
-      const cutoffTime = settings.attendanceCutoffTime || '10:00';
-      const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
-      const isPastCutoff = cutoffEnabled && inTime > cutoffTime;
-      const isLate = !isPastCutoff && inTime > lateThreshold;
+      const cutoffState = evaluateAttendanceCutoffState(settings, inTime);
+      const nowMin = parseTimeToMinutes(inTime);
+      const lateMin = parseTimeToMinutes(settings.lateThresholdTime || '08:30');
+      const isPastCutoff = cutoffState.isPastCutoff;
+      const isLate =
+        !isPastCutoff &&
+        nowMin !== null &&
+        lateMin !== null &&
+        nowMin > lateMin;
       const computedStatus: AttendanceRecord['status'] = isPastCutoff
         ? 'absent'
         : isLate
@@ -3644,11 +3986,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const alertLabel = isPastCutoff ? 'Absent (Past Cutoff)' : 'Late';
           triggerNotification({
             title: `Attendance Alert: ${memberName} marked ${alertLabel}`,
-            message: `Attendance Alert: ${memberName} checked in at ${inTime} and was marked ${alertLabel}.`,
+            message: `Attendance Alert: ${memberName} checked in at ${formatTime12h(inTime)} and was marked ${alertLabel}.`,
             type: 'attendance',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'attendance',
-            referenceId: `${date}_${memberId}`,
+            referenceId: buildAttendanceDocId(date, memberId),
             relatedEntityType: 'attendance',
           });
         }
@@ -3669,10 +4011,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         await refreshServerState();
         notifyStaffAttendanceAlert();
-        pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
+        pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
         return;
       }
-      const id = generateSafeId('att');
+      const existing = attendance.find(
+        (a) => a.date === date && a.targetType === 'staff' && a.targetId === memberId
+      );
+      if (existing) {
+        try {
+          await updateDoc(doc(db, 'attendance', existing.id), {
+            status: computedStatus,
+            inTime,
+            isAutoAbsent: false,
+            lat,
+            lng,
+            distanceMeters,
+            withinGeofence,
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
+          notifyStaffAttendanceAlert();
+          if (isLate) {
+            void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `attendance/${existing.id}`);
+        }
+        return;
+      }
+      const id = buildAttendanceDocId(date, memberId);
       try {
         await setDoc(doc(db, 'attendance', id), {
           date,
@@ -3689,12 +4056,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           lng,
           distanceMeters,
           withinGeofence,
+          isAutoAbsent: false,
           markedBy: authUser.uid,
           schoolId: SCHOOL_ID,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `Checked in at ${inTime} (${distanceMeters}m from campus)`);
+        pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
         notifyStaffAttendanceAlert();
         if (isLate) {
           void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
@@ -3704,13 +4072,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [
+      attendance,
       authUser,
       isMobileMode,
       pushToast,
       refreshServerState,
-      settings.attendanceCutoffEnabled,
-      settings.attendanceCutoffTime,
-      settings.lateThresholdTime,
+      settings,
       triggerNotification,
       triggerThreeDayLateAlarmFirestore,
     ]
@@ -3803,6 +4170,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           await updateDoc(doc(db, 'attendance', existing.id), {
             status: 'present',
             inTime: existing.inTime || inTime,
+            isAutoAbsent: false,
             isBypassPresent: true,
             bypassReason: cleanReason,
             bypassMarkedByName: markerName,
@@ -3823,7 +4191,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         return;
       }
-      const id = generateSafeId('att');
+      const id = buildAttendanceDocId(input.date, input.targetId);
       try {
         await setDoc(doc(db, 'attendance', id), {
           date: input.date,
@@ -3844,6 +4212,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }),
           status: 'present',
           inTime,
+          isAutoAbsent: false,
           isBypassPresent: true,
           bypassReason: cleanReason,
           bypassMarkedByName: markerName,
@@ -3975,6 +4344,73 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const togglePostLike: SchoolContextValue['togglePostLike'] = useCallback(
+    async (postType, postId) => {
+      const actorUid = String(authUser?.uid || currentProfile?.uid || currentProfile?.id || '').trim();
+      if (!actorUid || !postId) return;
+
+      const targetItem =
+        postType === 'notice'
+          ? notices.find((n) => n.id === postId)
+          : examRoutineSheets.find((s) => s.id === postId);
+      if (!targetItem) return;
+
+      const prevLikedBy = Array.isArray(targetItem.likedBy)
+        ? targetItem.likedBy.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        : [];
+      const alreadyLiked = prevLikedBy.includes(actorUid);
+      const nextLikedBy = alreadyLiked
+        ? prevLikedBy.filter((u) => u !== actorUid)
+        : Array.from(new Set([...prevLikedBy, actorUid])).slice(0, 500);
+      const nextLikesCount = nextLikedBy.length;
+
+      const applyLocalLikeState = (likedByList: string[], count: number) => {
+        if (postType === 'notice') {
+          setNotices((prev) =>
+            prev.map((n) => (n.id === postId ? { ...n, likedBy: likedByList, likesCount: count } : n))
+          );
+        } else {
+          setExamRoutineSheets((prev) =>
+            prev.map((s) => (s.id === postId ? { ...s, likedBy: likedByList, likesCount: count } : s))
+          );
+        }
+      };
+
+      // Optimistic UI update (never modifies updatedAt so chronological feed order stays intact)
+      applyLocalLikeState(nextLikedBy, nextLikesCount);
+
+      if (isMobileMode) {
+        try {
+          const res = await runSchoolActionApi<{
+            ok?: boolean;
+            likedBy?: string[];
+            likesCount?: number;
+          }>('togglePostLike', { postType, postId });
+          if (res?.ok && Array.isArray(res.likedBy)) {
+            applyLocalLikeState(res.likedBy, res.likesCount ?? res.likedBy.length);
+          }
+          setGdrivePendingSync(true);
+        } catch {
+          applyLocalLikeState(prevLikedBy, prevLikedBy.length);
+          pushToast('error', 'Could not update like right now.');
+        }
+        return;
+      }
+
+      const collectionName = postType === 'notice' ? 'notices' : 'examRoutineSheets';
+      try {
+        await updateDoc(doc(db, collectionName, postId), {
+          likedBy: nextLikedBy,
+          likesCount: nextLikesCount,
+        });
+      } catch (err) {
+        applyLocalLikeState(prevLikedBy, prevLikedBy.length);
+        handleFirestoreError(err, OperationType.UPDATE, `${collectionName}/${postId}`);
+      }
+    },
+    [authUser?.uid, currentProfile?.id, currentProfile?.uid, examRoutineSheets, isMobileMode, notices, pushToast]
   );
 
   const submitAdmission: SchoolContextValue['submitAdmission'] = useCallback(
@@ -4336,16 +4772,33 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : admission.admissionFeeAmount !== undefined && Number.isFinite(Number(admission.admissionFeeAmount))
             ? Math.max(0, Math.min(1000000, Math.round(Number(admission.admissionFeeAmount))))
             : undefined;
+      const finalDiscount =
+        options?.admissionFeeDiscount !== undefined && Number.isFinite(Number(options.admissionFeeDiscount))
+          ? Math.max(
+              0,
+              Math.min(finalFeeAmount ?? 1000000, Math.round(Number(options.admissionFeeDiscount)))
+            )
+          : 0;
+      const cleanDiscountNote = (options?.discountNote || '').trim().slice(0, 120);
+      const netFeeAmount =
+        finalFeeAmount !== undefined ? Math.max(0, finalFeeAmount - finalDiscount) : undefined;
+      const finalPaymentMethod: FeeReceiptRecord['paymentMethod'] =
+        options?.paymentMethod === 'bKash' ||
+        options?.paymentMethod === 'Nagad' ||
+        options?.paymentMethod === 'Bank'
+          ? options.paymentMethod
+          : 'Cash';
+
       const finalFeeStatus: AdmissionRecord['admissionFeeStatus'] =
         options?.admissionFeeStatus || admission.admissionFeeStatus || 'unpaid';
       const finalFeePaid =
         finalFeeStatus === 'paid'
-          ? finalFeeAmount ?? 0
+          ? netFeeAmount ?? 0
           : finalFeeStatus === 'partial'
             ? Math.max(
                 0,
                 Math.min(
-                  finalFeeAmount ?? 1000000,
+                  netFeeAmount ?? 1000000,
                   Math.round(
                     Number(
                       options?.admissionFeePaidAmount !== undefined
@@ -4358,25 +4811,34 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : 0;
 
       if (isMobileMode) {
-        await runSchoolActionApi('approveAdmission', {
-          admissionId: admission.id,
-          rollNumber: assignedRoll,
-          section: assignedSection,
-          session: assignedSession,
-          ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
-          admissionFeeStatus: finalFeeStatus,
-          admissionFeePaidAmount: finalFeePaid,
-          ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
-        });
+        const apiRes = await runSchoolActionApi<{ ok: boolean; receipt?: FeeReceiptRecord }>(
+          'approveAdmission',
+          {
+            admissionId: admission.id,
+            rollNumber: assignedRoll,
+            section: assignedSection,
+            session: assignedSession,
+            ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+            ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
+            ...(cleanDiscountNote ? { discountNote: cleanDiscountNote } : {}),
+            admissionFeeStatus: finalFeeStatus,
+            admissionFeePaidAmount: finalFeePaid,
+            paymentMethod: finalPaymentMethod,
+            ...(cleanOverrideReason ? { overrideReason: cleanOverrideReason } : {}),
+          }
+        );
         await refreshServerState();
         const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
         const admUserIds = [
           ...(admission.submittedBy ? [admission.submittedBy] : []),
           ...admContacts.targetUserIds,
         ];
+        const receiptInfo = apiRes?.receipt
+          ? ` Receipt ${apiRes.receipt.receiptNo} issued (৳${finalFeePaid} via ${finalPaymentMethod}).`
+          : '';
         triggerNotification({
           title: 'Admission Approved!',
-          message: `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).`,
+          message: `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).${receiptInfo}`,
           type: 'admission',
           targetUserIds: admUserIds,
           targetPhones: admContacts.targetPhones,
@@ -4386,9 +4848,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         pushToast(
           'success',
-          `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
+          apiRes?.receipt
+            ? `${admission.applicantName} enrolled (Roll ${assignedRoll}, Sec ${assignedSection}) · Receipt ${apiRes.receipt.receiptNo} (৳${finalFeePaid} ${finalPaymentMethod})`
+            : `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
         );
-        return;
+        return { receipt: apiRes?.receipt };
       }
 
       const duplicate = students.find(
@@ -4408,12 +4872,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       try {
         const approverName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
         const nowIso = new Date().toISOString();
+        const stuId = generateSafeId('stu');
+        const generatedReceiptNo = finalFeePaid > 0 ? `CCS-${Date.now().toString().slice(-6)}` : undefined;
+
         await updateDoc(doc(db, 'admissions', admission.id), {
           status: 'approved',
           reviewedBy: authUser.uid,
           ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
           admissionFeeStatus: finalFeeStatus,
           admissionFeePaidAmount: finalFeePaid,
+          ...(finalFeePaid > 0 ? { admissionFeePaymentMethod: finalPaymentMethod } : {}),
+          ...(generatedReceiptNo ? { admissionFeeReceiptNo: generatedReceiptNo } : {}),
           ...(cleanOverrideReason
             ? {
                 approvalOverrideReason: cleanOverrideReason,
@@ -4423,7 +4893,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : {}),
           updatedAt: serverTimestamp(),
         });
-        const stuId = generateSafeId('stu');
+
         await setDoc(doc(db, 'students', stuId), {
           fullName: admission.applicantName.slice(0, 120),
           fullNameBn: (admission.applicantNameBn || '').slice(0, 120),
@@ -4468,10 +4938,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           admissionYear: assignedSession.slice(0, 16),
           includeAdmissionFee: admission.admissionType !== 'regular',
           ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+          ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
           admissionFeeStatus: finalFeeStatus,
           admissionFeePaidAmount: finalFeePaid,
-          ...(finalFeeAmount !== undefined && finalFeeAmount > 0
-            ? { dafEnabled: true, customAdmissionFee: finalFeeAmount }
+          ...(finalFeePaid > 0 ? { admissionFeePaymentMethod: finalPaymentMethod } : {}),
+          ...(generatedReceiptNo ? { admissionFeeReceiptNo: generatedReceiptNo } : {}),
+          ...(netFeeAmount !== undefined && (finalFeeAmount ?? 0) > 0
+            ? { dafEnabled: true, customAdmissionFee: netFeeAmount }
             : admission.dafEnabled
               ? {
                   dafEnabled: true,
@@ -4491,12 +4964,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
 
-        // Auto-sync Admission Fee payment into student's Fee Ledger when Paid or Partial
-        if (finalFeePaid > 0) {
+        // Auto-sync Admission Fee payment into student's Fee Ledger & generate receipt when Paid or Partial
+        let createdReceipt: FeeReceiptRecord | undefined;
+        if (finalFeePaid > 0 && generatedReceiptNo) {
           const feeId = generateSafeId('fee');
-          const receiptNo = `CCS-${Date.now().toString().slice(-6)}`;
-          await setDoc(doc(db, 'fees', feeId), {
-            receiptNo,
+          const discountSuffix =
+            finalDiscount > 0
+              ? ` | Discount/Waiver: ৳${finalDiscount}${cleanDiscountNote ? ` (${cleanDiscountNote})` : ''}`
+              : '';
+          const receiptNotes =
+            finalFeeStatus === 'partial'
+              ? `Partial Admission Fee collected at enrollment (Net Payable: ৳${netFeeAmount ?? finalFeePaid}${discountSuffix})`
+              : `Admission Fee collected at enrollment${discountSuffix}`;
+          const receiptPayload = {
+            receiptNo: generatedReceiptNo,
             studentId: stuId,
             studentName: admission.applicantName.slice(0, 120),
             studentOwnerPhone: admission.normalizedPhone,
@@ -4506,33 +4987,46 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             month: '',
             session: assignedSession,
             amount: finalFeePaid,
-            paymentMethod: 'Cash',
-            notes:
-              finalFeeStatus === 'partial'
-                ? `Partial Admission Fee collected at enrollment (Total: ৳${finalFeeAmount ?? finalFeePaid})`
-                : 'Admission Fee collected at enrollment',
+            ...(finalDiscount > 0 ? { discountApplied: finalDiscount } : {}),
+            ...(cleanDiscountNote ? { discountNote: cleanDiscountNote } : {}),
+            paymentMethod: finalPaymentMethod,
+            notes: receiptNotes,
             collectedBy: authUser.uid,
             collectedByName: approverName,
             schoolId: SCHOOL_ID,
+          };
+          await setDoc(doc(db, 'fees', feeId), {
+            ...receiptPayload,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          createdReceipt = {
+            id: feeId,
+            ...receiptPayload,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
         }
 
         pushToast(
           'success',
-          `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
+          createdReceipt
+            ? `${admission.applicantName} enrolled (Roll ${assignedRoll}, Sec ${assignedSection}) · Receipt ${createdReceipt.receiptNo} (৳${finalFeePaid} ${finalPaymentMethod})`
+            : `${admission.applicantName} approved and enrolled (Roll ${assignedRoll}, Sec ${assignedSection}, Session ${assignedSession})`
         );
         const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
         const admUserIds = [
           ...(admission.submittedBy ? [admission.submittedBy] : []),
           ...admContacts.targetUserIds,
         ];
+        const receiptInfo = createdReceipt
+          ? ` Receipt ${createdReceipt.receiptNo} issued (৳${finalFeePaid} via ${finalPaymentMethod}).`
+          : '';
         triggerNotification({
           title: 'Admission Approved!',
           message: cleanOverrideReason
-            ? `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}). Override Note: ${cleanOverrideReason}`
-            : `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).`,
+            ? `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).${receiptInfo} Override Note: ${cleanOverrideReason}`
+            : `Admission Approved! Welcome ${admission.applicantName} to Class ${admission.appliedClass}, Section ${assignedSection}, Roll ${assignedRoll} (Session ${assignedSession}).${receiptInfo}`,
           type: 'admission',
           targetUserIds: admUserIds,
           targetPhones: admContacts.targetPhones,
@@ -4540,6 +5034,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           referenceId: admission.id,
           relatedEntityType: 'admission',
         });
+        return { receipt: createdReceipt };
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `admissions/${admission.id}`);
       }
@@ -4682,7 +5177,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (s.examKey === input.examKey && s.session === session)
       );
       const isHeadteacherDirectPublish = Boolean(
-        input.submitForApproval && actualRole === 'headteacher'
+        input.submitForApproval && (actualRole === 'headteacher' || actualRole === 'admin')
       );
       const nextStatus: MasterExamRoutineRecord['status'] = input.submitForApproval
         ? isHeadteacherDirectPublish
@@ -4977,13 +5472,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const rejectExamRoutineSheet: SchoolContextValue['rejectExamRoutineSheet'] = useCallback(
     async (sheetId) => {
       if (!authUser) throw new Error('Not signed in');
+      const existing = examRoutineSheets.find((s) => s.id === sheetId);
+      const wasPublished = existing?.status === 'published';
       if (isMobileMode) {
         await runSchoolActionApi('rejectExamRoutineSheet', { id: sheetId });
+        setExamRoutineSheets((prev) =>
+          prev.map((s) => (s.id === sheetId ? { ...s, status: 'draft' } : s))
+        );
         await refreshServerState();
-        pushToast('info', 'Exam Routine returned to draft for revision.');
+        pushToast(
+          'info',
+          wasPublished
+            ? 'Exam Routine unpublished and returned to draft.'
+            : 'Exam Routine returned to draft for revision.'
+        );
         return;
       }
-      const existing = examRoutineSheets.find((s) => s.id === sheetId);
       if (!existing) throw new Error('Exam Routine not found.');
       const actorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 140);
       try {
@@ -4991,15 +5495,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           status: 'draft',
           updatedAt: serverTimestamp(),
         });
+        setExamRoutineSheets((prev) =>
+          prev.map((s) => (s.id === sheetId ? { ...s, status: 'draft' } : s))
+        );
         void pushNotificationDoc(
-          `Exam Routine Returned for Revision: ${existing.examName}`,
-          `Headteacher (${actorName}) returned the Exam Routine for ${existing.examName} to draft for revision.`,
+          wasPublished
+            ? `Exam Routine Unpublished: ${existing.examName}`
+            : `Exam Routine Returned for Revision: ${existing.examName}`,
+          `${actorName} moved the Exam Routine for ${existing.examName} back to draft.`,
           'exam_routine',
           existing.createdBy || 'all',
           'exam_routine',
           sheetId
         );
-        pushToast('info', 'Exam Routine returned to draft for revision.');
+        pushToast(
+          'info',
+          wasPublished
+            ? 'Exam Routine unpublished and returned to draft.'
+            : 'Exam Routine returned to draft for revision.'
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `examRoutineSheets/${sheetId}`);
         throw err;
@@ -7653,6 +8167,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     updateStudent,
     deleteStudent,
     promoteStudents,
+    applyPromotionDemotion,
     addStaff,
     updateStaff,
     deleteStaff,
@@ -7663,6 +8178,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     createNotice,
     toggleArchiveNotice,
     deleteNotice,
+    togglePostLike,
     submitAdmission,
     updateAdmission,
     approveAdmission,

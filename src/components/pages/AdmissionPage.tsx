@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Banknote,
   Camera,
   CheckCircle2,
   Download,
@@ -12,6 +11,7 @@ import {
   Loader2,
   MapPin,
   Printer,
+  Receipt,
   RotateCcw,
   Save,
   School,
@@ -37,14 +37,19 @@ import {
   formatStructuredAddress,
   hasAddressData,
 } from '../../lib/bdLocations';
+import {
+  renderFeeReceiptToPdfDataUrl,
+  renderFeeReceiptToPngDataUrl,
+} from '../../lib/documentExport';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
-import { formatTimestamp, resolveClassFeeStructure } from '../../lib/utils';
+import { downloadUniversalDataUrl } from '../../lib/universalDownload';
+import { formatTimestamp, getOfficialPrintableMeta, resolveClassFeeStructure } from '../../lib/utils';
 import {
   CLASS_LIST,
   COUNTRY_CODES,
-  type AdmissionFeeStatus,
   type AdmissionFieldMismatch,
   type AdmissionRecord,
+  type FeeReceiptRecord,
   type IdentityDocType,
   type StructuredAddress,
   type UploadedDocumentFile,
@@ -97,17 +102,13 @@ export const AdmissionPage: React.FC = () => {
     schoolLogoUrl,
     students,
     admissions,
+    fees,
     submitAdmission,
     updateAdmission,
     approveAdmission,
     rejectAndDeleteAdmission,
     pushToast,
   } = useSchool();
-
-  const getDefaultFeeForClass = (cls: string): string => {
-    const fee = resolveClassFeeStructure(settings, settings.academicSession, cls).admissionFee;
-    return fee > 0 ? String(fee) : '';
-  };
 
   const [form, setForm] = useState(() => ({
     applicantName: '',
@@ -139,12 +140,8 @@ export const AdmissionPage: React.FC = () => {
     fatherNidDoc: null as UploadedDocumentFile | null,
     motherNidDoc: null as UploadedDocumentFile | null,
     nidDocuments: [] as UploadedDocumentFile[],
-    admissionFeeAmount: getDefaultFeeForClass(CLASS_LIST[0]),
-    admissionFeeStatus: 'unpaid' as AdmissionFeeStatus,
-    admissionFeePaidAmount: '',
   }));
 
-  const [feeManuallyEdited, setFeeManuallyEdited] = useState(false);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -195,16 +192,21 @@ export const AdmissionPage: React.FC = () => {
     dateOfBirth: '',
     gender: 'Male',
     previousSchool: '',
-    admissionFeeAmount: '',
-    admissionFeeStatus: 'unpaid' as AdmissionFeeStatus,
-    admissionFeePaidAmount: '',
     address: '',
   });
   const [savingReview, setSavingReview] = useState(false);
 
-  // Headteacher/Admin Approval modal to assign Roll Number, Section, Session & Fee Confirmation
+  // Headteacher/Admin Approval modal to assign Roll Number, Section, Session & Collect Admission Fee
   const [approveTarget, setApproveTarget] = useState<AdmissionRecord | null>(null);
   const [approveBusy, setApproveBusy] = useState(false);
+
+  // Generated Admission Fee Receipt Preview Modal
+  const [receiptPreview, setReceiptPreview] = useState<{
+    open: boolean;
+    receipt: FeeReceiptRecord | null;
+    imageDataUrl: string | null;
+    loading: boolean;
+  }>({ open: false, receipt: null, imageDataUrl: null, loading: false });
 
   const canReviewAdmissions = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const visibleAdmissions =
@@ -229,7 +231,6 @@ export const AdmissionPage: React.FC = () => {
       ...prev,
       appliedClass: nextClass,
       ...(nextIsPlay ? { previousSchool: '' } : {}),
-      ...(!feeManuallyEdited ? { admissionFeeAmount: getDefaultFeeForClass(nextClass) } : {}),
     }));
     clearFieldError('appliedClass');
   };
@@ -275,51 +276,37 @@ export const AdmissionPage: React.FC = () => {
     e.target.value = '';
   };
 
-  const buildPdfInputFromForm = (overrideId?: string): AdmissionFormPdfInput => {
-    const feeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
-    const paidAmt =
-      form.admissionFeeStatus === 'paid'
-        ? feeAmt
-        : form.admissionFeeStatus === 'partial'
-          ? Math.max(
-              0,
-              Math.min(feeAmt || 1000000, Math.round(Number(form.admissionFeePaidAmount || 0)) || 0)
-            )
-          : 0;
-    return {
-      id: overrideId,
-      applicantName: form.applicantName.trim(),
-      applicantNameBn: form.applicantNameBn.trim(),
-      fatherName: form.fatherName.trim(),
-      fatherNameBn: form.fatherNameBn.trim(),
-      motherName: form.motherName.trim(),
-      motherNameBn: form.motherNameBn.trim(),
-      birthCertificateNo: form.birthCertificateNo.trim(),
-      fatherNidNo: form.fatherNidNo.trim(),
-      motherNidNo: form.motherNidNo.trim(),
-      studentPhotoUrl: form.studentPhotoUrl || undefined,
-      dateOfBirth: form.dateOfBirth,
-      gender: form.gender,
-      appliedClass: form.appliedClass,
-      admissionYear: settings.academicSession,
-      phoneCode: form.phoneCode,
-      phoneNumber: form.phoneNumber.trim(),
-      guardianType: form.hasOtherGuardian ? 'other' : '',
-      guardianName: form.hasOtherGuardian ? form.guardianName.trim() : form.fatherName.trim(),
-      guardianRelation: form.hasOtherGuardian ? 'Other Guardian' : '',
-      guardianPhoneCode: form.guardianPhoneCode,
-      guardianPhoneNumber: form.hasOtherGuardian ? form.guardianPhoneNumber.trim() : '',
-      previousSchool: isPlayClass ? '' : form.previousSchool.trim(),
-      presentAddress: form.presentAddress,
-      permanentAddress: form.sameAsPresentAddress ? form.presentAddress : form.permanentAddress,
-      sameAsPresentAddress: form.sameAsPresentAddress,
-      address: formatStructuredAddress(form.presentAddress) || form.address.trim(),
-      admissionFeeAmount: feeAmt,
-      admissionFeePaidAmount: paidAmt,
-      admissionFeeStatus: form.admissionFeeStatus,
-      createdAt: new Date().toISOString(),
-    };
-  };
+  const buildPdfInputFromForm = (overrideId?: string): AdmissionFormPdfInput => ({
+    id: overrideId,
+    status: 'pending',
+    applicantName: form.applicantName.trim(),
+    applicantNameBn: form.applicantNameBn.trim(),
+    fatherName: form.fatherName.trim(),
+    fatherNameBn: form.fatherNameBn.trim(),
+    motherName: form.motherName.trim(),
+    motherNameBn: form.motherNameBn.trim(),
+    birthCertificateNo: form.birthCertificateNo.trim(),
+    fatherNidNo: form.fatherNidNo.trim(),
+    motherNidNo: form.motherNidNo.trim(),
+    studentPhotoUrl: form.studentPhotoUrl || undefined,
+    dateOfBirth: form.dateOfBirth,
+    gender: form.gender,
+    appliedClass: form.appliedClass,
+    admissionYear: settings.academicSession,
+    phoneCode: form.phoneCode,
+    phoneNumber: form.phoneNumber.trim(),
+    guardianType: form.hasOtherGuardian ? 'other' : '',
+    guardianName: form.hasOtherGuardian ? form.guardianName.trim() : form.fatherName.trim(),
+    guardianRelation: form.hasOtherGuardian ? 'Other Guardian' : '',
+    guardianPhoneCode: form.guardianPhoneCode,
+    guardianPhoneNumber: form.hasOtherGuardian ? form.guardianPhoneNumber.trim() : '',
+    previousSchool: isPlayClass ? '' : form.previousSchool.trim(),
+    presentAddress: form.presentAddress,
+    permanentAddress: form.sameAsPresentAddress ? form.presentAddress : form.permanentAddress,
+    sameAsPresentAddress: form.sameAsPresentAddress,
+    address: formatStructuredAddress(form.presentAddress) || form.address.trim(),
+    createdAt: new Date().toISOString(),
+  });
 
   const openA4FormPreview = async (pdfInput: AdmissionFormPdfInput) => {
     setPdfFilename(buildAdmissionPdfFilename(pdfInput.applicantName));
@@ -398,13 +385,6 @@ export const AdmissionPage: React.FC = () => {
       dateOfBirth: adm.dateOfBirth || '',
       gender: adm.gender || 'Male',
       previousSchool: adm.previousSchool || '',
-      admissionFeeAmount:
-        adm.admissionFeeAmount !== undefined ? String(adm.admissionFeeAmount) : '',
-      admissionFeeStatus: adm.admissionFeeStatus || 'unpaid',
-      admissionFeePaidAmount:
-        adm.admissionFeePaidAmount !== undefined && adm.admissionFeePaidAmount > 0
-          ? String(adm.admissionFeePaidAmount)
-          : '',
       address: formatStructuredAddress(adm.presentAddress) || adm.address || '',
     });
   };
@@ -414,16 +394,6 @@ export const AdmissionPage: React.FC = () => {
     if (!reviewTarget) return;
     setSavingReview(true);
     try {
-      const feeAmt =
-        reviewForm.admissionFeeAmount.trim() !== ''
-          ? Math.max(0, Math.round(Number(reviewForm.admissionFeeAmount) || 0))
-          : undefined;
-      const feePaid =
-        reviewForm.admissionFeeStatus === 'paid'
-          ? feeAmt ?? 0
-          : reviewForm.admissionFeeStatus === 'partial'
-            ? Math.max(0, Math.round(Number(reviewForm.admissionFeePaidAmount) || 0))
-            : 0;
       await updateAdmission(reviewTarget.id, {
         applicantNameBn: reviewForm.applicantNameBn.trim(),
         applicantName: reviewForm.applicantName.trim(),
@@ -442,9 +412,6 @@ export const AdmissionPage: React.FC = () => {
         gender: reviewForm.gender,
         previousSchool:
           reviewForm.appliedClass.toLowerCase() === 'play' ? '' : reviewForm.previousSchool.trim(),
-        ...(feeAmt !== undefined ? { admissionFeeAmount: feeAmt } : {}),
-        admissionFeeStatus: reviewForm.admissionFeeStatus,
-        admissionFeePaidAmount: feePaid,
         address: reviewForm.address.trim(),
         markResolved: true,
       });
@@ -461,12 +428,64 @@ export const AdmissionPage: React.FC = () => {
     }
   };
 
+  const openAdmissionReceiptPreview = async (receipt: FeeReceiptRecord) => {
+    setReceiptPreview({ open: true, receipt, imageDataUrl: null, loading: true });
+    try {
+      const imageDataUrl = await renderFeeReceiptToPngDataUrl({
+        receipt,
+        settings,
+        schoolLogoUrl,
+        language,
+        localizedFeeType: tx(language, 'Admission Fee', 'ভর্তি ফি'),
+        localizedPaymentMethod: receipt.paymentMethod,
+      });
+      setReceiptPreview((prev) => ({ ...prev, imageDataUrl, loading: false }));
+    } catch {
+      setReceiptPreview((prev) => ({ ...prev, loading: false }));
+      pushToast(
+        'error',
+        tx(language, 'Could not render receipt preview', 'রসিদের প্রিভিউ তৈরি করা যায়নি')
+      );
+    }
+  };
+
+  const handleDownloadAdmissionReceiptPdf = async (receipt: FeeReceiptRecord) => {
+    try {
+      const { pdfDataUrl } = await renderFeeReceiptToPdfDataUrl({
+        receipt,
+        settings,
+        schoolLogoUrl,
+        language,
+        localizedFeeType: tx(language, 'Admission Fee', 'ভর্তি ফি'),
+        localizedPaymentMethod: receipt.paymentMethod,
+      });
+      const safeSlug = receipt.studentName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 32) || 'Student';
+      await downloadUniversalDataUrl(
+        pdfDataUrl,
+        `Admission_Fee_Receipt_${receipt.receiptNo}_${safeSlug}.pdf`,
+        'application/pdf'
+      );
+      pushToast(
+        'success',
+        tx(language, 'Admission Fee Receipt PDF downloaded!', 'ভর্তি ফি রসিদ PDF ডাউনলোড হয়েছে!')
+      );
+    } catch {
+      pushToast(
+        'error',
+        tx(language, 'Could not generate receipt PDF', 'রসিদ PDF তৈরি করা যায়নি')
+      );
+    }
+  };
+
   const handleConfirmApprove = async (payload: AdmissionApprovalPayload) => {
     if (!approveTarget) return;
     setApproveBusy(true);
     try {
-      await approveAdmission(approveTarget, payload);
+      const result = await approveAdmission(approveTarget, payload);
       setApproveTarget(null);
+      if (result?.receipt) {
+        void openAdmissionReceiptPreview(result.receipt);
+      }
     } catch (err) {
       pushToast(
         'error',
@@ -560,19 +579,6 @@ export const AdmissionPage: React.FC = () => {
       }
     }
 
-    // Admission fee partial check
-    const feeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
-    if (form.admissionFeeStatus === 'partial') {
-      const paidAmt = Math.round(Number(form.admissionFeePaidAmount || 0)) || 0;
-      if (paidAmt <= 0 || (feeAmt > 0 && paidAmt >= feeAmt)) {
-        errs.admissionFeePaidAmount = tx(
-          language,
-          'For Partial payment, enter a paid amount greater than 0 and less than total fee.',
-          'আংশিক পরিশোধের ক্ষেত্রে ০-এর বেশি এবং মোট ফি-এর কম টাকা লিখুন।'
-        );
-      }
-    }
-
     return errs;
   };
 
@@ -631,17 +637,6 @@ export const AdmissionPage: React.FC = () => {
         setVerifying(false);
       }
 
-      const feeAmt =
-        form.admissionFeeAmount.trim() !== ''
-          ? Math.max(0, Math.round(Number(form.admissionFeeAmount) || 0))
-          : undefined;
-      const feePaid =
-        form.admissionFeeStatus === 'paid'
-          ? feeAmt ?? 0
-          : form.admissionFeeStatus === 'partial'
-            ? Math.max(0, Math.round(Number(form.admissionFeePaidAmount) || 0))
-            : 0;
-
       const resolvedGuardianName = form.hasOtherGuardian
         ? form.guardianName.trim()
         : form.fatherName.trim();
@@ -679,9 +674,8 @@ export const AdmissionPage: React.FC = () => {
         fatherNidDoc: form.fatherNidDoc,
         motherNidDoc: form.motherNidDoc,
         nidDocuments: form.nidDocuments,
-        ...(feeAmt !== undefined ? { admissionFeeAmount: feeAmt } : {}),
-        admissionFeeStatus: form.admissionFeeStatus,
-        admissionFeePaidAmount: feePaid,
+        admissionFeeStatus: 'unpaid',
+        admissionFeePaidAmount: 0,
         verificationStatus,
         verificationMismatches,
         verificationSummary,
@@ -734,7 +728,6 @@ export const AdmissionPage: React.FC = () => {
         });
       }
 
-      setFeeManuallyEdited(false);
       setValidationErrors({});
       setForm({
         applicantName: '',
@@ -766,9 +759,6 @@ export const AdmissionPage: React.FC = () => {
         fatherNidDoc: null,
         motherNidDoc: null,
         nidDocuments: [],
-        admissionFeeAmount: getDefaultFeeForClass(CLASS_LIST[0]),
-        admissionFeeStatus: 'unpaid',
-        admissionFeePaidAmount: '',
       });
     } catch (err) {
       pushToast(
@@ -795,18 +785,6 @@ export const AdmissionPage: React.FC = () => {
         ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
         : 'bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-[#050505]'
     }`;
-
-  const numericFeeAmt = Math.max(0, Math.round(Number(form.admissionFeeAmount || 0)) || 0);
-  const numericPaidAmt =
-    form.admissionFeeStatus === 'paid'
-      ? numericFeeAmt
-      : form.admissionFeeStatus === 'partial'
-        ? Math.max(
-            0,
-            Math.min(numericFeeAmt || 1000000, Math.round(Number(form.admissionFeePaidAmount || 0)) || 0)
-          )
-        : 0;
-  const liveFeeDue = Math.max(0, numericFeeAmt - numericPaidAmt);
 
   return (
     <div className="space-y-4 pb-8" ref={confirmationTopRef}>
@@ -989,7 +967,13 @@ export const AdmissionPage: React.FC = () => {
                 <h2 className="text-base sm:text-lg font-extrabold text-[#050505]">
                   {tx(language, 'Student Admission Application', 'শিক্ষার্থী ভর্তি আবেদন ফরম')}
                 </h2>
-                <p className="text-xs text-[#65676B]">
+                <p className="text-[11px] font-semibold text-[#0B3B8C] leading-snug mt-0.5">
+                  {getOfficialPrintableMeta(settings).primaryName} · {getOfficialPrintableMeta(settings).locationLine}
+                </p>
+                <p className="text-[11px] font-medium text-[#475569] font-mono-num leading-snug">
+                  {getOfficialPrintableMeta(settings).codesLine}
+                </p>
+                <p className="text-xs text-[#65676B] mt-1">
                   {tx(
                     language,
                     'Fields marked with red asterisk (*) are mandatory. Your filled A4 PDF form opens right after submission.',
@@ -1566,111 +1550,6 @@ export const AdmissionPage: React.FC = () => {
             </div>
 
             {/* ============================================================ */}
-            {/* SECTION 5: ADMISSION FEE OPTION                              */}
-            {/* ============================================================ */}
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3.5 sm:p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h3 className="text-xs sm:text-sm font-extrabold text-emerald-900 inline-flex items-center gap-1.5">
-                  <Banknote className="w-4 h-4 text-emerald-600" />
-                  {tx(language, '5. Admission Fee (ভর্তি ফি)', '৫. ভর্তি ফি বিবরণ')}
-                </h3>
-                <span className="text-[11px] font-bold text-emerald-700">
-                  {tx(
-                    language,
-                    'Auto-syncs to Fee Record upon approval',
-                    'অনুমোদনের পর ফি রেকর্ডে স্বয়ংক্রিয়ভাবে যুক্ত হবে'
-                  )}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-[#050505] mb-1">
-                    {tx(language, 'Admission Fee Amount (৳)', 'ভর্তি ফি পরিমাণ (৳)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={1000000}
-                    value={form.admissionFeeAmount}
-                    onChange={(e) => {
-                      setFeeManuallyEdited(true);
-                      setForm((p) => ({ ...p, admissionFeeAmount: e.target.value }));
-                    }}
-                    placeholder={tx(language, 'e.g. 1500', 'যেমন: ১৫০০')}
-                    className="w-full h-11 px-3.5 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold font-mono-num text-[#050505] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#050505] mb-1">
-                    {tx(language, 'Payment Status', 'পরিশোধের অবস্থা')}
-                  </label>
-                  <select
-                    value={form.admissionFeeStatus}
-                    onChange={(e) => {
-                      const next = e.target.value as AdmissionFeeStatus;
-                      setForm((p) => ({
-                        ...p,
-                        admissionFeeStatus: next,
-                        ...(next !== 'partial' ? { admissionFeePaidAmount: '' } : {}),
-                      }));
-                      clearFieldError('admissionFeePaidAmount');
-                    }}
-                    className="w-full h-11 px-3.5 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold text-[#050505] focus:outline-none"
-                  >
-                    <option value="unpaid">{tx(language, 'Unpaid', 'অপরিশোধিত')}</option>
-                    <option value="partial">{tx(language, 'Partial', 'আংশিক পরিশোধিত')}</option>
-                    <option value="paid">{tx(language, 'Paid', 'পরিশোধিত')}</option>
-                  </select>
-                </div>
-
-                {form.admissionFeeStatus === 'partial' ? (
-                  <div>
-                    <label className="block text-xs font-bold text-amber-900 mb-1">
-                      {tx(language, 'Paid Amount (৳)', 'জমাকৃত টাকা (৳)')}{' '}
-                      <span className="text-rose-600 font-extrabold">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={numericFeeAmt || 1000000}
-                      value={form.admissionFeePaidAmount}
-                      onChange={(e) => {
-                        setForm((p) => ({ ...p, admissionFeePaidAmount: e.target.value }));
-                        clearFieldError('admissionFeePaidAmount');
-                      }}
-                      placeholder={tx(language, 'Enter paid amount', 'জমাকৃত টাকা লিখুন')}
-                      className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold font-mono-num focus:outline-none ${
-                        validationErrors.admissionFeePaidAmount
-                          ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
-                          : 'bg-white border border-amber-300 focus:border-amber-500 text-[#050505]'
-                      }`}
-                    />
-                    {validationErrors.admissionFeePaidAmount && (
-                      <p className="text-[11px] font-bold text-rose-600 mt-1">
-                        {validationErrors.admissionFeePaidAmount}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex flex-col justify-end">
-                    <div className="h-11 px-3.5 rounded-xl bg-white/80 border border-emerald-200 flex items-center justify-between text-xs font-bold">
-                      <span className="text-slate-600">{tx(language, 'Balance Due:', 'বকেয়া:')}</span>
-                      <span
-                        className={`font-mono-num ${
-                          liveFeeDue > 0 ? 'text-rose-600' : 'text-emerald-700'
-                        }`}
-                      >
-                        ৳{fmtDigits(liveFeeDue, language)}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ============================================================ */}
             {/* SUPPORTING DOCUMENTS (BIRTH CERT & PARENTS NID UPLOAD)       */}
             {/* ============================================================ */}
             <DocumentUploadSection
@@ -1785,7 +1664,7 @@ export const AdmissionPage: React.FC = () => {
                           >
                             {adm.status === 'approved'
                               ? tx(language, 'Approved & Enrolled', 'অনুমোদিত ও ভর্তি সম্পন্ন')
-                              : tx(language, 'Pending Review', 'অনুমোদনের অপেক্ষায়')}
+                              : tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')}
                           </span>
                           {flagged && (
                             <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1">
@@ -1873,7 +1752,7 @@ export const AdmissionPage: React.FC = () => {
                           </p>
                         )}
 
-                        {feeAmt > 0 && (
+                        {adm.status === 'approved' && (feeAmt > 0 || feePaid > 0) && (
                           <div className="flex items-center gap-2 flex-wrap mt-1">
                             <span
                               className={`px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num ${
@@ -1885,7 +1764,11 @@ export const AdmissionPage: React.FC = () => {
                               }`}
                             >
                               {tx(language, 'Admission Fee:', 'ভর্তি ফি:')} ৳
-                              {fmtDigits(feeAmt, language)} ·{' '}
+                              {fmtDigits(
+                                Math.max(0, feeAmt - (adm.admissionFeeDiscount ?? 0)),
+                                language
+                              )}{' '}
+                              ·{' '}
                               {feeStatus === 'paid'
                                 ? tx(language, 'Paid', 'পরিশোধিত')
                                 : feeStatus === 'partial'
@@ -1895,7 +1778,25 @@ export const AdmissionPage: React.FC = () => {
                                       `আংশিক (৳${fmtDigits(feePaid, 'bn')} জমা)`
                                     )
                                   : tx(language, 'Unpaid', 'অপরিশোধিত')}
+                              {adm.admissionFeePaymentMethod && feePaid > 0
+                                ? ` · ${adm.admissionFeePaymentMethod}`
+                                : ''}
                             </span>
+                            {adm.admissionFeeReceiptNo && (() => {
+                              const matchedReceipt = fees.find(
+                                (f) => f.receiptNo === adm.admissionFeeReceiptNo
+                              );
+                              return matchedReceipt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void openAdmissionReceiptPreview(matchedReceipt)}
+                                  className="px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-50 text-[11px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <Receipt className="w-3 h-3" />
+                                  {adm.admissionFeeReceiptNo}
+                                </button>
+                              ) : null;
+                            })()}
                           </div>
                         )}
 
@@ -2418,41 +2319,6 @@ export const AdmissionPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-[#65676B] mb-1">
-                    {tx(language, 'Admission Fee (৳)', 'ভর্তি ফি (৳)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={reviewForm.admissionFeeAmount}
-                    onChange={(e) =>
-                      setReviewForm((p) => ({ ...p, admissionFeeAmount: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#65676B] mb-1">
-                    {tx(language, 'Fee Status', 'ফি অবস্থা')}
-                  </label>
-                  <select
-                    value={reviewForm.admissionFeeStatus}
-                    onChange={(e) =>
-                      setReviewForm((p) => ({
-                        ...p,
-                        admissionFeeStatus: e.target.value as AdmissionFeeStatus,
-                      }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-                  >
-                    <option value="unpaid">{tx(language, 'Unpaid', 'অপরিশোধিত')}</option>
-                    <option value="partial">{tx(language, 'Partial', 'আংশিক')}</option>
-                    <option value="paid">{tx(language, 'Paid', 'পরিশোধিত')}</option>
-                  </select>
-                </div>
-
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-[#65676B] mb-1">
                     {tx(language, 'Address', 'ঠিকানা')}
@@ -2541,6 +2407,39 @@ export const AdmissionPage: React.FC = () => {
         )}
         onPrint={() => window.print()}
         onClose={() => setPdfPreviewOpen(false)}
+      />
+
+      {/* Generated Admission Fee Payment Receipt Preview & PDF Download Modal */}
+      <UniversalDocumentPreviewModal
+        open={receiptPreview.open}
+        title={tx(language, 'Admission Fee Payment Receipt', 'ভর্তি ফি পরিশোধের রসিদ')}
+        subtitle={
+          receiptPreview.receipt
+            ? `${receiptPreview.receipt.receiptNo} · ${receiptPreview.receipt.studentName} · ৳${fmtDigits(receiptPreview.receipt.amount, language)} (${receiptPreview.receipt.paymentMethod})`
+            : ''
+        }
+        orientationBadge="OFFICIAL RECEIPT"
+        imageDataUrl={receiptPreview.imageDataUrl}
+        filename={
+          receiptPreview.receipt
+            ? `Admission_Fee_Receipt_${receiptPreview.receipt.receiptNo}.png`
+            : 'Admission_Fee_Receipt.png'
+        }
+        loading={receiptPreview.loading}
+        onDownloadPdf={() => {
+          if (receiptPreview.receipt) {
+            void handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);
+          }
+        }}
+        downloadPdfLabel={tx(
+          language,
+          'Download Admission Fee Receipt (PDF)',
+          'ভর্তি ফি রসিদ ডাউনলোড করুন (PDF)'
+        )}
+        onPrint={() => window.print()}
+        onClose={() =>
+          setReceiptPreview({ open: false, receipt: null, imageDataUrl: null, loading: false })
+        }
       />
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />

@@ -52,9 +52,6 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
   const cluster = stripRangpurFromAddress(
     isBn ? settings.clusterBn || 'কাদিহাট' : settings.cluster || 'Kadihat'
   );
-  const unionWard = stripRangpurFromAddress(
-    isBn ? settings.unionWardBn || '১নং ধর্মগড়' : settings.unionWard || 'No. 1 Dharmagarh'
-  );
   const schoolType = isBn
     ? settings.schoolTypeBn || 'কিন্ডারগার্টেন'
     : settings.schoolType || 'Kindergarten';
@@ -104,8 +101,8 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
       value: cluster,
     },
     {
-      label: isBn ? 'ইউনিয়ন/ওয়ার্ড' : 'Union/Ward',
-      value: unionWard,
+      label: isBn ? 'ঠিকানা' : 'Address',
+      value: officialMeta.addressLine,
     },
     {
       label: isBn ? 'বিদ্যালয়ের ধরন' : 'School Type',
@@ -169,10 +166,10 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
           </div>
           <div className="col-span-2 pt-1.5 border-t border-[#E4E6EB]/70">
             <p className="text-[11px] font-medium text-[#65676B]">
-              {isBn ? 'অবস্থান (ইউনিয়ন, ক্লাস্টার, উপজেলা, জেলা)' : 'Location'}
+              {isBn ? 'ঠিকানা' : 'Address'}
             </p>
             <p className="font-semibold text-[#050505] leading-snug mt-0.5">
-              {[unionWard, cluster, upazila, district].filter(Boolean).join(', ')}
+              {officialMeta.addressLine}
             </p>
           </div>
           <div className="pt-1.5 border-t border-[#E4E6EB]/70">
@@ -225,8 +222,11 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
             <h2 className="text-base sm:text-lg font-extrabold text-[#050505] leading-snug mt-0.5">
               {primaryName}
             </h2>
-            <p className="text-[11px] sm:text-xs font-medium text-[#475569] font-mono-num mt-0.5 leading-snug">
-              {officialMeta.estdLabel} · {officialMeta.codesLine}
+            <p className="text-[11px] sm:text-xs font-medium text-[#475569] mt-0.5 leading-snug">
+              {officialMeta.locationLine}
+            </p>
+            <p className="text-[11px] sm:text-xs font-medium text-[#65676B] font-mono-num leading-snug">
+              {officialMeta.codesLine}
             </p>
           </div>
         </div>
@@ -335,7 +335,7 @@ export const OfficialSchoolProfileCard: React.FC<OfficialSchoolProfileCardProps>
               </span>
               <span className="flex items-center justify-end gap-1 mt-0.5">
                 <MapPin className="w-3 h-3" />
-                {upazila}, {district}
+                {officialMeta.addressLine}
               </span>
             </div>
           </div>

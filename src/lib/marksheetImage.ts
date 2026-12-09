@@ -9,9 +9,9 @@ import {
   localizeExamName,
   mergeAndRecalculateTabulationResults,
   normalizeExamKey,
+  normalizeOfficialSchoolAddress,
   resolveAssignedClassTeacher,
   resolveSchoolLogoUrl,
-  stripRangpurFromAddress,
 } from './utils';
 import { downloadUniversalDataUrl } from './universalDownload';
 import type {
@@ -282,7 +282,17 @@ export function buildMarksheetRecordFromLocal(
     motherNameBn: student?.motherNameBn || '',
     rollNumber: resolvedResult.rollNumber || student?.rollNumber || '',
     section: student?.section || 'A',
-    studentAvatarUrl: student?.avatarUrl || '',
+    studentAvatarUrl: (() => {
+      const sAny = student as unknown as Record<string, unknown> | undefined;
+      return String(
+        student?.avatarUrl ||
+          sAny?.photo ||
+          sAny?.photoUrl ||
+          sAny?.image ||
+          sAny?.avatar ||
+          ''
+      ).trim();
+    })(),
     subjects: resolvedResult.subjects || [],
     totalMarks: Number(resolvedResult.totalMarks || 0),
     obtainedTotal: Number(resolvedResult.obtainedTotal || 0),
@@ -294,10 +304,12 @@ export function buildMarksheetRecordFromLocal(
     schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
     eiin: '',
     schoolCode: settings.schoolCode || '491957',
-    emisCode: settings.emisCode || '00702040143',
+    emisCode:
+      !settings.emisCode || settings.emisCode === '00702040143'
+        ? '0070240143'
+        : settings.emisCode,
     establishedYear: settings.establishedYear || '2024',
-    address:
-      stripRangpurFromAddress(settings.address) || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+    address: normalizeOfficialSchoolAddress(settings.address),
     schoolLogoUrl: resolveSchoolLogoUrl(settings.schoolLogoUrl),
     headteacherName: settings.headteacherName || '',
     headteacherNameBn: settings.headteacherNameBn || '',
@@ -464,11 +476,7 @@ export async function renderMarksheetToPngDataUrl(
     ctx.fillText(truncateText(ctx, record.schoolNameBn, 1000), W / 2 + 30, y + 74);
   }
 
-  const cleanAddress =
-    stripRangpurFromAddress(record.address) ||
-    (language === 'bn'
-      ? '১নং ধর্মগড়, রানীসংকৈল, ঠাকুরগাঁও'
-      : 'No. 1 Dharmagarh, Ranishankail, Thakurgaon');
+  const cleanAddress = normalizeOfficialSchoolAddress(record.address);
   const estdYear = record.establishedYear || '2024';
   const estdText =
     language === 'bn'

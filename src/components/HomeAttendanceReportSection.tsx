@@ -17,10 +17,13 @@ import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import {
   compareRollAsc,
+  evaluateAttendanceCutoffState,
   formatDateDMY,
   formatDisplayMobile,
+  formatTime12h,
   getCurrentHHMM,
   getTodayISO,
+  isSchoolHolidayDate,
   normalizeLocalDateISO,
   parseTimeToMinutes,
   sanitizeTelHref,
@@ -53,7 +56,7 @@ type DayAttendanceStatus =
  * Classifies an attendance record strictly by check-in time vs school time rules:
  * - On Time (present): inTime <= lateThresholdTime (or authorized Bypass Present)
  * - Late (late): lateThresholdTime < inTime <= attendanceCutoffTime
- * - Absent (absent): inTime > attendanceCutoffTime (without Bypass Present) or explicitly absent
+ * - Absent (absent): inTime > attendanceCutoffTime (when schedule is valid and without Bypass Present) or explicitly absent
  */
 export function classifyAttendanceByTime(
   rec: Pick<AttendanceRecord, 'status' | 'inTime' | 'isBypassPresent'>,
@@ -68,11 +71,14 @@ export function classifyAttendanceByTime(
 
   const inMin = parseTimeToMinutes(rec.inTime || '');
   if (inMin !== null) {
+    const startMin = parseTimeToMinutes(settings.attendanceStartTime || '08:00');
     const lateThresholdMin =
       parseTimeToMinutes(settings.lateThresholdTime || '08:30') ?? 8 * 60 + 30;
-    const cutoffMin = parseTimeToMinutes(settings.attendanceCutoffTime || '10:00') ?? 10 * 60;
+    const cutoffMin = parseTimeToMinutes(settings.attendanceCutoffTime || '10:30');
     const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
-    if (cutoffEnabled && inMin > cutoffMin) return 'absent';
+    const hasValidCutoff =
+      cutoffEnabled && cutoffMin !== null && (startMin === null || cutoffMin > startMin);
+    if (hasValidCutoff && inMin > cutoffMin) return 'absent';
     if (inMin > lateThresholdMin) return 'late';
     return 'present';
   }
@@ -86,11 +92,6 @@ function parseLocalDate(dateISO: string): Date | null {
   if (!y || !m || !d) return null;
   const dt = new Date(y, m - 1, d);
   return Number.isNaN(dt.getTime()) ? null : dt;
-}
-
-function isFridayISO(dateISO: string): boolean {
-  const dt = parseLocalDate(dateISO);
-  return dt !== null && dt.getDay() === 5;
 }
 
 function pad2(n: number): string {
@@ -236,7 +237,19 @@ function resolvePersonDayStatus(
     }
   }
 
+  const holidayCheck = isSchoolHolidayDate(dateISO, settings.schoolHolidays);
+
   if (bestRec) {
+    // If cutoff was later extended on the same day or today was added as a holiday,
+    // don't show a stale auto-absent entry as Absent.
+    if (bestRec.isAutoAbsent && bestStatus === 'absent') {
+      if (holidayCheck.isHoliday) {
+        return { dateISO, status: 'holiday', source: 'holiday' };
+      }
+      if (dateISO === todayISO && !isTodayPastCutoff) {
+        return { dateISO, status: 'pending', source: 'pending' };
+      }
+    }
     return {
       dateISO,
       status: bestStatus,
@@ -244,34 +257,33 @@ function resolvePersonDayStatus(
       outTime: bestRec.outTime,
       isBypassPresent: bestRec.isBypassPresent,
       bypassReason: bestRec.bypassReason,
-      source: 'attendance',
+      source: bestRec.isAutoAbsent && bestStatus === 'absent' ? 'auto_absent' : 'attendance',
     };
   }
 
-  if (person.kind === 'staff') {
-    const matchedLeave = approvedLeaves.find((lv) => {
-      const start = normalizeLocalDateISO(lv.startDate);
-      const end = normalizeLocalDateISO(lv.endDate || lv.startDate);
-      if (!start || dateISO < start || dateISO > end) return false;
-      if (lv.applicantId && person.matchIds.has(lv.applicantId)) return true;
-      if (
-        lv.applicantName &&
-        lv.applicantName.trim().toLowerCase() === person.matchNameLower
-      ) {
-        return true;
-      }
-      return false;
-    });
-    if (matchedLeave) {
-      return {
-        dateISO,
-        status: 'leave',
-        source: 'leave',
-      };
+  // Approved Leave applies to BOTH staff and students
+  const matchedLeave = approvedLeaves.find((lv) => {
+    const start = normalizeLocalDateISO(lv.startDate);
+    const end = normalizeLocalDateISO(lv.endDate || lv.startDate);
+    if (!start || dateISO < start || dateISO > end) return false;
+    if (lv.applicantId && person.matchIds.has(lv.applicantId)) return true;
+    if (
+      lv.applicantName &&
+      lv.applicantName.trim().toLowerCase() === person.matchNameLower
+    ) {
+      return true;
     }
+    return false;
+  });
+  if (matchedLeave) {
+    return {
+      dateISO,
+      status: 'leave',
+      source: 'leave',
+    };
   }
 
-  if (isFridayISO(dateISO)) {
+  if (holidayCheck.isHoliday) {
     return {
       dateISO,
       status: 'holiday',
@@ -368,12 +380,17 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const [absentFilter, setAbsentFilter] = useState<AbsentListFilter>('all');
   const [absentSearch, setAbsentSearch] = useState<string>('');
 
-  const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
-  const lateThresholdStr = settings.lateThresholdTime || '08:30';
-  const cutoffTimeStr = settings.attendanceCutoffTime || '10:00';
-  const cutoffMinutes = parseTimeToMinutes(cutoffTimeStr) ?? 10 * 60;
-  const liveNowMinutes = parseTimeToMinutes(liveHHMM) ?? 9 * 60;
-  const isTodayPastCutoff = cutoffEnabled && liveNowMinutes > cutoffMinutes;
+  const cutoffState = useMemo(
+    () => evaluateAttendanceCutoffState(settings, liveHHMM),
+    [settings, liveHHMM]
+  );
+  const lateThresholdStr = formatTime12h(settings.lateThresholdTime || '08:30');
+  const cutoffTimeStr = formatTime12h(cutoffState.cutoffTimeStr || '10:30');
+  const isTodayPastCutoff = cutoffState.isPastCutoff;
+  const todayHolidayInfo = useMemo(
+    () => isSchoolHolidayDate(todayISO, settings.schoolHolidays),
+    [todayISO, settings.schoolHolidays]
+  );
 
   const fmtNum = (val: number | string) => fmtDigits(val, language);
 
@@ -429,15 +446,15 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const workingDatesDesc = useMemo(() => {
     const set = new Set<string>();
     for (const d of schoolActiveDates) {
-      if (d < todayISO && !isFridayISO(d)) {
+      if (d < todayISO && !isSchoolHolidayDate(d, settings.schoolHolidays).isHoliday) {
         set.add(d);
       }
     }
-    if (!isFridayISO(todayISO) && isTodayPastCutoff) {
+    if (!todayHolidayInfo.isHoliday && isTodayPastCutoff) {
       set.add(todayISO);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [isTodayPastCutoff, schoolActiveDates, todayISO]);
+  }, [isTodayPastCutoff, schoolActiveDates, settings.schoolHolidays, todayHolidayInfo.isHoliday, todayISO]);
 
   // Helper to construct match descriptors for any staff member or student
   const buildStaffPerson = (st: StaffMember): SelectedPersonInfo => {
@@ -1765,13 +1782,19 @@ export const HomeAttendanceReportSection: React.FC = () => {
             )}
           </div>
 
-          {isFridayISO(todayISO) && todayAbsenceList.length === 0 ? (
+          {todayHolidayInfo.isHoliday && todayAbsenceList.length === 0 ? (
             <div className="p-6 text-center text-xs sm:text-sm text-emerald-700 font-bold">
-              {tx(
-                language,
-                'Today is Friday — Weekly School Holiday. No absences recorded.',
-                'আজ শুক্রবার — সাপ্তাহিক বিদ্যালয় ছুটি। কোনো অনুপস্থিতি নেই।'
-              )}
+              {todayHolidayInfo.isFriday
+                ? tx(
+                    language,
+                    'Today is Friday — Weekly School Holiday. No absences recorded.',
+                    'আজ শুক্রবার — সাপ্তাহিক বিদ্যালয় ছুটি। কোনো অনুপস্থিতি নেই।'
+                  )
+                : tx(
+                    language,
+                    'Today is a Configured School Holiday. Auto-Absence is paused and no absences are recorded.',
+                    'আজ বিদ্যালয়ের নির্ধারিত ছুটির দিন। স্বয়ংক্রিয় অনুপস্থিতি বন্ধ রয়েছে এবং কোনো অনুপস্থিতি নেই।'
+                  )}
             </div>
           ) : !isTodayPastCutoff && todayAbsenceList.length === 0 ? (
             <div className="p-6 text-center space-y-1">

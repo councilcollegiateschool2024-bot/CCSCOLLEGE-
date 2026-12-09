@@ -212,7 +212,7 @@ service cloud.firestore {
           'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
           'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
           'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-          'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'overtimeEnabled',
+          'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
           'headteacherName', 'headteacherNameBn',
           'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
           'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure',
@@ -260,6 +260,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'standardOutTime', 10)
         && isValidOptionalString(data, 'attendanceCutoffTime', 10)
         && isValidOptionalBool(data, 'attendanceCutoffEnabled')
+        && (!('schoolHolidays' in data) || (data.schoolHolidays is list && data.schoolHolidays.size() <= 120))
         && isValidOptionalBool(data, 'overtimeEnabled')
         && isValidOptionalString(data, 'headteacherName', 120)
         && isValidOptionalString(data, 'headteacherNameBn', 120)
@@ -414,7 +415,7 @@ service cloud.firestore {
           'date', 'targetType', 'targetId', 'targetName', 'className', 'rollNumber',
           'roleType', 'status', 'inTime', 'outTime', 'workMinutes', 'overtimeMinutes',
           'lat', 'lng', 'distanceMeters', 'withinGeofence',
-          'isBypassPresent', 'bypassReason', 'bypassMarkedByName',
+          'isAutoAbsent', 'isBypassPresent', 'bypassReason', 'bypassMarkedByName',
           'markedBy', 'schoolId', 'createdAt', 'updatedAt'
         ])
         && data.date is string && data.date.size() == 10
@@ -437,6 +438,7 @@ service cloud.firestore {
         && isValidOptionalNumber(data, 'lng')
         && isValidOptionalNumber(data, 'distanceMeters')
         && isValidOptionalBool(data, 'withinGeofence')
+        && isValidOptionalBool(data, 'isAutoAbsent')
         && isValidOptionalBool(data, 'isBypassPresent')
         && isValidOptionalString(data, 'bypassReason', 300)
         && isValidOptionalString(data, 'bypassMarkedByName', 120);
@@ -449,8 +451,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'body', 'category', 'attachmentLabel', 'priority', 'status',
-          'authorName', 'authorRole', 'authorId', 'isPinned', 'schoolId',
-          'createdAt', 'updatedAt'
+          'authorName', 'authorRole', 'authorId', 'isPinned', 'likedBy', 'likesCount',
+          'schoolId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
@@ -464,7 +466,9 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && isValidOptionalString(data, 'attachmentLabel', 160)
-        && isValidOptionalBool(data, 'isPinned');
+        && isValidOptionalBool(data, 'isPinned')
+        && (!('likedBy' in data) || (data.likedBy is list && data.likedBy.size() <= 500 && (data.likedBy.size() == 0 || data.likedBy[0] is string)))
+        && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 500));
     }
 
     function isValidAdmission(data) {
@@ -852,7 +856,7 @@ service cloud.firestore {
           'examKey', 'examName', 'session', 'startTime', 'endTime', 'status', 'rows',
           'createdBy', 'createdByName', 'submittedAt',
           'headteacherApprovedBy', 'headteacherApprovedByName', 'headteacherApprovedAt',
-          'schoolId', 'createdAt', 'updatedAt'
+          'likedBy', 'likesCount', 'schoolId', 'createdAt', 'updatedAt'
         ])
         && data.examKey in ['tutorial', 'first_terminal', 'second_terminal', 'pre_test', 'annual']
         && data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 140
@@ -867,6 +871,8 @@ service cloud.firestore {
         && isValidOptionalString(data, 'headteacherApprovedBy', 128)
         && isValidOptionalString(data, 'headteacherApprovedByName', 140)
         && isValidOptionalString(data, 'headteacherApprovedAt', 40)
+        && (!('likedBy' in data) || (data.likedBy is list && data.likedBy.size() <= 500 && (data.likedBy.size() == 0 || data.likedBy[0] is string)))
+        && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 500))
         && data.schoolId == 'ccs_main'
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -994,11 +1000,11 @@ service cloud.firestore {
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
             'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'overtimeEnabled',
+            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',
             'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
             'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure',
-            'classTeachers', 'updatedBy', 'updatedAt'
+            'classTeachers', 'googleDriveBackupUrl', 'googleDriveLastSyncAt', 'updatedBy', 'updatedAt'
           ])) ||
           // Action 2: Assistant Teachers, Headteacher & Admin configure Exam Total Mark & Pass Mark settings
           (isTeacherOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1106,10 +1112,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Check-out / Out-time recording
+          // Action 1: Check-in / Check-out / Status update by authorized staff
           (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'outTime', 'workMinutes', 'overtimeMinutes', 'status', 'lat', 'lng',
-            'distanceMeters', 'withinGeofence', 'updatedAt'
+            'inTime', 'outTime', 'workMinutes', 'overtimeMinutes', 'status', 'isAutoAbsent',
+            'lat', 'lng', 'distanceMeters', 'withinGeofence', 'updatedAt'
           ])) ||
           // Action 2: Admin / Headteacher correction or Bypass Present with mandatory reason
           (isAdmin()
@@ -1118,7 +1124,7 @@ service cloud.firestore {
               (incoming().get('bypassReason', '') is string && incoming().get('bypassReason', '').size() >= 2)
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'inTime', 'outTime', 'workMinutes', 'overtimeMinutes',
+              'status', 'inTime', 'outTime', 'workMinutes', 'overtimeMinutes', 'isAutoAbsent',
               'isBypassPresent', 'bypassReason', 'bypassMarkedByName', 'markedBy', 'updatedAt'
             ]))
         );
@@ -1141,11 +1147,33 @@ service cloud.firestore {
         && isValidNotice(incoming())
         && incoming().authorId == existing().authorId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'body', 'category', 'attachmentLabel', 'priority', 'status', 'isPinned', 'updatedAt'
-        ])
-        && (existing().authorId == request.auth.uid || isAdmin());
+        && (
+          // Action 1: Author or Admin updates notice content/status
+          (incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'body', 'category', 'attachmentLabel', 'priority', 'status', 'isPinned', 'updatedAt'
+            ])
+            && (existing().authorId == request.auth.uid || isAdmin()))
+          ||
+          // Action 2: Any verified logged-in user toggles their own Like/Unlike without altering updatedAt
+          (incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'likesCount'])
+            && incoming().likedBy is list
+            && incoming().likesCount is number
+            && incoming().likesCount == incoming().likedBy.size()
+            && (
+              (!('likedBy' in existing()) && incoming().likedBy.size() == 1 && request.auth.uid in incoming().likedBy)
+              || ('likedBy' in existing()
+                && ((!(request.auth.uid in existing().likedBy)
+                      && request.auth.uid in incoming().likedBy
+                      && incoming().likedBy.size() == existing().likedBy.size() + 1
+                      && incoming().likedBy.hasAll(existing().likedBy))
+                    || (request.auth.uid in existing().likedBy
+                      && !(request.auth.uid in incoming().likedBy)
+                      && incoming().likedBy.size() == existing().likedBy.size() - 1
+                      && existing().likedBy.hasAll(incoming().likedBy))))
+            ))
+        );
       allow delete: if isVerified() && isValidId(noticeId) && (existing().authorId == request.auth.uid || isAdmin());
     }
 
@@ -1495,21 +1523,42 @@ service cloud.firestore {
         && isValidExamRoutineSheet(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
           // Action 1: Save draft or submit for Headteacher approval (cannot self-publish without Headteacher)
-          (incoming().status in ['draft', 'pending_headteacher']
+          (incoming().updatedAt == request.time
+            && incoming().status in ['draft', 'pending_headteacher']
             && isTeacherOrAbove()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'examName', 'startTime', 'endTime', 'status', 'rows', 'submittedAt', 'updatedAt'
             ])) ||
           // Action 2: Headteacher reviews, optionally edits, and Approves & Publishes
-          (incoming().status == 'published'
+          (incoming().updatedAt == request.time
+            && incoming().status == 'published'
             && isHeadteacher()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'examName', 'startTime', 'endTime', 'status', 'rows', 'submittedAt',
               'headteacherApprovedBy', 'headteacherApprovedByName', 'headteacherApprovedAt', 'updatedAt'
-            ]))
+            ])) ||
+          // Action 3: Any verified logged-in user toggles their own Like/Unlike on a published routine without altering updatedAt
+          (existing().status == 'published'
+            && incoming().status == 'published'
+            && incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'likesCount'])
+            && incoming().likedBy is list
+            && incoming().likesCount is number
+            && incoming().likesCount == incoming().likedBy.size()
+            && (
+              (!('likedBy' in existing()) && incoming().likedBy.size() == 1 && request.auth.uid in incoming().likedBy)
+              || ('likedBy' in existing()
+                && ((!(request.auth.uid in existing().likedBy)
+                      && request.auth.uid in incoming().likedBy
+                      && incoming().likedBy.size() == existing().likedBy.size() + 1
+                      && incoming().likedBy.hasAll(existing().likedBy))
+                    || (request.auth.uid in existing().likedBy
+                      && !(request.auth.uid in incoming().likedBy)
+                      && incoming().likedBy.size() == existing().likedBy.size() - 1
+                      && existing().likedBy.hasAll(incoming().likedBy))))
+            ))
         );
       allow delete: if isVerified()
         && isValidId(sheetId)

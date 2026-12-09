@@ -5,7 +5,6 @@ import {
   CalendarCheck,
   CheckCircle2,
   Clock,
-  FileBadge,
   FileSpreadsheet,
   GraduationCap,
   Megaphone,
@@ -18,6 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
+import { getPublishedSheetSortKey } from '../../lib/examRoutineUtils';
 import { fmtDigits, localizeClassName, localizeStatus, tx } from '../../lib/i18n';
 import {
   calculateStudentFeeSummary,
@@ -29,8 +29,9 @@ import {
   getUiText,
 } from '../../lib/utils';
 import { HomeExamScheduleSection } from '../HomeExamScheduleSection';
-import { HomeExamRoutineSection } from '../HomeExamRoutineSection';
-import type { SubPageId, TabId } from '../../types';
+import { PublishedExamRoutinePostCard } from '../HomeExamRoutineSection';
+import { NoticePostLikeBar } from '../NoticePostLikeBar';
+import type { MasterExamRoutineRecord, NoticeRecord, SubPageId, TabId } from '../../types';
 
 interface HomeTabProps {
   onNavigateTab: (tab: TabId) => void;
@@ -198,13 +199,64 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     );
   };
 
-  const publishedNotices = useMemo(
-    () =>
-      notices
-        .filter((n) => n.status === 'published')
-        .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned))),
-    [notices]
-  );
+  const toSortableIso = (ts: unknown): string => {
+    if (!ts) return '';
+    if (typeof ts === 'string') {
+      const parsed = Date.parse(ts);
+      return Number.isNaN(parsed) ? ts : new Date(parsed).toISOString();
+    }
+    if (typeof ts === 'object') {
+      const anyTs = ts as { toDate?: () => Date; seconds?: number };
+      if (typeof anyTs.toDate === 'function') {
+        try {
+          return anyTs.toDate().toISOString();
+        } catch {
+          return '';
+        }
+      }
+      if (typeof anyTs.seconds === 'number') {
+        return new Date(anyTs.seconds * 1000).toISOString();
+      }
+    }
+    return '';
+  };
+
+  type NoticeBoardFeedItem =
+    | { kind: 'notice'; id: string; sortIso: string; notice: NoticeRecord }
+    | { kind: 'exam_routine'; id: string; sortIso: string; sheet: MasterExamRoutineRecord };
+
+  // Unified chronological Notice Board feed (Notices + Announcements + Published Exam Routines)
+  // Sorted strictly newest-first by latest updatedAt / publishedAt timestamp descending
+  const noticeBoardFeed = useMemo<NoticeBoardFeedItem[]>(() => {
+    const items: NoticeBoardFeedItem[] = [];
+
+    for (const notice of notices) {
+      if (notice.status !== 'published') continue;
+      const updatedIso = toSortableIso(notice.updatedAt);
+      const createdIso = toSortableIso(notice.createdAt);
+      const sortIso = updatedIso > createdIso ? updatedIso : createdIso;
+      items.push({
+        kind: 'notice',
+        id: `notice:${notice.id}`,
+        sortIso,
+        notice,
+      });
+    }
+
+    for (const sheet of examRoutineSheets) {
+      if (sheet.status !== 'published' || !Array.isArray(sheet.rows) || sheet.rows.length === 0) {
+        continue;
+      }
+      items.push({
+        kind: 'exam_routine',
+        id: `exam_routine:${sheet.id}`,
+        sortIso: getPublishedSheetSortKey(sheet),
+        sheet,
+      });
+    }
+
+    return items.sort((a, b) => b.sortIso.localeCompare(a.sortIso));
+  }, [examRoutineSheets, notices]);
 
   // Student Personal Self-Service Metrics (strictly scoped to own linked student record)
   const studentSelfService = useMemo(() => {
@@ -245,138 +297,138 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   };
 
   // ============================================================================
-  // SHARED OFFICIAL NOTICES FEED (Used by all roles)
+  // SHARED FACEBOOK-STYLE NOTICE BOARD FEED (Notices + Published Exam Routines)
   // ============================================================================
-  const renderNoticesFeed = () => (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between px-1">
-        <h2 className="text-base font-bold text-[#050505]">{t.recentNotices}</h2>
+  const renderNoticeBoardFeed = () => (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between px-1 pt-1">
+        <h2 className="text-base font-extrabold text-[#050505] inline-flex items-center gap-2">
+          <Megaphone className="w-4 h-4 text-[#1877F2]" />
+          <span>{tx(language, 'Notice Board', 'নোটিশ বোর্ড')}</span>
+        </h2>
         <button
           type="button"
           onClick={() => onOpenSubPage('notices')}
-          className="text-sm font-semibold text-[#1877F2] hover:underline"
+          className="text-xs sm:text-sm font-semibold text-[#1877F2] hover:underline"
         >
           {tx(language, 'See all', 'সব দেখুন')}
         </button>
       </div>
 
-      {publishedNotices.length === 0 ? (
+      {noticeBoardFeed.length === 0 ? (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-8 text-center">
           <p className="text-sm font-semibold text-[#050505]">
-            {tx(language, 'No published notices yet', 'এখনো কোনো নোটিশ প্রকাশিত হয়নি')}
+            {tx(language, 'No posts on the Notice Board yet', 'নোটিশ বোর্ডে এখনো কোনো পোস্ট নেই')}
           </p>
           <p className="text-xs text-[#65676B] mt-1">
             {tx(
               language,
-              'Announcements posted by Teachers, Admin, or Headteacher will appear here.',
-              'শিক্ষক, অ্যাডমিন বা প্রধান শিক্ষকের প্রকাশিত নোটিশ এখানে দেখা যাবে।'
+              'Published notices, announcements, and exam routines will automatically appear here newest-first.',
+              'প্রকাশিত নোটিশ, ঘোষণা এবং পরীক্ষার রুটিন স্বয়ংক্রিয়ভাবে সবার উপরে এখানে দেখা যাবে।'
             )}
           </p>
         </div>
       ) : (
-        publishedNotices.slice(0, 8).map((notice) => (
-          <article
-            key={notice.id}
-            className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
-          >
-            {/* Post Header */}
-            <div className="px-4 pt-4 pb-2 flex items-start gap-3">
-              <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
-                <img
-                  src={schoolLogoUrl}
-                  alt={getOfficialPrintableMeta(settings).primaryName}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full rounded-full object-contain"
-                />
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-sm font-bold text-[#050505]">
-                    {getOfficialPrintableMeta(settings).primaryName}
+        noticeBoardFeed.slice(0, 15).map((item) => {
+          if (item.kind === 'exam_routine') {
+            return <PublishedExamRoutinePostCard key={item.id} sheet={item.sheet} />;
+          }
+
+          const { notice } = item;
+          return (
+            <article
+              key={item.id}
+              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+            >
+              {/* Post Header */}
+              <div className="px-4 pt-4 pb-2 flex items-start gap-3">
+                <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
+                  <img
+                    src={schoolLogoUrl}
+                    alt={getOfficialPrintableMeta(settings).primaryName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full rounded-full object-contain"
+                  />
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-sm font-bold text-[#050505]">
+                      {getOfficialPrintableMeta(settings).primaryName}
+                    </span>
+                    {notice.isPinned && (
+                      <Pin
+                        className="w-3.5 h-3.5 text-[#1877F2] shrink-0"
+                        aria-label={tx(language, 'Pinned', 'পিন করা')}
+                      />
+                    )}
+                  </div>
+                  <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
+                    {getOfficialPrintableMeta(settings).locationLine}
+                  </p>
+                  <p className="text-[11px] font-medium text-[#65676B] font-mono-num leading-snug">
+                    {getOfficialPrintableMeta(settings).codesLine}
+                  </p>
+                  <div className="flex items-center gap-1.5 text-xs text-[#65676B] flex-wrap mt-0.5">
+                    <span>{notice.authorName}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{getRoleLabel(notice.authorRole as any, language)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatTimestamp(notice.updatedAt || notice.createdAt, language)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Post Body */}
+              <div className="px-4 py-2 space-y-2">
+                <h3 className="text-base font-bold text-[#050505] leading-snug">{notice.title}</h3>
+                <p className="text-sm text-[#050505]/90 leading-relaxed whitespace-pre-line">
+                  {notice.body}
+                </p>
+
+                <div className="pt-1 pb-1 flex items-center gap-2 text-xs text-[#65676B] flex-wrap">
+                  <span className="font-semibold text-[#1877F2]">
+                    {localizeNoticeCategory(notice.category)}
                   </span>
-                  {notice.isPinned && (
-                    <Pin
-                      className="w-3.5 h-3.5 text-[#1877F2] shrink-0"
-                      aria-label={tx(language, 'Pinned', 'পিন করা')}
-                    />
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      notice.priority === 'urgent'
+                        ? 'font-semibold text-[#E41E3F]'
+                        : notice.priority === 'important'
+                          ? 'font-semibold text-amber-700'
+                          : 'text-[#65676B]'
+                    }
+                  >
+                    {notice.priority === 'urgent'
+                      ? tx(language, 'Urgent Notice', 'জরুরি নোটিশ')
+                      : notice.priority === 'important'
+                        ? tx(language, 'Important', 'গুরুত্বপূর্ণ')
+                        : tx(language, 'Official Notice', 'অফিসিয়াল নোটিশ')}
+                  </span>
+                  {notice.attachmentLabel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-[#050505] font-medium">
+                        <Paperclip className="w-3.5 h-3.5 text-[#65676B]" />
+                        {notice.attachmentLabel}
+                      </span>
+                    </>
                   )}
                 </div>
-                <p className="text-[11px] font-medium text-[#475569] font-mono-num leading-snug mt-0.5">
-                  {getOfficialPrintableMeta(settings).estdLabel} ·{' '}
-                  {getOfficialPrintableMeta(settings).codesLine}
-                </p>
-                <div className="flex items-center gap-1.5 text-xs text-[#65676B] flex-wrap mt-0.5">
-                  <span>{notice.authorName}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{getRoleLabel(notice.authorRole as any, language)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatTimestamp(notice.createdAt, language)}</span>
-                </div>
               </div>
-            </div>
 
-            {/* Post Body */}
-            <div className="px-4 py-2 space-y-2">
-              <h3 className="text-base font-bold text-[#050505] leading-snug">{notice.title}</h3>
-              <p className="text-sm text-[#050505]/90 leading-relaxed whitespace-pre-line">
-                {notice.body}
-              </p>
-
-              <div className="pt-1 flex items-center gap-2 text-xs text-[#65676B] flex-wrap">
-                <span className="font-semibold text-[#1877F2]">
-                  {localizeNoticeCategory(notice.category)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    notice.priority === 'urgent'
-                      ? 'font-semibold text-[#E41E3F]'
-                      : notice.priority === 'important'
-                        ? 'font-semibold text-amber-700'
-                        : 'text-[#65676B]'
-                  }
-                >
-                  {notice.priority === 'urgent'
-                    ? tx(language, 'Urgent Notice', 'জরুরি নোটিশ')
-                    : notice.priority === 'important'
-                      ? tx(language, 'Important', 'গুরুত্বপূর্ণ')
-                      : tx(language, 'Official Notice', 'অফিসিয়াল নোটিশ')}
-                </span>
-                {notice.attachmentLabel && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 text-[#050505] font-medium">
-                      <Paperclip className="w-3.5 h-3.5 text-[#65676B]" />
-                      {notice.attachmentLabel}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Post Footer */}
-            <div className="mt-2 px-2 py-1.5 border-t border-[#E4E6EB] grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                onClick={() => onOpenSubPage('notices')}
-                className="min-h-[40px] rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Megaphone className="w-4 h-4" />
-                {tx(language, 'Open Notice Board', 'নোটিশ বোর্ড খুলুন')}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenSubPage('exam_routine')}
-                className="min-h-[40px] rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <FileBadge className="w-4 h-4" />
-                {tx(language, 'Academic Schedule', 'পরীক্ষার রুটিন')}
-              </button>
-            </div>
-          </article>
-        ))
+              {/* Facebook-Style Like Bar */}
+              <NoticePostLikeBar
+                postType="notice"
+                postId={notice.id}
+                likedBy={notice.likedBy}
+                likesCount={notice.likesCount}
+              />
+            </article>
+          );
+        })
       )}
-    </div>
+    </section>
   );
 
   // ============================================================================
@@ -400,7 +452,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       >
         {renderPullRefreshIndicator()}
         <div className="space-y-4">
-        {/* Personal Student Profile & ID Card */}
+        {/* Personal Student Profile & ID Card (Summary Section Always First) */}
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -675,13 +727,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           </div>
         )}
 
-        {/* Official Published Examination Schedule & Routine (Directly Below Dashboard) */}
-        <HomeExamScheduleSection onOpenExamSchedule={() => onOpenSubPage('exam_routine')} />
-        <HomeExamRoutineSection
-          onOpenRoutine={() => onOpenSubPage('exam_routine')}
-          onOpenAdmitCard={() => onOpenSubPage('admit_card')}
-        />
-
         {/* Dedicated "My Fee" Quick Breakdown Card */}
         {studentSelfService && (
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
@@ -730,8 +775,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           </div>
         )}
 
-        {/* Official School Notices Feed */}
-        {renderNoticesFeed()}
+        {/* Notice Board Feed (Directly Below Summary Section) */}
+        {renderNoticeBoardFeed()}
+
+        {/* Official Published Examination Schedule */}
+        <HomeExamScheduleSection onOpenExamSchedule={() => onOpenSubPage('exam_routine')} />
         </div>
       </div>
     );
@@ -771,7 +819,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     >
       {renderPullRefreshIndicator()}
       <div className="space-y-4">
-      {/* Clean 2x2 KPI Summary Grid */}
+      {/* Clean 2x2 KPI Summary Grid (Always First on Home Dashboard) */}
       <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
@@ -870,15 +918,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
         </button>
       </div>
 
-      {/* Official Published Examination Schedule & Routine (Directly Below Dashboard) */}
-      <HomeExamScheduleSection onOpenExamSchedule={() => onOpenSubPage('exam_routine')} />
-      <HomeExamRoutineSection
-        onOpenRoutine={() => onOpenSubPage('exam_routine')}
-        onOpenAdmitCard={() => onOpenSubPage('admit_card')}
-      />
+      {/* Notice Board Feed (Directly Below Summary Section) */}
+      {renderNoticeBoardFeed()}
 
-      {/* Recent School Notices & Activity Feed */}
-      {renderNoticesFeed()}
+      {/* Official Published Examination Schedule */}
+      <HomeExamScheduleSection onOpenExamSchedule={() => onOpenSubPage('exam_routine')} />
       </div>
     </div>
   );

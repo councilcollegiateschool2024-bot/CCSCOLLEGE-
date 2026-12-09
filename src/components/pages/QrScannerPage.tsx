@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   Loader2,
+  MapPin,
   Printer,
   QrCode,
   RefreshCw,
@@ -25,6 +26,8 @@ import {
   buildStudentQrDownloadEntity,
   buildStudentQrPayload,
   downloadEntityQrPng,
+  OFFICIAL_SCHOOL_CODE,
+  parseAttendanceQrPayload,
 } from '../../lib/qrDownload';
 import {
   buildMarksheetRecordFromLocalQuery,
@@ -32,9 +35,14 @@ import {
   type MarksheetVerifyQuery,
 } from '../../lib/marksheetImage';
 import {
+  evaluateAttendanceCutoffState,
+  formatMinutesTo12h,
+  formatTime12h,
   getCurrentHHMM,
   getOfficialPrintableMeta,
   getTodayISO,
+  haversineMeters,
+  parseTimeToMinutes,
 } from '../../lib/utils';
 import type { MarksheetVerificationRecord } from '../../types';
 import { BypassPresentModal } from '../BypassPresentModal';
@@ -47,14 +55,17 @@ interface QrScannerPageProps {
 type QrRejectionCode =
   | 'MARKSHEET_QR_REJECTED'
   | 'UNRECOGNIZED_FORMAT'
+  | 'SCHOOL_CODE_MISMATCH'
   | 'ID_NOT_FOUND'
   | 'ALREADY_MARKED_TODAY'
+  | 'OUT_OF_RANGE'
   | 'INACTIVE_ACCOUNT'
   | 'TIME_UP'
-  | 'OUTSIDE_ATTENDANCE_TIME';
+  | 'OUTSIDE_ATTENDANCE_TIME'
+  | 'SYSTEM_ERROR';
 
 interface QrScanFeedback {
-  outcome: 'success' | 'verified_readonly' | 'error';
+  outcome: 'success' | 'warning' | 'verified_readonly' | 'error';
   reasonCode?: QrRejectionCode;
   headlineEn: string;
   headlineBn: string;
@@ -67,22 +78,6 @@ interface QrScanFeedback {
   statusLabelBn?: string;
   scanTime?: string;
   rawCode?: string;
-}
-
-function parseMinutes(hhmm: string | undefined, fallbackMin: number): number {
-  if (!hhmm || !hhmm.includes(':')) return fallbackMin;
-  const [h, m] = hhmm.split(':').map((n) => Number(n));
-  if (Number.isNaN(h) || Number.isNaN(m)) return fallbackMin;
-  return h * 60 + m;
-}
-
-function formatMinutesTo12h(totalMin: number): string {
-  const clamped = ((totalMin % 1440) + 1440) % 1440;
-  const h24 = Math.floor(clamped / 60);
-  const m = clamped % 60;
-  const period = h24 >= 12 ? 'PM' : 'AM';
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
 }
 
 export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'scanner' }) => {
@@ -144,6 +139,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     initialRecord: MarksheetVerificationRecord | null;
   } | null>(null);
   const [liveHHMM, setLiveHHMM] = useState<string>(() => getCurrentHHMM());
+  const cachedGpsRef = useRef<{ lat: number; lng: number; capturedAt: number } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<{
+    state: 'idle' | 'checking' | 'inside' | 'outside' | 'unavailable';
+    distanceMeters?: number;
+  }>({ state: 'idle' });
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -152,13 +152,64 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     return () => window.clearInterval(interval);
   }, []);
 
-  const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
-  const cutoffTimeStr = settings.attendanceCutoffTime || '10:00';
-  const lateThresholdStr = settings.lateThresholdTime || '08:30';
-  const cutoffMinutes = parseMinutes(cutoffTimeStr, 10 * 60);
-  const lateThresholdMinutes = parseMinutes(lateThresholdStr, 8 * 60 + 30);
-  const liveNowMinutes = parseMinutes(liveHHMM, 9 * 60);
-  const isTimeUpNow = cutoffEnabled && liveNowMinutes > cutoffMinutes;
+  const officialSchoolCode =
+    String(settings.schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
+  const geofenceRadius = Number(settings.geofenceRadiusMeters) || 1000;
+  const cutoffState = evaluateAttendanceCutoffState(settings, liveHHMM);
+  const cutoffEnabled = cutoffState.cutoffEnabled;
+  const cutoffTimeStr = cutoffState.cutoffTimeStr;
+  const lateThresholdStr = cutoffState.lateTimeStr;
+  const cutoffMinutes = cutoffState.cutoffMin;
+  const lateThresholdMinutes = cutoffState.lateMin;
+  const liveNowMinutes = cutoffState.nowMin;
+  const isTimeUpNow = cutoffState.isPastCutoff;
+
+  const probeCampusGeofence = async (
+    forceFresh = false
+  ): Promise<{
+    available: boolean;
+    lat: number;
+    lng: number;
+    distanceMeters: number;
+    withinGeofence: boolean;
+  }> => {
+    const cached = cachedGpsRef.current;
+    if (!forceFresh && cached && Date.now() - cached.capturedAt < 90000) {
+      const dist = haversineMeters(cached.lat, cached.lng, settings.schoolLat, settings.schoolLng);
+      const inside = dist <= geofenceRadius;
+      setGpsStatus({ state: inside ? 'inside' : 'outside', distanceMeters: dist });
+      return { available: true, lat: cached.lat, lng: cached.lng, distanceMeters: dist, withinGeofence: inside };
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus({ state: 'unavailable' });
+      return { available: false, lat: settings.schoolLat, lng: settings.schoolLng, distanceMeters: 0, withinGeofence: true };
+    }
+    setGpsStatus((prev) => (prev.state === 'idle' ? { state: 'checking' } : prev));
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          cachedGpsRef.current = { lat, lng, capturedAt: Date.now() };
+          const dist = haversineMeters(lat, lng, settings.schoolLat, settings.schoolLng);
+          const inside = dist <= geofenceRadius;
+          setGpsStatus({ state: inside ? 'inside' : 'outside', distanceMeters: dist });
+          resolve({ available: true, lat, lng, distanceMeters: dist, withinGeofence: inside });
+        },
+        () => {
+          setGpsStatus({ state: 'unavailable' });
+          resolve({
+            available: false,
+            lat: settings.schoolLat,
+            lng: settings.schoolLng,
+            distanceMeters: 0,
+            withinGeofence: true,
+          });
+        },
+        { enableHighAccuracy: true, timeout: 4500, maximumAge: 60000 }
+      );
+    });
+  };
 
   const availableStudents = isStudent ? linkedStudents : students;
   const activeKind = isStudent ? 'student' : entityKind;
@@ -174,10 +225,10 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       : null;
 
   const qrPayload = selectedStudent
-    ? buildStudentQrPayload(selectedStudent)
+    ? buildStudentQrPayload(selectedStudent, officialSchoolCode)
     : selectedStaff
-      ? buildStaffQrPayload(selectedStaff)
-      : 'CCS|PORTAL';
+      ? buildStaffQrPayload(selectedStaff, officialSchoolCode)
+      : JSON.stringify({ id: 'PORTAL', type: 'student', schoolCode: officialSchoolCode });
 
   useEffect(() => {
     void QRCode.toDataURL(qrPayload, {
@@ -281,338 +332,481 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   }, [isTimeUpNow, cameraActive, marksheetVerifyCameraMode]);
 
   /**
-   * Strict Attendance-Only QR validation.
-   * Rejects MarkSheet QR codes and any non-attendance QR payloads.
+   * Complete QR Attendance Scan Handler:
+   * 1. Parse JSON / official CCS ID QR format & verify schoolCode ("491957") + id
+   * 2. Verify daily cutoff time strictly (Bangladesh timezone, never before Start Time)
+   * 3. Verify campus geofence range (default 1000m)
+   * 4. Verify member exists in students/staff database & account is active
+   * 5. Prevent duplicate attendance for today (YYYY-MM-DD Bangladesh date)
+   * 6. Record deterministic attendance & display clear green Attendance Successful card/toast
    */
   const validateAndProcessQr = async (rawInput: string) => {
     const raw = rawInput.trim();
     const today = getTodayISO();
     const nowHHMM = getCurrentHHMM();
-    const nowTimeDisplay = new Date().toLocaleTimeString(language === 'bn' ? 'bn-BD' : 'en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+    const nowTimeDisplayEn = formatTime12h(nowHHMM, 'en');
+    const nowTimeDisplayBn = formatTime12h(nowHHMM, 'bn');
+    const nowTimeDisplay = language === 'bn' ? nowTimeDisplayBn : nowTimeDisplayEn;
+    const liveEval = evaluateAttendanceCutoffState(settings, nowHHMM);
+    const cutoffDisplayEn = formatMinutesTo12h(liveEval.cutoffMin, 'en');
+    const cutoffDisplayBn = formatMinutesTo12h(liveEval.cutoffMin, 'bn');
 
-    // 0. Official MarkSheet QR Code — immediately open the FULL verified visual MarkSheet replica
-    const marksheetQuery = parseMarksheetVerifyQueryFromQr(raw);
-    const isMarksheetQr =
-      Boolean(marksheetQuery) ||
-      raw.startsWith('CCS|MARKSHEET|') ||
-      /verify_?marksheet=/i.test(raw);
-    if (isMarksheetQr && marksheetQuery) {
-      stopCamera();
-      setMarksheetVerifyCameraMode(false);
-      const localRecord = buildMarksheetRecordFromLocalQuery(
-        marksheetQuery,
-        results,
-        students,
-        settings,
-        staff,
-        users
-      );
-      setVerifiedMarksheetModal({
-        query: marksheetQuery,
-        initialRecord: localRecord,
-      });
-      setScanFeedback({
-        outcome: 'verified_readonly',
-        headlineEn: 'Verified Official MarkSheet Detected',
-        headlineBn: 'অফিসিয়াল যাচাইকৃত মার্কশিট পাওয়া গেছে',
-        detailEn: localRecord
-          ? `Showing full verified MarkSheet for ${localRecord.studentName} (Class ${localRecord.className}, Roll ${localRecord.rollNumber}).`
-          : 'Opening full official verified MarkSheet preview.',
-        detailBn: localRecord
-          ? `${localRecord.studentName} (${localizeClassName(localRecord.className, 'bn')}, রোল ${fmtDigits(localRecord.rollNumber, 'bn')})-এর পূর্ণ যাচাইকৃত মার্কশিট প্রদর্শিত হচ্ছে।`
-          : 'পূর্ণ অফিসিয়াল যাচাইকৃত মার্কশিট প্রিভিউ খোলা হচ্ছে।',
-        personName: localRecord?.studentName,
-        personIdOrRoll: localRecord ? `Roll ${localRecord.rollNumber}` : undefined,
-        classOrRole: localRecord
-          ? `${localizeClassName(localRecord.className, language)} · ${localRecord.examName}`
-          : undefined,
-        statusLabelEn: 'VERIFIED OFFICIAL COPY',
-        statusLabelBn: 'যাচাইকৃত অফিসিয়াল কপি',
-        rawCode: raw,
-        scanTime: nowTimeDisplay,
-      });
-      pushToast(
-        'success',
-        tx(
-          language,
-          'Verified Official MarkSheet opened ✓',
-          'যাচাইকৃত অফিসিয়াল মার্কশিট খোলা হয়েছে ✓'
-        )
-      );
-      return;
-    }
-
-    // If opened after attendance cutoff strictly for MarkSheet verification, do not process attendance IDs
-    if (isTimeUpNow && marksheetVerifyCameraMode) {
-      setMarksheetVerifyCameraMode(false);
-      setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'TIME_UP',
-        headlineEn: 'Attendance Cutoff Passed — MarkSheet QR Only',
-        headlineBn: 'হাজিরার সময় শেষ — এখন শুধুমাত্র মার্কশিট QR যাচাই করা যাবে',
-        detailEn:
-          'Daily attendance cutoff time has passed. Please scan an official MarkSheet QR code to verify results.',
-        detailBn:
-          'দৈনিক হাজিরার নির্ধারিত সময় শেষ হয়ে গেছে। ফলাফল যাচাই করতে অফিসিয়াল মার্কশিট QR কোড স্ক্যান করুন।',
-        rawCode: raw,
-        scanTime: nowTimeDisplay,
-      });
-      return;
-    }
-
-    // 1. Check CCS&C Attendance ID QR Format ONLY
-    let kind: 'student' | 'staff' | null = null;
-    let parsedId = '';
-    if (raw.startsWith('CCS|STUDENT|')) {
-      kind = 'student';
-      parsedId = raw.split('|')[2]?.trim() || '';
-    } else if (raw.startsWith('CCS|STAFF|')) {
-      kind = 'staff';
-      parsedId = raw.split('|')[2]?.trim() || '';
-    } else if (raw.startsWith('CCS-STU-')) {
-      kind = 'student';
-      parsedId = raw;
-    } else if (raw.startsWith('CCS-STF-')) {
-      kind = 'staff';
-      parsedId = raw;
-    }
-
-    if (!kind || !parsedId) {
-      setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'UNRECOGNIZED_FORMAT',
-        headlineEn: 'Invalid QR Code — Attendance ID QR Only',
-        headlineBn: 'অবৈধ QR কোড — শুধুমাত্র হাজিরা আইডি QR স্ক্যান করুন',
-        detailEn:
-          'This in-app scanner only accepts official CCS&C Attendance ID QR codes (Teacher, Staff & Student ID cards). Non-attendance QR codes cannot be scanned here.',
-        detailBn:
-          'এই স্ক্যানারটি শুধুমাত্র কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজের অফিসিয়াল হাজিরা আইডি QR কোড (শিক্ষক, কর্মচারী ও শিক্ষার্থী) গ্রহণ করে। হাজিরা ব্যতীত অন্য কোনো QR কোড এখানে স্ক্যান করা যাবে না।',
-        rawCode: raw,
-        scanTime: nowTimeDisplay,
-      });
-      pushToast(
-        'error',
-        tx(
-          language,
-          'Invalid QR Code — Attendance ID QR Only',
-          'অবৈধ QR কোড — শুধুমাত্র হাজিরা আইডি QR স্ক্যান করুন'
-        )
-      );
-      return;
-    }
-
-    // 2. Database Lookup
-    if (kind === 'student') {
-      const matchedStudent = students.find(
-        (s) =>
-          s.id === parsedId ||
-          (s.qrCodeValue && s.qrCodeValue.trim() === raw) ||
-          buildStudentQrPayload(s) === raw
-      );
-
-      if (!matchedStudent) {
+    try {
+      // 0. Official MarkSheet QR Code — open verified visual MarkSheet preview
+      const marksheetQuery = parseMarksheetVerifyQueryFromQr(raw);
+      const isMarksheetQr =
+        Boolean(marksheetQuery) ||
+        raw.startsWith('CCS|MARKSHEET|') ||
+        /verify_?marksheet=/i.test(raw);
+      if (isMarksheetQr && marksheetQuery) {
+        stopCamera();
+        setMarksheetVerifyCameraMode(false);
+        const localRecord = buildMarksheetRecordFromLocalQuery(
+          marksheetQuery,
+          results,
+          students,
+          settings,
+          staff,
+          users
+        );
+        setVerifiedMarksheetModal({
+          query: marksheetQuery,
+          initialRecord: localRecord,
+        });
         setScanFeedback({
-          outcome: 'error',
-          reasonCode: 'ID_NOT_FOUND',
-          headlineEn: 'Student/Staff ID Not Found in Database',
-          headlineBn: 'এই আইডিটি ডাটাবেজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে',
-          detailEn: `No active or registered student matches scanned ID "${parsedId}".`,
-          detailBn: `স্ক্যান করা আইডি "${parsedId}"-এর সাথে ডাটাবেজে কোনো শিক্ষার্থীর তথ্য পাওয়া যায়নি।`,
+          outcome: 'verified_readonly',
+          headlineEn: 'Verified Official MarkSheet Detected',
+          headlineBn: 'অফিসিয়াল যাচাইকৃত মার্কশিট পাওয়া গেছে',
+          detailEn: localRecord
+            ? `Showing full verified MarkSheet for ${localRecord.studentName} (Class ${localRecord.className}, Roll ${localRecord.rollNumber}).`
+            : 'Opening full official verified MarkSheet preview.',
+          detailBn: localRecord
+            ? `${localRecord.studentName} (${localizeClassName(localRecord.className, 'bn')}, রোল ${fmtDigits(localRecord.rollNumber, 'bn')})-এর পূর্ণ যাচাইকৃত মার্কশিট প্রদর্শিত হচ্ছে।`
+            : 'পূর্ণ অফিসিয়াল যাচাইকৃত মার্কশিট প্রিভিউ খোলা হচ্ছে।',
+          personName: localRecord?.studentName,
+          personIdOrRoll: localRecord ? `Roll ${localRecord.rollNumber}` : undefined,
+          classOrRole: localRecord
+            ? `${localizeClassName(localRecord.className, language)} · ${localRecord.examName}`
+            : undefined,
+          statusLabelEn: 'VERIFIED OFFICIAL COPY',
+          statusLabelBn: 'যাচাইকৃত অফিসিয়াল কপি',
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
         pushToast(
-          'error',
+          'success',
           tx(
             language,
-            'Student/Staff ID Not Found in Database',
-            'এই আইডিটি ডাটাবেজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে'
+            'Verified Official MarkSheet opened ✓',
+            'যাচাইকৃত অফিসিয়াল মার্কশিট খোলা হয়েছে ✓'
           )
         );
         return;
       }
 
-      const displayName =
-        language === 'bn'
-          ? matchedStudent.fullNameBn || matchedStudent.fullName
-          : matchedStudent.fullName;
-      const classLabel = `${localizeClassName(matchedStudent.className, language)}${
-        matchedStudent.section ? ` (${matchedStudent.section})` : ''
-      }`;
-      const idOrRollLabel = `${tx(language, 'Roll', 'রোল')} ${fmtDigits(
-        matchedStudent.rollNumber,
-        language
-      )} · ID ${matchedStudent.id.slice(0, 10)}`;
-
-      // 3. Account Status Check (Inactive / Suspended / Alumni)
-      const linkedAccount = users.find(
-        (u) =>
-          (matchedStudent.normalizedPhone && u.normalizedPhone === matchedStudent.normalizedPhone) ||
-          u.uid === matchedStudent.ownerId
-      );
-      if (
-        matchedStudent.status === 'alumni' ||
-        (linkedAccount && linkedAccount.status !== 'approved')
-      ) {
-        setScanFeedback({
-          outcome: 'error',
-          reasonCode: 'INACTIVE_ACCOUNT',
-          headlineEn: 'Inactive / Suspended Account',
-          headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
-          detailEn: `${matchedStudent.fullName}'s student profile is currently inactive or graduated and cannot record daily attendance.`,
-          detailBn: `${displayName}-এর শিক্ষার্থী অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা প্রাক্তন অবস্থায় রয়েছে।`,
-          personName: displayName,
-          personIdOrRoll: idOrRollLabel,
-          classOrRole: classLabel,
-          scanTime: nowTimeDisplay,
-        });
-        pushToast(
-          'error',
-          tx(language, 'Inactive / Suspended Account', 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে')
-        );
-        return;
-      }
-
-      // 4. Already Marked Today Check
-      const existingToday = attendance.find(
-        (a) =>
-          a.date === today &&
-          a.targetType === 'student' &&
-          a.targetId === matchedStudent.id
-      );
-      if (existingToday) {
-        setScanFeedback({
-          outcome: 'error',
-          reasonCode: 'ALREADY_MARKED_TODAY',
-          headlineEn: 'Attendance Already Marked Today',
-          headlineBn: 'আজকের হাজিরা ইতিমধ্যে সম্পন্ন হয়েছে',
-          detailEn: `Recorded earlier today as ${localizeStatus(existingToday.status, 'en')}${
-            existingToday.inTime ? ` at ${existingToday.inTime}` : ''
-          }.`,
-          detailBn: `আজ পূর্বেই "${localizeStatus(existingToday.status, 'bn')}" হিসেবে হাজিরা সংরক্ষিত হয়েছে${
-            existingToday.inTime ? ` (${fmtDigits(existingToday.inTime, 'bn')})` : ''
-          }।`,
-          personName: displayName,
-          personIdOrRoll: idOrRollLabel,
-          classOrRole: classLabel,
-          statusLabelEn: localizeStatus(existingToday.status, 'en'),
-          statusLabelBn: localizeStatus(existingToday.status, 'bn'),
-          scanTime: nowTimeDisplay,
-        });
-        pushToast(
-          'info',
-          tx(language, 'Attendance Already Marked Today', 'আজকের হাজিরা ইতিমধ্যে সম্পন্ন হয়েছে')
-        );
-        return;
-      }
-
-      // 5. Attendance Cutoff Time ("Time Up") Lock Check
-      const lateMin = parseMinutes(settings.lateThresholdTime, 8 * 60 + 30);
-      const nowMin = parseMinutes(nowHHMM, 9 * 60);
-
-      if (cutoffEnabled && nowMin > cutoffMinutes) {
-        const cutoffDisplayEn = formatMinutesTo12h(cutoffMinutes);
-        const cutoffDisplayBn = fmtDigits(cutoffTimeStr, 'bn');
+      // If opened after cutoff strictly for MarkSheet verification, block attendance IDs
+      if (liveEval.isPastCutoff && marksheetVerifyCameraMode) {
+        setMarksheetVerifyCameraMode(false);
+        const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
+        const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
         setScanFeedback({
           outcome: 'error',
           reasonCode: 'TIME_UP',
-          headlineEn: 'Time Up — Attendance Closed',
-          headlineBn: 'সময় শেষ — হাজিরা গ্রহণ বন্ধ হয়েছে',
-          detailEn: `Attendance cutoff time (${cutoffDisplayEn}) has passed. Current time: ${nowTimeDisplay}.`,
-          detailBn: `হাজিরার নির্দিষ্ট শেষ সময় (${cutoffDisplayBn}) অতিক্রান্ত হয়েছে। বর্তমান সময়: ${nowTimeDisplay}।`,
+          headlineEn: msgEn,
+          headlineBn: msgBn,
+          detailEn: 'Please scan an official MarkSheet QR code to verify results.',
+          detailBn: 'ফলাফল যাচাই করতে অফিসিয়াল মার্কশিট QR কোড স্ক্যান করুন।',
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, msgEn, msgBn));
+        return;
+      }
+
+      // 1. Parse QR Data & Verify Format + School Code ("491957")
+      const parsedQr = parseAttendanceQrPayload(raw, officialSchoolCode);
+      if (!parsedQr.ok) {
+        const invalidEn = `Invalid QR Code: Not a valid Council Collegiate School & College (${officialSchoolCode}) ID.`;
+        const invalidBn = `অবৈধ QR কোড: এটি কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ (${fmtDigits(officialSchoolCode, 'bn')})-এর সঠিক আইডি নয়।`;
+        setScanFeedback({
+          outcome: 'error',
+          reasonCode:
+            parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
+              ? 'SCHOOL_CODE_MISMATCH'
+              : 'UNRECOGNIZED_FORMAT',
+          headlineEn: invalidEn,
+          headlineBn: invalidBn,
+          detailEn:
+            parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
+              ? `Expected School Code: ${officialSchoolCode}. The scanned QR code belongs to another institution.`
+              : 'Please scan an official Student or Teacher/Staff Attendance ID Card QR code.',
+          detailBn:
+            parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
+              ? `প্রত্যাশিত স্কুল কোড: ${fmtDigits(officialSchoolCode, 'bn')}। স্ক্যান করা QR কোডটি এই প্রতিষ্ঠানের নয়।`
+              : 'অনুগ্রহ করে শিক্ষার্থী অথবা শিক্ষক/কর্মচারীর সঠিক অফিসিয়াল আইডি কার্ডের QR কোড স্ক্যান করুন।',
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, invalidEn, invalidBn));
+        return;
+      }
+
+      const parsedId = parsedQr.id;
+
+      // 2. Strict Attendance Cutoff Time Check (Bangladesh time, never before Start Time)
+      if (liveEval.isPastCutoff) {
+        const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
+        const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
+        setScanFeedback({
+          outcome: 'error',
+          reasonCode: 'TIME_UP',
+          headlineEn: msgEn,
+          headlineBn: msgBn,
+          detailEn: `Current Bangladesh time: ${nowTimeDisplayEn} · Cutoff: ${cutoffDisplayEn}`,
+          detailBn: `বর্তমান সময়: ${nowTimeDisplayBn} · শেষ সময়: ${cutoffDisplayBn}`,
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, msgEn, msgBn));
+        return;
+      }
+
+      // 3. Campus Geofence Check (e.g., 1000m school geofence)
+      const geoCheck = await probeCampusGeofence(false);
+      if (geoCheck.available && !geoCheck.withinGeofence) {
+        const rangeEn = `Out of Range: You are outside the ${geofenceRadius}m school geofence.`;
+        const rangeBn = `সীমার বাইরে: আপনি বিদ্যালয়ের ${fmtDigits(geofenceRadius, 'bn')} মিটার জিওফেন্সের বাইরে রয়েছেন।`;
+        setScanFeedback({
+          outcome: 'error',
+          reasonCode: 'OUT_OF_RANGE',
+          headlineEn: rangeEn,
+          headlineBn: rangeBn,
+          detailEn: `Current distance from campus: ${geoCheck.distanceMeters}m (Allowed radius: ${geofenceRadius}m).`,
+          detailBn: `ক্যাম্পাস থেকে বর্তমান দূরত্ব: ${fmtDigits(geoCheck.distanceMeters, 'bn')} মিটার (অনুমোদিত সীমা: ${fmtDigits(geofenceRadius, 'bn')} মিটার)।`,
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, rangeEn, rangeBn));
+        return;
+      }
+
+      // 4. Database Lookup (Students & Teachers/Staff)
+      const findMatchingStudent = () =>
+        students.find(
+          (s) =>
+            s.id === parsedId ||
+            (s.qrCodeValue && s.qrCodeValue.trim() === raw) ||
+            buildStudentQrPayload(s, officialSchoolCode) === raw
+        );
+      const findMatchingStaff = () =>
+        staff.find(
+          (m) =>
+            m.id === parsedId ||
+            (m.qrCodeValue && m.qrCodeValue.trim() === raw) ||
+            buildStaffQrPayload(m, officialSchoolCode) === raw
+        );
+
+      const matchedStudent =
+        parsedQr.type === 'staff' ? undefined : findMatchingStudent();
+      const matchedStaff =
+        parsedQr.type === 'student'
+          ? undefined
+          : !matchedStudent
+            ? findMatchingStaff()
+            : undefined;
+
+      if (!matchedStudent && !matchedStaff) {
+        const notFoundEn = 'Record Not Found: Student/Teacher ID does not exist in the database.';
+        const notFoundBn = `তথ্য পাওয়া যায়নি: আইডি (${parsedId}) ডাটাবেজে নিবন্ধিত নেই।`;
+        setScanFeedback({
+          outcome: 'error',
+          reasonCode: 'ID_NOT_FOUND',
+          headlineEn: notFoundEn,
+          headlineBn: notFoundBn,
+          detailEn: `Scanned ID "${parsedId}" did not match any registered student or teacher/staff member.`,
+          detailBn: `স্ক্যান করা আইডি "${parsedId}"-এর সাথে ডাটাবেজে কোনো শিক্ষার্থী বা শিক্ষক/কর্মচারীর তথ্য পাওয়া যায়নি।`,
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, notFoundEn, notFoundBn));
+        return;
+      }
+
+      const lateMin = liveEval.lateMin;
+      const nowMin = parseTimeToMinutes(nowHHMM) ?? liveEval.nowMin;
+      const lateDisplayEn = formatMinutesTo12h(lateMin, 'en');
+      const lateDisplayBn = formatMinutesTo12h(lateMin, 'bn');
+
+      // ======================================================================
+      // STUDENT ATTENDANCE BRANCH
+      // ======================================================================
+      if (matchedStudent) {
+        const displayName =
+          language === 'bn'
+            ? matchedStudent.fullNameBn || matchedStudent.fullName
+            : matchedStudent.fullName;
+        const classLabel = `${localizeClassName(matchedStudent.className, language)}${
+          matchedStudent.section ? ` (${matchedStudent.section})` : ''
+        }`;
+        const idOrRollLabel = `ID: ${matchedStudent.id} · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(
+          matchedStudent.rollNumber,
+          language
+        )}`;
+
+        // Account status guard
+        const linkedAccount = users.find(
+          (u) =>
+            (matchedStudent.normalizedPhone && u.normalizedPhone === matchedStudent.normalizedPhone) ||
+            u.uid === matchedStudent.ownerId
+        );
+        if (
+          matchedStudent.status === 'alumni' ||
+          (linkedAccount && linkedAccount.status !== 'approved')
+        ) {
+          setScanFeedback({
+            outcome: 'error',
+            reasonCode: 'INACTIVE_ACCOUNT',
+            headlineEn: 'Inactive / Suspended Account',
+            headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
+            detailEn: `${matchedStudent.fullName}'s student profile is currently inactive or graduated and cannot record daily attendance.`,
+            detailBn: `${displayName}-এর শিক্ষার্থী অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা প্রাক্তন অবস্থায় রয়েছে।`,
+            personName: displayName,
+            personIdOrRoll: idOrRollLabel,
+            classOrRole: classLabel,
+            scanTime: nowTimeDisplay,
+          });
+          pushToast(
+            'error',
+            tx(language, 'Inactive / Suspended Account', 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে')
+          );
+          return;
+        }
+
+        // 5. Already Marked Today Check (Bangladesh YYYY-MM-DD)
+        const existingToday = attendance.find(
+          (a) =>
+            a.date === today &&
+            a.targetType === 'student' &&
+            a.targetId === matchedStudent.id &&
+            (a.status === 'present' || a.status === 'late')
+        );
+        if (existingToday) {
+          const recordedTimeEn = existingToday.inTime
+            ? formatTime12h(existingToday.inTime, 'en')
+            : nowTimeDisplayEn;
+          const recordedTimeBn = existingToday.inTime
+            ? formatTime12h(existingToday.inTime, 'bn')
+            : nowTimeDisplayBn;
+          const dupEn = `Already Marked: Attendance for today is already recorded at ${recordedTimeEn}.`;
+          const dupBn = `ইতিমধ্যে হাজিরা নেওয়া হয়েছে: আজকের উপস্থিতি ${recordedTimeBn} সময়ে সংরক্ষিত আছে।`;
+          setScanFeedback({
+            outcome: 'error',
+            reasonCode: 'ALREADY_MARKED_TODAY',
+            headlineEn: dupEn,
+            headlineBn: dupBn,
+            detailEn: `${matchedStudent.fullName} · Status: ${localizeStatus(existingToday.status, 'en')} · Date: ${today}`,
+            detailBn: `${displayName} · অবস্থা: ${localizeStatus(existingToday.status, 'bn')} · তারিখ: ${fmtDigits(today, 'bn')}`,
+            personName: displayName,
+            personIdOrRoll: idOrRollLabel,
+            classOrRole: classLabel,
+            statusLabelEn: localizeStatus(existingToday.status, 'en'),
+            statusLabelBn: localizeStatus(existingToday.status, 'bn'),
+            scanTime: language === 'bn' ? recordedTimeBn : recordedTimeEn,
+          });
+          pushToast('error', tx(language, dupEn, dupBn));
+          return;
+        }
+
+        if (!canMarkAttendance) {
+          setScanFeedback({
+            outcome: 'verified_readonly',
+            headlineEn: 'Official CCS&C Student ID Verified',
+            headlineBn: 'অফিসিয়াল CCS&C শিক্ষার্থী আইডি যাচাই সম্পন্ন',
+            detailEn: 'Only Teachers, Staff, Admin, or Headteacher can record attendance via QR.',
+            detailBn: 'QR কোডের মাধ্যমে হাজিরা শুধুমাত্র শিক্ষক, কর্মচারী বা প্রধান শিক্ষক সংরক্ষণ করতে পারবেন।',
+            personName: displayName,
+            personIdOrRoll: idOrRollLabel,
+            classOrRole: classLabel,
+            statusLabelEn: 'Verified',
+            statusLabelBn: 'যাচাইকৃত',
+            scanTime: nowTimeDisplay,
+          });
+          return;
+        }
+
+        // 6. Save Student Attendance (deterministic YYYY-MM-DD_MemberID)
+        const markStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
+        await markStudentAttendance(matchedStudent, today, markStatus);
+        const statusWordEn = markStatus === 'late' ? 'Late' : 'Present';
+        const statusWordBn = markStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
+        setScanFeedback({
+          outcome: 'success',
+          headlineEn: 'Attendance Successful',
+          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
+          detailEn:
+            markStatus === 'late'
+              ? `${matchedStudent.fullName} (${matchedStudent.id}) · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
+              : `${matchedStudent.fullName} (${matchedStudent.id}) · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
+          detailBn:
+            markStatus === 'late'
+              ? `${displayName} (${matchedStudent.id}) · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
+              : `${displayName} (${matchedStudent.id}) · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
           personName: displayName,
           personIdOrRoll: idOrRollLabel,
           classOrRole: classLabel,
+          statusLabelEn: statusWordEn,
+          statusLabelBn: statusWordBn,
           scanTime: nowTimeDisplay,
         });
         pushToast(
-          'error',
+          'success',
           tx(
             language,
-            `Time Up — Attendance cutoff time (${cutoffDisplayEn}) has passed`,
-            `সময় শেষ — হাজিরার নির্দিষ্ট শেষ সময় (${cutoffDisplayBn}) অতিক্রান্ত হয়েছে`
+            `Attendance Successful: ${matchedStudent.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
+            `হাজিরা সফল: ${displayName} (${statusWordBn} · ${nowTimeDisplayBn})`
           )
         );
         return;
       }
 
-      // Valid Student QR!
-      if (!canMarkAttendance) {
-        setScanFeedback({
-          outcome: 'verified_readonly',
-          headlineEn: 'Official CCS&C Student ID Verified',
-          headlineBn: 'অফিসিয়াল CCS&C শিক্ষার্থী আইডি যাচাই সম্পন্ন',
-          detailEn: 'Only Teachers, Staff, Admin, or Headteacher can record attendance via QR.',
-          detailBn: 'QR কোডের মাধ্যমে হাজিরা শুধুমাত্র শিক্ষক, কর্মচারী বা প্রধান শিক্ষক সংরক্ষণ করতে পারবেন।',
-          personName: displayName,
-          personIdOrRoll: idOrRollLabel,
-          classOrRole: classLabel,
-          statusLabelEn: 'Verified',
-          statusLabelBn: 'যাচাইকৃত',
-          scanTime: nowTimeDisplay,
-        });
-        return;
-      }
+      // ======================================================================
+      // TEACHER / STAFF ATTENDANCE BRANCH
+      // ======================================================================
+      if (matchedStaff) {
+        const staffName =
+          language === 'bn'
+            ? matchedStaff.fullNameBn || matchedStaff.fullName
+            : matchedStaff.fullName;
+        const roleLabel =
+          matchedStaff.designation || localizeRole(matchedStaff.roleType, language);
+        const staffIdLabel = `ID: ${matchedStaff.id}`;
 
-      const markStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
-      try {
-        await markStudentAttendance(matchedStudent, today, markStatus);
+        const linkedStaffUser = users.find(
+          (u) =>
+            (matchedStaff.normalizedPhone && u.normalizedPhone === matchedStaff.normalizedPhone) ||
+            u.uid === matchedStaff.ownerId
+        );
+        if (
+          matchedStaff.status === 'inactive' ||
+          (linkedStaffUser && linkedStaffUser.status !== 'approved')
+        ) {
+          setScanFeedback({
+            outcome: 'error',
+            reasonCode: 'INACTIVE_ACCOUNT',
+            headlineEn: 'Inactive / Suspended Account',
+            headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
+            detailEn: `${matchedStaff.fullName}'s staff account is currently inactive or suspended.`,
+            detailBn: `${staffName}-এর অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় অবস্থায় রয়েছে।`,
+            personName: staffName,
+            personIdOrRoll: staffIdLabel,
+            classOrRole: roleLabel,
+            scanTime: nowTimeDisplay,
+          });
+          pushToast(
+            'error',
+            tx(language, 'Inactive / Suspended Account', 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে')
+          );
+          return;
+        }
+
+        // 5. Already Marked Today Check (Bangladesh YYYY-MM-DD)
+        const existingStaffToday = attendance.find(
+          (a) =>
+            a.date === today &&
+            a.targetType === 'staff' &&
+            (a.targetId === matchedStaff.id ||
+              (linkedStaffUser && a.targetId === linkedStaffUser.uid)) &&
+            (a.status === 'present' || a.status === 'late')
+        );
+        if (existingStaffToday) {
+          const recordedTimeEn = existingStaffToday.inTime
+            ? formatTime12h(existingStaffToday.inTime, 'en')
+            : nowTimeDisplayEn;
+          const recordedTimeBn = existingStaffToday.inTime
+            ? formatTime12h(existingStaffToday.inTime, 'bn')
+            : nowTimeDisplayBn;
+          const dupEn = `Already Marked: Attendance for today is already recorded at ${recordedTimeEn}.`;
+          const dupBn = `ইতিমধ্যে হাজিরা নেওয়া হয়েছে: আজকের উপস্থিতি ${recordedTimeBn} সময়ে সংরক্ষিত আছে।`;
+          setScanFeedback({
+            outcome: 'error',
+            reasonCode: 'ALREADY_MARKED_TODAY',
+            headlineEn: dupEn,
+            headlineBn: dupBn,
+            detailEn: `${matchedStaff.fullName} · Status: ${localizeStatus(existingStaffToday.status, 'en')} · Date: ${today}`,
+            detailBn: `${staffName} · অবস্থা: ${localizeStatus(existingStaffToday.status, 'bn')} · তারিখ: ${fmtDigits(today, 'bn')}`,
+            personName: staffName,
+            personIdOrRoll: staffIdLabel,
+            classOrRole: roleLabel,
+            statusLabelEn: localizeStatus(existingStaffToday.status, 'en'),
+            statusLabelBn: localizeStatus(existingStaffToday.status, 'bn'),
+            scanTime: language === 'bn' ? recordedTimeBn : recordedTimeEn,
+          });
+          pushToast('error', tx(language, dupEn, dupBn));
+          return;
+        }
+
+        if (!canMarkAttendance) {
+          setScanFeedback({
+            outcome: 'verified_readonly',
+            headlineEn: 'Official CCS&C Staff ID Verified',
+            headlineBn: 'অফিসিয়াল CCS&C শিক্ষক/কর্মচারী আইডি যাচাই সম্পন্ন',
+            personName: staffName,
+            personIdOrRoll: staffIdLabel,
+            classOrRole: roleLabel,
+            statusLabelEn: 'Verified',
+            statusLabelBn: 'যাচাইকৃত',
+            scanTime: nowTimeDisplay,
+          });
+          return;
+        }
+
+        // 6. Save Staff Attendance (deterministic YYYY-MM-DD_MemberID with real GPS coords)
+        const staffStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
+        await markStaffCheckIn(
+          matchedStaff.id,
+          matchedStaff.fullName,
+          matchedStaff.roleType,
+          geoCheck.lat,
+          geoCheck.lng,
+          geoCheck.distanceMeters,
+          geoCheck.withinGeofence
+        );
+        const statusWordEn = staffStatus === 'late' ? 'Late' : 'Present';
+        const statusWordBn = staffStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
         setScanFeedback({
           outcome: 'success',
-          headlineEn:
-            markStatus === 'late'
-              ? 'Attendance Recorded — Late (Counted in Present)'
-              : 'Attendance Recorded — Right Time (Present)',
-          headlineBn:
-            markStatus === 'late'
-              ? 'হাজিরা সম্পন্ন — বিলম্বিত (উপস্থিত হিসেবে গণ্য)'
-              : 'হাজিরা সম্পন্ন — সঠিক সময় (উপস্থিত)',
+          headlineEn: 'Attendance Successful',
+          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
           detailEn:
-            markStatus === 'late'
-              ? `Scanned at ${nowHHMM} (after late threshold ${lateThresholdStr}). Counted in Total Present & recorded as Late.`
-              : `Scanned on time at ${nowHHMM} (on or before ${lateThresholdStr}).`,
+            staffStatus === 'late'
+              ? `${matchedStaff.fullName} (${matchedStaff.id}) · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
+              : `${matchedStaff.fullName} (${matchedStaff.id}) · ${roleLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
           detailBn:
-            markStatus === 'late'
-              ? `${fmtDigits(nowHHMM, 'bn')} সময়ে স্ক্যান হয়েছে (${fmtDigits(lateThresholdStr, 'bn')}-এর পরে)। মোট উপস্থিত ও বিলম্ব উভয় তালিকায় সংরক্ষিত হয়েছে।`
-              : `${fmtDigits(nowHHMM, 'bn')} সময়ে সঠিক সময়ে হাজিরা সংরক্ষিত হয়েছে।`,
-          personName: displayName,
-          personIdOrRoll: idOrRollLabel,
-          classOrRole: classLabel,
-          statusLabelEn: markStatus === 'late' ? 'Late (Present)' : 'Right Time',
-          statusLabelBn: markStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'সঠিক সময়',
+            staffStatus === 'late'
+              ? `${staffName} (${matchedStaff.id}) · ${roleLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
+              : `${staffName} (${matchedStaff.id}) · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
+          personName: staffName,
+          personIdOrRoll: staffIdLabel,
+          classOrRole: roleLabel,
+          statusLabelEn: statusWordEn,
+          statusLabelBn: statusWordBn,
           scanTime: nowTimeDisplay,
         });
-      } catch (err) {
         pushToast(
-          'error',
-          err instanceof Error
-            ? err.message
-            : tx(language, 'Failed to record attendance', 'হাজিরা সংরক্ষণ করা যায়নি')
+          'success',
+          tx(
+            language,
+            `Attendance Successful: ${matchedStaff.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
+            `হাজিরা সফল: ${staffName} (${statusWordBn} · ${nowTimeDisplayBn})`
+          )
         );
       }
-      return;
-    }
-
-    // STAFF QR Validation
-    const matchedStaff = staff.find(
-      (m) =>
-        m.id === parsedId ||
-        (m.qrCodeValue && m.qrCodeValue.trim() === raw) ||
-        buildStaffQrPayload(m) === raw
-    );
-
-    if (!matchedStaff) {
+    } catch {
       setScanFeedback({
         outcome: 'error',
-        reasonCode: 'ID_NOT_FOUND',
-        headlineEn: 'Student/Staff ID Not Found in Database',
-        headlineBn: 'এই আইডিটি ডাটাবেজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে',
-        detailEn: `No registered teacher or staff member matches scanned ID "${parsedId}".`,
-        detailBn: `স্ক্যান করা আইডি "${parsedId}"-এর সাথে ডাটাবেজে কোনো শিক্ষক বা কর্মচারীর তথ্য পাওয়া যায়নি।`,
+        reasonCode: 'SYSTEM_ERROR',
+        headlineEn: 'System Error! Please check your internet connection and try again.',
+        headlineBn: 'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।',
         rawCode: raw,
         scanTime: nowTimeDisplay,
       });
@@ -620,170 +814,9 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         'error',
         tx(
           language,
-          'Student/Staff ID Not Found in Database',
-          'এই আইডিটি ডাটাবেজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে'
+          'System Error! Please check your internet connection and try again.',
+          'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
         )
-      );
-      return;
-    }
-
-    const staffName =
-      language === 'bn'
-        ? matchedStaff.fullNameBn || matchedStaff.fullName
-        : matchedStaff.fullName;
-    const roleLabel =
-      matchedStaff.designation || localizeRole(matchedStaff.roleType, language);
-    const staffIdLabel = `ID ${matchedStaff.id.slice(0, 12)}`;
-
-    // 3. Inactive / Suspended Staff Check
-    const linkedStaffUser = users.find(
-      (u) =>
-        (matchedStaff.normalizedPhone && u.normalizedPhone === matchedStaff.normalizedPhone) ||
-        u.uid === matchedStaff.ownerId
-    );
-    if (
-      matchedStaff.status === 'inactive' ||
-      (linkedStaffUser && linkedStaffUser.status !== 'approved')
-    ) {
-      setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'INACTIVE_ACCOUNT',
-        headlineEn: 'Inactive / Suspended Account',
-        headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
-        detailEn: `${matchedStaff.fullName}'s staff account is currently inactive or suspended.`,
-        detailBn: `${staffName}-এর অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় অবস্থায় রয়েছে।`,
-        personName: staffName,
-        personIdOrRoll: staffIdLabel,
-        classOrRole: roleLabel,
-        scanTime: nowTimeDisplay,
-      });
-      pushToast(
-        'error',
-        tx(language, 'Inactive / Suspended Account', 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে')
-      );
-      return;
-    }
-
-    // 4. Already Marked Today Check
-    const existingStaffToday = attendance.find(
-      (a) =>
-        a.date === today &&
-        a.targetType === 'staff' &&
-        (a.targetId === matchedStaff.id ||
-          (linkedStaffUser && a.targetId === linkedStaffUser.uid))
-    );
-    if (existingStaffToday) {
-      setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'ALREADY_MARKED_TODAY',
-        headlineEn: 'Attendance Already Marked Today',
-        headlineBn: 'আজকের হাজিরা ইতিমধ্যে সম্পন্ন হয়েছে',
-        detailEn: `Check-in already recorded today at ${existingStaffToday.inTime || nowHHMM}.`,
-        detailBn: `আজ পূর্বেই উপস্থিতি সংরক্ষিত হয়েছে (${fmtDigits(
-          existingStaffToday.inTime || nowHHMM,
-          'bn'
-        )})।`,
-        personName: staffName,
-        personIdOrRoll: staffIdLabel,
-        classOrRole: roleLabel,
-        statusLabelEn: localizeStatus(existingStaffToday.status, 'en'),
-        statusLabelBn: localizeStatus(existingStaffToday.status, 'bn'),
-        scanTime: nowTimeDisplay,
-      });
-      pushToast(
-        'info',
-        tx(language, 'Attendance Already Marked Today', 'আজকের হাজিরা ইতিমধ্যে সম্পন্ন হয়েছে')
-      );
-      return;
-    }
-
-    // 5. Attendance Cutoff Time ("Time Up") Lock Check
-    const lateMin = parseMinutes(settings.lateThresholdTime, 8 * 60 + 30);
-    const nowMin = parseMinutes(nowHHMM, 9 * 60);
-
-    if (cutoffEnabled && nowMin > cutoffMinutes) {
-      const cutoffDisplayEn = formatMinutesTo12h(cutoffMinutes);
-      const cutoffDisplayBn = fmtDigits(cutoffTimeStr, 'bn');
-      setScanFeedback({
-        outcome: 'error',
-        reasonCode: 'TIME_UP',
-        headlineEn: 'Time Up — Attendance Closed',
-        headlineBn: 'সময় শেষ — হাজিরা গ্রহণ বন্ধ হয়েছে',
-        detailEn: `Attendance cutoff time (${cutoffDisplayEn}) has passed. Current time: ${nowTimeDisplay}.`,
-        detailBn: `হাজিরার নির্দিষ্ট শেষ সময় (${cutoffDisplayBn}) অতিক্রান্ত হয়েছে। বর্তমান সময়: ${nowTimeDisplay}।`,
-        personName: staffName,
-        personIdOrRoll: staffIdLabel,
-        classOrRole: roleLabel,
-        scanTime: nowTimeDisplay,
-      });
-      pushToast(
-        'error',
-        tx(
-          language,
-          `Time Up — Attendance cutoff time (${cutoffDisplayEn}) has passed`,
-          `সময় শেষ — হাজিরার নির্দিষ্ট শেষ সময় (${cutoffDisplayBn}) অতিক্রান্ত হয়েছে`
-        )
-      );
-      return;
-    }
-
-    if (!canMarkAttendance) {
-      setScanFeedback({
-        outcome: 'verified_readonly',
-        headlineEn: 'Official CCS&C Staff ID Verified',
-        headlineBn: 'অফিসিয়াল CCS&C শিক্ষক/কর্মচারী আইডি যাচাই সম্পন্ন',
-        personName: staffName,
-        personIdOrRoll: staffIdLabel,
-        classOrRole: roleLabel,
-        statusLabelEn: 'Verified',
-        statusLabelBn: 'যাচাইকৃত',
-        scanTime: nowTimeDisplay,
-      });
-      return;
-    }
-
-    const staffStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
-    try {
-      await markStaffCheckIn(
-        matchedStaff.id,
-        matchedStaff.fullName,
-        matchedStaff.roleType,
-        settings.schoolLat,
-        settings.schoolLng,
-        0,
-        true
-      );
-      setScanFeedback({
-        outcome: 'success',
-        headlineEn:
-          staffStatus === 'late'
-            ? 'Staff Check-In Recorded — Late (Counted in Present)'
-            : 'Staff Check-In Recorded — Right Time (Present)',
-        headlineBn:
-          staffStatus === 'late'
-            ? 'শিক্ষক/কর্মচারী উপস্থিতি — বিলম্বিত (উপস্থিত হিসেবে গণ্য)'
-            : 'শিক্ষক/কর্মচারী উপস্থিতি — সঠিক সময় (উপস্থিত)',
-        detailEn:
-          staffStatus === 'late'
-            ? `Scanned at ${nowHHMM} (after late threshold ${lateThresholdStr}). Counted in Total Present & recorded as Late.`
-            : `Scanned on time at ${nowHHMM} (on or before ${lateThresholdStr}).`,
-        detailBn:
-          staffStatus === 'late'
-            ? `${fmtDigits(nowHHMM, 'bn')} সময়ে স্ক্যান হয়েছে (${fmtDigits(lateThresholdStr, 'bn')}-এর পরে)। মোট উপস্থিত ও বিলম্ব উভয় তালিকায় সংরক্ষিত হয়েছে।`
-            : `${fmtDigits(nowHHMM, 'bn')} সময়ে সঠিক সময়ে উপস্থিতি সংরক্ষিত হয়েছে।`,
-        personName: staffName,
-        personIdOrRoll: staffIdLabel,
-        classOrRole: roleLabel,
-        statusLabelEn: staffStatus === 'late' ? 'Late (Present)' : 'Right Time',
-        statusLabelBn: staffStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'সঠিক সময়',
-        scanTime: nowTimeDisplay,
-      });
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Failed to record staff check-in', 'উপস্থিতি সংরক্ষণ করা যায়নি')
       );
     }
   };
@@ -1051,8 +1084,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     setDownloadingQr(true);
     try {
       const entity = selectedStudent
-        ? buildStudentQrDownloadEntity(selectedStudent)
-        : buildStaffQrDownloadEntity(selectedStaff!);
+        ? buildStudentQrDownloadEntity(selectedStudent, officialSchoolCode)
+        : buildStaffQrDownloadEntity(selectedStaff!, officialSchoolCode);
       await downloadEntityQrPng(entity, settings, language);
       pushToast('success', 'QR Code downloaded as PNG');
     } catch {
@@ -1296,7 +1329,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       ) : (
         /* Live Camera Permission Prompt + Scanner + Cutoff Time Lock */
         <div className="space-y-4">
-          {/* Active Attendance Cutoff Time Status Banner */}
+          {/* Active Attendance Cutoff Time & Campus Geofence Status Banner */}
           <div
             className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-2.5 flex-wrap ${
               isTimeUpNow
@@ -1315,47 +1348,61 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                   {isTimeUpNow
                     ? tx(
                         language,
-                        'Time Up — QR Attendance Locked',
-                        'সময় শেষ — QR হাজিরা বন্ধ রয়েছে'
+                        'Auto-Locked — Cutoff Time Passed',
+                        'স্বয়ংক্রিয় লক — হাজিরার শেষ সময় অতিক্রান্ত'
                       )
                     : cutoffEnabled
                       ? tx(
                           language,
-                          'QR Attendance Open Until Cutoff Time',
-                          'নির্দিষ্ট শেষ সময় পর্যন্ত QR হাজিরা চালু আছে'
+                          'Scanner Active — QR Attendance Open',
+                          'স্ক্যানার চালু — QR হাজিরা উন্মুক্ত আছে'
                         )
                       : tx(
                           language,
-                          'QR Attendance Cutoff Lock Disabled',
-                          'হাজিরার শেষ সময় লক নিষ্ক্রিয় আছে'
+                          'Scanner Active — Cutoff Lock Disabled',
+                          'স্ক্যানার চালু — সময়সীমা লক নিষ্ক্রিয়'
                         )}
                 </p>
-                <p className="text-[11px] opacity-90">
+                <p className="text-[11px] opacity-90 font-mono tabular-nums">
                   {cutoffEnabled
                     ? tx(
                         language,
-                        `Right Time ≤ ${formatMinutesTo12h(lateThresholdMinutes)} · Cutoff: ${formatMinutesTo12h(cutoffMinutes)} · Now: ${formatMinutesTo12h(liveNowMinutes)}`,
-                        `সঠিক সময় ≤ ${fmtDigits(lateThresholdStr, 'bn')} · শেষ সময়: ${fmtDigits(cutoffTimeStr, 'bn')} · এখন: ${fmtDigits(liveHHMM, 'bn')}`
+                        `On Time ≤ ${formatMinutesTo12h(lateThresholdMinutes, 'en')} · Cutoff: ${formatMinutesTo12h(cutoffMinutes, 'en')} · Now: ${formatMinutesTo12h(liveNowMinutes, 'en')} · Geofence: ${geofenceRadius}m`,
+                        `সঠিক সময় ≤ ${formatMinutesTo12h(lateThresholdMinutes, 'bn')} · শেষ সময়: ${formatMinutesTo12h(cutoffMinutes, 'bn')} · এখন: ${formatMinutesTo12h(liveNowMinutes, 'bn')} · জিওফেন্স: ${fmtDigits(geofenceRadius, 'bn')} মি.`
                       )
                     : tx(
                         language,
-                        `Right Time ≤ ${formatMinutesTo12h(lateThresholdMinutes)} · Scanning is allowed without a cutoff lock.`,
-                        `সঠিক সময় ≤ ${fmtDigits(lateThresholdStr, 'bn')} · সময়সীমা লক ছাড়া স্ক্যানিং চালু রয়েছে।`
+                        `On Time ≤ ${formatMinutesTo12h(lateThresholdMinutes, 'en')} · Geofence: ${geofenceRadius}m`,
+                        `সঠিক সময় ≤ ${formatMinutesTo12h(lateThresholdMinutes, 'bn')} · জিওফেন্স: ${fmtDigits(geofenceRadius, 'bn')} মি.`
                       )}
                 </p>
               </div>
             </div>
-            <span
-              className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold font-mono-num ${
-                isTimeUpNow ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
-              }`}
-            >
-              {isTimeUpNow
-                ? tx(language, 'Time Up', 'সময় শেষ')
-                : cutoffEnabled
-                  ? fmtDigits(cutoffTimeStr, language)
-                  : tx(language, 'Open', 'চালু')}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {gpsStatus.state === 'outside' && (
+                <button
+                  type="button"
+                  onClick={() => void probeCampusGeofence(true)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  {tx(
+                    language,
+                    `Out of Range (${gpsStatus.distanceMeters}m)`,
+                    `সীমার বাইরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
+                  )}
+                </button>
+              )}
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold font-mono tabular-nums whitespace-nowrap ${
+                  isTimeUpNow ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+                }`}
+              >
+                {isTimeUpNow
+                  ? tx(language, 'Auto-Locked', 'স্বয়ংক্রিয় লক')
+                  : tx(language, 'Scanner Active', 'স্ক্যানার চালু')}
+              </span>
+            </div>
           </div>
 
           {/* Hidden single file input triggered directly by Gallery QR buttons (100% reliable on mobile & Android WebView) */}
@@ -1375,13 +1422,13 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                 </div>
                 <div className="space-y-1 max-w-md mx-auto">
                   <h3 className="text-lg font-black text-rose-800">
-                    {tx(language, 'Time Up', 'নির্ধারিত সময় শেষ')}
+                    {tx(language, 'Cutoff Time Passed', 'হাজিরার শেষ সময় অতিক্রান্ত')}
                   </h3>
                   <p className="text-xs font-semibold text-rose-700 leading-relaxed">
                     {tx(
                       language,
-                      `The Attendance Cutoff Time (${formatMinutesTo12h(cutoffMinutes)}) has passed. The QR Attendance Scanner has automatically turned OFF and is locked for today.`,
-                      `হাজিরার শেষ সময় (${fmtDigits(cutoffTimeStr, 'bn')}) অতিক্রান্ত হয়েছে। QR হাজিরা স্ক্যানার স্বয়ংক্রিয়ভাবে বন্ধ ও লক করা হয়েছে।`
+                      `Cutoff Time Passed: QR Scanner is locked after ${formatMinutesTo12h(cutoffMinutes, 'en')}. Contact Admin/Headteacher for Bypass.`,
+                      `সময় শেষ: ${formatMinutesTo12h(cutoffMinutes, 'bn')}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`
                     )}
                   </p>
                 </div>
@@ -1582,9 +1629,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                 className={`rounded-2xl border p-4 space-y-3 ${
                   scanFeedback.outcome === 'success'
                     ? 'bg-emerald-50 border-emerald-200'
-                    : scanFeedback.outcome === 'verified_readonly'
-                      ? 'bg-blue-50 border-blue-200'
-                      : 'bg-rose-50 border-rose-200'
+                    : scanFeedback.outcome === 'warning'
+                      ? 'bg-amber-50 border-amber-300'
+                      : scanFeedback.outcome === 'verified_readonly'
+                        ? 'bg-blue-50 border-blue-200'
+                        : 'bg-rose-50 border-rose-200'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -1592,13 +1641,19 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     {scanFeedback.outcome === 'success' ||
                     scanFeedback.outcome === 'verified_readonly' ? (
                       <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                    ) : scanFeedback.outcome === 'warning' ? (
+                      <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
                     ) : (
                       <ShieldAlert className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
                     )}
                     <div>
                       <p
                         className={`text-sm font-extrabold ${
-                          scanFeedback.outcome === 'error' ? 'text-rose-800' : 'text-emerald-900'
+                          scanFeedback.outcome === 'error'
+                            ? 'text-rose-800'
+                            : scanFeedback.outcome === 'warning'
+                              ? 'text-amber-900'
+                              : 'text-emerald-900'
                         }`}
                       >
                         {language === 'bn' ? scanFeedback.headlineBn : scanFeedback.headlineEn}
@@ -1606,7 +1661,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                       {(scanFeedback.detailEn || scanFeedback.detailBn) && (
                         <p
                           className={`text-xs mt-0.5 ${
-                            scanFeedback.outcome === 'error' ? 'text-rose-700' : 'text-emerald-800'
+                            scanFeedback.outcome === 'error'
+                              ? 'text-rose-700'
+                              : scanFeedback.outcome === 'warning'
+                                ? 'text-amber-800'
+                                : 'text-emerald-800'
                           }`}
                         >
                           {language === 'bn' ? scanFeedback.detailBn : scanFeedback.detailEn}

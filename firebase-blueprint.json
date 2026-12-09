@@ -92,6 +92,7 @@
         "standardOutTime": { "type": "string", "maxLength": 10 },
         "attendanceCutoffTime": { "type": "string", "maxLength": 10 },
         "attendanceCutoffEnabled": { "type": "boolean" },
+        "schoolHolidays": { "type": "array", "maxLength": 120, "description": "Configured school holiday dates (YYYY-MM-DD) where Auto-Absence is skipped" },
         "overtimeEnabled": { "type": "boolean" },
         "headteacherName": { "type": "string", "maxLength": 120 },
         "headteacherNameBn": { "type": "string", "maxLength": 120 },
@@ -229,6 +230,7 @@
         "lng": { "type": "number" },
         "distanceMeters": { "type": "number" },
         "withinGeofence": { "type": "boolean" },
+        "isAutoAbsent": { "type": "boolean", "description": "Whether this absent record was automatically generated after Attendance Cutoff Time" },
         "isBypassPresent": { "type": "boolean" },
         "bypassReason": { "type": "string", "maxLength": 300 },
         "bypassMarkedByName": { "type": "string", "maxLength": 120 },
@@ -254,6 +256,8 @@
         "authorRole": { "type": "string", "maxLength": 40 },
         "authorId": { "type": "string", "maxLength": 128 },
         "isPinned": { "type": "boolean" },
+        "likedBy": { "type": "array", "maxLength": 500 },
+        "likesCount": { "type": "number" },
         "schoolId": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -576,6 +580,8 @@
         "headteacherApprovedBy": { "type": "string", "maxLength": 128 },
         "headteacherApprovedByName": { "type": "string", "maxLength": 140 },
         "headteacherApprovedAt": { "type": "string", "maxLength": 40 },
+        "likedBy": { "type": "array", "maxLength": 500 },
+        "likesCount": { "type": "number" },
         "schoolId": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

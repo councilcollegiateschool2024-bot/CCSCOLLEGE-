@@ -70,7 +70,6 @@ import {
   getRoleLabel,
   getUiText,
   parseSmartPhoneInput,
-  stripRangpurFromAddress,
 } from './lib/utils';
 import {
   isNotificationSeenByUser,
@@ -2053,12 +2052,7 @@ const PortalShell: React.FC = () => {
                       {localizedSchoolTitle}
                     </p>
                     <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
-                      {language === 'bn'
-                        ? getOfficialPrintableMeta(settings).locationLine
-                        : `${getOfficialPrintableMeta(settings).estdLabel} · ${
-                            stripRangpurFromAddress(settings.address) ||
-                            getOfficialPrintableMeta(settings).addressLine
-                          }`}
+                      {getOfficialPrintableMeta(settings).locationLine}
                     </p>
                     <p className="text-[11px] font-medium text-[#65676B] font-mono-num leading-snug mt-0.5">
                       {getOfficialPrintableMeta(settings).codesLine}

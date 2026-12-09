@@ -448,9 +448,224 @@ export function haversineMeters(
   return Math.round(R * c);
 }
 
-export function parseTimeToMinutes(hhmm: string): number {
-  const [h, m] = (hhmm || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
+export const BANGLADESH_TIMEZONE = 'Asia/Dhaka';
+
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+function toAsciiDigits(raw: string): string {
+  return String(raw || '').replace(/[০-৯]/g, (d) => BN_TO_EN_DIGITS[d] || d);
+}
+
+/**
+ * Strictly converts 24-hour ("08:30", "14:00", "00:30") OR 12-hour AM/PM
+ * ("12:00 PM", "12:30 PM", "12:30 AM", "1:30 PM") strings into canonical 24-hour "HH:mm".
+ * Returns null if empty or invalid.
+ */
+export function normalizeTimeTo24h(raw?: string | null): string | null {
+  const cleaned = toAsciiDigits(String(raw || ''))
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+  if (!cleaned) return null;
+
+  const amPmMatch = cleaned.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/);
+  if (amPmMatch) {
+    const h12 = Number.parseInt(amPmMatch[1], 10);
+    const mins = Number.parseInt(amPmMatch[2], 10);
+    const period = amPmMatch[3];
+    if (h12 < 1 || h12 > 12 || mins < 0 || mins > 59) return null;
+    const h24 = period === 'AM' ? (h12 === 12 ? 0 : h12) : h12 === 12 ? 12 : h12 + 12;
+    return `${String(h24).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  }
+
+  const h24Match = cleaned.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24Match) {
+    const h24 = Number.parseInt(h24Match[1], 10);
+    const mins = Number.parseInt(h24Match[2], 10);
+    if (h24 < 0 || h24 > 23 || mins < 0 || mins > 59) return null;
+    return `${String(h24).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  }
+
+  return null;
+}
+
+/**
+ * Strictly parses a 24h or 12h AM/PM time string into minutes since midnight (0..1439).
+ * Returns null if empty or invalid (never silently returns 0 for blank strings).
+ */
+export function parseTimeToMinutes(hhmm?: string | null): number | null {
+  const norm = normalizeTimeTo24h(hhmm);
+  if (!norm) return null;
+  const [h, m] = norm.split(':').map((n) => Number.parseInt(n, 10));
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
   return h * 60 + m;
+}
+
+export function formatMinutesTo12h(totalMin: number, lang: 'en' | 'bn' = 'en'): string {
+  const clamped = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const out = `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+  return lang === 'bn' ? toBanglaDigits(out) : out;
+}
+
+export function formatTime12h(raw?: string | null, lang: 'en' | 'bn' = 'en'): string {
+  const mins = parseTimeToMinutes(raw);
+  if (mins === null) return raw ? String(raw) : '—';
+  return formatMinutesTo12h(mins, lang);
+}
+
+export interface AttendanceScheduleValidationResult {
+  valid: boolean;
+  errorEn?: string;
+  errorBn?: string;
+  normalized?: {
+    attendanceStartTime: string;
+    lateThresholdTime: string;
+    attendanceCutoffTime: string;
+    standardOutTime: string;
+  };
+}
+
+export function validateAttendanceScheduleTimes(input: {
+  attendanceStartTime?: string;
+  lateThresholdTime?: string;
+  attendanceCutoffTime?: string;
+  standardOutTime?: string;
+}): AttendanceScheduleValidationResult {
+  const startNorm = normalizeTimeTo24h(input.attendanceStartTime);
+  const lateNorm = normalizeTimeTo24h(input.lateThresholdTime);
+  const cutoffNorm = normalizeTimeTo24h(input.attendanceCutoffTime);
+  const outNorm = normalizeTimeTo24h(input.standardOutTime);
+
+  if (!startNorm || !lateNorm || !cutoffNorm || !outNorm) {
+    return {
+      valid: false,
+      errorEn: 'Please enter valid Start Time, Late Threshold, Cutoff Time, and Out-Time.',
+      errorBn: 'অনুগ্রহ করে সঠিক শুরুর সময়, বিলম্বের সীমা, শেষ সময় এবং প্রস্থান সময় দিন।',
+    };
+  }
+
+  const startMin = parseTimeToMinutes(startNorm)!;
+  const lateMin = parseTimeToMinutes(lateNorm)!;
+  const cutoffMin = parseTimeToMinutes(cutoffNorm)!;
+  const outMin = parseTimeToMinutes(outNorm)!;
+
+  if (cutoffMin < startMin) {
+    return {
+      valid: false,
+      errorEn: 'Cutoff time cannot be earlier than Start Time. Did you mean PM?',
+      errorBn: 'হাজিরার শেষ সময় শুরুর সময়ের আগে হতে পারে না। আপনি কি PM (দুপুর/বিকাল) বোঝাতে চেয়েছেন?',
+    };
+  }
+  if (cutoffMin === startMin) {
+    return {
+      valid: false,
+      errorEn: 'Attendance Cutoff Time must be later than Start Time.',
+      errorBn: 'হাজিরার শেষ সময় অবশ্যই শুরুর সময়ের পরে হতে হবে।',
+    };
+  }
+  if (lateMin < startMin) {
+    return {
+      valid: false,
+      errorEn: 'Late Threshold cannot be earlier than Start Time. Did you mean PM?',
+      errorBn: 'বিলম্বের সীমা শুরুর সময়ের আগে হতে পারে না। আপনি কি PM বোঝাতে চেয়েছেন?',
+    };
+  }
+  if (cutoffMin < lateMin) {
+    return {
+      valid: false,
+      errorEn: 'Attendance Cutoff Time cannot be earlier than Late Threshold.',
+      errorBn: 'হাজিরার শেষ সময় বিলম্বের সীমার আগে হতে পারে না।',
+    };
+  }
+  if (outMin <= startMin) {
+    return {
+      valid: false,
+      errorEn: 'Standard Out-Time must be later than Start Time. Did you mean PM?',
+      errorBn: 'নির্ধারিত প্রস্থান সময় শুরুর সময়ের পরে হতে হবে। আপনি কি PM বোঝাতে চেয়েছেন?',
+    };
+  }
+
+  return {
+    valid: true,
+    normalized: {
+      attendanceStartTime: startNorm,
+      lateThresholdTime: lateNorm,
+      attendanceCutoffTime: cutoffNorm,
+      standardOutTime: outNorm,
+    },
+  };
+}
+
+export function evaluateAttendanceCutoffState(
+  settings: Pick<
+    SchoolSettings,
+    'attendanceStartTime' | 'lateThresholdTime' | 'attendanceCutoffTime' | 'attendanceCutoffEnabled'
+  >,
+  nowHHMM?: string
+): {
+  cutoffEnabled: boolean;
+  isScheduleValid: boolean;
+  startMin: number;
+  lateMin: number;
+  cutoffMin: number;
+  nowMin: number;
+  isBeforeStart: boolean;
+  isPastCutoff: boolean;
+  startTimeStr: string;
+  lateTimeStr: string;
+  cutoffTimeStr: string;
+} {
+  const cutoffEnabled = settings.attendanceCutoffEnabled !== false;
+  const startTimeStr = normalizeTimeTo24h(settings.attendanceStartTime) || '08:00';
+  const lateTimeStr = normalizeTimeTo24h(settings.lateThresholdTime) || '08:30';
+  const cutoffTimeStr = normalizeTimeTo24h(settings.attendanceCutoffTime) || '10:30';
+
+  const startMin = parseTimeToMinutes(startTimeStr) ?? 8 * 60;
+  const lateMin = parseTimeToMinutes(lateTimeStr) ?? 8 * 60 + 30;
+  const cutoffMin = parseTimeToMinutes(cutoffTimeStr) ?? 10 * 60 + 30;
+  const nowMin = parseTimeToMinutes(nowHHMM || getCurrentHHMM()) ?? 9 * 60;
+
+  const isScheduleValid = cutoffMin > startMin;
+  const isBeforeStart = nowMin < startMin;
+  const isPastCutoff = cutoffEnabled && isScheduleValid && nowMin >= startMin && nowMin > cutoffMin;
+
+  return {
+    cutoffEnabled,
+    isScheduleValid,
+    startMin,
+    lateMin,
+    cutoffMin,
+    nowMin,
+    isBeforeStart,
+    isPastCutoff,
+    startTimeStr,
+    lateTimeStr,
+    cutoffTimeStr,
+  };
+}
+
+export function buildAttendanceDocId(dateISO: string, memberId: string): string {
+  const cleanDate = normalizeLocalDateISO(dateISO) || getTodayISO();
+  const cleanMember = String(memberId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 110);
+  return `${cleanDate}_${cleanMember || 'member'}`.slice(0, 128);
 }
 
 export function formatMinutesToDuration(mins: number): string {
@@ -499,13 +714,27 @@ export function calculateWorkAndOvertime(
   _standardOutTime?: string,
   _overtimeEnabled?: boolean
 ): { workMinutes: number; overtimeMinutes: number } {
-  const inMin = parseTimeToMinutes(inTime);
-  const outMin = parseTimeToMinutes(outTime);
+  const inMin = parseTimeToMinutes(inTime) ?? 0;
+  const outMin = parseTimeToMinutes(outTime) ?? 0;
   const workMinutes = Math.max(0, outMin - inMin);
   return { workMinutes, overtimeMinutes: 0 };
 }
 
 export function toLocalDateISO(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: BANGLADESH_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to device local clock if Intl timezone data is unavailable
+  }
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
@@ -524,7 +753,51 @@ export function getTodayISO(): string {
 
 export function getCurrentHHMM(): string {
   const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: BANGLADESH_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    const h = parts.find((p) => p.type === 'hour')?.value;
+    const m = parts.find((p) => p.type === 'minute')?.value;
+    if (h && m) {
+      const hh = h === '24' ? '00' : h.padStart(2, '0');
+      return `${hh}:${m.padStart(2, '0')}`;
+    }
+  } catch {
+    // Fallback to device local clock
+  }
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+export function getDayOfWeekForISO(dateISO: string): number {
+  const clean = normalizeLocalDateISO(dateISO);
+  if (!clean) return -1;
+  const [y, m, d] = clean.split('-').map(Number);
+  if (!y || !m || !d) return -1;
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function isConfiguredSchoolHoliday(dateISO: string, schoolHolidays?: string[]): boolean {
+  if (!Array.isArray(schoolHolidays) || schoolHolidays.length === 0) return false;
+  const clean = normalizeLocalDateISO(dateISO);
+  if (!clean) return false;
+  return schoolHolidays.some((h) => normalizeLocalDateISO(h) === clean);
+}
+
+export function isSchoolHolidayDate(
+  dateISO: string,
+  schoolHolidays?: string[]
+): { isHoliday: boolean; isFriday: boolean; isConfigured: boolean } {
+  const isFriday = getDayOfWeekForISO(dateISO) === 5;
+  const isConfigured = isConfiguredSchoolHoliday(dateISO, schoolHolidays);
+  return {
+    isHoliday: isFriday || isConfigured,
+    isFriday,
+    isConfigured,
+  };
 }
 
 export function resolveOfficialSubject(
@@ -2576,6 +2849,8 @@ export function getLocalizedHeadteacherName(
     : settings.headteacherName || 'Md. Sohel Rana';
 }
 
+export const OFFICIAL_SCHOOL_ADDRESS = 'Council Bazar, Ranishankail, Thakurgaon';
+
 /**
  * Removes "Rangpur" / "রংপুর" (with surrounding commas or separators) from school branding addresses.
  */
@@ -2587,6 +2862,21 @@ export function stripRangpurFromAddress(value?: string): string {
     .replace(/(?:^[\s,·|–-]+|[\s,·|–-]+$)/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+/**
+ * Normalizes any legacy, Dharmagarh, or placeholder school address to the official address:
+ * "Council Bazar, Ranishankail, Thakurgaon"
+ */
+export function normalizeOfficialSchoolAddress(value?: string): string {
+  const cleaned = stripRangpurFromAddress(value);
+  if (
+    !cleaned ||
+    /dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(cleaned)
+  ) {
+    return OFFICIAL_SCHOOL_ADDRESS;
+  }
+  return cleaned;
 }
 
 export function getOfficialPrintableMeta(settings: SchoolSettings): {
@@ -2604,17 +2894,7 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
   const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const estd = String(settings.establishedYear || '2024').trim();
 
-  const union = stripRangpurFromAddress(
-    isBn ? settings.unionWardBn || '১নং ধর্মগড়' : settings.unionWard || 'No. 1 Dharmagarh'
-  );
-  const upazila = stripRangpurFromAddress(
-    isBn ? settings.upazilaBn || 'রানীসংকৈল' : settings.upazila || 'Ranishankail'
-  );
-  const district = stripRangpurFromAddress(
-    isBn ? settings.districtBn || 'ঠাকুরগাঁও' : settings.district || 'Thakurgaon'
-  );
-
-  const addressLine = [union, upazila, district].filter(Boolean).join(', ');
+  const addressLine = normalizeOfficialSchoolAddress(settings.address);
   const estdLabel = isBn ? `স্থাপিত-${toBanglaDigits(estd)}` : `ESTD-${estd}`;
 
   const locationLine = addressLine ? `${addressLine} · ${estdLabel}` : estdLabel;
@@ -2632,11 +2912,13 @@ export function getOfficialPrintableMeta(settings: SchoolSettings): {
 
   const compactParts = isBn
     ? [
+        addressLine,
         estdLabel,
         schoolCode ? `স্কুল কোড: ${toBanglaDigits(schoolCode)}` : '',
         emisCode ? `ইএমআইএস: ${toBanglaDigits(emisCode)}` : '',
       ]
     : [
+        addressLine,
         estdLabel,
         schoolCode ? `School Code: ${schoolCode}` : '',
         emisCode ? `EMIS: ${emisCode}` : '',

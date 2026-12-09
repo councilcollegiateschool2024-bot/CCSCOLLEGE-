@@ -7,7 +7,12 @@ import {
   type StructuredAddress,
 } from '../types';
 import { formatStructuredAddress } from './bdLocations';
-import { formatDateDMY, getTodayISO, resolveSchoolLogoUrl, stripRangpurFromAddress } from './utils';
+import {
+  formatDateDMY,
+  getTodayISO,
+  normalizeOfficialSchoolAddress,
+  resolveSchoolLogoUrl,
+} from './utils';
 import { downloadUniversalBlob } from './universalDownload';
 
 function loadCanvasImage(src?: string | null): Promise<HTMLImageElement | null> {
@@ -118,9 +123,12 @@ export interface AdmissionFormPdfInput {
   presentAddress?: StructuredAddress;
   permanentAddress?: StructuredAddress;
   sameAsPresentAddress?: boolean;
+  status?: 'pending' | 'approved';
   admissionFeeAmount?: number;
+  admissionFeeDiscount?: number;
   admissionFeePaidAmount?: number;
   admissionFeeStatus?: AdmissionFeeStatus;
+  admissionFeePaymentMethod?: string;
   createdAt?: string;
 }
 
@@ -170,9 +178,12 @@ export function admissionRecordToPdfInput(adm: AdmissionRecord): AdmissionFormPd
     presentAddress: adm.presentAddress,
     permanentAddress: adm.permanentAddress,
     sameAsPresentAddress: adm.sameAsPresentAddress,
+    status: adm.status,
     admissionFeeAmount: adm.admissionFeeAmount,
+    admissionFeeDiscount: adm.admissionFeeDiscount,
     admissionFeePaidAmount: adm.admissionFeePaidAmount,
     admissionFeeStatus: adm.admissionFeeStatus,
+    admissionFeePaymentMethod: adm.admissionFeePaymentMethod,
     createdAt: createdIso,
   };
 }
@@ -374,8 +385,7 @@ export async function renderAdmissionFormA4(
 
   const schoolNameEn = settings.schoolName || 'Council Collegiate School and College';
   const schoolNameBn = settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ';
-  const schoolAddress =
-    stripRangpurFromAddress(settings.address) || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon';
+  const schoolAddress = normalizeOfficialSchoolAddress(settings.address);
   const schoolCode = settings.schoolCode || '491957';
   const rawEmis = String(settings.emisCode || '').trim();
   const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
@@ -685,48 +695,62 @@ export async function renderAdmissionFormA4(
     ]);
   }
 
-  // === SECTION 6 (or 5 if Play): ADMISSION FEE DETAILS ===
-  const feeSecNum = isPlayClass ? '5' : '6';
-  y = drawSectionHeader(ctx, contentX, y, contentW, feeSecNum, 'Admission Fee Details', 'ভর্তি ফি সংক্রান্ত তথ্য');
-  const feeAmount = Math.max(0, Math.round(Number(data.admissionFeeAmount || 0)));
-  const feeStatus: AdmissionFeeStatus = data.admissionFeeStatus || 'unpaid';
-  const feePaid =
-    feeStatus === 'paid'
-      ? feeAmount
-      : feeStatus === 'partial'
-        ? Math.max(0, Math.min(feeAmount || 1000000, Math.round(Number(data.admissionFeePaidAmount || 0))))
-        : 0;
-  const feeDue = Math.max(0, feeAmount - feePaid);
-  const statusColor =
-    feeStatus === 'paid' ? '#047857' : feeStatus === 'partial' ? '#B45309' : '#BE123C';
+  // === SECTION 6 (or 5 if Play): ADMISSION FEE DETAILS (ONLY WHEN APPROVED & COLLECTED) ===
+  const hasCollectedFee =
+    data.status === 'approved' &&
+    ((data.admissionFeePaidAmount ?? 0) > 0 ||
+      data.admissionFeeStatus === 'paid' ||
+      data.admissionFeeStatus === 'partial');
 
-  y = drawFieldGrid(ctx, contentX, y, contentW, [
-    [
-      {
-        label: 'Admission Fee Amount / নির্ধারিত ভর্তি ফি',
-        value: feeAmount > 0 ? `BDT ${feeAmount.toLocaleString('en-US')} /=` : 'As per School Policy',
-        boldValue: true,
-      },
-      {
-        label: 'Payment Status / পরিশোধের অবস্থা',
-        value: formatFeeStatusBilingual(feeStatus),
-        boldValue: true,
-        valueColor: statusColor,
-      },
-    ],
-    [
-      {
-        label: 'Paid Amount / জমাকৃত টাকা',
-        value: `BDT ${feePaid.toLocaleString('en-US')} /=`,
-        valueColor: '#047857',
-      },
-      {
-        label: 'Due Balance / বকেয়া টাকা',
-        value: `BDT ${feeDue.toLocaleString('en-US')} /=`,
-        valueColor: feeDue > 0 ? '#BE123C' : '#047857',
-      },
-    ],
-  ]);
+  if (hasCollectedFee) {
+    const feeSecNum = isPlayClass ? '5' : '6';
+    y = drawSectionHeader(ctx, contentX, y, contentW, feeSecNum, 'Admission Fee Details', 'ভর্তি ফি সংক্রান্ত তথ্য');
+    const grossFee = Math.max(0, Math.round(Number(data.admissionFeeAmount || 0)));
+    const discountAmt = Math.max(0, Math.min(grossFee, Math.round(Number(data.admissionFeeDiscount || 0))));
+    const netFee = Math.max(0, grossFee - discountAmt);
+    const feeStatus: AdmissionFeeStatus = data.admissionFeeStatus || 'unpaid';
+    const feePaid =
+      feeStatus === 'paid'
+        ? netFee
+        : feeStatus === 'partial'
+          ? Math.max(0, Math.min(netFee || 1000000, Math.round(Number(data.admissionFeePaidAmount || 0))))
+          : 0;
+    const feeDue = Math.max(0, netFee - feePaid);
+    const statusColor =
+      feeStatus === 'paid' ? '#047857' : feeStatus === 'partial' ? '#B45309' : '#BE123C';
+    const methodSuffix = data.admissionFeePaymentMethod ? ` (${data.admissionFeePaymentMethod})` : '';
+
+    y = drawFieldGrid(ctx, contentX, y, contentW, [
+      [
+        {
+          label:
+            discountAmt > 0
+              ? `Net Admission Fee (Gross ৳${grossFee} - Disc ৳${discountAmt})`
+              : 'Admission Fee Amount / নির্ধারিত ভর্তি ফি',
+          value: netFee > 0 ? `BDT ${netFee.toLocaleString('en-US')} /=` : 'Waived (BDT 0 /=)',
+          boldValue: true,
+        },
+        {
+          label: 'Payment Status & Method / পরিশোধের অবস্থা',
+          value: `${formatFeeStatusBilingual(feeStatus)}${methodSuffix}`,
+          boldValue: true,
+          valueColor: statusColor,
+        },
+      ],
+      [
+        {
+          label: 'Paid Amount / জমাকৃত টাকা',
+          value: `BDT ${feePaid.toLocaleString('en-US')} /=`,
+          valueColor: '#047857',
+        },
+        {
+          label: 'Due Balance / বকেয়া টাকা',
+          value: `BDT ${feeDue.toLocaleString('en-US')} /=`,
+          valueColor: feeDue > 0 ? '#BE123C' : '#047857',
+        },
+      ],
+    ]);
+  }
 
   // === DECLARATION BOX ===
   const declY = Math.min(y + 4, height - 270);

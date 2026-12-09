@@ -423,6 +423,15 @@ function getNextPromotionClass(currentClass: string): string | null {
   return VALID_CLASSES[idx + 1];
 }
 
+function getPreviousDemotionClass(currentClass: string): string | null {
+  if (currentClass === GRADUATED_CLASS_LABEL) {
+    return VALID_CLASSES[VALID_CLASSES.length - 1];
+  }
+  const idx = (VALID_CLASSES as readonly string[]).indexOf(currentClass);
+  if (idx <= 0) return null;
+  return VALID_CLASSES[idx - 1];
+}
+
 function mapLegacyClassName(raw: string): string {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return 'Play';
@@ -904,6 +913,139 @@ function getTodayISO(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getCurrentHHMMServer(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = parts.find((p) => p.type === 'hour')?.value;
+    const m = parts.find((p) => p.type === 'minute')?.value;
+    if (h && m) {
+      const normalizedHour = h === '24' ? '00' : h.padStart(2, '0');
+      return `${normalizedHour}:${m.padStart(2, '0')}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+function normalizeTimeTo24hServer(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const cleaned = String(raw)
+    .replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)))
+    .trim()
+    .toUpperCase();
+  if (!cleaned) return '';
+
+  const match = cleaned.match(/^(\d{1,2})\s*:\s*(\d{1,2})(?::\d{1,2})?\s*(AM|PM)?$/);
+  if (!match) return '';
+  let hours = Number.parseInt(match[1], 10);
+  const minutes = Number.parseInt(match[2], 10);
+  const meridiem = match[3] || '';
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || minutes < 0 || minutes > 59) {
+    return '';
+  }
+  if (meridiem) {
+    if (hours < 1 || hours > 12) return '';
+    if (meridiem === 'AM') {
+      hours = hours === 12 ? 0 : hours;
+    } else {
+      hours = hours === 12 ? 12 : hours + 12;
+    }
+  } else if (hours < 0 || hours > 23) {
+    return '';
+  }
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function parseTimeToMinutesServer(raw: unknown): number | null {
+  const norm = normalizeTimeTo24hServer(raw);
+  if (!norm) return null;
+  const [h, m] = norm.split(':').map((n) => Number.parseInt(n, 10));
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 60 + m;
+}
+
+function validateAttendanceScheduleServer(input: {
+  startTime?: unknown;
+  lateThresholdTime?: unknown;
+  cutoffTime?: unknown;
+  outTime?: unknown;
+}): { valid: boolean; error?: string } {
+  const startMin = parseTimeToMinutesServer(input.startTime);
+  const lateMin = parseTimeToMinutesServer(input.lateThresholdTime);
+  const cutoffMin = parseTimeToMinutesServer(input.cutoffTime);
+  const outMin = parseTimeToMinutesServer(input.outTime);
+
+  if (startMin === null) return { valid: false, error: 'Please enter a valid School Start Time.' };
+  if (lateMin === null) return { valid: false, error: 'Please enter a valid Late Threshold Time.' };
+  if (cutoffMin === null) return { valid: false, error: 'Please enter a valid Attendance Cutoff Time.' };
+  if (outMin === null) return { valid: false, error: 'Please enter a valid Standard Out-Time.' };
+  if (cutoffMin < startMin) {
+    return {
+      valid: false,
+      error: 'Cutoff time cannot be earlier than Start Time. Did you mean PM?',
+    };
+  }
+  if (cutoffMin === startMin) {
+    return {
+      valid: false,
+      error: 'Attendance Cutoff Time must be later than Start Time.',
+    };
+  }
+  if (lateMin < startMin) {
+    return {
+      valid: false,
+      error: 'Late Threshold Time cannot be earlier than Start Time.',
+    };
+  }
+  if (lateMin > cutoffMin) {
+    return {
+      valid: false,
+      error: 'Late Threshold Time cannot be later than Attendance Cutoff Time.',
+    };
+  }
+  if (outMin <= startMin) {
+    return {
+      valid: false,
+      error: 'Standard Out-Time must be later than Start Time. Did you mean PM?',
+    };
+  }
+  return { valid: true };
+}
+
+function buildAttendanceDocIdServer(dateISO: string, memberId: string): string {
+  const safeDate = String(dateISO || '').trim().slice(0, 10);
+  const safeMember = String(memberId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 96);
+  return `${safeDate}_${safeMember}`;
+}
+
+function isHolidayOrFridayServer(dateISO: string, schoolHolidays?: unknown): boolean {
+  const m = String(dateISO || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const day = new Date(
+      Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    ).getUTCDay();
+    if (day === 5) return true; // Friday weekly off
+  }
+  if (Array.isArray(schoolHolidays)) {
+    const clean = String(dateISO || '').trim().slice(0, 10);
+    if (schoolHolidays.some((d) => String(d || '').trim().slice(0, 10) === clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createInitialSeedState(): SchoolDbState {
   const nowIso = new Date().toISOString();
 
@@ -926,8 +1068,8 @@ function createInitialSeedState(): SchoolDbState {
       upazilaBn: 'রানীসংকৈল',
       cluster: 'Kadihat',
       clusterBn: 'কাদিহাট',
-      unionWard: 'No. 1 Dharmagarh',
-      unionWardBn: '১নং ধর্মগড়',
+      unionWard: 'Council Bazar',
+      unionWardBn: 'কাউন্সিল বাজার',
       schoolType: 'Kindergarten',
       schoolTypeBn: 'কিন্ডারগার্টেন',
       schoolGrade: 'Not Applicable',
@@ -937,7 +1079,7 @@ function createInitialSeedState(): SchoolDbState {
       reservedPosts: 0,
       isModelSchool: false,
       establishedYear: '2024',
-      address: 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+      address: 'Council Bazar, Ranishankail, Thakurgaon',
       schoolLogoUrl: DEFAULT_LOGO_URL,
       language: 'en',
       academicSession: '2026',
@@ -949,8 +1091,9 @@ function createInitialSeedState(): SchoolDbState {
       attendanceStartTime: '08:00',
       lateThresholdTime: '08:30',
       standardOutTime: '14:00',
-      attendanceCutoffTime: '10:00',
+      attendanceCutoffTime: '10:30',
       attendanceCutoffEnabled: true,
+      schoolHolidays: [],
       overtimeEnabled: false,
       headteacherName: 'Md. Sohel Rana',
       headteacherNameBn: 'মোঃ সোহেল রানা',
@@ -1728,7 +1871,7 @@ function migrateLegacyClasses(state: SchoolDbState): boolean {
   // Non-destructively backfill official institutional profile fields when missing on existing DB
   const officialProfileDefaults: Record<string, unknown> = {
     schoolCode: '491957',
-    emisCode: '00702040143',
+    emisCode: '0070240143',
     isActiveStatus: true,
     teachingApproved: true,
     division: '',
@@ -1739,8 +1882,8 @@ function migrateLegacyClasses(state: SchoolDbState): boolean {
     upazilaBn: 'রানীসংকৈল',
     cluster: 'Kadihat',
     clusterBn: 'কাদিহাট',
-    unionWard: 'No. 1 Dharmagarh',
-    unionWardBn: '১নং ধর্মগড়',
+    unionWard: 'Council Bazar',
+    unionWardBn: 'কাউন্সিল বাজার',
     schoolType: 'Kindergarten',
     schoolTypeBn: 'কিন্ডারগার্টেন',
     schoolGrade: 'Not Applicable',
@@ -1766,12 +1909,23 @@ function migrateLegacyClasses(state: SchoolDbState): boolean {
     state.settings.schoolNameBn = 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ';
     changed = true;
   }
+  if (String(state.settings.emisCode || '').trim() === '00702040143') {
+    state.settings.emisCode = '0070240143';
+    changed = true;
+  }
+  if (!state.settings.unionWard || /dharmagarh/i.test(String(state.settings.unionWard))) {
+    state.settings.unionWard = 'Council Bazar';
+    changed = true;
+  }
+  if (!state.settings.unionWardBn || /ধর্মগ/i.test(String(state.settings.unionWardBn))) {
+    state.settings.unionWardBn = 'কাউন্সিল বাজার';
+    changed = true;
+  }
   if (
     !state.settings.address ||
-    state.settings.address === 'Ranisonkail, Thakurgaon, Bangladesh' ||
-    state.settings.address === 'Council Road, Academic Zone, Dhaka, Bangladesh'
+    /dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(String(state.settings.address))
   ) {
-    state.settings.address = 'No. 1 Dharmagarh, Ranishankail, Thakurgaon';
+    state.settings.address = 'Council Bazar, Ranishankail, Thakurgaon';
     changed = true;
   }
 
@@ -2672,7 +2826,13 @@ function buildApiRouter(): express.Router {
       schoolMeta: {
         schoolName: dbState.settings.schoolName,
         establishedYear: dbState.settings.establishedYear || '2024',
-        address: dbState.settings.address || 'Ranisonkail, Thakurgaon, Bangladesh',
+        address:
+          dbState.settings.address &&
+          !/dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(
+            String(dbState.settings.address)
+          )
+            ? dbState.settings.address
+            : 'Council Bazar, Ranishankail, Thakurgaon',
         schoolLogoUrl,
       },
     });
@@ -4074,11 +4234,15 @@ function buildApiRouter(): express.Router {
     );
     const settingsObj = dbState.settings as Record<string, unknown>;
     const assignedCt = resolveAssignedClassTeacherServer(String(result.className || ''));
-    const rawAddr = String(settingsObj.address || 'Council Bazar, Ranishankail, Thakurgaon')
+    const cleanedAddr = String(settingsObj.address || 'Council Bazar, Ranishankail, Thakurgaon')
       .replace(/,?\s*Rangpur\b/gi, '')
       .replace(/,?\s*রংপুর/g, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
+    const rawAddr =
+      !cleanedAddr || /dharmagarh|ধর্মগ|ranisonkail|council\s+road|academic\s+zone/i.test(cleanedAddr)
+        ? 'Council Bazar, Ranishankail, Thakurgaon'
+        : cleanedAddr;
 
     return {
       id: String(result.id),
@@ -4440,24 +4604,26 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Only Headteacher or Admin can update school settings.' });
             return;
           }
-          const headteacherOnlyGpsKeys = [
-            'schoolLat',
-            'schoolLng',
-            'geofenceRadiusMeters',
-            'attendanceStartTime',
-            'lateThresholdTime',
-            'standardOutTime',
-            'overtimeEnabled',
-          ];
-          const touchesGpsOrAttendanceTime = headteacherOnlyGpsKeys.some(
-            (key) => payload[key] !== undefined && payload[key] !== dbState.settings[key]
-          );
-          if (touchesGpsOrAttendanceTime && !isHeadteacher(user)) {
-            res.status(403).json({
-              error:
-                'Only the approved Headteacher can set or update school GPS location and attendance time settings.',
+          const touchesTiming =
+            payload.attendanceStartTime !== undefined ||
+            payload.lateThresholdTime !== undefined ||
+            payload.attendanceCutoffTime !== undefined ||
+            payload.standardOutTime !== undefined;
+          if (touchesTiming) {
+            const candidateValidation = validateAttendanceScheduleServer({
+              startTime: payload.attendanceStartTime ?? dbState.settings.attendanceStartTime ?? '08:00',
+              lateThresholdTime:
+                payload.lateThresholdTime ?? dbState.settings.lateThresholdTime ?? '08:30',
+              cutoffTime:
+                payload.attendanceCutoffTime ?? dbState.settings.attendanceCutoffTime ?? '10:30',
+              outTime: payload.standardOutTime ?? dbState.settings.standardOutTime ?? '14:00',
             });
-            return;
+            if (!candidateValidation.valid) {
+              res.status(400).json({
+                error: candidateValidation.error || 'Invalid attendance schedule timing.',
+              });
+              return;
+            }
           }
           const allowed = [
             'schoolName', 'schoolNameBn', 'eiin', 'schoolCode', 'emisCode',
@@ -4468,7 +4634,7 @@ function buildApiRouter(): express.Router {
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
             'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'overtimeEnabled',
+            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',
             'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
             'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure', 'classTeachers',
@@ -4681,6 +4847,27 @@ function buildApiRouter(): express.Router {
                   }
                 }
                 dbState.settings.classTeachers = cleanCt;
+              } else if (key === 'schoolHolidays') {
+                const rawList = Array.isArray(payload.schoolHolidays) ? payload.schoolHolidays : [];
+                dbState.settings.schoolHolidays = Array.from(
+                  new Set(
+                    rawList
+                      .map((d) => String(d || '').trim().slice(0, 10))
+                      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+                  )
+                )
+                  .sort()
+                  .slice(0, 120);
+              } else if (
+                key === 'attendanceStartTime' ||
+                key === 'lateThresholdTime' ||
+                key === 'attendanceCutoffTime' ||
+                key === 'standardOutTime'
+              ) {
+                const normalized = normalizeTimeTo24hServer(payload[key]);
+                if (normalized) {
+                  dbState.settings[key] = normalized;
+                }
               } else if (boolKeys.has(key)) {
                 dbState.settings[key] = Boolean(payload[key]);
               } else if (postCountKeys.has(key)) {
@@ -5446,6 +5633,154 @@ function buildApiRouter(): express.Router {
           return;
         }
 
+        case 'applyMeritPromotionDemotion': {
+          if (!isTeacherOrAbove(user)) {
+            res.status(403).json({ error: 'Teachers or above required.' });
+            return;
+          }
+          const actionMode = payload.mode === 'demote' ? 'demote' : 'promote';
+          const rawUpdates = Array.isArray(payload.updates) ? payload.updates : [];
+          const rawExistingTargetRollUpdates = Array.isArray(payload.existingTargetRollUpdates)
+            ? payload.existingTargetRollUpdates
+            : [];
+
+          if (rawUpdates.length === 0) {
+            res.status(400).json({ error: 'No students selected for update.' });
+            return;
+          }
+
+          const validatedUpdates: Array<{
+            student: Record<string, unknown>;
+            targetClass: string;
+            targetSession: string;
+            newRollNumber: string;
+            action: 'promoted' | 'retained' | 'demoted';
+          }> = [];
+
+          for (const item of rawUpdates) {
+            const rec = item as Record<string, unknown>;
+            const sid = String(rec.studentId || '').trim();
+            const targetClass = String(rec.targetClass || '').trim().slice(0, 40);
+            const targetSession = String(rec.targetSession || '').trim().slice(0, 32);
+            const newRollNumber = String(rec.newRollNumber || '').trim().slice(0, 24);
+            const itemAction =
+              rec.action === 'demoted'
+                ? 'demoted'
+                : rec.action === 'retained'
+                  ? 'retained'
+                  : 'promoted';
+
+            if (!sid || !newRollNumber) {
+              res.status(400).json({ error: 'Each student update requires a valid student ID and roll number.' });
+              return;
+            }
+            if (!isValidClassName(targetClass) && targetClass !== GRADUATED_CLASS_LABEL) {
+              res.status(400).json({ error: `Invalid target class: ${targetClass}` });
+              return;
+            }
+            const studentObj = dbState.students.find((s) => String(s.id) === sid);
+            if (!studentObj) continue;
+
+            const currentCls = String(studentObj.className || '');
+            if (actionMode === 'promote' && itemAction === 'promoted') {
+              const expectedNext = getNextPromotionClass(currentCls);
+              if (!expectedNext || expectedNext !== targetClass) {
+                res.status(400).json({
+                  error:
+                    'Students must be promoted sequentially: Play → Nursery → One → Two → Three → Four → Five → Graduated/Passed Out.',
+                });
+                return;
+              }
+            } else if (actionMode === 'demote' && itemAction === 'demoted') {
+              const expectedPrev = getPreviousDemotionClass(currentCls);
+              const allowedSameClass = targetClass === currentCls;
+              if (!allowedSameClass && (!expectedPrev || expectedPrev !== targetClass)) {
+                res.status(400).json({
+                  error:
+                    'Students can only be demoted one class down or roll-reassigned within their current class.',
+                });
+                return;
+              }
+            }
+
+            validatedUpdates.push({
+              student: studentObj,
+              targetClass,
+              targetSession,
+              newRollNumber,
+              action: itemAction,
+            });
+          }
+
+          const syncLinkedStudentUser = (
+            s: Record<string, unknown>,
+            nextClass: string,
+            nextRoll: string
+          ) => {
+            const ownerId = String(s.ownerId || '').trim();
+            const normPhone = String(s.normalizedPhone || '').trim();
+            const linked = dbState.users.find(
+              (u) =>
+                String(u.role || '') === 'student' &&
+                ((ownerId && String(u.uid || '') === ownerId) ||
+                  (normPhone && String(u.normalizedPhone || '') === normPhone))
+            );
+            if (linked) {
+              linked.studentClass = nextClass;
+              linked.studentRoll = nextRoll;
+              linked.updatedAt = nowIso;
+            }
+          };
+
+          // Apply primary student promotion/retention/demotion updates
+          // NOTE: Historical exam results & marksheetSnapshots are intentionally NOT mutated
+          // so past academic year marksheets preserve their original class and roll number.
+          for (const u of validatedUpdates) {
+            const s = u.student;
+            s.className = u.targetClass;
+            if (u.targetSession) {
+              s.session = u.targetSession;
+            }
+            s.rollNumber = u.newRollNumber;
+            s.status =
+              u.targetClass === GRADUATED_CLASS_LABEL
+                ? 'alumni'
+                : u.action === 'promoted'
+                  ? 'promoted'
+                  : 'active';
+            s.admissionType = 'regular';
+            s.includeAdmissionFee = false;
+            s.qrCodeValue = `CCS|STUDENT|${String(s.id)}|${String(s.fullName || '').slice(0, 40)}|${u.targetClass}|${u.newRollNumber}`.slice(
+              0,
+              120
+            );
+            s.updatedAt = nowIso;
+            syncLinkedStudentUser(s, u.targetClass, u.newRollNumber);
+          }
+
+          // Re-sequence existing students in the target class if provided (prevents duplicate rolls on demote/revert)
+          for (const extra of rawExistingTargetRollUpdates) {
+            const rec = extra as Record<string, unknown>;
+            const sid = String(rec.studentId || '').trim();
+            const nextRoll = String(rec.newRollNumber || '').trim().slice(0, 24);
+            if (!sid || !nextRoll) continue;
+            if (validatedUpdates.some((v) => String(v.student.id) === sid)) continue;
+            const s = dbState.students.find((x) => String(x.id) === sid);
+            if (!s) continue;
+            s.rollNumber = nextRoll;
+            s.qrCodeValue = `CCS|STUDENT|${String(s.id)}|${String(s.fullName || '').slice(0, 40)}|${String(s.className || '')}|${nextRoll}`.slice(
+              0,
+              120
+            );
+            s.updatedAt = nowIso;
+            syncLinkedStudentUser(s, String(s.className || ''), nextRoll);
+          }
+
+          saveDb();
+          res.json({ ok: true, updatedCount: validatedUpdates.length });
+          return;
+        }
+
         case 'addStaff': {
           if (!isAdminOrAbove(user)) {
             res.status(403).json({ error: 'Only Headteacher or Admin can add staff.' });
@@ -5732,11 +6067,14 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Authorized staff required to mark attendance.' });
             return;
           }
-          const date = String(payload.date || getTodayISO());
-          const targetId = String(payload.targetId || '');
-          const cleanInTime = String(payload.inTime || new Date().toTimeString().slice(0, 5)).slice(0, 16);
+          const date = String(payload.date || getTodayISO()).slice(0, 10);
+          const targetId = String(payload.targetId || '').trim();
+          const cleanInTime = normalizeTimeTo24hServer(payload.inTime) || getCurrentHHMMServer();
+          const deterministicId = buildAttendanceDocIdServer(date, targetId);
           const existingIdx = dbState.attendance.findIndex(
-            (a) => a.date === date && a.targetType === 'student' && a.targetId === targetId
+            (a) =>
+              a.id === deterministicId ||
+              (a.date === date && a.targetType === 'student' && a.targetId === targetId)
           );
           if (existingIdx >= 0) {
             dbState.attendance[existingIdx] = {
@@ -5744,13 +6082,19 @@ function buildApiRouter(): express.Router {
               status: payload.status,
               inTime:
                 payload.status === 'present' || payload.status === 'late'
-                  ? String(payload.inTime || dbState.attendance[existingIdx].inTime || cleanInTime).slice(0, 16)
+                  ? normalizeTimeTo24hServer(payload.inTime) ||
+                    String(dbState.attendance[existingIdx].inTime || cleanInTime).slice(0, 16)
                   : String(dbState.attendance[existingIdx].inTime || ''),
+              ...(payload.status === 'present' ||
+              payload.status === 'late' ||
+              payload.status === 'leave'
+                ? { isAutoAbsent: false }
+                : {}),
               updatedAt: nowIso,
             };
           } else {
             dbState.attendance.push({
-              id: generateId('att'),
+              id: deterministicId,
               date,
               targetType: 'student',
               targetId,
@@ -5760,6 +6104,7 @@ function buildApiRouter(): express.Router {
               status: payload.status,
               inTime:
                 payload.status === 'present' || payload.status === 'late' ? cleanInTime : '',
+              isAutoAbsent: false,
               markedBy: user.uid,
               schoolId: SCHOOL_ID,
               createdAt: nowIso,
@@ -5779,30 +6124,61 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Staff account required for GPS attendance.' });
             return;
           }
-          const rec = {
-            id: generateId('att'),
-            date: String(payload.date || getTodayISO()),
-            targetType: 'staff',
-            targetId: String(payload.targetId || user.uid),
-            targetName: String(payload.targetName || user.fullName),
-            roleType: String(payload.roleType || user.role),
-            status: payload.status || 'present',
-            inTime: String(payload.inTime || ''),
-            lat: Number(payload.lat || 0),
-            lng: Number(payload.lng || 0),
-            distanceMeters: Number(payload.distanceMeters || 0),
-            withinGeofence: Boolean(payload.withinGeofence),
-            markedBy: user.uid,
-            schoolId: SCHOOL_ID,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-          dbState.attendance.push(rec);
-          if (rec.status === 'late') {
-            maybeTriggerThreeDayLateAlarmServer('staff', rec.targetId, rec.date, rec.inTime, user.uid);
+          const date = String(payload.date || getTodayISO()).slice(0, 10);
+          const targetId = String(payload.targetId || user.uid).trim();
+          const inTime = normalizeTimeTo24hServer(payload.inTime) || getCurrentHHMMServer();
+          const deterministicId = buildAttendanceDocIdServer(date, targetId);
+          const existingIdx = dbState.attendance.findIndex(
+            (a) =>
+              a.id === deterministicId ||
+              (a.date === date && a.targetType === 'staff' && a.targetId === targetId)
+          );
+          let savedRec: Record<string, unknown>;
+          if (existingIdx >= 0) {
+            dbState.attendance[existingIdx] = {
+              ...dbState.attendance[existingIdx],
+              targetName: String(payload.targetName || dbState.attendance[existingIdx].targetName || user.fullName),
+              roleType: String(payload.roleType || dbState.attendance[existingIdx].roleType || user.role),
+              status: payload.status || 'present',
+              inTime,
+              lat: Number(payload.lat || 0),
+              lng: Number(payload.lng || 0),
+              distanceMeters: Number(payload.distanceMeters || 0),
+              withinGeofence: Boolean(payload.withinGeofence),
+              isAutoAbsent: false,
+              updatedAt: nowIso,
+            };
+            savedRec = dbState.attendance[existingIdx];
+          } else {
+            savedRec = {
+              id: deterministicId,
+              date,
+              targetType: 'staff',
+              targetId,
+              targetName: String(payload.targetName || user.fullName),
+              roleType: String(payload.roleType || user.role),
+              status: payload.status || 'present',
+              inTime,
+              outTime: '',
+              workMinutes: 0,
+              overtimeMinutes: 0,
+              lat: Number(payload.lat || 0),
+              lng: Number(payload.lng || 0),
+              distanceMeters: Number(payload.distanceMeters || 0),
+              withinGeofence: Boolean(payload.withinGeofence),
+              isAutoAbsent: false,
+              markedBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            dbState.attendance.push(savedRec);
+          }
+          if (savedRec.status === 'late') {
+            maybeTriggerThreeDayLateAlarmServer('staff', targetId, date, inTime, user.uid);
           }
           saveDb();
-          res.json({ ok: true, record: rec });
+          res.json({ ok: true, record: savedRec });
           return;
         }
 
@@ -5819,7 +6195,7 @@ function buildApiRouter(): express.Router {
           }
           dbState.attendance[idx] = {
             ...dbState.attendance[idx],
-            outTime: String(payload.outTime || ''),
+            outTime: normalizeTimeTo24hServer(payload.outTime) || getCurrentHHMMServer(),
             workMinutes: Number(payload.workMinutes || 0),
             overtimeMinutes: Number(payload.overtimeMinutes || 0),
             ...(payload.lat !== undefined ? { lat: Number(payload.lat) } : {}),
@@ -5855,9 +6231,12 @@ function buildApiRouter(): express.Router {
             return;
           }
           const date = String(payload.date || getTodayISO()).slice(0, 10);
-          const inTime = String(payload.inTime || new Date().toTimeString().slice(0, 5)).slice(0, 10);
+          const inTime = normalizeTimeTo24hServer(payload.inTime) || getCurrentHHMMServer();
+          const deterministicId = buildAttendanceDocIdServer(date, targetId);
           const existingIdx = dbState.attendance.findIndex(
-            (a) => a.date === date && a.targetType === targetType && a.targetId === targetId
+            (a) =>
+              a.id === deterministicId ||
+              (a.date === date && a.targetType === targetType && a.targetId === targetId)
           );
           let savedRecord: Record<string, unknown>;
           if (existingIdx >= 0) {
@@ -5865,6 +6244,7 @@ function buildApiRouter(): express.Router {
               ...dbState.attendance[existingIdx],
               status: 'present',
               inTime: String(dbState.attendance[existingIdx].inTime || inTime),
+              isAutoAbsent: false,
               isBypassPresent: true,
               bypassReason,
               bypassMarkedByName: user.fullName.slice(0, 120),
@@ -5874,7 +6254,7 @@ function buildApiRouter(): express.Router {
             savedRecord = dbState.attendance[existingIdx];
           } else {
             savedRecord = {
-              id: generateId('att'),
+              id: deterministicId,
               date,
               targetType,
               targetId,
@@ -5893,6 +6273,7 @@ function buildApiRouter(): express.Router {
                   }),
               status: 'present',
               inTime,
+              isAutoAbsent: false,
               isBypassPresent: true,
               bypassReason,
               bypassMarkedByName: user.fullName.slice(0, 120),
@@ -5914,6 +6295,131 @@ function buildApiRouter(): express.Router {
           );
           saveDb();
           res.json({ ok: true, record: savedRecord });
+          return;
+        }
+
+        case 'runAutoAbsence': {
+          if (!isStaffOrAbove(user)) {
+            res.status(403).json({ error: 'Authorized staff required to run Auto-Absence.' });
+            return;
+          }
+          if (dbState.settings.attendanceCutoffEnabled === false) {
+            res.json({ ok: true, markedCount: 0, skipped: 'cutoff_disabled' });
+            return;
+          }
+          const today = getTodayISO();
+          if (isHolidayOrFridayServer(today, dbState.settings.schoolHolidays)) {
+            res.json({ ok: true, markedCount: 0, skipped: 'holiday_or_friday' });
+            return;
+          }
+          const startMin = parseTimeToMinutesServer(dbState.settings.attendanceStartTime || '08:00');
+          const cutoffMin = parseTimeToMinutesServer(dbState.settings.attendanceCutoffTime || '10:30');
+          const nowMin = parseTimeToMinutesServer(getCurrentHHMMServer());
+          if (
+            startMin === null ||
+            cutoffMin === null ||
+            nowMin === null ||
+            cutoffMin <= startMin ||
+            nowMin < startMin ||
+            nowMin <= cutoffMin
+          ) {
+            res.json({ ok: true, markedCount: 0, skipped: 'before_valid_cutoff' });
+            return;
+          }
+
+          const normName = (v: unknown) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const hasApprovedLeave = (ids: string[], fullName: string) => {
+            const idSet = new Set(ids.filter(Boolean));
+            const targetName = normName(fullName);
+            return dbState.leaves.some((l) => {
+              if (l.status !== 'approved') return false;
+              const start = String(l.startDate || '').slice(0, 10);
+              const end = String(l.endDate || '').slice(0, 10);
+              if (!start || !end || today < start || today > end) return false;
+              const applicantId = String(l.applicantId || '').trim();
+              if (applicantId && idSet.has(applicantId)) return true;
+              if (targetName && normName(l.applicantName) === targetName) return true;
+              return false;
+            });
+          };
+
+          const existingTodayStudentIds = new Set<string>();
+          const existingTodayStaffIds = new Set<string>();
+          const existingDocIds = new Set<string>();
+          for (const a of dbState.attendance) {
+            if (a.id) existingDocIds.add(String(a.id));
+            if (a.date !== today) continue;
+            if (a.targetType === 'student') existingTodayStudentIds.add(String(a.targetId || ''));
+            if (a.targetType === 'staff') existingTodayStaffIds.add(String(a.targetId || ''));
+          }
+
+          let markedCount = 0;
+
+          for (const s of dbState.students) {
+            if (s.status === 'alumni') continue;
+            const sId = String(s.id || '').trim();
+            if (!sId) continue;
+            const docId = buildAttendanceDocIdServer(today, sId);
+            if (existingTodayStudentIds.has(sId) || existingDocIds.has(docId)) continue;
+            if (hasApprovedLeave([sId, String(s.ownerId || '')], String(s.fullName || ''))) continue;
+
+            dbState.attendance.push({
+              id: docId,
+              date: today,
+              targetType: 'student',
+              targetId: sId,
+              targetName: String(s.fullName || '').slice(0, 120),
+              className: String(s.className || '').slice(0, 40),
+              rollNumber: String(s.rollNumber || '').slice(0, 30),
+              status: 'absent',
+              inTime: '',
+              isAutoAbsent: true,
+              markedBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            existingTodayStudentIds.add(sId);
+            existingDocIds.add(docId);
+            markedCount += 1;
+          }
+
+          for (const m of dbState.staff) {
+            if (m.status === 'inactive') continue;
+            const mId = String(m.id || '').trim();
+            if (!mId) continue;
+            const docId = buildAttendanceDocIdServer(today, mId);
+            if (existingTodayStaffIds.has(mId) || existingDocIds.has(docId)) continue;
+            if (hasApprovedLeave([mId, String(m.ownerId || '')], String(m.fullName || ''))) continue;
+
+            dbState.attendance.push({
+              id: docId,
+              date: today,
+              targetType: 'staff',
+              targetId: mId,
+              targetName: String(m.fullName || '').slice(0, 120),
+              roleType: String(m.roleType || 'teacher').slice(0, 40),
+              status: 'absent',
+              inTime: '',
+              outTime: '',
+              workMinutes: 0,
+              overtimeMinutes: 0,
+              withinGeofence: false,
+              isAutoAbsent: true,
+              markedBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            existingTodayStaffIds.add(mId);
+            existingDocIds.add(docId);
+            markedCount += 1;
+          }
+
+          if (markedCount > 0) {
+            saveDb();
+          }
+          res.json({ ok: true, markedCount });
           return;
         }
 
@@ -5988,6 +6494,58 @@ function buildApiRouter(): express.Router {
           dbState.notices = dbState.notices.filter((n) => n.id !== noticeId);
           saveDb();
           res.json({ ok: true });
+          return;
+        }
+
+        case 'togglePostLike': {
+          const postType = String(payload.postType || '').trim();
+          const postId = String(payload.postId || '').trim();
+          const actorUid = String(user.uid || user.id || '').trim();
+          if (!actorUid || !postId || (postType !== 'notice' && postType !== 'exam_routine')) {
+            res.status(400).json({ error: 'Invalid post like request.' });
+            return;
+          }
+          if (postType === 'notice') {
+            const idx = dbState.notices.findIndex((n) => n.id === postId);
+            if (idx === -1) {
+              res.status(404).json({ error: 'Notice not found.' });
+              return;
+            }
+            const currentLikedBy = Array.isArray(dbState.notices[idx].likedBy)
+              ? dbState.notices[idx].likedBy.filter((id: unknown) => typeof id === 'string' && id.trim().length > 0)
+              : [];
+            const alreadyLiked = currentLikedBy.includes(actorUid);
+            const nextLikedBy = alreadyLiked
+              ? currentLikedBy.filter((id: string) => id !== actorUid)
+              : Array.from(new Set([...currentLikedBy, actorUid])).slice(0, 500);
+            dbState.notices[idx] = {
+              ...dbState.notices[idx],
+              likedBy: nextLikedBy,
+              likesCount: nextLikedBy.length,
+            };
+            saveDb();
+            res.json({ ok: true, postType, postId, likedBy: nextLikedBy, likesCount: nextLikedBy.length });
+            return;
+          }
+          const sIdx = dbState.examRoutineSheets.findIndex((s) => s.id === postId);
+          if (sIdx === -1) {
+            res.status(404).json({ error: 'Exam routine not found.' });
+            return;
+          }
+          const currentLikedBy = Array.isArray(dbState.examRoutineSheets[sIdx].likedBy)
+            ? dbState.examRoutineSheets[sIdx].likedBy.filter((id: unknown) => typeof id === 'string' && id.trim().length > 0)
+            : [];
+          const alreadyLiked = currentLikedBy.includes(actorUid);
+          const nextLikedBy = alreadyLiked
+            ? currentLikedBy.filter((id: string) => id !== actorUid)
+            : Array.from(new Set([...currentLikedBy, actorUid])).slice(0, 500);
+          dbState.examRoutineSheets[sIdx] = {
+            ...dbState.examRoutineSheets[sIdx],
+            likedBy: nextLikedBy,
+            likesCount: nextLikedBy.length,
+          };
+          saveDb();
+          res.json({ ok: true, postType, postId, likedBy: nextLikedBy, likesCount: nextLikedBy.length });
           return;
         }
 
@@ -6308,6 +6866,24 @@ function buildApiRouter(): express.Router {
               : adm.admissionFeeAmount !== undefined && Number.isFinite(Number(adm.admissionFeeAmount))
                 ? Math.max(0, Math.min(1000000, Math.round(Number(adm.admissionFeeAmount))))
                 : undefined;
+          const finalDiscount =
+            payload.admissionFeeDiscount !== undefined &&
+            payload.admissionFeeDiscount !== null &&
+            Number.isFinite(Number(payload.admissionFeeDiscount))
+              ? Math.max(
+                  0,
+                  Math.min(finalFeeAmount ?? 1000000, Math.round(Number(payload.admissionFeeDiscount)))
+                )
+              : 0;
+          const cleanDiscountNote = String(payload.discountNote || '').trim().slice(0, 120);
+          const netFeeAmount =
+            finalFeeAmount !== undefined ? Math.max(0, finalFeeAmount - finalDiscount) : undefined;
+          const rawMethod = String(payload.paymentMethod || 'Cash').trim();
+          const finalPaymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank' =
+            rawMethod === 'bKash' || rawMethod === 'Nagad' || rawMethod === 'Bank'
+              ? rawMethod
+              : 'Cash';
+
           const finalFeeStatusRaw = String(payload.admissionFeeStatus || adm.admissionFeeStatus || 'unpaid')
             .trim()
             .toLowerCase();
@@ -6317,12 +6893,12 @@ function buildApiRouter(): express.Router {
               : 'unpaid';
           const finalFeePaid =
             finalFeeStatus === 'paid'
-              ? finalFeeAmount ?? 0
+              ? netFeeAmount ?? 0
               : finalFeeStatus === 'partial'
                 ? Math.max(
                     0,
                     Math.min(
-                      finalFeeAmount ?? 1000000,
+                      netFeeAmount ?? 1000000,
                       Math.round(
                         Number(
                           payload.admissionFeePaidAmount !== undefined
@@ -6334,11 +6910,17 @@ function buildApiRouter(): express.Router {
                   )
                 : 0;
 
+          const generatedReceiptNo =
+            finalFeePaid > 0 ? `CCS-${Date.now().toString().slice(-6)}` : undefined;
+
           adm.status = 'approved';
           adm.reviewedBy = user.uid;
           if (finalFeeAmount !== undefined) adm.admissionFeeAmount = finalFeeAmount;
+          if (finalDiscount > 0) adm.admissionFeeDiscount = finalDiscount;
           adm.admissionFeeStatus = finalFeeStatus;
           adm.admissionFeePaidAmount = finalFeePaid;
+          if (finalFeePaid > 0) adm.admissionFeePaymentMethod = finalPaymentMethod;
+          if (generatedReceiptNo) adm.admissionFeeReceiptNo = generatedReceiptNo;
           if (overrideReason.length >= 3) {
             adm.approvalOverrideReason = overrideReason;
             adm.approvalOverrideBy = user.fullName.slice(0, 120);
@@ -6348,7 +6930,7 @@ function buildApiRouter(): express.Router {
 
           const stuId = generateId('stu');
           const roll = assignedRoll;
-          dbState.students.push({
+          const enrolledStudent = {
             id: stuId,
             fullName: adm.applicantName,
             ...(adm.applicantNameBn ? { fullNameBn: adm.applicantNameBn } : {}),
@@ -6392,10 +6974,13 @@ function buildApiRouter(): express.Router {
             admissionYear: assignedSession.slice(0, 16),
             includeAdmissionFee: adm.admissionType !== 'regular',
             ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
+            ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
             admissionFeeStatus: finalFeeStatus,
             admissionFeePaidAmount: finalFeePaid,
-            ...(finalFeeAmount !== undefined && finalFeeAmount > 0
-              ? { dafEnabled: true, customAdmissionFee: finalFeeAmount }
+            ...(finalFeePaid > 0 ? { admissionFeePaymentMethod: finalPaymentMethod } : {}),
+            ...(generatedReceiptNo ? { admissionFeeReceiptNo: generatedReceiptNo } : {}),
+            ...(netFeeAmount !== undefined && (finalFeeAmount ?? 0) > 0
+              ? { dafEnabled: true, customAdmissionFee: netFeeAmount }
               : adm.dafEnabled
                 ? {
                     dafEnabled: true,
@@ -6413,17 +6998,22 @@ function buildApiRouter(): express.Router {
             ownerId: user.uid,
             createdAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
+          dbState.students.push(enrolledStudent);
           registerPhoneInDb(String(adm.normalizedPhone || ''), 'student', stuId, user.uid);
           ensureDirectoryLoginAccounts(dbState);
 
-          // Auto-sync Admission Fee payment into Student Fee Ledger when Paid or Partial
-          if (finalFeePaid > 0) {
+          // Auto-sync Admission Fee payment into Student Fee Ledger & generate receipt when Paid or Partial
+          let createdReceipt: Record<string, unknown> | undefined;
+          if (finalFeePaid > 0 && generatedReceiptNo) {
             const feeId = generateId('fee');
-            const receiptNo = `CCS-${Date.now().toString().slice(-6)}`;
-            dbState.fees.unshift({
+            const discountSuffix =
+              finalDiscount > 0
+                ? ` | Discount/Waiver: ৳${finalDiscount}${cleanDiscountNote ? ` (${cleanDiscountNote})` : ''}`
+                : '';
+            const receiptRecord = {
               id: feeId,
-              receiptNo,
+              receiptNo: generatedReceiptNo,
               studentId: stuId,
               studentName: String(adm.applicantName || '').slice(0, 120),
               studentOwnerPhone: String(adm.normalizedPhone || '').slice(0, 32),
@@ -6433,24 +7023,31 @@ function buildApiRouter(): express.Router {
               month: '',
               session: assignedSession,
               amount: finalFeePaid,
-              paymentMethod: 'Cash',
+              ...(finalDiscount > 0 ? { discountApplied: finalDiscount } : {}),
+              ...(cleanDiscountNote ? { discountNote: cleanDiscountNote } : {}),
+              paymentMethod: finalPaymentMethod,
               notes:
                 finalFeeStatus === 'partial'
-                  ? `Partial Admission Fee collected at enrollment (Total: ৳${finalFeeAmount ?? finalFeePaid})`
-                  : 'Admission Fee collected at enrollment',
+                  ? `Partial Admission Fee collected at enrollment (Net Payable: ৳${netFeeAmount ?? finalFeePaid}${discountSuffix})`
+                  : `Admission Fee collected at enrollment${discountSuffix}`,
               collectedBy: user.uid,
               collectedByName: user.fullName,
               schoolId: SCHOOL_ID,
               createdAt: nowIso,
               updatedAt: nowIso,
-            });
+            };
+            dbState.fees.unshift(receiptRecord);
+            createdReceipt = receiptRecord;
           }
 
+          const receiptMsg = createdReceipt
+            ? ` Receipt ${generatedReceiptNo} issued (৳${finalFeePaid} via ${finalPaymentMethod}).`
+            : '';
           pushNotificationInDb(
             'Admission Approved',
             overrideReason
-              ? `${adm.applicantName} approved for Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}) with Override Reason: ${overrideReason}`
-              : `${adm.applicantName} has been approved and enrolled in Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}).`,
+              ? `${adm.applicantName} approved for Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}).${receiptMsg} Override Reason: ${overrideReason}`
+              : `${adm.applicantName} has been approved and enrolled in Class ${adm.appliedClass} (Roll ${roll}, Section ${assignedSection}, Session ${assignedSession}).${receiptMsg}`,
             'admission',
             user.uid,
             String(adm.submittedBy || 'admins'),
@@ -6458,7 +7055,7 @@ function buildApiRouter(): express.Router {
             String(adm.id || '')
           );
           saveDb();
-          res.json({ ok: true });
+          res.json({ ok: true, student: enrolledStudent, receipt: createdReceipt });
           return;
         }
 
@@ -6595,7 +7192,7 @@ function buildApiRouter(): express.Router {
               (String(s.examKey) === examKey && String(s.session) === session)
           );
 
-          const isDirectPublish = submitForApproval && isHeadteacher(user);
+          const isDirectPublish = submitForApproval && isAdminOrAbove(user);
           const nextStatus = submitForApproval
             ? isDirectPublish
               ? 'published'
@@ -6672,9 +7269,9 @@ function buildApiRouter(): express.Router {
         }
 
         case 'approveExamRoutineSheet': {
-          if (!isHeadteacher(user)) {
+          if (!isAdminOrAbove(user)) {
             res.status(403).json({
-              error: 'Only the Headteacher can approve and publish the Examination Routine.',
+              error: 'Only the Headteacher or Admin can approve and publish the Examination Routine.',
             });
             return;
           }
@@ -6749,8 +7346,10 @@ function buildApiRouter(): express.Router {
         }
 
         case 'rejectExamRoutineSheet': {
-          if (!isHeadteacher(user)) {
-            res.status(403).json({ error: 'Only the Headteacher can reject a pending Exam Routine.' });
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({
+              error: 'Only the Headteacher or Admin can unpublish or return an Exam Routine to draft.',
+            });
             return;
           }
           const id = String(payload.id || '').trim();

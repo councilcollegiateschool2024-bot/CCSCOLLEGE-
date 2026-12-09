@@ -1,15 +1,20 @@
 /**
  * Universal Document, PDF, Image & QR Code Download Utility
  * Engineered for full compatibility across Desktop browsers, Mobile browsers,
- * and Android WebView (where standard blob: URLs silently fail).
+ * Android Capacitor APKs, and Android WebView (where standard blob: URLs silently fail).
  *
  * Strategy:
- * 1. Optional native Android WebView JS bridge (if host app exposes one)
- * 2. Web Share API with File attachment inside Android WebView / iOS WebView when supported
- * 3. Base64 Data URI (<a href="data:...;base64,..." download="...">) on Android/mobile/WebView
- *    so native DownloadListeners receive raw bytes instead of unreachable blob: URLs
- * 4. Standard Blob Object URL on desktop browsers with extended cleanup delay
+ * 1. Capacitor Native Platform (Android/iOS APK): Filesystem.writeFile(Directory.Documents) + Share.share
+ * 2. Optional native Android WebView JS bridge (if host app exposes one)
+ * 3. Web Share API with File attachment when requested
+ * 4. Base64 Data URI (<a href="data:...;base64,..." download="...">) or jsPDF.save() on browsers
  */
+
+import html2canvas from 'html2canvas';
+import { jsPDF } from 'jspdf';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 
 interface AndroidDownloadBridge {
   downloadBase64?: (base64Data: string, filename: string, mimeType: string) => void;
@@ -162,6 +167,41 @@ function tryNativeAndroidBridge(dataUrl: string, filename: string, mimeType: str
   return false;
 }
 
+async function tryCapacitorNativeSaveAndShare(
+  dataUrl: string,
+  filename: string,
+  dialogTitle = 'Open or Save File'
+): Promise<'shared' | 'downloaded' | 'cancelled' | null> {
+  try {
+    if (!Capacitor.isNativePlatform()) return null;
+    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    if (!base64Data) return null;
+
+    const savedFile = await Filesystem.writeFile({
+      path: filename,
+      data: base64Data,
+      directory: Directory.Documents,
+    });
+
+    try {
+      await Share.share({
+        title: filename,
+        url: savedFile.uri,
+        dialogTitle,
+      });
+      return 'shared';
+    } catch (shareErr) {
+      const msg = shareErr instanceof Error ? shareErr.message : '';
+      if (/cancel/i.test(msg)) {
+        return 'downloaded';
+      }
+      return 'downloaded';
+    }
+  } catch {
+    return null;
+  }
+}
+
 export interface UniversalDownloadParams {
   blob?: Blob;
   dataUrl?: string;
@@ -218,12 +258,24 @@ export async function downloadUniversalFile({
     }
   }
 
-  // 1. Native Android WebView JS bridge (saves directly to Downloads folder with exact filename)
+  // 1. Capacitor Native Android/iOS APK (writes directly to Documents & opens Share/Open sheet)
+  if (workingDataUrl) {
+    const capacitorOutcome = await tryCapacitorNativeSaveAndShare(
+      workingDataUrl,
+      safeName,
+      safeName.toLowerCase().endsWith('.pdf') ? 'Open or Save PDF' : 'Open or Save File'
+    );
+    if (capacitorOutcome) {
+      return capacitorOutcome;
+    }
+  }
+
+  // 2. Native Android WebView JS bridge (saves directly to Downloads folder with exact filename)
   if (workingDataUrl && tryNativeAndroidBridge(workingDataUrl, safeName, resolvedMime)) {
     return 'downloaded';
   }
 
-  // 2. Pure Base64 Data URI <a href="data:...;base64,..." download={safeName}> trigger
+  // 3. Pure Base64 Data URI <a href="data:...;base64,..." download={safeName}> trigger
   //    Triggers Android WebView DownloadListener directly and works reliably across mobile & desktop browsers.
   if (workingDataUrl && workingDataUrl.startsWith('data:')) {
     triggerAnchorClick(workingDataUrl, safeName);
@@ -273,6 +325,23 @@ export async function shareUniversalFile({
       } catch {
         // ignore
       }
+    }
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const resolvedDataUrl =
+      dataUrl && dataUrl.startsWith('data:')
+        ? dataUrl
+        : workingBlob
+          ? await blobToBase64DataUrl(workingBlob, resolvedMime)
+          : '';
+    if (resolvedDataUrl) {
+      const capRes = await tryCapacitorNativeSaveAndShare(
+        resolvedDataUrl,
+        safeName,
+        safeName.toLowerCase().endsWith('.pdf') ? 'Open or Save PDF' : 'Open or Save File'
+      );
+      if (capRes) return capRes;
     }
   }
 
@@ -452,4 +521,171 @@ export async function renderImageDataUrlToA4PdfDataUrl(
 ): Promise<string> {
   const pdfBlob = await renderImageDataUrlToA4PdfBlob(imageDataUrl, orientation);
   return blobToBase64DataUrl(pdfBlob, 'application/pdf');
+}
+
+function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: HTMLElement): void {
+  const view = clonedDoc.defaultView;
+  if (!view) return;
+  const colorProps = ['color', 'backgroundColor', 'borderColor', 'borderTopColor', 'borderRightColor', 'borderBottomColor', 'borderLeftColor'] as const;
+  const nodes: HTMLElement[] = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
+  for (const node of nodes) {
+    const computed = view.getComputedStyle(node);
+    for (const prop of colorProps) {
+      const val = computed[prop];
+      if (typeof val === 'string' && /(oklch|oklab|lab|lch|color-mix)\(/i.test(val)) {
+        if (prop === 'backgroundColor') {
+          node.style.backgroundColor = '#ffffff';
+        } else if (prop === 'color') {
+          node.style.color = '#050505';
+        } else {
+          node.style[prop] = '#cbd5e1';
+        }
+      }
+    }
+  }
+}
+
+/**
+ * High-resolution A4 Marksheet PDF exporter powered by html2canvas + jsPDF.
+ * - On Android/iOS Capacitor APK: writes PDF to Directory.Documents and opens native Share/Open popup.
+ * - On Web browsers: saves PDF directly via jsPDF.save(fileName) (or Android WebView bridge).
+ * - Includes automatic fallback image capture if DOM html2canvas encounters a browser restriction.
+ */
+export async function downloadMarksheetPdfFromElement(params: {
+  elementId?: string;
+  element?: HTMLElement | null;
+  studentName: string;
+  roll: string;
+  fallbackImageBuilder?: () => Promise<string>;
+}): Promise<'shared' | 'downloaded'> {
+  const targetElement =
+    params.element ||
+    (params.elementId ? document.getElementById(params.elementId) : null);
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => undefined);
+  }
+
+  let imgData = '';
+  let sourceWidth = 1240;
+  let sourceHeight = 1754;
+
+  if (targetElement) {
+    try {
+      const captureWidth = Math.max(targetElement.scrollWidth || 0, 794);
+      const canvas = await html2canvas(targetElement, {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+        windowWidth: captureWidth,
+        onclone: (clonedDoc) => {
+          const clonedRoot =
+            (params.elementId ? clonedDoc.getElementById(params.elementId) : null) ||
+            clonedDoc.querySelector<HTMLElement>('[data-verified-marksheet-root="true"]');
+          if (clonedRoot) {
+            sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedRoot);
+
+            // Compensate html2canvas baseline shift on ACADEMIC TRANSCRIPT badge
+            const transcriptBadges = clonedRoot.querySelectorAll<HTMLElement>(
+              '[data-marksheet-transcript-badge="true"]'
+            );
+            transcriptBadges.forEach((badge) => {
+              badge.style.display = 'inline-block';
+              badge.style.height = 'auto';
+              badge.style.lineHeight = '1';
+              badge.style.paddingTop = '4px';
+              badge.style.paddingBottom = '7px';
+              badge.style.paddingLeft = '10px';
+              badge.style.paddingRight = '10px';
+            });
+
+            // Compensate html2canvas baseline shift on Grading Scale table cells
+            const gradeCells = clonedRoot.querySelectorAll<HTMLElement>(
+              '[data-marksheet-grade-table="true"] th, [data-marksheet-grade-table="true"] td'
+            );
+            gradeCells.forEach((cell) => {
+              cell.style.height = 'auto';
+              cell.style.lineHeight = '1';
+              cell.style.paddingTop = '2px';
+              cell.style.paddingBottom = '5px';
+              cell.style.paddingLeft = '4px';
+              cell.style.paddingRight = '4px';
+              cell.style.verticalAlign = 'middle';
+            });
+          }
+        },
+      });
+      imgData = canvas.toDataURL('image/png');
+      sourceWidth = canvas.width;
+      sourceHeight = canvas.height;
+    } catch {
+      if (!params.fallbackImageBuilder) {
+        throw new Error('Marksheet canvas rendering failed');
+      }
+    }
+  }
+
+  if (!imgData && params.fallbackImageBuilder) {
+    imgData = await params.fallbackImageBuilder();
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = 'anonymous';
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to load fallback marksheet image'));
+      el.src = imgData;
+    });
+    sourceWidth = img.width || 1240;
+    sourceHeight = img.height || 1754;
+  }
+
+  if (!imgData) {
+    throw new Error('Marksheet print area not found');
+  }
+
+  const pdf = new jsPDF('p', 'mm', 'a4');
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+
+  // Fit neatly within A4 portrait dimensions while preserving aspect ratio
+  let renderWidth = pageWidth;
+  let renderHeight = (sourceHeight * renderWidth) / sourceWidth;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (renderHeight > pageHeight) {
+    renderHeight = pageHeight;
+    renderWidth = (sourceWidth * renderHeight) / sourceHeight;
+    offsetX = (pageWidth - renderWidth) / 2;
+  }
+
+  pdf.addImage(imgData, 'PNG', offsetX, offsetY, renderWidth, renderHeight);
+
+  const safeRoll = sanitizeDownloadFilename(params.roll || 'Roll', 'Roll');
+  const safeStudent = sanitizeDownloadFilename(params.studentName || 'Student', 'Student');
+  const fileName = `Marksheet_${safeRoll}_${safeStudent}.pdf`;
+
+  if (Capacitor.isNativePlatform()) {
+    const base64Data = pdf.output('datauristring').split(',')[1];
+    const savedFile = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory: Directory.Documents,
+    });
+    await Share.share({
+      title: fileName,
+      url: savedFile.uri,
+      dialogTitle: 'Open or Save Marksheet PDF',
+    });
+    return 'shared';
+  }
+
+  // Check native WebView JS bridge before falling back to jsPDF.save()
+  const pdfDataUri = pdf.output('datauristring');
+  if (tryNativeAndroidBridge(pdfDataUri, fileName, 'application/pdf')) {
+    return 'downloaded';
+  }
+
+  pdf.save(fileName);
+  return 'downloaded';
 }

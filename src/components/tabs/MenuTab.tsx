@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Banknote,
   Building2,
@@ -7,8 +8,10 @@ import {
   CalendarClock,
   CalendarDays,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cloud,
   CloudOff,
   Copy,
@@ -20,11 +23,13 @@ import {
   GraduationCap,
   KeyRound,
   Languages,
+  Lock,
   LogOut,
   MapPin,
   Megaphone,
   MessageSquareCode,
   Navigation,
+  Plus,
   QrCode,
   RefreshCw,
   Save,
@@ -38,6 +43,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   formatSyncTimestampDMYHM,
@@ -56,11 +62,18 @@ import {
 import { downloadUniversalBlob } from '../../lib/universalDownload';
 import {
   canAccessShortcut,
+  evaluateAttendanceCutoffState,
+  formatDateDMY,
+  formatTime12h,
+  getCurrentHHMM,
   getRoleLabel,
   getTodayISO,
   getUiText,
+  normalizeLocalDateISO,
+  normalizeTimeTo24h,
   optimizeLogoImageFile,
   SCHOOL_LOGO_URL,
+  validateAttendanceScheduleTimes,
 } from '../../lib/utils';
 import {
   CLASS_LIST,
@@ -177,13 +190,27 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   const [gpsForm, setGpsForm] = useState({
     schoolLat: settings.schoolLat,
     schoolLng: settings.schoolLng,
-    geofenceRadiusMeters: settings.geofenceRadiusMeters,
-    attendanceStartTime: settings.attendanceStartTime,
-    lateThresholdTime: settings.lateThresholdTime,
-    standardOutTime: settings.standardOutTime,
-    attendanceCutoffTime: settings.attendanceCutoffTime || '10:00',
+    geofenceRadiusMeters: settings.geofenceRadiusMeters || 1000,
+    attendanceStartTime: normalizeTimeTo24h(settings.attendanceStartTime) || '08:00',
+    lateThresholdTime: normalizeTimeTo24h(settings.lateThresholdTime) || '08:30',
+    standardOutTime: normalizeTimeTo24h(settings.standardOutTime) || '14:00',
+    attendanceCutoffTime: normalizeTimeTo24h(settings.attendanceCutoffTime) || '10:30',
     attendanceCutoffEnabled: settings.attendanceCutoffEnabled !== false,
+    schoolHolidays: Array.isArray(settings.schoolHolidays) ? settings.schoolHolidays : [],
   });
+  const [newHolidayDate, setNewHolidayDate] = useState<string>('');
+  const [gpsSaveError, setGpsSaveError] = useState<string | null>(null);
+  const [gpsSaveSuccess, setGpsSaveSuccess] = useState(false);
+  const [settingsLiveHHMM, setSettingsLiveHHMM] = useState<string>(() => getCurrentHHMM());
+
+  useEffect(() => {
+    if (openAccordion !== 'school_attendance') return;
+    setSettingsLiveHHMM(getCurrentHHMM());
+    const timer = window.setInterval(() => {
+      setSettingsLiveHHMM(getCurrentHHMM());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [openAccordion]);
 
   const [academicForm, setAcademicForm] = useState({
     language: language,
@@ -192,7 +219,10 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
     eiin: settings.eiin,
     schoolCode: settings.schoolCode || '491957',
-    emisCode: settings.emisCode || '00702040143',
+    emisCode:
+      !settings.emisCode || settings.emisCode === '00702040143'
+        ? '0070240143'
+        : settings.emisCode,
     isActiveStatus: settings.isActiveStatus !== false,
     teachingApproved: settings.teachingApproved !== false,
     division: settings.division && !/rangpur/i.test(settings.division) ? settings.division : '',
@@ -203,8 +233,14 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     upazilaBn: settings.upazilaBn || 'রানীসংকৈল',
     cluster: settings.cluster || 'Kadihat',
     clusterBn: settings.clusterBn || 'কাদিহাট',
-    unionWard: settings.unionWard || 'No. 1 Dharmagarh',
-    unionWardBn: settings.unionWardBn || '১নং ধর্মগড়',
+    unionWard:
+      settings.unionWard && !/dharmagarh/i.test(settings.unionWard)
+        ? settings.unionWard
+        : 'Council Bazar',
+    unionWardBn:
+      settings.unionWardBn && !/ধর্মগ/i.test(settings.unionWardBn)
+        ? settings.unionWardBn
+        : 'কাউন্সিল বাজার',
     schoolType: settings.schoolType || 'Kindergarten',
     schoolTypeBn: settings.schoolTypeBn || 'কিন্ডারগার্টেন',
     schoolGrade: settings.schoolGrade || 'Not Applicable',
@@ -216,7 +252,10 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     headteacherName: settings.headteacherName || 'Md. Sohel Rana',
     headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
     establishedYear: settings.establishedYear || '2024',
-    address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+    address:
+      settings.address && !/dharmagarh|ধর্মগ|ranisonkail/i.test(settings.address)
+        ? settings.address
+        : 'Council Bazar, Ranishankail, Thakurgaon',
     schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
   });
   const [processingLogo, setProcessingLogo] = useState(false);
@@ -320,15 +359,18 @@ export const MenuTab: React.FC<MenuTabProps> = ({
         setClassTeachersDraft({ ...(settings.classTeachers || {}) });
       }
       if (next === 'school_attendance') {
+        setGpsSaveError(null);
+        setGpsSaveSuccess(false);
         setGpsForm({
           schoolLat: settings.schoolLat,
           schoolLng: settings.schoolLng,
-          geofenceRadiusMeters: settings.geofenceRadiusMeters,
-          attendanceStartTime: settings.attendanceStartTime,
-          lateThresholdTime: settings.lateThresholdTime,
-          standardOutTime: settings.standardOutTime,
-          attendanceCutoffTime: settings.attendanceCutoffTime || '10:00',
+          geofenceRadiusMeters: settings.geofenceRadiusMeters || 1000,
+          attendanceStartTime: normalizeTimeTo24h(settings.attendanceStartTime) || '08:00',
+          lateThresholdTime: normalizeTimeTo24h(settings.lateThresholdTime) || '08:30',
+          standardOutTime: normalizeTimeTo24h(settings.standardOutTime) || '14:00',
+          attendanceCutoffTime: normalizeTimeTo24h(settings.attendanceCutoffTime) || '10:30',
           attendanceCutoffEnabled: settings.attendanceCutoffEnabled !== false,
+          schoolHolidays: Array.isArray(settings.schoolHolidays) ? settings.schoolHolidays : [],
         });
         setAcademicForm({
           language: language,
@@ -337,7 +379,10 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',
           eiin: settings.eiin,
           schoolCode: settings.schoolCode || '491957',
-          emisCode: settings.emisCode || '00702040143',
+          emisCode:
+            !settings.emisCode || settings.emisCode === '00702040143'
+              ? '0070240143'
+              : settings.emisCode,
           isActiveStatus: settings.isActiveStatus !== false,
           teachingApproved: settings.teachingApproved !== false,
           division: settings.division && !/rangpur/i.test(settings.division) ? settings.division : '',
@@ -348,8 +393,14 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           upazilaBn: settings.upazilaBn || 'রানীসংকৈল',
           cluster: settings.cluster || 'Kadihat',
           clusterBn: settings.clusterBn || 'কাদিহাট',
-          unionWard: settings.unionWard || 'No. 1 Dharmagarh',
-          unionWardBn: settings.unionWardBn || '১নং ধর্মগড়',
+          unionWard:
+            settings.unionWard && !/dharmagarh/i.test(settings.unionWard)
+              ? settings.unionWard
+              : 'Council Bazar',
+          unionWardBn:
+            settings.unionWardBn && !/ধর্মগ/i.test(settings.unionWardBn)
+              ? settings.unionWardBn
+              : 'কাউন্সিল বাজার',
           schoolType: settings.schoolType || 'Kindergarten',
           schoolTypeBn: settings.schoolTypeBn || 'কিন্ডারগার্টেন',
           schoolGrade: settings.schoolGrade || 'Not Applicable',
@@ -361,7 +412,10 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           headteacherName: settings.headteacherName || 'Md. Sohel Rana',
           headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
           establishedYear: settings.establishedYear || '2024',
-          address: settings.address || 'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
+          address:
+            settings.address && !/dharmagarh|ধর্মগ|ranisonkail/i.test(settings.address)
+              ? settings.address
+              : 'Council Bazar, Ranishankail, Thakurgaon',
           schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
         });
       } else if (next === 'sms') {
@@ -1436,237 +1490,515 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 />
               </button>
 
-              {openAccordion === 'school_attendance' && (
-                <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA] space-y-5">
-                  <div className="space-y-3">
-                    <p className="text-xs font-extrabold text-[#050505] uppercase tracking-wide flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
-                      {tx(language, 'Campus Geofence & Attendance Time', 'ক্যাম্পাস জিওফেন্স ও হাজিরার সময়')}
-                    </p>
-                  {!isActualHeadteacher && (
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900 font-medium">
-                      {tx(
-                        language,
-                        'GPS coordinates and campus geofence are Headteacher-only. Admin and Headteacher can update the Attendance Cutoff Time below.',
-                        'জিপিএস অবস্থান ও ক্যাম্পাস দূরত্ব শুধু প্রধান শিক্ষক পরিবর্তন করতে পারবেন। অ্যাডমিন ও প্রধান শিক্ষক নিচের হাজিরার শেষ সময় হালনাগাদ করতে পারবেন।'
+              {openAccordion === 'school_attendance' && (() => {
+                const scheduleValidation = validateAttendanceScheduleTimes(gpsForm);
+                const liveCutoffState = evaluateAttendanceCutoffState(gpsForm, settingsLiveHHMM);
+                const isScannerAutoLocked = liveCutoffState.isPastCutoff;
+
+                const handleSaveLocationAndTime = async () => {
+                  setGpsSaveError(null);
+                  setGpsSaveSuccess(false);
+
+                  const latNum = Number(gpsForm.schoolLat);
+                  const lngNum = Number(gpsForm.schoolLng);
+                  const radiusNum = Math.round(Number(gpsForm.geofenceRadiusMeters));
+
+                  if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+                    const msg = tx(
+                      language,
+                      'Please enter a valid Latitude between -90 and 90.',
+                      'অনুগ্রহ করে -৯০ থেকে ৯০-এর মধ্যে সঠিক অক্ষাংশ লিখুন।'
+                    );
+                    setGpsSaveError(msg);
+                    pushToast('error', msg);
+                    return;
+                  }
+                  if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+                    const msg = tx(
+                      language,
+                      'Please enter a valid Longitude between -180 and 180.',
+                      'অনুগ্রহ করে -১৮০ থেকে ১৮০-এর মধ্যে সঠিক দ্রাঘিমাংশ লিখুন।'
+                    );
+                    setGpsSaveError(msg);
+                    pushToast('error', msg);
+                    return;
+                  }
+                  if (!Number.isFinite(radiusNum) || radiusNum < 50 || radiusNum > 50000) {
+                    const msg = tx(
+                      language,
+                      'Geofence Radius must be between 50m and 50,000m.',
+                      'জিওফেন্স দূরত্ব ৫০ মিটার থেকে ৫০,০০০ মিটারের মধ্যে হতে হবে।'
+                    );
+                    setGpsSaveError(msg);
+                    pushToast('error', msg);
+                    return;
+                  }
+
+                  const validation = validateAttendanceScheduleTimes(gpsForm);
+                  if (!validation.valid || !validation.normalized) {
+                    const msg =
+                      language === 'bn'
+                        ? validation.errorBn || 'অনুগ্রহ করে সঠিক সময়সূচি নির্ধারণ করুন।'
+                        : validation.errorEn || 'Please enter a valid school timing schedule.';
+                    setGpsSaveError(msg);
+                    pushToast('error', msg);
+                    return;
+                  }
+
+                  const cleanHolidays = Array.from(
+                    new Set(
+                      (gpsForm.schoolHolidays || [])
+                        .map((d) => normalizeLocalDateISO(d))
+                        .filter(Boolean)
+                    )
+                  )
+                    .sort()
+                    .slice(0, 120);
+
+                  setSavingSection('gps');
+                  try {
+                    await saveSettings({
+                      schoolLat: Number(latNum.toFixed(6)),
+                      schoolLng: Number(lngNum.toFixed(6)),
+                      geofenceRadiusMeters: radiusNum,
+                      attendanceStartTime: validation.normalized.attendanceStartTime,
+                      lateThresholdTime: validation.normalized.lateThresholdTime,
+                      attendanceCutoffTime: validation.normalized.attendanceCutoffTime,
+                      standardOutTime: validation.normalized.standardOutTime,
+                      attendanceCutoffEnabled: gpsForm.attendanceCutoffEnabled,
+                      schoolHolidays: cleanHolidays,
+                    });
+                    setGpsForm((prev) => ({
+                      ...prev,
+                      schoolLat: Number(latNum.toFixed(6)),
+                      schoolLng: Number(lngNum.toFixed(6)),
+                      geofenceRadiusMeters: radiusNum,
+                      ...validation.normalized!,
+                      schoolHolidays: cleanHolidays,
+                    }));
+                    setGpsSaveSuccess(true);
+                    pushToast(
+                      'success',
+                      tx(language, 'Settings Saved Successfully!', 'সেটিংস সফলভাবে সংরক্ষিত হয়েছে!')
+                    );
+                  } catch (err) {
+                    const msg =
+                      err instanceof Error
+                        ? err.message
+                        : tx(
+                            language,
+                            'Unable to save Location & Time settings',
+                            'লোকেশন ও সময় সেটিংস সংরক্ষণ করা যায়নি'
+                          );
+                    setGpsSaveError(msg);
+                    pushToast('error', msg);
+                  } finally {
+                    setSavingSection(null);
+                  }
+                };
+
+                return (
+                <div className="px-4 pb-5 pt-4 border-t border-gray-100 bg-[#F7F8FA] space-y-5">
+                  <div className="space-y-4">
+                    {/* Card 1: Campus Geofence Settings */}
+                    <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <span className="w-10 h-10 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                            <MapPin className="w-5 h-5" />
+                          </span>
+                          <div>
+                            <h4 className="text-sm sm:text-base font-extrabold text-[#050505]">
+                              {tx(language, 'Campus Geofence Settings', 'ক্যাম্পাস জিওফেন্স সেটিংস')}
+                            </h4>
+                            <p className="text-xs text-[#65676B] mt-0.5">
+                              {tx(
+                                language,
+                                'Define the official campus GPS coordinates and allowed attendance radius (default 1000m).',
+                                'বিদ্যালয়ের নির্ধারিত জিপিএস অবস্থান এবং হাজিরার অনুমোদিত দূরত্ব নির্ধারণ করুন (ডিফল্ট ১০০০ মিটার)।'
+                              )}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={capturingGps || !canEditSettings}
+                          onClick={() => {
+                            setGpsSaveSuccess(false);
+                            handleCaptureLiveCampusGps();
+                          }}
+                          className="w-full sm:w-auto min-h-[40px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] disabled:opacity-50 text-[#1877F2] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          <Navigation className="w-4 h-4 shrink-0" />
+                          {capturingGps
+                            ? tx(language, 'Locating...', 'অবস্থান নেওয়া হচ্ছে...')
+                            : tx(language, 'Use Current Location', 'বর্তমান অবস্থান ব্যবহার করুন')}
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                        <div>
+                          <label className="text-xs font-semibold text-[#65676B] block">
+                            {tx(language, 'Latitude', 'অক্ষাংশ (Latitude)')}
+                          </label>
+                          <input
+                            type="number"
+                            step="0.000001"
+                            disabled={!canEditSettings}
+                            value={gpsForm.schoolLat}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsForm((p) => ({ ...p, schoolLat: Number(e.target.value) }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-[#65676B] block">
+                            {tx(language, 'Longitude', 'দ্রাঘিমাংশ (Longitude)')}
+                          </label>
+                          <input
+                            type="number"
+                            step="0.000001"
+                            disabled={!canEditSettings}
+                            value={gpsForm.schoolLng}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsForm((p) => ({ ...p, schoolLng: Number(e.target.value) }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-[#65676B] block">
+                            {tx(language, 'Geofence Radius (meters)', 'জিওফেন্স দূরত্ব (মিটার)')}
+                          </label>
+                          <input
+                            type="number"
+                            min={50}
+                            max={50000}
+                            disabled={!canEditSettings}
+                            value={gpsForm.geofenceRadiusMeters}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsForm((p) => ({
+                                ...p,
+                                geofenceRadiusMeters: Number(e.target.value) || 1000,
+                              }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Card 2: School Timing & Auto-Absence Schedule */}
+                    <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 space-y-4">
+                      <div className="flex items-start gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                          <Clock className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <h4 className="text-sm sm:text-base font-extrabold text-[#050505]">
+                            {tx(
+                              language,
+                              'School Timing & Auto-Absence Schedule',
+                              'বিদ্যালয়ের সময়সূচি ও অটো-অনুপস্থিতি সময়'
+                            )}
+                          </h4>
+                          <p className="text-xs text-[#65676B] mt-0.5">
+                            {tx(
+                              language,
+                              `Bangladesh Time (Asia/Dhaka) · Now: ${formatTime12h(settingsLiveHHMM, 'en')}`,
+                              `বাংলাদেশ সময় (Asia/Dhaka) · বর্তমান সময়: ${formatTime12h(settingsLiveHHMM, 'bn')}`
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* 2-Column Responsive Timing Grid */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-[#65676B]">
+                              {tx(language, 'Start Time', 'বিদ্যালয় শুরুর সময়')}
+                            </label>
+                            <span className="text-xs font-mono tabular-nums font-bold text-[#050505]">
+                              {formatTime12h(gpsForm.attendanceStartTime, language)}
+                            </span>
+                          </div>
+                          <input
+                            type="time"
+                            disabled={!canEditSettings}
+                            value={gpsForm.attendanceStartTime}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsSaveError(null);
+                              setGpsForm((p) => ({ ...p, attendanceStartTime: e.target.value }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-[#65676B]">
+                              {tx(language, 'Late Threshold', 'বিলম্বের সীমা')}
+                            </label>
+                            <span className="text-xs font-mono tabular-nums font-bold text-[#050505]">
+                              {formatTime12h(gpsForm.lateThresholdTime, language)}
+                            </span>
+                          </div>
+                          <input
+                            type="time"
+                            disabled={!canEditSettings}
+                            value={gpsForm.lateThresholdTime}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsSaveError(null);
+                              setGpsForm((p) => ({ ...p, lateThresholdTime: e.target.value }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-[#65676B]">
+                              {tx(language, 'Attendance Cutoff Time', 'হাজিরার শেষ সময় (কাট-অফ)')}
+                            </label>
+                            <span
+                              className={`text-xs font-mono tabular-nums font-bold ${
+                                !scheduleValidation.valid ? 'text-rose-700' : 'text-[#050505]'
+                              }`}
+                            >
+                              {formatTime12h(gpsForm.attendanceCutoffTime, language)}
+                            </span>
+                          </div>
+                          <input
+                            type="time"
+                            disabled={!canEditSettings}
+                            value={gpsForm.attendanceCutoffTime}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsSaveError(null);
+                              setGpsForm((p) => ({ ...p, attendanceCutoffTime: e.target.value }));
+                            }}
+                            className={`mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60 ${
+                              !scheduleValidation.valid
+                                ? 'border-rose-400 focus:border-rose-600 bg-rose-50/40'
+                                : 'border-[#CED0D4] focus:border-[#1877F2]'
+                            }`}
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-[#65676B]">
+                              {tx(language, 'Standard Out-Time', 'নির্ধারিত প্রস্থান সময়')}
+                            </label>
+                            <span className="text-xs font-mono tabular-nums font-bold text-[#050505]">
+                              {formatTime12h(gpsForm.standardOutTime, language)}
+                            </span>
+                          </div>
+                          <input
+                            type="time"
+                            disabled={!canEditSettings}
+                            value={gpsForm.standardOutTime}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsSaveError(null);
+                              setGpsForm((p) => ({ ...p, standardOutTime: e.target.value }));
+                            }}
+                            className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-white border border-[#CED0D4] focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Live Strict Time Validation Warning */}
+                      {!scheduleValidation.valid && (
+                        <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-semibold text-rose-800">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <span>
+                            {language === 'bn'
+                              ? scheduleValidation.errorBn
+                              : scheduleValidation.errorEn}
+                          </span>
+                        </div>
                       )}
-                    </div>
-                  )}
 
-                  <button
-                    type="button"
-                    disabled={capturingGps || !isActualHeadteacher}
-                    onClick={handleCaptureLiveCampusGps}
-                    className="w-full min-h-[42px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] disabled:opacity-50 text-[#1877F2] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Navigation className="w-4 h-4" />
-                    {capturingGps
-                      ? tx(language, 'Capturing Live Campus GPS...', 'বর্তমান ক্যাম্পাস জিপিএস সংগ্রহ হচ্ছে...')
-                      : tx(language, 'Capture Live Campus GPS Location', 'ক্যাম্পাসের বর্তমান জিপিএস অবস্থান সংগ্রহ করুন')}
-                  </button>
+                      {/* Soft Amber Highlight Box: Auto-lock Toggle + Live Status Badge */}
+                      <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={!canEditSettings}
+                            checked={gpsForm.attendanceCutoffEnabled}
+                            onChange={(e) => {
+                              setGpsSaveSuccess(false);
+                              setGpsForm((p) => ({
+                                ...p,
+                                attendanceCutoffEnabled: e.target.checked,
+                              }));
+                            }}
+                            className="w-4 h-4 mt-0.5 accent-[#1877F2] shrink-0"
+                          />
+                          <span className="space-y-0.5">
+                            <span className="text-xs sm:text-sm font-bold text-[#050505] block">
+                              {tx(
+                                language,
+                                'Auto-lock QR Scanner after cutoff',
+                                'শেষ সময়ের পর QR স্ক্যানার স্বয়ংক্রিয়ভাবে লক করুন'
+                              )}
+                            </span>
+                            <span className="text-[11px] text-amber-900/80 block leading-relaxed">
+                              {tx(
+                                language,
+                                'Locks regular QR check-ins and automatically marks unchecked-in active students & teachers as Absent after cutoff (skipped on Fridays & configured holidays).',
+                                'শেষ সময়ের পর সাধারণ QR স্ক্যান বন্ধ হয়ে যাবে এবং উপস্থিত না হওয়া সক্রিয় শিক্ষার্থী ও শিক্ষকদের স্বয়ংক্রিয়ভাবে অনুপস্থিত চিহ্নিত করা হবে (শুক্রবার ও ছুটির দিন বাদে)।'
+                              )}
+                            </span>
+                          </span>
+                        </label>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Latitude', 'অক্ষাংশ')}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.schoolLat}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({ ...p, schoolLat: Number(e.target.value) }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Longitude', 'দ্রাঘিমাংশ')}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.schoolLng}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({ ...p, schoolLng: Number(e.target.value) }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Geofence Radius (m)', 'জিওফেন্স দূরত্ব (মিটার)')}
-                      </label>
-                      <input
-                        type="number"
-                        min={50}
-                        max={50000}
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.geofenceRadiusMeters}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({
-                            ...p,
-                            geofenceRadiusMeters: Number(e.target.value) || 1000,
-                          }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                  </div>
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 border ${
+                            isScannerAutoLocked
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          }`}
+                        >
+                          {isScannerAutoLocked ? (
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          {isScannerAutoLocked
+                            ? tx(language, 'Auto-Locked', 'স্বয়ংক্রিয় লক')
+                            : tx(language, 'Scanner Active', 'স্ক্যানার চালু')}
+                        </span>
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Start Time', 'শুরুর সময়')}
-                      </label>
-                      <input
-                        type="time"
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.attendanceStartTime}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({ ...p, attendanceStartTime: e.target.value }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Late Threshold', 'বিলম্বের সীমা')}
-                      </label>
-                      <input
-                        type="time"
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.lateThresholdTime}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({ ...p, lateThresholdTime: e.target.value }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-[#65676B]">
-                        {tx(language, 'Standard Out-Time', 'নির্ধারিত প্রস্থান সময়')}
-                      </label>
-                      <input
-                        type="time"
-                        disabled={!isActualHeadteacher}
-                        value={gpsForm.standardOutTime}
-                        onChange={(e) =>
-                          setGpsForm((p) => ({ ...p, standardOutTime: e.target.value }))
-                        }
-                        className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                      />
-                    </div>
-                  </div>
+                      {/* Configured School Holidays (Auto-Absence Skipped) */}
+                      <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-[#050505]">
+                              {tx(
+                                language,
+                                'Configured School Holidays (Auto-Absence Skipped)',
+                                'নির্ধারিত বিদ্যালয় ছুটি (অটো-অনুপস্থিতি বন্ধ থাকবে)'
+                              )}
+                            </p>
+                            <p className="text-[11px] text-[#65676B]">
+                              {tx(
+                                language,
+                                'Fridays are automatically skipped every week. Add special government or school holiday dates below.',
+                                'প্রতি শুক্রবার স্বয়ংক্রিয়ভাবে বাদ থাকে। সরকারি বা বিদ্যালয়ের বিশেষ ছুটির তারিখ নিচে যোগ করুন।'
+                              )}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              type="date"
+                              disabled={!canEditSettings}
+                              value={newHolidayDate}
+                              onChange={(e) => setNewHolidayDate(e.target.value)}
+                              className="h-9 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-xs font-mono tabular-nums text-[#050505] disabled:opacity-60"
+                            />
+                            <button
+                              type="button"
+                              disabled={!canEditSettings || !newHolidayDate}
+                              onClick={() => {
+                                const clean = normalizeLocalDateISO(newHolidayDate);
+                                if (!clean) return;
+                                setGpsSaveSuccess(false);
+                                setGpsForm((p) => ({
+                                  ...p,
+                                  schoolHolidays: Array.from(
+                                    new Set([...(p.schoolHolidays || []), clean])
+                                  ).sort(),
+                                }));
+                                setNewHolidayDate('');
+                              }}
+                              className="h-9 px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-50 text-xs font-bold text-[#050505] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              {tx(language, 'Add Holiday', 'ছুটি যোগ করুন')}
+                            </button>
+                          </div>
+                        </div>
 
-                  {/* Grouped Attendance Cutoff Time Setting */}
-                  <div className="rounded-xl border border-amber-200 bg-white p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div>
-                        <p className="text-xs font-extrabold text-[#050505]">
-                          {tx(language, 'Attendance Cutoff Time Setting', 'হাজিরার শেষ সময় সেটিংস')}
-                        </p>
-                        <p className="text-[11px] text-[#65676B]">
+                        {(gpsForm.schoolHolidays || []).length > 0 && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {(gpsForm.schoolHolidays || []).map((dateISO) => (
+                              <span
+                                key={dateISO}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-mono tabular-nums font-semibold text-slate-700"
+                              >
+                                {formatDateDMY(dateISO, language)}
+                                {canEditSettings && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove holiday ${dateISO}`}
+                                    onClick={() => {
+                                      setGpsSaveSuccess(false);
+                                      setGpsForm((p) => ({
+                                        ...p,
+                                        schoolHolidays: (p.schoolHolidays || []).filter(
+                                          (d) => d !== dateISO
+                                        ),
+                                      }));
+                                    }}
+                                    className="text-slate-500 hover:text-rose-600"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Save Confirmation / Validation Feedback Banner */}
+                    {gpsSaveError && (
+                      <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-rose-800">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>{gpsSaveError}</span>
+                      </div>
+                    )}
+                    {gpsSaveSuccess && !gpsSaveError && (
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm font-bold text-emerald-800">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
                           {tx(
                             language,
-                            'Automatically locks the QR Code Scanner after this time. Only Admin or Headteacher can mark Bypass Present with a reason.',
-                            'এই সময়ের পর QR স্ক্যানার স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে। এরপর শুধু অ্যাডমিন বা প্রধান শিক্ষক কারণ উল্লেখ করে বিশেষ উপস্থিতি দিতে পারবেন।'
+                            'Settings Saved Successfully!',
+                            'সেটিংস সফলভাবে সংরক্ষিত হয়েছে!'
                           )}
-                        </p>
-                      </div>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                          gpsForm.attendanceCutoffEnabled
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {gpsForm.attendanceCutoffEnabled
-                          ? tx(language, 'Auto-Lock On', 'স্বয়ংক্রিয় লক চালু')
-                          : tx(language, 'Auto-Lock Off', 'স্বয়ংক্রিয় লক বন্ধ')}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-                      <div>
-                        <label className="text-xs font-semibold text-[#65676B]">
-                          {tx(language, 'Attendance Cutoff Time', 'হাজিরার শেষ সময়')}
-                        </label>
-                        <input
-                          type="time"
-                          disabled={!canEditSettings}
-                          value={gpsForm.attendanceCutoffTime}
-                          onChange={(e) =>
-                            setGpsForm((p) => ({ ...p, attendanceCutoffTime: e.target.value }))
-                          }
-                          className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-mono-num disabled:opacity-60"
-                        />
-                      </div>
-                      <label className="flex items-center gap-2 min-h-[40px] px-3 rounded-xl border border-[#CED0D4] bg-[#F7F8FA] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          disabled={!canEditSettings}
-                          checked={gpsForm.attendanceCutoffEnabled}
-                          onChange={(e) =>
-                            setGpsForm((p) => ({
-                              ...p,
-                              attendanceCutoffEnabled: e.target.checked,
-                            }))
-                          }
-                          className="w-4 h-4 accent-[#1877F2]"
-                        />
-                        <span className="text-xs font-semibold text-[#050505]">
-                          {tx(language, 'Auto-lock QR Scanner after cutoff', 'শেষ সময়ের পর QR স্ক্যানার বন্ধ রাখুন')}
                         </span>
-                      </label>
-                    </div>
-                  </div>
+                      </div>
+                    )}
 
-                  <button
-                    type="button"
-                    disabled={savingSection === 'gps' || !canEditSettings}
-                    onClick={async () => {
-                      setSavingSection('gps');
-                      try {
-                        if (isActualHeadteacher) {
-                          await saveSettings(gpsForm);
-                        } else {
-                          await saveSettings({
-                            attendanceCutoffTime: gpsForm.attendanceCutoffTime,
-                            attendanceCutoffEnabled: gpsForm.attendanceCutoffEnabled,
-                          });
-                        }
-                      } catch (err) {
-                        pushToast(
-                          'error',
-                          err instanceof Error
-                            ? err.message
-                            : tx(language, 'Unable to save Location & Time settings', 'লোকেশন ও সময় সেটিংস সংরক্ষণ করা যায়নি')
-                        );
-                      } finally {
-                        setSavingSection(null);
-                      }
-                    }}
-                    className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingSection === 'gps'
-                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                      : isActualHeadteacher
-                        ? tx(
+                    {/* Prominent Full-Width Primary Save Button */}
+                    <button
+                      type="button"
+                      disabled={savingSection === 'gps' || !canEditSettings || !scheduleValidation.valid}
+                      onClick={() => void handleSaveLocationAndTime()}
+                      className="w-full min-h-[46px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-xs transition-colors"
+                    >
+                      <Save className="w-4 h-4 shrink-0" />
+                      {savingSection === 'gps'
+                        ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                        : tx(
                             language,
                             'Save Location & Time Settings Permanently',
                             'লোকেশন ও সময় সেটিংস স্থায়ীভাবে সংরক্ষণ করুন'
-                          )
-                        : tx(
-                            language,
-                            'Save Attendance Cutoff Time',
-                            'হাজিরার শেষ সময় সংরক্ষণ করুন'
                           )}
-                  </button>
+                    </button>
                   </div>
 
                   {/* School Info, Official Logo & Education Year Fees inside School & Geofence Settings */}
@@ -2075,8 +2407,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                         }
                         placeholder={tx(
                           language,
-                          'No. 1 Dharmagarh, Ranishankail, Thakurgaon',
-                          '১নং ধর্মগড়, রানীসংকৈল, ঠাকুরগাঁও'
+                          'Council Bazar, Ranishankail, Thakurgaon',
+                          'Council Bazar, Ranishankail, Thakurgaon'
                         )}
                         maxLength={240}
                         className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm"
@@ -2206,7 +2538,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                   <FeeStructureEditor educationYear={academicForm.academicSession} />
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Row: Class Teacher Assignment */}

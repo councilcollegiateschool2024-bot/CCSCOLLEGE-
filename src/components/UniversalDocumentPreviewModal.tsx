@@ -15,10 +15,12 @@ interface UniversalDocumentPreviewModalProps {
   title: string;
   subtitle?: string;
   orientationBadge?: string;
+  headerExtra?: React.ReactNode;
   imageDataUrl: string | null;
   filename: string;
   loading?: boolean;
-  onDownloadPdf?: () => void;
+  singlePdfActionOnly?: boolean;
+  onDownloadPdf?: () => void | Promise<void>;
   downloadPdfLabel?: string;
   onPrint?: () => void;
   onClose: () => void;
@@ -29,9 +31,11 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   title,
   subtitle,
   orientationBadge,
+  headerExtra,
   imageDataUrl,
   filename,
   loading = false,
+  singlePdfActionOnly = false,
   onDownloadPdf,
   downloadPdfLabel,
   onClose,
@@ -47,11 +51,22 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   const pngFilename = filename.replace(/\.(png|jpe?g|webp|pdf)$/i, '') + '.png';
 
   const handleDownloadPdf = async () => {
+    if (downloadingPdf) return;
     if (onDownloadPdf) {
-      onDownloadPdf();
+      setDownloadingPdf(true);
+      try {
+        await onDownloadPdf();
+      } catch {
+        pushToast(
+          'error',
+          tx(language, 'Unable to download PDF right now.', 'এই মুহূর্তে PDF ডাউনলোড করা যায়নি।')
+        );
+      } finally {
+        setDownloadingPdf(false);
+      }
       return;
     }
-    if (!imageDataUrl || downloadingPdf) return;
+    if (!imageDataUrl) return;
     setDownloadingPdf(true);
     try {
       const pdfDataUrl = await renderImageDataUrlToA4PdfDataUrl(
@@ -151,12 +166,13 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {headerExtra}
             {imageDataUrl && !loading && (
               <button
                 type="button"
                 disabled={downloadingPdf}
                 onClick={() => void handleDownloadPdf()}
-                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
               >
                 {downloadingPdf ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -165,10 +181,10 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                 )}
                 {downloadingPdf
                   ? tx(language, 'Saving PDF...', 'PDF তৈরি হচ্ছে...')
-                  : downloadPdfLabel || tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+                  : downloadPdfLabel || tx(language, 'Download A4 PDF', 'A4 পিডিএফ ডাউনলোড')}
               </button>
             )}
-            {imageDataUrl && !loading && (
+            {!singlePdfActionOnly && imageDataUrl && !loading && (
               <button
                 type="button"
                 disabled={sharingPdf}
@@ -185,11 +201,11 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
                   : tx(language, 'Share / Save File', 'শেয়ার / সংরক্ষণ')}
               </button>
             )}
-            {imageDataUrl && !loading && (
+            {!singlePdfActionOnly && imageDataUrl && !loading && (
               <button
                 type="button"
                 onClick={() => void handleDownloadPng()}
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 {tx(language, 'Save PNG', 'PNG সংরক্ষণ')}

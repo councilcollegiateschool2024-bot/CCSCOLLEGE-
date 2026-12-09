@@ -3,6 +3,7 @@ import { Archive, Megaphone, Paperclip, Pin, Printer, Send } from 'lucide-react'
 import { useSchool } from '../../context/SchoolContext';
 import { tx } from '../../lib/i18n';
 import { formatTimestamp, getOfficialPrintableMeta, getRoleLabel } from '../../lib/utils';
+import { NoticePostLikeBar } from '../NoticePostLikeBar';
 import type { NoticeRecord } from '../../types';
 
 export const NoticesTab: React.FC = () => {
@@ -48,6 +49,24 @@ export const NoticesTab: React.FC = () => {
   };
 
   const filteredNotices = useMemo(() => {
+    const toIso = (ts: unknown): string => {
+      if (!ts) return '';
+      if (typeof ts === 'string') return ts;
+      if (typeof ts === 'object') {
+        const anyTs = ts as { toDate?: () => Date; seconds?: number };
+        if (typeof anyTs.toDate === 'function') {
+          try {
+            return anyTs.toDate().toISOString();
+          } catch {
+            return '';
+          }
+        }
+        if (typeof anyTs.seconds === 'number') {
+          return new Date(anyTs.seconds * 1000).toISOString();
+        }
+      }
+      return '';
+    };
     return notices
       .filter((n) => {
         if (filter === 'Archived') return n.status === 'archived';
@@ -55,7 +74,11 @@ export const NoticesTab: React.FC = () => {
         if (filter === 'All') return true;
         return n.category === filter;
       })
-      .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
+      .sort((a, b) => {
+        const at = toIso(a.updatedAt) || toIso(a.createdAt);
+        const bt = toIso(b.updatedAt) || toIso(b.createdAt);
+        return bt.localeCompare(at);
+      });
   }, [filter, notices]);
 
   const handlePublish = async (e: React.FormEvent) => {
@@ -301,27 +324,37 @@ export const NoticesTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="mt-2 px-2 py-1.5 border-t border-[#E4E6EB] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="min-h-[38px] px-3 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Printer className="w-4 h-4" />
-                  {tx(language, 'Print', 'প্রিন্ট')}
-                </button>
-                {canManage && (
-                  <button
-                    type="button"
-                    onClick={() => void toggleArchiveNotice(notice)}
-                    className="min-h-[38px] px-3 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Archive className="w-4 h-4" />
-                    {notice.status === 'published'
-                      ? tx(language, 'Archive', 'আর্কাইভ')
-                      : tx(language, 'Restore', 'পুনরুদ্ধার')}
-                  </button>
-                )}
+              <div className="mt-1">
+                <NoticePostLikeBar
+                  postType="notice"
+                  postId={notice.id}
+                  likedBy={notice.likedBy}
+                  likesCount={notice.likesCount}
+                  rightSlot={
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Printer className="w-4 h-4" />
+                        {tx(language, 'Print', 'প্রিন্ট')}
+                      </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleArchiveNotice(notice)}
+                          className="min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Archive className="w-4 h-4" />
+                          {notice.status === 'published'
+                            ? tx(language, 'Archive', 'আর্কাইভ')
+                            : tx(language, 'Restore', 'পুনরুদ্ধার')}
+                        </button>
+                      )}
+                    </>
+                  }
+                />
               </div>
             </article>
           ))

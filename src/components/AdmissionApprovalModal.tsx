@@ -4,23 +4,33 @@ import {
   Banknote,
   Calendar,
   CheckCircle2,
+  CreditCard,
   Edit3,
   GraduationCap,
   Hash,
   Layers,
+  Percent,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import { fmtDigits, localizeClassName, tx, type AppLang } from '../lib/i18n';
-import type { AdmissionFeeStatus, AdmissionRecord, StudentRecord } from '../types';
+import type {
+  AdmissionFeeStatus,
+  AdmissionRecord,
+  FeeReceiptRecord,
+  StudentRecord,
+} from '../types';
 
 export interface AdmissionApprovalPayload {
   rollNumber: string;
   section: string;
   session: string;
   admissionFeeAmount?: number;
+  admissionFeeDiscount?: number;
+  discountNote?: string;
   admissionFeeStatus?: AdmissionFeeStatus;
   admissionFeePaidAmount?: number;
+  paymentMethod?: FeeReceiptRecord['paymentMethod'];
   overrideReason?: string;
 }
 
@@ -37,6 +47,16 @@ interface AdmissionApprovalModalProps {
 }
 
 const SECTION_PRESETS = ['A', 'B', 'C', 'D'];
+const PAYMENT_METHODS: ReadonlyArray<{
+  value: FeeReceiptRecord['paymentMethod'];
+  labelEn: string;
+  labelBn: string;
+}> = [
+  { value: 'Cash', labelEn: 'Cash', labelBn: 'নগদ (Cash)' },
+  { value: 'bKash', labelEn: 'bKash', labelBn: 'বিকাশ (bKash)' },
+  { value: 'Nagad', labelEn: 'Nagad', labelBn: 'নগদ (Nagad)' },
+  { value: 'Bank', labelEn: 'Bank', labelBn: 'ব্যাংক (Bank)' },
+];
 
 function computeNextSuggestedRoll(
   students: StudentRecord[],
@@ -84,25 +104,28 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
     [admission.id]
   );
 
-  const initialFeeAmount =
-    admission.admissionFeeAmount !== undefined && Number.isFinite(Number(admission.admissionFeeAmount))
-      ? String(admission.admissionFeeAmount)
-      : defaultAdmissionFee > 0
-        ? String(defaultAdmissionFee)
-        : '';
+  const initialFeeNumeric =
+    defaultAdmissionFee > 0
+      ? Math.round(defaultAdmissionFee)
+      : admission.admissionFeeAmount !== undefined &&
+          Number.isFinite(Number(admission.admissionFeeAmount)) &&
+          Number(admission.admissionFeeAmount) > 0
+        ? Math.round(Number(admission.admissionFeeAmount))
+        : 0;
 
   const [rollNumber, setRollNumber] = useState(initialRoll);
   const [section, setSection] = useState(initialSection);
   const [session, setSession] = useState(initialSession);
-  const [admissionFeeAmount, setAdmissionFeeAmount] = useState(initialFeeAmount);
+  const [admissionFeeAmount, setAdmissionFeeAmount] = useState(
+    initialFeeNumeric > 0 ? String(initialFeeNumeric) : ''
+  );
+  const [admissionFeeDiscount, setAdmissionFeeDiscount] = useState('');
+  const [discountNote, setDiscountNote] = useState('');
   const [admissionFeeStatus, setAdmissionFeeStatus] = useState<AdmissionFeeStatus>(
-    admission.admissionFeeStatus || 'unpaid'
+    initialFeeNumeric > 0 ? 'paid' : 'unpaid'
   );
-  const [admissionFeePaidAmount, setAdmissionFeePaidAmount] = useState(
-    admission.admissionFeePaidAmount !== undefined && admission.admissionFeePaidAmount > 0
-      ? String(admission.admissionFeePaidAmount)
-      : ''
-  );
+  const [admissionFeePaidAmount, setAdmissionFeePaidAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<FeeReceiptRecord['paymentMethod']>('Cash');
   const [overrideReason, setOverrideReason] = useState('');
   const [error, setError] = useState('');
 
@@ -142,14 +165,18 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
     ).length;
   }, [admission.appliedClass, section, session, students]);
 
-  const numericFeeAmount = Math.max(0, Math.round(Number(admissionFeeAmount || 0)) || 0);
+  const numericGrossFee = Math.max(0, Math.round(Number(admissionFeeAmount || 0)) || 0);
+  const rawDiscount = Math.max(0, Math.round(Number(admissionFeeDiscount || 0)) || 0);
+  const numericDiscount = Math.min(numericGrossFee, rawDiscount);
+  const netPayableFee = Math.max(0, numericGrossFee - numericDiscount);
+
   const numericPaidAmount =
     admissionFeeStatus === 'paid'
-      ? numericFeeAmount
+      ? netPayableFee
       : admissionFeeStatus === 'partial'
-        ? Math.max(0, Math.min(numericFeeAmount || 1000000, Math.round(Number(admissionFeePaidAmount || 0)) || 0))
+        ? Math.max(0, Math.min(netPayableFee, Math.round(Number(admissionFeePaidAmount || 0)) || 0))
         : 0;
-  const dueBalance = Math.max(0, numericFeeAmount - numericPaidAmount);
+  const dueBalance = Math.max(0, netPayableFee - numericPaidAmount);
 
   const handleSectionSelect = (nextSec: string) => {
     setSection(nextSec);
@@ -205,15 +232,39 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
       return;
     }
 
-    if (admissionFeeStatus === 'partial' && numericPaidAmount <= 0) {
+    if (rawDiscount > numericGrossFee && numericGrossFee > 0) {
       setError(
         tx(
           language,
-          'Please enter the partial paid amount greater than 0, or switch status to Unpaid.',
-          'আংশিক পরিশোধিত টাকার পরিমাণ লিখুন অথবা অপরিশোধিত নির্বাচন করুন।'
+          'Discount / Waiver cannot exceed the Admission Fee Amount.',
+          'ডিসকাউন্ট / ছাড়ের পরিমাণ ভর্তি ফি-এর চেয়ে বেশি হতে পারবে না।'
         )
       );
       return;
+    }
+
+    if (admissionFeeStatus === 'partial') {
+      const enteredPartial = Math.round(Number(admissionFeePaidAmount || 0)) || 0;
+      if (netPayableFee <= 0) {
+        setError(
+          tx(
+            language,
+            'Net Payable Admission Fee is ৳0. Switch status to Paid or Unpaid.',
+            'নিট প্রদেয় ভর্তি ফি ৳০। অনুগ্রহ করে পরিশোধিত বা অপরিশোধিত নির্বাচন করুন।'
+          )
+        );
+        return;
+      }
+      if (enteredPartial <= 0 || enteredPartial >= netPayableFee) {
+        setError(
+          tx(
+            language,
+            `For Partial payment, enter a received amount between ৳1 and ৳${netPayableFee - 1}.`,
+            `আংশিক পরিশোধের ক্ষেত্রে ৳১ থেকে ৳${fmtDigits(netPayableFee - 1, 'bn')}-এর মধ্যে টাকার পরিমাণ লিখুন।`
+          )
+        );
+        return;
+      }
     }
 
     const cleanOverride = overrideReason.trim();
@@ -228,14 +279,22 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
       return;
     }
 
+    const effectiveStatus: AdmissionFeeStatus =
+      netPayableFee === 0 && numericGrossFee > 0 && numericDiscount >= numericGrossFee
+        ? 'paid'
+        : admissionFeeStatus;
+
     setError('');
     await onConfirmApprove({
       rollNumber: cleanRoll,
       section: cleanSection,
       session: cleanSession,
-      admissionFeeAmount: numericFeeAmount,
-      admissionFeeStatus,
+      admissionFeeAmount: numericGrossFee,
+      admissionFeeDiscount: numericDiscount,
+      ...(discountNote.trim() ? { discountNote: discountNote.trim().slice(0, 120) } : {}),
+      admissionFeeStatus: effectiveStatus,
       admissionFeePaidAmount: numericPaidAmount,
+      paymentMethod,
       ...(cleanOverride ? { overrideReason: cleanOverride } : {}),
     });
   };
@@ -248,7 +307,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
       aria-modal="true"
     >
       <div
-        className={`w-full max-w-lg max-h-[100dvh] sm:max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl border my-auto ${
+        className={`w-full max-w-xl max-h-[100dvh] sm:max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl border my-auto ${
           hasUnresolved ? 'border-rose-300' : 'border-emerald-200'
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -267,11 +326,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
             )}
             <div className="min-w-0">
               <h3 className="text-base font-extrabold leading-tight">
-                {tx(
-                  language,
-                  'Approve Admission & Assign Roll',
-                  'ভর্তি অনুমোদন ও রোল-শাখা নির্ধারণ'
-                )}
+                {tx(language, 'Approve & Enroll Student', 'অনুমোদন ও শিক্ষার্থী ভর্তি')}
               </h3>
               <p className="text-xs text-white/90 mt-0.5 truncate">
                 {admission.applicantName}
@@ -303,7 +358,8 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                 {admission.applicantNameBn ? ` · ${admission.applicantNameBn}` : ''}
               </span>
               <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] font-bold text-[11px]">
-                {tx(language, 'Class', 'শ্রেণি')}: {localizeClassName(admission.appliedClass, language)}
+                {tx(language, 'Class', 'শ্রেণি')}:{' '}
+                {localizeClassName(admission.appliedClass, language)}
               </span>
             </div>
             <p className="text-[#65676B]">
@@ -355,70 +411,30 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
             </div>
           )}
 
-          {/* Roll Number, Section & Academic Session Assignment */}
+          {/* 1. Assigned Section, Roll Number & Academic Session */}
           <div className="space-y-3">
             <p className="text-xs font-extrabold text-[#050505]">
               {tx(
                 language,
-                'Assign Academic Enrollment Details',
-                'ভর্তির রোল, শাখা ও শিক্ষাবর্ষ নির্ধারণ করুন'
+                '1. Assign Section & Roll Number',
+                '১. শাখা, রোল নম্বর ও শিক্ষাবর্ষ নির্ধারণ করুন'
               )}
             </p>
-
-            {/* Roll Number */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label className="text-xs font-bold text-[#65676B] inline-flex items-center gap-1">
-                  <Hash className="w-3.5 h-3.5 text-[#1877F2]" />
-                  {tx(language, 'Roll Number *', 'রোল নম্বর *')}
-                </label>
-                <span className="text-[11px] text-[#65676B] font-mono-num">
-                  {tx(
-                    language,
-                    `${classSectionCount} student(s) in Sec ${section || 'A'}`,
-                    `শাখা ${section || 'A'}-এ ${fmtDigits(classSectionCount, 'bn')} জন শিক্ষার্থী`
-                  )}
-                </span>
-              </div>
-              <input
-                type="text"
-                required
-                value={rollNumber}
-                onChange={(e) => {
-                  setRollNumber(e.target.value);
-                  if (error) setError('');
-                }}
-                placeholder={tx(language, 'e.g. 1, 2, 101', 'যেমন: ১, ২, ১০১')}
-                className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold font-mono-num focus:outline-none ${
-                  duplicateStudent
-                    ? 'border-2 border-rose-500 bg-rose-50 text-rose-900'
-                    : 'bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-[#050505]'
-                }`}
-              />
-              {duplicateStudent && (
-                <p className="text-[11px] font-bold text-rose-600 mt-1">
-                  {tx(
-                    language,
-                    `Already used by ${duplicateStudent.fullName} in Class ${admission.appliedClass} (${section || 'A'}).`,
-                    `ইতিমধ্যে ${duplicateStudent.fullNameBn || duplicateStudent.fullName}-এর নামে বরাদ্দ আছে।`
-                  )}
-                </p>
-              )}
-            </div>
 
             {/* Section + Session side-by-side */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-xs font-bold text-[#65676B] mb-1 inline-flex items-center gap-1">
                   <Layers className="w-3.5 h-3.5 text-[#1877F2]" />
-                  {tx(language, 'Section *', 'শাখা / সেকশন *')}
+                  {tx(language, 'Assigned Section *', 'নির্ধারিত শাখা / সেকশন *')}
                 </label>
                 <input
                   type="text"
                   required
                   value={section}
                   onChange={(e) => {
-                    setSection(e.target.value);
+                    const next = e.target.value;
+                    setSection(next);
                     if (error) setError('');
                   }}
                   placeholder={tx(language, 'e.g. A, B', 'যেমন: A, B')}
@@ -460,20 +476,62 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                 />
               </div>
             </div>
+
+            {/* Roll Number */}
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-xs font-bold text-[#65676B] inline-flex items-center gap-1">
+                  <Hash className="w-3.5 h-3.5 text-[#1877F2]" />
+                  {tx(language, 'Roll Number *', 'রোল নম্বর *')}
+                </label>
+                <span className="text-[11px] text-[#65676B] font-mono-num">
+                  {tx(
+                    language,
+                    `${classSectionCount} student(s) in Sec ${section || 'A'}`,
+                    `শাখা ${section || 'A'}-এ ${fmtDigits(classSectionCount, 'bn')} জন শিক্ষার্থী`
+                  )}
+                </span>
+              </div>
+              <input
+                type="text"
+                required
+                value={rollNumber}
+                onChange={(e) => {
+                  setRollNumber(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder={tx(language, 'e.g. 1, 2, 101', 'যেমন: ১, ২, ১০১')}
+                className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold font-mono-num focus:outline-none ${
+                  duplicateStudent
+                    ? 'border-2 border-rose-500 bg-rose-50 text-rose-900'
+                    : 'bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-[#050505]'
+                }`}
+              />
+              {duplicateStudent && (
+                <p className="text-[11px] font-bold text-rose-600 mt-1">
+                  {tx(
+                    language,
+                    `Already used by ${duplicateStudent.fullName} in Class ${admission.appliedClass} (${section || 'A'}).`,
+                    `ইতিমধ্যে ${duplicateStudent.fullNameBn || duplicateStudent.fullName}-এর নামে বরাদ্দ আছে।`
+                  )}
+                </p>
+              )}
+            </div>
           </div>
 
-          {/* Admission Fee Confirmation & Sync Block */}
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-extrabold text-emerald-900 inline-flex items-center gap-1.5">
+          {/* 2. Admission Fee Collection Block */}
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 sm:p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-xs font-extrabold text-emerald-950 inline-flex items-center gap-1.5">
                 <Banknote className="w-4 h-4 text-emerald-600" />
-                {tx(language, 'Admission Fee & Payment Sync', 'ভর্তি ফি ও পেমেন্ট সিঙ্ক')}
+                {tx(language, '2. Admission Fee Collection', '২. ভর্তি ফি আদায় ও রসিদ')}
               </p>
               <span className="text-[11px] font-bold text-emerald-700">
-                {tx(language, 'Syncs to Fee Ledger', 'ফি লেজারে যুক্ত হবে')}
+                {tx(language, 'Generates Receipt & Fee Record', 'ফি রেকর্ড ও রসিদ তৈরি হবে')}
               </span>
             </div>
 
+            {/* Admission Fee Amount + Optional Discount / Waiver */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
@@ -485,7 +543,11 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   max={1000000}
                   value={admissionFeeAmount}
                   onChange={(e) => {
-                    setAdmissionFeeAmount(e.target.value);
+                    const val = e.target.value;
+                    setAdmissionFeeAmount(val);
+                    if (Number(val) > 0 && admissionFeeStatus === 'unpaid' && !admissionFeeAmount) {
+                      setAdmissionFeeStatus('paid');
+                    }
                     if (error) setError('');
                   }}
                   placeholder="0"
@@ -493,6 +555,66 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="text-[11px] font-bold text-slate-700 mb-1 inline-flex items-center gap-1">
+                  <Percent className="w-3 h-3 text-emerald-600" />
+                  {tx(language, 'Fee Discount / Waiver (৳) (Optional)', 'ফি ছাড় / মওকুফ (৳) (ঐচ্ছিক)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={numericGrossFee || 1000000}
+                  value={admissionFeeDiscount}
+                  onChange={(e) => {
+                    setAdmissionFeeDiscount(e.target.value);
+                    if (error) setError('');
+                  }}
+                  placeholder="0"
+                  className="w-full h-10 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Optional Discount Note when discount > 0 */}
+            {numericDiscount > 0 && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {tx(language, 'Discount / Waiver Reason (Optional)', 'ছাড় / মওকুফের কারণ (ঐচ্ছিক)')}
+                </label>
+                <input
+                  type="text"
+                  value={discountNote}
+                  onChange={(e) => setDiscountNote(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    'e.g. Sibling waiver, Merit scholarship, Headteacher grant',
+                    'যেমন: ভাই-বোন ছাড়, মেধাবৃত্তি, প্রধান শিক্ষকের বিশেষ ছাড়'
+                  )}
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-xs font-semibold text-slate-900 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* Net Payable Highlight Strip */}
+            <div className="rounded-xl bg-white border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <span className="text-[11px] font-bold text-slate-500 block">
+                  {tx(language, 'Net Payable Admission Fee', 'নিট প্রদেয় ভর্তি ফি')}
+                </span>
+                {numericDiscount > 0 && (
+                  <span className="text-[10px] font-semibold text-emerald-700 font-mono-num">
+                    ৳{fmtDigits(numericGrossFee, language)} − ৳{fmtDigits(numericDiscount, language)}{' '}
+                    {tx(language, 'discount', 'ছাড়')}
+                  </span>
+                )}
+              </div>
+              <span className="text-lg font-black font-mono-num text-emerald-700">
+                ৳{fmtDigits(netPayableFee, language)}
+              </span>
+            </div>
+
+            {/* Payment Status + Received Amount */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   {tx(language, 'Payment Status', 'পরিশোধের অবস্থা')}
@@ -502,42 +624,88 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   onChange={(e) => {
                     const next = e.target.value as AdmissionFeeStatus;
                     setAdmissionFeeStatus(next);
+                    if (next !== 'partial') setAdmissionFeePaidAmount('');
                     if (error) setError('');
                   }}
                   className="w-full h-10 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold text-slate-900 focus:outline-none"
                 >
-                  <option value="unpaid">{tx(language, 'Unpaid (Due)', 'অপরিশোধিত (বকেয়া)')}</option>
-                  <option value="partial">{tx(language, 'Partial Paid', 'আংশিক পরিশোধিত')}</option>
                   <option value="paid">{tx(language, 'Paid in Full', 'সম্পূর্ণ পরিশোধিত')}</option>
+                  <option value="partial">{tx(language, 'Partial Paid', 'আংশিক পরিশোধিত')}</option>
+                  <option value="unpaid">{tx(language, 'Unpaid (Due)', 'অপরিশোধিত (বকেয়া)')}</option>
                 </select>
               </div>
 
-              {admissionFeeStatus === 'partial' && (
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-bold text-amber-800 mb-1">
-                    {tx(language, 'Amount Paid Now (৳) *', 'বর্তমানে জমাকৃত টাকা (৳) *')}
-                  </label>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {tx(language, 'Received Amount (৳)', 'গৃহীত টাকা (৳)')}
+                  {admissionFeeStatus === 'partial' && (
+                    <span className="text-rose-600 font-extrabold"> *</span>
+                  )}
+                </label>
+                {admissionFeeStatus === 'partial' ? (
                   <input
                     type="number"
                     min={1}
-                    max={numericFeeAmount || 1000000}
+                    max={Math.max(1, netPayableFee - 1)}
                     value={admissionFeePaidAmount}
                     onChange={(e) => {
                       setAdmissionFeePaidAmount(e.target.value);
                       if (error) setError('');
                     }}
-                    placeholder={tx(language, 'Enter paid amount', 'জমাকৃত টাকার পরিমাণ লিখুন')}
-                    className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 focus:border-amber-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
+                    placeholder={tx(language, 'Enter received amount', 'জমাকৃত টাকার পরিমাণ লিখুন')}
+                    className="w-full h-10 px-3 rounded-xl bg-white border-2 border-amber-400 focus:border-amber-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
                   />
-                </div>
-              )}
+                ) : (
+                  <div className="w-full h-10 px-3 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-between text-sm font-extrabold font-mono-num text-slate-800">
+                    <span>৳{fmtDigits(numericPaidAmount, language)}</span>
+                    <span className="text-[10px] font-bold text-slate-500">
+                      {admissionFeeStatus === 'paid'
+                        ? tx(language, 'Full Net', 'সম্পূর্ণ')
+                        : tx(language, 'Due Later', 'বকেয়া')}
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {numericFeeAmount > 0 && (
-              <div className="flex items-center justify-between text-[11px] font-bold pt-1 border-t border-emerald-200/70">
+            {/* Payment Method Selector */}
+            {admissionFeeStatus !== 'unpaid' && numericPaidAmount > 0 && (
+              <div>
+                <label className="text-[11px] font-bold text-slate-700 mb-1.5 inline-flex items-center gap-1">
+                  <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
+                  {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {PAYMENT_METHODS.map((m) => {
+                    const selected = paymentMethod === m.value;
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        onClick={() => setPaymentMethod(m.value)}
+                        className={`h-9 px-2.5 rounded-xl text-xs font-bold border transition-colors ${
+                          selected
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-white text-slate-700 border-emerald-200 hover:bg-emerald-100/60'
+                        }`}
+                      >
+                        {language === 'bn' ? m.labelBn : m.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Live Collection Breakdown Strip */}
+            {(numericGrossFee > 0 || numericPaidAmount > 0) && (
+              <div className="flex items-center justify-between text-[11px] font-bold pt-2 border-t border-emerald-200/80 flex-wrap gap-2">
                 <span className="text-emerald-800">
-                  {tx(language, 'Paid:', 'পরিশোধিত:')}{' '}
-                  <span className="font-mono-num">৳{fmtDigits(numericPaidAmount, language)}</span>
+                  {tx(language, 'Collecting Now:', 'এখন জমা:')}{' '}
+                  <span className="font-mono-num">
+                    ৳{fmtDigits(numericPaidAmount, language)}
+                    {numericPaidAmount > 0 ? ` (${paymentMethod})` : ''}
+                  </span>
                 </span>
                 <span className={dueBalance > 0 ? 'text-rose-700' : 'text-emerald-700'}>
                   {tx(language, 'Due Balance:', 'বকেয়া:')}{' '}
@@ -602,10 +770,10 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
             >
               <CheckCircle2 className="w-4 h-4" />
               {busy
-                ? tx(language, 'Enrolling...', 'ভর্তি সম্পন্ন হচ্ছে...')
+                ? tx(language, 'Processing...', 'ভর্তি সম্পন্ন হচ্ছে...')
                 : hasUnresolved
-                  ? tx(language, 'Approve & Enroll (Override)', 'কারণসহ অনুমোদন ও ভর্তি')
-                  : tx(language, 'Confirm & Enroll Student', 'অনুমোদন ও ভর্তি নিশ্চিত করুন')}
+                  ? tx(language, 'Collect & Approve (Override)', 'কারণসহ ফি গ্রহণ ও অনুমোদন')
+                  : tx(language, 'Collect & Approve Admission', 'ফি গ্রহণ ও ভর্তি অনুমোদন করুন')}
             </button>
           </div>
         </form>

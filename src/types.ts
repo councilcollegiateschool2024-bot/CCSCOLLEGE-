@@ -189,6 +189,8 @@ export interface MasterExamRoutineRecord {
   headteacherApprovedBy?: string;
   headteacherApprovedByName?: string;
   headteacherApprovedAt?: string;
+  likedBy?: string[];
+  likesCount?: number;
   schoolId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -235,6 +237,7 @@ export interface SchoolSettings {
   standardOutTime: string;
   attendanceCutoffTime?: string;
   attendanceCutoffEnabled?: boolean;
+  schoolHolidays?: string[];
   overtimeEnabled: boolean;
   headteacherName: string;
   headteacherNameBn?: string;
@@ -324,8 +327,11 @@ export interface StudentRecord {
   admissionType?: StudentAdmissionType;
   admissionYear?: string;
   admissionFeeAmount?: number;
+  admissionFeeDiscount?: number;
   admissionFeePaidAmount?: number;
   admissionFeeStatus?: AdmissionFeeStatus;
+  admissionFeePaymentMethod?: FeeReceiptRecord['paymentMethod'];
+  admissionFeeReceiptNo?: string;
   dafEnabled?: boolean;
   customAdmissionFee?: number | null;
   dmfEnabled?: boolean;
@@ -433,6 +439,7 @@ export interface AttendanceRecord {
   isBypassPresent?: boolean;
   bypassReason?: string;
   bypassMarkedByName?: string;
+  isAutoAbsent?: boolean;
   markedBy: string;
   schoolId: string;
   createdAt?: Timestamp | string;
@@ -451,6 +458,8 @@ export interface NoticeRecord {
   authorRole: string;
   authorId: string;
   isPinned?: boolean;
+  likedBy?: string[];
+  likesCount?: number;
   schoolId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -508,8 +517,11 @@ export interface AdmissionRecord {
   admissionType?: StudentAdmissionType;
   admissionYear?: string;
   admissionFeeAmount?: number;
+  admissionFeeDiscount?: number;
   admissionFeePaidAmount?: number;
   admissionFeeStatus?: AdmissionFeeStatus;
+  admissionFeePaymentMethod?: FeeReceiptRecord['paymentMethod'];
+  admissionFeeReceiptNo?: string;
   dafEnabled?: boolean;
   customAdmissionFee?: number | null;
   dmfEnabled?: boolean;
@@ -913,6 +925,23 @@ export function getNextPromotionTarget(currentClass: string): string {
   if (idx < 0) return CLASS_LIST[0];
   if (idx === CLASS_LIST.length - 1) return GRADUATED_CLASS_LABEL;
   return CLASS_LIST[idx + 1];
+}
+
+export function getPreviousDemotionTarget(currentClass: string): string | null {
+  if (currentClass === GRADUATED_CLASS_LABEL) {
+    return CLASS_LIST[CLASS_LIST.length - 1];
+  }
+  const idx = CLASS_LIST.indexOf(currentClass as (typeof CLASS_LIST)[number]);
+  if (idx <= 0) return null;
+  return CLASS_LIST[idx - 1];
+}
+
+export interface StudentPromotionTransferItem {
+  studentId: string;
+  targetClass: string;
+  targetSession: string;
+  newRollNumber: string;
+  action: 'promoted' | 'retained' | 'demoted';
 }
 
 export const OFFICIAL_EXAMINATIONS = [

@@ -2,41 +2,40 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Download,
   FileSpreadsheet,
   FileText,
   Lock,
-  Printer,
   QrCode,
   Save,
-  Share2,
+  Search,
   ShieldCheck,
   Sliders,
   User,
   Users,
+  X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import {
   buildMarksheetRecordFromLocal,
   buildMarksheetVerifyUrl,
-  downloadMarksheetPng,
   renderMarksheetToPngDataUrl,
 } from '../../lib/marksheetImage';
-import {
-  downloadUniversalBlob,
-  renderImageDataUrlToA4PdfBlob,
-  shareUniversalFile,
-} from '../../lib/universalDownload';
+import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
+import { downloadMarksheetPdfFromElement } from '../../lib/universalDownload';
 import {
   buildExaminationOptions,
   compareRollAsc,
   extractEducationYear,
+  extractResultYear,
   extractTutorialExamDate,
   formatDateDMY,
   formatOrdinalRank,
@@ -48,6 +47,7 @@ import {
   matchesExamFilter,
   mergeAndRecalculateTabulationResults,
   normalizeClassNameKey,
+  normalizeExamKey,
   normalizeSubjectKey,
   resolveAssignedClassTeacher,
   resolveExamSubjectRule,
@@ -58,12 +58,11 @@ import {
   CLASS_LIST,
   OFFICIAL_EXAMINATIONS,
   OFFICIAL_SUBJECTS,
-  getNextPromotionTarget,
   type ClassSubjectMarkRule,
   type ExamResultRecord,
 } from '../../types';
 import { MarkSystemEditor } from '../MarkSystemEditor';
-import { MarksheetVerifyView } from '../MarksheetVerifyView';
+import { PromotionDemotionPanel } from '../PromotionDemotionPanel';
 
 interface StudentSubjectDraft {
   written: string;
@@ -95,16 +94,12 @@ export const ResultsPage: React.FC = () => {
     saveExamSubjectMarkRule,
     saveSubjectMarksBatch,
     syncMarksheetSnapshot,
-    promoteStudents,
     openEntityProfile,
     pushToast,
   } = useSchool();
 
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
-  const [downloadingMsImage, setDownloadingMsImage] = useState(false);
-  const [downloadingMsPdf, setDownloadingMsPdf] = useState(false);
-  const [sharingMsPdf, setSharingMsPdf] = useState(false);
-  const [previewVerifyOpen, setPreviewVerifyOpen] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
 
   const isStudent = effectiveRole === 'student';
   const canEnterMarks = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(
@@ -172,15 +167,6 @@ export const ResultsPage: React.FC = () => {
     canEnterMarks ? 'entry' : 'tabulation'
   );
 
-  // Student Class Promotion state (Sequential: Play -> Nursery -> One -> Two -> Three -> Four -> Five -> Graduated/Passed Out)
-  const [promoFromClass, setPromoFromClass] = useState<string>(CLASS_LIST[0]);
-  const [promoToClass, setPromoToClass] = useState<string>(getNextPromotionTarget(CLASS_LIST[0]));
-  const [promoToSession, setPromoToSession] = useState<string>(
-    String((Number(extractEducationYear(settings.academicSession)) || 2026) + 1)
-  );
-  const [selectedPromoIds, setSelectedPromoIds] = useState<string[]>([]);
-  const [promotingBusy, setPromotingBusy] = useState(false);
-
   // Dynamic Education Year & Exact 5 Official Examinations
   const [educationYear, setEducationYear] = useState<string>(defaultEducationYear);
   const examOptions = useMemo(
@@ -201,15 +187,24 @@ export const ResultsPage: React.FC = () => {
     linkedStudent?.className || CLASS_LIST[0]
   );
 
+  // Step-by-Step Marksheet Search & Selection Workflow State
+  const [msYear, setMsYear] = useState<string>(defaultEducationYear);
+  const [msClass, setMsClass] = useState<string>(() =>
+    isStudent ? linkedStudent?.className || '' : ''
+  );
+  const [msExamKey, setMsExamKey] = useState<string>('');
+  const [msSearchQuery, setMsSearchQuery] = useState<string>('');
+
   const [activeMarksheet, setActiveMarksheet] = useState<ExamResultRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
   const [savedRuleBanner, setSavedRuleBanner] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
-  // Sync educationYear if school settings academicSession changes
+  // Sync educationYear & default Marksheet year if school settings academicSession changes
   useEffect(() => {
     setEducationYear(defaultEducationYear);
+    setMsYear((prev) => prev || defaultEducationYear);
   }, [defaultEducationYear]);
 
   // Generate verifiable MarkSheet QR code and sync public snapshot whenever activeMarksheet changes
@@ -906,47 +901,269 @@ export const ResultsPage: React.FC = () => {
     tabTutorialDate,
   ]);
 
-  // Auto-refresh open MarkSheet whenever newly saved marks update classResults
+  // Marksheet Step 1: Available Academic Years (newest first, combining configured years + saved result years)
+  const msYearOptions = useMemo(() => {
+    const set = new Set<string>(yearOptions);
+    for (const r of results) {
+      const yr = extractResultYear(r, defaultEducationYear);
+      if (/^\d{4}$/.test(yr)) set.add(yr);
+    }
+    return Array.from(set).sort((a, b) => Number(b) - Number(a));
+  }, [defaultEducationYear, results, yearOptions]);
+
+  // Marksheet Step 3: Examination options filtered for the selected Year & Class
+  const msExamOptions = useMemo(() => {
+    if (!msYear) return [];
+    const targetClass = isStudent ? linkedStudent?.className || msClass : msClass;
+    if (!isStudent && !targetClass) return [];
+
+    const linkedIdSet = new Set(linkedStudents.map((s) => s.id));
+    const officialForYear = buildExaminationOptions(msYear, language);
+
+    const matchingClassYearResults = results.filter((r) => {
+      if (isStudent && !linkedIdSet.has(r.studentId)) return false;
+      if (
+        targetClass &&
+        normalizeClassNameKey(r.className) !== normalizeClassNameKey(targetClass)
+      ) {
+        return false;
+      }
+      const rYear = extractResultYear(r, defaultEducationYear);
+      return rYear === msYear;
+    });
+
+    const optionMap = new Map<
+      string,
+      { key: string; value: string; label: string; count: number; isRecorded: boolean }
+    >();
+
+    // First populate official examinations for the chosen year
+    for (const opt of officialForYear) {
+      const bucket = matchingClassYearResults.filter((r) =>
+        matchesExamFilter(r, {
+          className: targetClass || r.className,
+          examKey: opt.key,
+          examName: opt.value,
+          educationYear: msYear,
+          fallbackYear: defaultEducationYear,
+        })
+      );
+      const mergedBucket = mergeAndRecalculateTabulationResults(
+        bucket,
+        markSystem.gradeScale,
+        students,
+        opt.key === 'tutorial'
+      );
+      optionMap.set(opt.key, {
+        key: opt.key,
+        value: opt.value,
+        label: opt.label,
+        count: mergedBucket.length,
+        isRecorded: mergedBucket.length > 0,
+      });
+    }
+
+    // Also include any distinct non-standard recorded exam names for this Year & Class
+    for (const r of matchingClassYearResults) {
+      const normKey = normalizeExamKey(r.examName);
+      if (normKey && optionMap.has(normKey)) continue;
+      const customKey = `custom:${String(r.examName || '').trim().toLowerCase()}`;
+      if (!customKey || optionMap.has(customKey)) continue;
+      const sameCustom = matchingClassYearResults.filter(
+        (x) =>
+          String(x.examName || '').trim().toLowerCase() ===
+          String(r.examName || '').trim().toLowerCase()
+      );
+      const mergedCustom = mergeAndRecalculateTabulationResults(
+        sameCustom,
+        markSystem.gradeScale,
+        students
+      );
+      optionMap.set(customKey, {
+        key: customKey,
+        value: r.examName,
+        label: localizeExamName(r.examName, language),
+        count: mergedCustom.length,
+        isRecorded: mergedCustom.length > 0,
+      });
+    }
+
+    const allOptions = Array.from(optionMap.values());
+    // Put examinations with recorded results for this Year & Class first, preserving official order
+    return [
+      ...allOptions.filter((o) => o.isRecorded),
+      ...allOptions.filter((o) => !o.isRecorded),
+    ];
+  }, [
+    defaultEducationYear,
+    isStudent,
+    language,
+    linkedStudent?.className,
+    linkedStudents,
+    markSystem.gradeScale,
+    msClass,
+    msYear,
+    results,
+    students,
+  ]);
+
+  // Marksheet Step 4: Matching Student Results for selected Year + Class + Examination (strictly Roll ascending)
+  const { msClassResults, msMeritRankById, msSelectedExamLabel } = useMemo(() => {
+    const selectedOpt = msExamOptions.find((o) => o.key === msExamKey) || null;
+    if (!msYear || !msExamKey || (!isStudent && !msClass)) {
+      return {
+        msClassResults: [] as ExamResultRecord[],
+        msMeritRankById: new Map<string, number>(),
+        msSelectedExamLabel: selectedOpt?.label || '',
+      };
+    }
+
+    const linkedIdSet = new Set(linkedStudents.map((s) => s.id));
+    const targetClass = isStudent ? linkedStudent?.className || msClass : msClass;
+
+    const filteredRaw = results.filter((r) => {
+      if (isStudent && !linkedIdSet.has(r.studentId)) return false;
+      if (
+        targetClass &&
+        normalizeClassNameKey(r.className) !== normalizeClassNameKey(targetClass)
+      ) {
+        return false;
+      }
+      if (msExamKey.startsWith('custom:')) {
+        const expected = msExamKey.slice('custom:'.length);
+        return (
+          extractResultYear(r, defaultEducationYear) === msYear &&
+          String(r.examName || '').trim().toLowerCase() === expected
+        );
+      }
+      return matchesExamFilter(r, {
+        className: targetClass || r.className,
+        examKey: msExamKey,
+        examName: selectedOpt?.value || '',
+        educationYear: msYear,
+        fallbackYear: defaultEducationYear,
+      });
+    });
+
+    const merged = mergeAndRecalculateTabulationResults(
+      filteredRaw,
+      markSystem.gradeScale,
+      students,
+      isStudent || msExamKey === 'tutorial'
+    );
+
+    const byMerit = [...merged].sort(
+      (a, b) =>
+        b.obtainedTotal - a.obtainedTotal ||
+        b.gpa - a.gpa ||
+        compareRollAsc(a.rollNumber, b.rollNumber)
+    );
+    const rankMap = new Map<string, number>();
+    byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
+
+    const byRollAsc = [...merged].sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
+
+    return {
+      msClassResults: byRollAsc,
+      msMeritRankById: rankMap,
+      msSelectedExamLabel: selectedOpt?.label || '',
+    };
+  }, [
+    defaultEducationYear,
+    isStudent,
+    linkedStudent?.className,
+    linkedStudents,
+    markSystem.gradeScale,
+    msClass,
+    msExamKey,
+    msExamOptions,
+    msYear,
+    results,
+    students,
+  ]);
+
+  // Real-time search filter over matching student file cards (name or roll)
+  const msFilteredResults = useMemo(() => {
+    const q = msSearchQuery.trim().toLowerCase();
+    if (!q) return msClassResults;
+    return msClassResults.filter((rec) => {
+      const stu = students.find((s) => s.id === rec.studentId);
+      const nameEn = String(stu?.fullName || rec.studentName || '').toLowerCase();
+      const nameBn = String(stu?.fullNameBn || '').toLowerCase();
+      const roll = String(rec.rollNumber || stu?.rollNumber || '').toLowerCase();
+      return nameEn.includes(q) || nameBn.includes(q) || roll.includes(q);
+    });
+  }, [msClassResults, msSearchQuery, students]);
+
+  // Auto-refresh open MarkSheet whenever newly saved marks update results
   useEffect(() => {
     if (!activeMarksheet) return;
-    const refreshed = classResults.find(
+    const sourceList = msClassResults.length > 0 ? msClassResults : classResults;
+    const refreshed = sourceList.find(
       (r) =>
         r.id === activeMarksheet.id ||
         (r.studentId &&
           r.studentId === activeMarksheet.studentId &&
-          normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className))
+          normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className) &&
+          normalizeExamKey(r.examName) === normalizeExamKey(activeMarksheet.examName))
     );
     if (refreshed && refreshed !== activeMarksheet) {
       setActiveMarksheet(refreshed);
     }
-  }, [activeMarksheet, classResults]);
+  }, [activeMarksheet, classResults, msClassResults]);
 
-  // Promotion candidates enriched with their latest Annual (or most recent) exam result
-  const promoNextTarget = getNextPromotionTarget(promoFromClass);
-  const promoCandidates = useMemo(() => {
-    return students
-      .filter(
-        (s) =>
-          normalizeClassNameKey(s.className) === normalizeClassNameKey(promoFromClass) &&
-          s.status !== 'alumni'
-      )
-      .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber))
-      .map((s) => {
-        const studentRes = results.filter(
-          (r) =>
-            r.studentId === s.id &&
-            normalizeClassNameKey(r.className) === normalizeClassNameKey(promoFromClass)
-        );
-        const annualRes =
-          studentRes.find((r) => /annual|বার্ষিক/i.test(r.examName || '')) || studentRes[0] || null;
-        const isPassed = annualRes ? annualRes.letterGrade !== 'F' && annualRes.gpa > 0 : null;
-        return {
-          student: s,
-          annualRes,
-          isPassed,
-        };
+  const handleDownloadActiveMarksheetPdf = async () => {
+    if (!activeMarksheet || isDownloading) return;
+    const studentName = activeMarksheet.studentName;
+    const roll = activeMarksheet.rollNumber;
+    setIsDownloading(true);
+    try {
+      const outcome = await downloadMarksheetPdfFromElement({
+        elementId: 'marksheet-print-area',
+        studentName,
+        roll,
+        fallbackImageBuilder: async () => {
+          const stu = students.find((s) => s.id === activeMarksheet.studentId);
+          const assignedCt = resolveAssignedClassTeacher(
+            settings,
+            activeMarksheet.className,
+            staff,
+            users
+          );
+          const payload = buildMarksheetRecordFromLocal(
+            activeMarksheet,
+            stu,
+            settings,
+            results,
+            assignedCt
+          );
+          return renderMarksheetToPngDataUrl(payload, language);
+        },
       });
-  }, [promoFromClass, results, students]);
+      pushToast(
+        'success',
+        outcome === 'shared'
+          ? tx(
+              language,
+              'Marksheet PDF saved & ready to open/share ✓',
+              'নম্বরপত্রের PDF সংরক্ষিত হয়েছে ও শেয়ার/খোলার জন্য প্রস্তুত ✓'
+            )
+          : tx(language, 'Marksheet PDF downloaded ✓', 'নম্বরপত্রের PDF ডাউনলোড হয়েছে ✓')
+      );
+    } catch (error) {
+      console.error('Marksheet download error:', error);
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Marksheet download failed. Please try again.',
+          'মার্কশিট ডাউনলোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        )
+      );
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   const printableMeta = getOfficialPrintableMeta(settings);
 
@@ -987,14 +1204,7 @@ export const ResultsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            if (!isStudent) {
-              if (selectedExamKey) setTabExamKey(selectedExamKey);
-              if (selectedClass) setTabClass(selectedClass);
-              if (selectedExamKey === 'tutorial' && tutorialExamDate.trim()) {
-                setTabTutorialDate(tutorialExamDate.trim());
-              }
-            }
-            if (!activeMarksheet && classResults[0]) setActiveMarksheet(classResults[0]);
+            setActiveMarksheet(null);
             setMode('marksheet');
           }}
           className={`flex-1 min-h-[40px] px-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
@@ -1012,7 +1222,7 @@ export const ResultsPage: React.FC = () => {
             }`}
           >
             <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-            {tx(language, 'Promotion', 'শ্রেণি উত্তীর্ণ')}
+            {tx(language, 'Promotion / Demotion', 'উত্তীর্ণ / অবনমন')}
           </button>
         )}
         {canEditMarkSystem && (
@@ -1029,205 +1239,12 @@ export const ResultsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Student Class Promotion Tab (Inside Results & Marksheet) */}
+      {/* Merit-Based Promotion & Demotion System (Inside Results & Marksheet) */}
       {mode === 'promotion' && canEnterMarks && (
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2.5">
-              <span className="w-9 h-9 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-base font-bold text-[#050505]">
-                  {tx(language, 'Student Class Promotion', 'শিক্ষার্থী শ্রেণি উত্তীর্ণকরণ')}
-                </h3>
-                <p className="text-xs text-[#65676B]">
-                  {tx(
-                    language,
-                    'Promote students across Play to Five based on annual results and sync automatically.',
-                    'বার্ষিক ফলাফলের ভিত্তিতে প্লে থেকে পঞ্চম শ্রেণি পর্যন্ত শিক্ষার্থীদের উত্তীর্ণ করুন।'
-                  )}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'Current Class', 'বর্তমান শ্রেণি')}
-              </label>
-              <select
-                value={promoFromClass}
-                onChange={(e) => {
-                  const nextFrom = e.target.value;
-                  setPromoFromClass(nextFrom);
-                  setPromoToClass(getNextPromotionTarget(nextFrom));
-                  setSelectedPromoIds([]);
-                }}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
-              >
-                {CLASS_LIST.map((c) => (
-                  <option key={c} value={c}>
-                    {localizeClassName(c, language)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'Promote To Class', 'পরবর্তী শ্রেণি')}
-              </label>
-              <select
-                value={promoToClass}
-                onChange={(e) => setPromoToClass(e.target.value)}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
-              >
-                <option value={promoNextTarget}>
-                  {localizeClassName(promoNextTarget, language)}
-                </option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'New Session', 'নতুন শিক্ষাবর্ষ')}
-              </label>
-              <input
-                type="text"
-                value={promoToSession}
-                onChange={(e) => setPromoToSession(e.target.value)}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505]"
-              />
-            </div>
-          </div>
-
-          {promoCandidates.length > 0 && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedPromoIds(
-                    promoCandidates
-                      .filter((c) => c.isPassed === true)
-                      .map((c) => c.student.id)
-                  )
-                }
-                className="min-h-[34px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition-colors"
-              >
-                {tx(language, 'Select Passed Only', 'শুধু উত্তীর্ণ নির্বাচন')}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedPromoIds(promoCandidates.map((c) => c.student.id))
-                }
-                className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-bold transition-colors"
-              >
-                {tx(language, 'Select All', 'সব নির্বাচন')}
-              </button>
-              {selectedPromoIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedPromoIds([])}
-                  className="min-h-[34px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#65676B] text-xs font-bold transition-colors"
-                >
-                  {tx(language, 'Clear', 'বাতিল')}
-                </button>
-              )}
-            </div>
-          )}
-
-          <div className="border border-[#E4E6EB] rounded-xl divide-y divide-[#E4E6EB]">
-            {promoCandidates.length === 0 ? (
-              <p className="p-4 text-sm text-[#65676B]">
-                {tx(
-                  language,
-                  `No active students in ${promoFromClass}.`,
-                  `${localizeClassName(promoFromClass, 'bn')} শ্রেণিতে কোনো সক্রিয় শিক্ষার্থী নেই।`
-                )}
-              </p>
-            ) : (
-              promoCandidates.map(({ student: s, annualRes, isPassed }) => {
-                const checked = selectedPromoIds.includes(s.id);
-                const displayName =
-                  language === 'bn' ? s.fullNameBn || s.fullName : s.fullName;
-                return (
-                  <label
-                    key={s.id}
-                    className="px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-[#F7F8FA]"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedPromoIds((prev) =>
-                            checked ? prev.filter((id) => id !== s.id) : [...prev, s.id]
-                          )
-                        }
-                        className="w-4 h-4 accent-[#1877F2] shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#050505] truncate">{displayName}</p>
-                        <p className="text-xs text-[#65676B] flex items-center gap-1.5 flex-wrap">
-                          <span>
-                            {tx(language, 'Roll', 'রোল')} {fmtDigits(s.rollNumber, language)}
-                          </span>
-                          {annualRes ? (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                className={
-                                  isPassed
-                                    ? 'font-semibold text-emerald-700'
-                                    : 'font-semibold text-[#E41E3F]'
-                                }
-                              >
-                                GPA {fmtDigits(annualRes.gpa.toFixed(2), language)} ({annualRes.letterGrade})
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{tx(language, 'No exam result yet', 'ফলাফল এন্ট্রি হয়নি')}</span>
-                            </>
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-xs text-[#1877F2] font-semibold shrink-0">
-                      {localizeClassName(promoFromClass, language)} → {localizeClassName(promoToClass, language)}
-                    </span>
-                  </label>
-                );
-              })
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={selectedPromoIds.length === 0 || promotingBusy}
-            onClick={async () => {
-              setPromotingBusy(true);
-              try {
-                await promoteStudents(selectedPromoIds, promoToClass, promoToSession);
-                setSelectedPromoIds([]);
-              } finally {
-                setPromotingBusy(false);
-              }
-            }}
-            className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-          >
-            <ArrowUpRight className="w-4 h-4" />
-            {promotingBusy
-              ? tx(language, 'Promoting...', 'উত্তীর্ণ করা হচ্ছে...')
-              : tx(
-                  language,
-                  `Promote ${selectedPromoIds.length} Selected Student(s) to ${promoToClass}`,
-                  `নির্বাচিত ${fmtDigits(selectedPromoIds.length, 'bn')} জন শিক্ষার্থীকে ${localizeClassName(promoToClass, 'bn')} শ্রেণিতে উত্তীর্ণ করুন`
-                )}
-          </button>
-        </div>
+        <PromotionDemotionPanel
+          initialClass={selectedClass || tabClass || CLASS_LIST[0]}
+          initialYear={educationYear}
+        />
       )}
 
       {/* Mark System Tab (Assistant Teachers, Headteacher & Admin) */}
@@ -2069,8 +2086,8 @@ export const ResultsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Filters for Tabulation & Marksheet Views */}
-      {(mode === 'tabulation' || mode === 'marksheet') && (
+      {/* Filters for Tabulation View */}
+      {mode === 'tabulation' && (
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 flex flex-wrap gap-2.5 items-center justify-between">
           {isStudent ? (
             <div className="text-xs font-semibold text-[#65676B]">
@@ -2137,181 +2154,6 @@ export const ResultsPage: React.FC = () => {
                   ))}
                 </select>
               )}
-            </div>
-          )}
-          {mode === 'marksheet' && activeMarksheet && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setPreviewVerifyOpen(true)}
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <QrCode className="w-4 h-4" />
-                {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
-              </button>
-              <button
-                type="button"
-                disabled={downloadingMsImage || downloadingMsPdf}
-                onClick={async () => {
-                  setDownloadingMsImage(true);
-                  try {
-                    const stu = students.find((s) => s.id === activeMarksheet.studentId);
-                    const assignedCt = resolveAssignedClassTeacher(
-                      settings,
-                      activeMarksheet.className,
-                      staff,
-                      users
-                    );
-                    const payload = buildMarksheetRecordFromLocal(
-                      activeMarksheet,
-                      stu,
-                      settings,
-                      results,
-                      assignedCt
-                    );
-                    const png = await renderMarksheetToPngDataUrl(payload, language);
-                    const safeFile = `${activeMarksheet.studentName}_${activeMarksheet.className}_Roll_${activeMarksheet.rollNumber}_MarkSheet.png`.replace(
-                      /[^a-zA-Z0-9._-]+/g,
-                      '_'
-                    );
-                    const outcome = await downloadMarksheetPng(png, safeFile);
-                    if (outcome !== 'cancelled') {
-                      pushToast(
-                        'success',
-                        tx(language, 'MarkSheet PNG downloaded', 'নম্বরপত্রের ছবি ডাউনলোড হয়েছে')
-                      );
-                    }
-                  } catch {
-                    pushToast(
-                      'error',
-                      tx(language, 'Failed to generate MarkSheet image', 'নম্বরপত্রের ছবি তৈরি করা যায়নি')
-                    );
-                  } finally {
-                    setDownloadingMsImage(false);
-                  }
-                }}
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Download className="w-4 h-4" />
-                {downloadingMsImage
-                  ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
-                  : tx(language, 'Download PNG', 'PNG ডাউনলোড')}
-              </button>
-              <button
-                type="button"
-                disabled={downloadingMsPdf || downloadingMsImage}
-                onClick={async () => {
-                  setDownloadingMsPdf(true);
-                  try {
-                    const stu = students.find((s) => s.id === activeMarksheet.studentId);
-                    const assignedCt = resolveAssignedClassTeacher(
-                      settings,
-                      activeMarksheet.className,
-                      staff,
-                      users
-                    );
-                    const payload = buildMarksheetRecordFromLocal(
-                      activeMarksheet,
-                      stu,
-                      settings,
-                      results,
-                      assignedCt
-                    );
-                    const png = await renderMarksheetToPngDataUrl(payload, language);
-                    const pdfBlob = await renderImageDataUrlToA4PdfBlob(png, 'portrait');
-                    const safeFile = `${activeMarksheet.studentName}_${activeMarksheet.className}_Roll_${activeMarksheet.rollNumber}_MarkSheet_A4.pdf`.replace(
-                      /[^a-zA-Z0-9._-]+/g,
-                      '_'
-                    );
-                    const outcome = await downloadUniversalBlob(pdfBlob, safeFile, 'application/pdf');
-                    if (outcome !== 'cancelled') {
-                      pushToast(
-                        'success',
-                        tx(language, 'MarkSheet PDF downloaded', 'নম্বরপত্রের PDF ডাউনলোড হয়েছে')
-                      );
-                    }
-                  } catch {
-                    pushToast(
-                      'error',
-                      tx(language, 'Failed to generate MarkSheet PDF', 'নম্বরপত্রের PDF তৈরি করা যায়নি')
-                    );
-                  } finally {
-                    setDownloadingMsPdf(false);
-                  }
-                }}
-                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <FileText className="w-4 h-4" />
-                {downloadingMsPdf
-                  ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
-                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
-              </button>
-              <button
-                type="button"
-                disabled={sharingMsPdf || downloadingMsPdf || downloadingMsImage}
-                onClick={async () => {
-                  setSharingMsPdf(true);
-                  try {
-                    const stu = students.find((s) => s.id === activeMarksheet.studentId);
-                    const assignedCt = resolveAssignedClassTeacher(
-                      settings,
-                      activeMarksheet.className,
-                      staff,
-                      users
-                    );
-                    const payload = buildMarksheetRecordFromLocal(
-                      activeMarksheet,
-                      stu,
-                      settings,
-                      results,
-                      assignedCt
-                    );
-                    const png = await renderMarksheetToPngDataUrl(payload, language);
-                    const pdfBlob = await renderImageDataUrlToA4PdfBlob(png, 'portrait');
-                    const safeFile = `${activeMarksheet.studentName}_${activeMarksheet.className}_Roll_${activeMarksheet.rollNumber}_MarkSheet_A4.pdf`.replace(
-                      /[^a-zA-Z0-9._-]+/g,
-                      '_'
-                    );
-                    const outcome = await shareUniversalFile({
-                      blob: pdfBlob,
-                      filename: safeFile,
-                      mimeType: 'application/pdf',
-                    });
-                    if (outcome === 'shared') {
-                      pushToast(
-                        'success',
-                        tx(language, 'MarkSheet PDF ready to share / open ✓', 'নম্বরপত্র PDF শেয়ার / খোলার জন্য প্রস্তুত ✓')
-                      );
-                    } else if (outcome === 'downloaded') {
-                      pushToast(
-                        'success',
-                        tx(language, 'MarkSheet PDF saved to Downloads ✓', 'নম্বরপত্র PDF ডাউনলোডে সংরক্ষিত হয়েছে ✓')
-                      );
-                    }
-                  } catch {
-                    pushToast(
-                      'error',
-                      tx(language, 'Failed to share MarkSheet PDF', 'নম্বরপত্র PDF শেয়ার করা যায়নি')
-                    );
-                  } finally {
-                    setSharingMsPdf(false);
-                  }
-                }}
-                className="min-h-[40px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" />
-                {sharingMsPdf
-                  ? tx(language, 'Preparing...', 'প্রস্তুত হচ্ছে...')
-                  : tx(language, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-bold inline-flex items-center gap-2"
-              >
-                <Printer className="w-4 h-4" />
-                {tx(language, 'Print MarkSheet', 'নম্বরপত্র প্রিন্ট করুন')}
-              </button>
             </div>
           )}
         </div>
@@ -2556,6 +2398,13 @@ export const ResultsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              const yr = extractResultYear(res, educationYear);
+                              const normKey = normalizeExamKey(res.examName);
+                              setMsYear(yr);
+                              setMsClass(res.className);
+                              setMsExamKey(
+                                normKey || `custom:${String(res.examName || '').trim().toLowerCase()}`
+                              );
                               setActiveMarksheet(res);
                               setMode('marksheet');
                             }}
@@ -2574,54 +2423,394 @@ export const ResultsPage: React.FC = () => {
         </div>
       )}
 
-      {/* A4 Marksheet */}
-      {mode === 'marksheet' && (
-        <div className="print-a4-sheet bg-white rounded-2xl border-2 border-[#0B3B8C] p-6 space-y-5 shadow-sm print:rounded-none print:shadow-none">
-          {!activeMarksheet ? (
-            <p className="text-center text-sm text-[#65676B] py-8">
-              {tx(
-                language,
-                'Select a student result from Tabulation to preview and print their official MarkSheet.',
-                'অফিসিয়াল নম্বরপত্র দেখতে ও প্রিন্ট করতে ট্যাবুলেশন তালিকা থেকে একজন শিক্ষার্থী নির্বাচন করুন।'
+      {/* Marksheet Step-by-Step Search, Student File List & Dedicated Opened Marksheet */}
+      {mode === 'marksheet' && !activeMarksheet && (
+        <div className="space-y-4">
+          {/* Top Section: Step-by-Step Filter Controls */}
+          <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-base font-bold text-[#050505]">
+                  {tx(language, 'Find Student Marksheet', 'শিক্ষার্থীর নম্বরপত্র খুঁজুন')}
+                </h3>
+                <p className="text-xs text-[#65676B] mt-0.5">
+                  {tx(
+                    language,
+                    'Select Year, Class, and Examination to view marksheet files, then click a student card to open.',
+                    'নম্বরপত্রের ফাইল দেখতে শিক্ষাবর্ষ, শ্রেণি ও পরীক্ষা নির্বাচন করুন এবং শিক্ষার্থীর কার্ডে ক্লিক করুন।'
+                  )}
+                </p>
+              </div>
+              {(msClass || msExamKey || msSearchQuery) && !isStudent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMsClass('');
+                    setMsExamKey('');
+                    setMsSearchQuery('');
+                  }}
+                  className="text-xs font-semibold text-[#1877F2] hover:underline"
+                >
+                  {tx(language, 'Reset Filters', 'ফিল্টার রিসেট')}
+                </button>
               )}
-            </p>
-          ) : (
-            <>
-              <div className="flex items-center justify-between gap-4 border-b-2 border-[#0B3B8C] pb-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-16 h-16 rounded-full bg-white p-0.5 border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
-                    <img
-                      src={schoolLogoUrl}
-                      alt={printableMeta.primaryName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full rounded-full object-contain"
-                    />
+            </div>
+
+            {/* Steps 1, 2, 3: Year -> Class -> Examination Name */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Step 1: Year Dropdown */}
+              <div>
+                <label
+                  htmlFor="ms-step-year"
+                  className="text-xs font-bold text-[#050505] flex items-center gap-1.5 mb-1.5"
+                >
+                  <span className="w-5 h-5 rounded-full bg-[#1877F2] text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                    1
                   </span>
-                  <div className="min-w-0">
-                    <h2 className="text-base sm:text-lg font-extrabold text-[#0B3B8C] leading-tight">
-                      {printableMeta.primaryName}
-                    </h2>
-                    <p className="text-[11px] sm:text-xs font-medium text-[#475569] leading-snug mt-0.5">
-                      {printableMeta.locationLine}
-                    </p>
-                    <p className="text-[11px] font-mono-num font-medium text-[#0B3B8C]/90 leading-snug mt-0.5">
-                      {printableMeta.codesLine}
-                    </p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span className="inline-block px-3 py-1 rounded bg-[#0B3B8C] text-white text-xs font-bold">
-                    {tx(language, 'ACADEMIC TRANSCRIPT', 'একাডেমিক ট্রান্সক্রিপ্ট')}
-                  </span>
-                  <p className="text-xs font-bold mt-1">
-                    {localizeExamName(activeMarksheet.examName, language)}
-                  </p>
-                </div>
+                  {tx(language, 'Academic Year', 'শিক্ষাবর্ষ')}
+                </label>
+                <select
+                  id="ms-step-year"
+                  value={msYear}
+                  onChange={(e) => {
+                    setMsYear(e.target.value);
+                    setMsExamKey('');
+                    setMsSearchQuery('');
+                    setActiveMarksheet(null);
+                  }}
+                  className="w-full h-11 px-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-bold font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]/30"
+                >
+                  <option value="">
+                    {tx(language, 'Select Year...', 'শিক্ষাবর্ষ নির্বাচন করুন...')}
+                  </option>
+                  {msYearOptions.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {fmtDigits(yr, language)}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {/* Student Info (Left) + Compact Official Grading Scale Table (Right) */}
+              {/* Step 2: Class Dropdown */}
+              <div>
+                <label
+                  htmlFor="ms-step-class"
+                  className="text-xs font-bold text-[#050505] flex items-center gap-1.5 mb-1.5"
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+                      msYear ? 'bg-[#1877F2] text-white' : 'bg-[#E4E6EB] text-[#65676B]'
+                    }`}
+                  >
+                    2
+                  </span>
+                  {tx(language, 'Class', 'শ্রেণি')}
+                </label>
+                <select
+                  id="ms-step-class"
+                  value={isStudent ? linkedStudent?.className || msClass : msClass}
+                  disabled={!msYear || isStudent}
+                  onChange={(e) => {
+                    setMsClass(e.target.value);
+                    setMsExamKey('');
+                    setMsSearchQuery('');
+                    setActiveMarksheet(null);
+                  }}
+                  className="w-full h-11 px-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-semibold text-[#050505] disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#1877F2]/30"
+                >
+                  <option value="">
+                    {tx(language, 'Select Class...', 'শ্রেণি নির্বাচন করুন...')}
+                  </option>
+                  {CLASS_LIST.map((c) => (
+                    <option key={c} value={c}>
+                      {localizeClassName(c, language)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Step 3: Examination Name Dropdown */}
+              <div>
+                <label
+                  htmlFor="ms-step-exam"
+                  className="text-xs font-bold text-[#050505] flex items-center gap-1.5 mb-1.5"
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+                      msYear && (isStudent || msClass)
+                        ? 'bg-[#1877F2] text-white'
+                        : 'bg-[#E4E6EB] text-[#65676B]'
+                    }`}
+                  >
+                    3
+                  </span>
+                  {tx(language, 'Examination Name', 'পরীক্ষার নাম')}
+                </label>
+                <select
+                  id="ms-step-exam"
+                  value={msExamKey}
+                  disabled={!msYear || (!isStudent && !msClass)}
+                  onChange={(e) => {
+                    setMsExamKey(e.target.value);
+                    setMsSearchQuery('');
+                    setActiveMarksheet(null);
+                  }}
+                  className="w-full h-11 px-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-semibold text-[#050505] disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#1877F2]/30"
+                >
+                  <option value="">
+                    {tx(language, 'Select Examination...', 'পরীক্ষা নির্বাচন করুন...')}
+                  </option>
+                  {msExamOptions.map((ex) => (
+                    <option key={ex.key} value={ex.key}>
+                      {ex.label}
+                      {ex.count > 0 ? ` (${fmtDigits(ex.count, language)})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Step 4: Student Search Box */}
+            <div>
+              <label
+                htmlFor="ms-step-search"
+                className="text-xs font-bold text-[#050505] flex items-center gap-1.5 mb-1.5"
+              >
+                <span
+                  className={`w-5 h-5 rounded-full text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+                    msYear && (isStudent || msClass) && msExamKey
+                      ? 'bg-[#1877F2] text-white'
+                      : 'bg-[#E4E6EB] text-[#65676B]'
+                  }`}
+                >
+                  4
+                </span>
+                {tx(language, 'Search Student', 'শিক্ষার্থী খুঁজুন')}
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#65676B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="ms-step-search"
+                  type="text"
+                  value={msSearchQuery}
+                  disabled={!msYear || (!isStudent && !msClass) || !msExamKey}
+                  onChange={(e) => setMsSearchQuery(e.target.value)}
+                  placeholder={tx(
+                    language,
+                    'Search student by name or roll...',
+                    'শিক্ষার্থীর নাম বা রোল দিয়ে খুঁজুন...'
+                  )}
+                  className="w-full h-11 pl-10 pr-9 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm text-[#050505] placeholder:text-[#65676B] disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#1877F2]/30"
+                />
+                {msSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setMsSearchQuery('')}
+                    aria-label="Clear search"
+                    className="w-7 h-7 rounded-full hover:bg-[#E4E6EB] text-[#65676B] flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Student File List (Search Results — clickable document cards) */}
+          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-[#DC2626] shrink-0" />
+                <h4 className="text-sm font-bold text-[#050505]">
+                  {tx(language, 'Marksheet Files', 'নম্বরপত্র ফাইল তালিকা')}
+                  {msYear && (isStudent || msClass) && msExamKey
+                    ? ` (${fmtDigits(msFilteredResults.length, language)})`
+                    : ''}
+                </h4>
+              </div>
+              {msYear && (isStudent || msClass) && msExamKey && (
+                <span className="text-xs font-semibold text-[#65676B]">
+                  {localizeClassName(isStudent ? linkedStudent?.className || msClass : msClass, language)}{' '}
+                  · {msSelectedExamLabel}
+                </span>
+              )}
+            </div>
+
+            {!msYear || (!isStudent && !msClass) || !msExamKey ? (
+              <div className="p-8 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-[#F0F2F5] text-[#65676B] mx-auto flex items-center justify-center">
+                  <FileText className="w-6 h-6" />
+                </div>
+                <p className="text-sm font-bold text-[#050505]">
+                  {!msYear
+                    ? tx(language, 'Step 1: Select an Academic Year', 'ধাপ ১: শিক্ষাবর্ষ নির্বাচন করুন')
+                    : !isStudent && !msClass
+                      ? tx(language, 'Step 2: Select a Class', 'ধাপ ২: শ্রেণি নির্বাচন করুন')
+                      : tx(
+                          language,
+                          'Step 3: Select an Examination Name',
+                          'ধাপ ৩: পরীক্ষার নাম নির্বাচন করুন'
+                        )}
+                </p>
+                <p className="text-xs text-[#65676B] max-w-md mx-auto">
+                  {tx(
+                    language,
+                    'Complete the steps above to load matching student marksheet files. Click any student card to view and download their official PDF transcript.',
+                    'উপরের ধাপগুলো নির্বাচন করলে শিক্ষার্থীদের নম্বরপত্রের ফাইল তালিকা দেখাবে। যেকোনো শিক্ষার্থীর কার্ডে ক্লিক করে পূর্ণাঙ্গ মার্কশিট দেখুন ও PDF ডাউনলোড করুন।'
+                  )}
+                </p>
+              </div>
+            ) : msFilteredResults.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <p className="text-sm font-bold text-[#050505]">
+                  {msSearchQuery.trim()
+                    ? tx(
+                        language,
+                        `No student matched "${msSearchQuery.trim()}"`,
+                        `"${msSearchQuery.trim()}" এর সাথে কোনো শিক্ষার্থী মেলেনি`
+                      )
+                    : tx(
+                        language,
+                        'No marksheets recorded for this Year, Class, and Examination yet.',
+                        'এই শিক্ষাবর্ষ, শ্রেণি ও পরীক্ষার জন্য এখনো কোনো নম্বরপত্র পাওয়া যায়নি।'
+                      )}
+                </p>
+                <p className="text-xs text-[#65676B]">
+                  {msSearchQuery.trim()
+                    ? tx(
+                        language,
+                        'Try searching with a different student name or roll number.',
+                        'অন্য নাম বা রোল নম্বর দিয়ে চেষ্টা করুন।'
+                      )
+                    : tx(
+                        language,
+                        'Enter marks in the Marks Entry tab first, or choose another examination.',
+                        'আগে নম্বর এন্ট্রি ট্যাব থেকে নম্বর যুক্ত করুন অথবা অন্য পরীক্ষা নির্বাচন করুন।'
+                      )}
+                </p>
+              </div>
+            ) : (
+              <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {msFilteredResults.map((res) => {
+                  const stu =
+                    students.find((s) => s.id === res.studentId) ||
+                    students.find(
+                      (s) =>
+                        normalizeClassNameKey(s.className) === normalizeClassNameKey(res.className) &&
+                        String(s.rollNumber).trim() === String(res.rollNumber).trim()
+                    );
+                  const isFailed = res.letterGrade === 'F' || res.gpa <= 0;
+                  const meritRank = msMeritRankById.get(res.id);
+                  const displayStudentName = stu?.fullName || res.studentName;
+                  return (
+                    <button
+                      key={res.id}
+                      type="button"
+                      onClick={() => setActiveMarksheet(res)}
+                      className="group w-full text-left p-3.5 rounded-xl border border-[#E4E6EB] bg-white hover:border-[#1877F2] hover:bg-[#F7FAFF] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all flex items-center gap-3 cursor-pointer"
+                    >
+                      {/* PDF / Marksheet File Icon */}
+                      <div className="w-11 h-12 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] flex flex-col items-center justify-center shrink-0">
+                        <FileText className="w-5 h-5" />
+                        <span className="text-[8px] font-black tracking-wider leading-none mt-0.5">
+                          PDF
+                        </span>
+                      </div>
+
+                      {/* Student Info */}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-[#050505] group-hover:text-[#1877F2] truncate transition-colors">
+                          {displayStudentName}
+                        </p>
+                        <div className="flex items-center gap-2 flex-wrap mt-1 text-xs text-[#65676B]">
+                          <span className="font-mono-num font-bold text-[#050505]">
+                            {tx(language, 'Roll', 'রোল')}: {fmtDigits(res.rollNumber, language)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {localizeClassName(res.className, language)} ({stu?.section || 'A'})
+                          </span>
+                          {meritRank && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-num font-semibold text-[#1877F2]">
+                                {formatOrdinalRank(meritRank, language)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* GPA / Result Badge + Open Arrow */}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-num ${
+                              isFailed
+                                ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+                                : 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                            }`}
+                          >
+                            GPA {res.gpa.toFixed(2)} ({res.letterGrade})
+                          </span>
+                          <p className="text-[10px] font-mono-num text-[#65676B] mt-0.5">
+                            {fmtDigits(res.obtainedTotal, language)}/{fmtDigits(res.totalMarks, language)}
+                          </p>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#94A3B8] group-hover:text-[#1877F2] group-hover:translate-x-0.5 transition-all" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Opened Marksheet Preview Section (Triggered ONLY when a Student File Card is clicked) */}
+      {mode === 'marksheet' && activeMarksheet && (
+        <div className="space-y-3">
+          {/* Top Action Bar: Back to Student List + ONLY ONE Download Marksheet (PDF) Button */}
+          <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3 flex items-center justify-between gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setActiveMarksheet(null)}
+              className="min-h-[40px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              {tx(language, 'Back to Student List', 'শিক্ষার্থী তালিকায় ফিরুন')}
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={() => void handleDownloadActiveMarksheetPdf()}
+              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs transition-colors"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              {isDownloading
+                ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                : tx(language, 'Download Marksheet (PDF)', 'মার্কশিট ডাউনলোড (PDF)')}
+            </button>
+          </div>
+
+          {/* Fixed 794px A4 Marksheet inside Horizontally Scrollable Wrapper */}
+          <div className="w-full overflow-x-auto pb-2">
+            <div
+              id="marksheet-print-area"
+              className="print-a4-sheet w-[794px] min-w-[794px] mx-auto bg-[#FFFFFF] rounded-2xl border-2 border-[#0B3B8C] p-6 space-y-5 shadow-sm print:rounded-none print:shadow-none"
+            >
+              <>
               {(() => {
-                const msStudent = students.find((s) => s.id === activeMarksheet.studentId);
+                const msStudent =
+                  students.find((s) => s.id === activeMarksheet.studentId) ||
+                  students.find(
+                    (s) =>
+                      normalizeClassNameKey(s.className) ===
+                        normalizeClassNameKey(activeMarksheet.className) &&
+                      String(s.rollNumber).trim() === String(activeMarksheet.rollNumber).trim()
+                  );
                 const msClassTeacher = resolveAssignedClassTeacher(
                   settings,
                   activeMarksheet.className,
@@ -2636,9 +2825,12 @@ export const ResultsPage: React.FC = () => {
                   msClassTeacher
                 );
                 const activeMeritRank =
-                  msLocalSnapshot.meritRank ?? meritRankById.get(activeMarksheet.id);
+                  msLocalSnapshot.meritRank ??
+                  msMeritRankById.get(activeMarksheet.id) ??
+                  meritRankById.get(activeMarksheet.id);
                 const activeClassTotal =
-                  msLocalSnapshot.classTotalStudents ?? (classResults.length || undefined);
+                  msLocalSnapshot.classTotalStudents ??
+                  (msClassResults.length || classResults.length || undefined);
                 const rawGradeScale =
                   markSystem.gradeScale && markSystem.gradeScale.length > 0
                     ? [...markSystem.gradeScale].sort((a, b) => b.minPercent - a.minPercent)
@@ -2660,161 +2852,227 @@ export const ResultsPage: React.FC = () => {
                       : Math.max(row.minPercent, rawGradeScale[idx - 1].minPercent - 1),
                   gpa: row.gpa,
                 }));
+                const msSession =
+                  extractEducationYear(activeMarksheet.session || settings.academicSession) || '2026';
+                const escapedSession = msSession.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const cleanExamName = String(activeMarksheet.examName || '')
+                  .replace(new RegExp(`\\s*${escapedSession}\\s*`, 'g'), ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                const examDisplayTitle = cleanExamName
+                  ? `${cleanExamName} ${msSession}`
+                  : msSession;
+
+                const schoolCodeVal = String(settings.schoolCode || '491957').trim() || '491957';
+                const rawEmisVal = String(settings.emisCode || '').trim();
+                const emisCodeVal =
+                  !rawEmisVal || rawEmisVal === '00702040143' ? '0070240143' : rawEmisVal;
+                const estdYearVal = String(settings.establishedYear || '2024').trim() || '2024';
+
+                const linkedStudentUser = msStudent
+                  ? users.find(
+                      (u) =>
+                        (msStudent.ownerId && u.uid === msStudent.ownerId) ||
+                        (msStudent.normalizedPhone &&
+                          u.normalizedPhone === msStudent.normalizedPhone &&
+                          u.role === 'student') ||
+                        (u.role === 'student' &&
+                          normalizeClassNameKey(u.studentClass || '') ===
+                            normalizeClassNameKey(activeMarksheet.className) &&
+                          String(u.studentRoll || '').trim() ===
+                            String(activeMarksheet.rollNumber).trim())
+                    )
+                  : undefined;
+                const mediaMap = getLocalProfileMediaSync();
+                const msStudentAny = msStudent as unknown as Record<string, unknown> | undefined;
+                const studentPhotoSrc = String(
+                  msStudent?.avatarUrl ||
+                    msStudentAny?.photo ||
+                    msStudentAny?.photoUrl ||
+                    msStudentAny?.image ||
+                    msStudentAny?.avatar ||
+                    linkedStudentUser?.avatarUrl ||
+                    (msStudent?.id ? mediaMap[msStudent.id]?.avatarUrl : '') ||
+                    (msStudent?.ownerId ? mediaMap[msStudent.ownerId]?.avatarUrl : '') ||
+                    (linkedStudentUser?.uid ? mediaMap[linkedStudentUser.uid]?.avatarUrl : '') ||
+                    msLocalSnapshot.studentAvatarUrl ||
+                    ''
+                ).trim();
+
                 return (
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-                    <div className="md:col-span-8 flex items-start justify-between gap-4 bg-[#F7F8FA] border border-slate-200 p-4 rounded-xl">
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs flex-1 min-w-0">
-                        <div className="col-span-2">
-                          <span className="text-[#65676B]">
-                            {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
-                          </span>
-                          <p className="font-bold text-[#050505] text-sm">
-                            {language === 'bn' && msStudent?.fullNameBn
-                              ? `${msStudent.fullNameBn} (${activeMarksheet.studentName})`
-                              : activeMarksheet.studentName}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">
-                            {tx(language, "Father's Name", 'পিতার নাম')}
-                          </span>
-                          <p className="font-semibold text-[#050505]">
-                            {(language === 'bn'
-                              ? msStudent?.fatherNameBn || msStudent?.fatherName
-                              : msStudent?.fatherName || msStudent?.fatherNameBn) || '—'}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">
-                            {tx(language, "Mother's Name", 'মাতার নাম')}
-                          </span>
-                          <p className="font-semibold text-[#050505]">
-                            {(language === 'bn'
-                              ? msStudent?.motherNameBn || msStudent?.motherName
-                              : msStudent?.motherName || msStudent?.motherNameBn) || '—'}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">{tx(language, 'Class', 'শ্রেণি')}</span>
-                          <p className="font-bold text-[#050505]">
-                            {localizeClassName(activeMarksheet.className, language)} (
-                            {msStudent?.section || 'A'})
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">
-                            {tx(language, 'Roll Number', 'রোল নম্বর')}
-                          </span>
-                          <p className="font-bold font-mono-num text-[#0B3B8C]">
-                            {fmtDigits(activeMarksheet.rollNumber, language)}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">
-                            {tx(language, 'Final Result', 'চূড়ান্ত ফলাফল')}
-                          </span>
-                          <p
-                            className={`font-extrabold font-mono-num ${
-                              activeMarksheet.letterGrade === 'F'
-                                ? 'text-[#E41E3F]'
-                                : 'text-emerald-700'
-                            }`}
-                          >
-                            {tx(language, 'GPA', 'জিপিএ')}{' '}
-                            {fmtDigits(activeMarksheet.gpa.toFixed(2), language)} (
-                            {activeMarksheet.letterGrade})
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-[#65676B]">
-                            {tx(language, 'Merit Position', 'মেধাক্রম')}
-                          </span>
-                          <p className="font-extrabold font-mono-num text-[#0B3B8C]">
-                            {activeMeritRank
-                              ? `${formatOrdinalRank(activeMeritRank, language)}${
-                                  activeClassTotal
-                                    ? ` (${tx(language, 'of', 'মোট')} ${fmtDigits(activeClassTotal, language)})`
-                                    : ''
-                                }`
-                              : '—'}
-                          </p>
-                        </div>
-                        <div className="col-span-2">
-                          <span className="text-[#65676B]">
-                            {tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক')}
-                          </span>
-                          <p className="font-semibold text-[#050505]">
-                            {msClassTeacher
-                              ? language === 'bn'
-                                ? msClassTeacher.nameBn || msClassTeacher.name
-                                : msClassTeacher.name
-                              : '—'}
-                          </p>
-                        </div>
+                  <>
+                    {/* 1. Top Header (English Only | Top Code Strip + Left: Logo & School Info | Right: Exam Title + Compact Grading Scale) */}
+                    <div className="border-b-2 border-[#1E3A8A] pb-2.5 mb-3">
+                      <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#E2E8F0] text-[11px]">
+                        <span className="font-mono-num font-bold text-[#0B3B8C]">
+                          School Code: {schoolCodeVal}
+                        </span>
+                        <span className="font-mono-num font-bold text-[#0B3B8C]">
+                          EMIS Code: {emisCodeVal}
+                        </span>
                       </div>
 
-                      {/* Passport-Style Student Profile Photo Box (Top-Right of Student Info Area) */}
-                      <div className="w-[84px] h-[104px] rounded-lg border-2 border-[#0B3B8C] bg-white p-0.5 overflow-hidden shadow-xs shrink-0 flex items-center justify-center">
-                        {msStudent?.avatarUrl ? (
+                      <div className="flex justify-between items-start gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
                           <img
-                            src={msStudent.avatarUrl}
-                            alt={activeMarksheet.studentName}
+                            src={schoolLogoUrl}
+                            alt={settings.schoolName || 'Council Collegiate School and College'}
+                            crossOrigin="anonymous"
                             referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover object-top rounded-[4px]"
+                            className="w-14 h-14 object-contain shrink-0"
                           />
-                        ) : (
-                          <div className="w-full h-full rounded-[4px] bg-slate-100 flex flex-col items-center justify-center text-slate-400">
-                            <User className="w-7 h-7" />
-                            <span className="text-[9px] font-bold uppercase tracking-wide mt-0.5">
-                              {tx(language, 'Photo', 'ছবি')}
+                          <div className="min-w-0">
+                            <h1 className="text-lg font-bold text-[#172554] leading-tight whitespace-nowrap">
+                              {settings.schoolName || 'Council Collegiate School and College'}
+                            </h1>
+                            <p className="text-[11px] font-medium text-[#374151] mt-0.5 leading-snug">
+                              Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYearVal}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <div className="text-right">
+                          <span
+                            data-marksheet-transcript-badge="true"
+                            className="inline-block leading-none pt-[4px] pb-[7px] px-[10px] bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold rounded"
+                          >
+                            ACADEMIC TRANSCRIPT
+                          </span>
+                          <p className="text-xs font-bold text-[#1F2937] mt-0.5">
+                            {examDisplayTitle}
+                          </p>
+                          <p className="text-[10px] text-[#4B5563] font-mono-num">
+                            Session: {msSession}
+                          </p>
+                        </div>
+
+                        {/* Compact Grading Scale (html2canvas-compensated vertical centering) */}
+                        <table
+                          data-marksheet-grade-table="true"
+                          className="border-collapse border border-[#D1D5DB] text-[7.5px] text-center bg-[#FFFFFF]"
+                        >
+                          <thead>
+                            <tr className="bg-[#1E3A8A] text-[#FFFFFF]">
+                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                                Grade
+                              </th>
+                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                                Marks %
+                              </th>
+                              <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                                GPA
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {gradeScaleRows.map((row) => (
+                              <tr key={row.grade}>
+                                <td
+                                  className={`border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold ${
+                                    row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#111827]'
+                                  }`}
+                                >
+                                  {row.grade}
+                                </td>
+                                <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#374151]">
+                                  {row.minPercent}-{row.maxPercent}%
+                                </td>
+                                <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#111827]">
+                                  {row.gpa.toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. Student Info Box (bg-transparent | English Only | Left: Student Info | Right: Passport Photo) */}
+                    <div className="flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3 mb-4 relative z-10">
+                      <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs flex-1 min-w-0">
+                        <div className="col-span-2">
+                          <span className="text-[10px] text-[#6B7280] block">Student&apos;s Name</span>
+                          <span className="font-bold text-[#111827]">
+                            {activeMarksheet.studentName}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Father&apos;s Name</span>
+                          <span className="font-semibold text-[#1F2937]">
+                            {msStudent?.fatherName || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Mother&apos;s Name</span>
+                          <span className="font-semibold text-[#1F2937]">
+                            {msStudent?.motherName || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Class &amp; Section</span>
+                          <span className="font-semibold text-[#1F2937]">
+                            {activeMarksheet.className} ({msStudent?.section || 'A'})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Roll Number</span>
+                          <span className="font-bold font-mono-num text-[#111827]">
+                            {activeMarksheet.rollNumber}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Final Result (GPA)</span>
+                          <span
+                            className={`font-bold font-mono-num ${
+                              activeMarksheet.letterGrade === 'F'
+                                ? 'text-[#E41E3F]'
+                                : 'text-[#1E3A8A]'
+                            }`}
+                          >
+                            GPA {activeMarksheet.gpa.toFixed(2)} ({activeMarksheet.letterGrade})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#6B7280] block">Merit Position</span>
+                          <span className="font-semibold font-mono-num text-[#1F2937]">
+                            {activeMeritRank
+                              ? `${formatOrdinalRank(activeMeritRank, 'en')}${
+                                  activeClassTotal ? ` (of ${activeClassTotal})` : ''
+                                }`
+                              : '—'}
+                          </span>
+                        </div>
+                        {msClassTeacher && (
+                          <div className="col-span-2">
+                            <span className="text-[10px] text-[#6B7280] block">Class Teacher</span>
+                            <span className="font-semibold text-[#1F2937]">
+                              {msClassTeacher.name}
                             </span>
                           </div>
                         )}
                       </div>
-                    </div>
 
-                    {/* Compact Tabular Grading Scale Side Chart */}
-                    <div className="md:col-span-4 rounded-xl border border-[#0B3B8C] overflow-hidden bg-white flex flex-col">
-                      <div className="bg-[#0B3B8C] text-white text-[11px] font-extrabold tracking-wide text-center py-1.5">
-                        {tx(language, 'GRADING SCALE', 'গ্রেডিং স্কেল')}
+                      {/* Passport-Size Photo Box */}
+                      <div className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4">
+                        {studentPhotoSrc ? (
+                          <img
+                            src={studentPhotoSrc}
+                            alt={activeMarksheet.studentName}
+                            crossOrigin="anonymous"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        ) : (
+                          <div className="text-center text-[#9CA3AF] text-[9px] p-1 flex flex-col items-center justify-center">
+                            <User className="w-5 h-5 mb-0.5" />
+                            <span>PHOTO</span>
+                          </div>
+                        )}
                       </div>
-                      <table className="w-full text-[11px] border-collapse flex-1">
-                        <thead>
-                          <tr className="bg-[#EFF6FF] text-[#0B3B8C] font-bold">
-                            <th className="border-b border-r border-slate-200 py-1 px-1.5 text-center">
-                              {tx(language, 'Grade', 'গ্রেড')}
-                            </th>
-                            <th className="border-b border-r border-slate-200 py-1 px-1.5 text-center">
-                              {tx(language, 'Marks %', 'নম্বর %')}
-                            </th>
-                            <th className="border-b border-slate-200 py-1 px-1.5 text-center">
-                              {tx(language, 'GPA', 'জিপিএ')}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {gradeScaleRows.map((row) => (
-                            <tr key={row.grade} className="odd:bg-white even:bg-slate-50/70">
-                              <td
-                                className={`border-b border-r border-slate-200 py-0.5 px-1.5 text-center font-bold ${
-                                  row.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#050505]'
-                                }`}
-                              >
-                                {row.grade}
-                              </td>
-                              <td className="border-b border-r border-slate-200 py-0.5 px-1.5 text-center font-mono-num text-[#334155]">
-                                {fmtDigits(row.minPercent, language)}–
-                                {fmtDigits(row.maxPercent, language)}%
-                              </td>
-                              <td className="border-b border-slate-200 py-0.5 px-1.5 text-center font-mono-num font-bold text-[#0B3B8C]">
-                                {fmtDigits(row.gpa.toFixed(2), language)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
                     </div>
-                  </div>
+                  </>
                 );
               })()}
 
@@ -2979,10 +3237,10 @@ export const ResultsPage: React.FC = () => {
                     : assignedCt.name
                   : '';
                 return (
-                  <div className="pt-6 grid grid-cols-1 sm:grid-cols-3 items-end gap-6 text-xs border-t border-slate-200 mt-4">
+                  <div className="pt-6 grid grid-cols-3 items-end gap-6 text-xs border-t border-[#E2E8F0] mt-4">
                     {/* Left: Class Teacher Signature */}
-                    <div className="flex flex-col items-center sm:items-start text-center">
-                      <div className="w-40 sm:w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
+                    <div className="flex flex-col items-start text-center">
+                      <div className="w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
                         {assignedCt?.signatureDataUrl ? (
                           <img
                             src={assignedCt.signatureDataUrl}
@@ -2994,7 +3252,7 @@ export const ResultsPage: React.FC = () => {
                           <span className="italic text-[#0B3B8C] text-xs">{ctDisplayName}</span>
                         ) : null}
                       </div>
-                      <div className="w-40 sm:w-44 text-center mt-1">
+                      <div className="w-44 text-center mt-1">
                         {ctDisplayName && (
                           <p className="font-bold text-[#050505] leading-tight">{ctDisplayName}</p>
                         )}
@@ -3007,7 +3265,7 @@ export const ResultsPage: React.FC = () => {
                     {/* Center: Verification QR Code Centered Between Signatures */}
                     <div className="flex justify-center">
                       <div className="flex flex-col items-center text-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl px-4 py-2.5 shadow-xs">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold mb-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D1FAE5] text-[#065F46] text-[10px] font-extrabold mb-1.5">
                           <ShieldCheck className="w-3 h-3" />
                           {tx(language, 'Scan to Verify', 'স্ক্যান করে যাচাই করুন')}
                         </span>
@@ -3019,10 +3277,10 @@ export const ResultsPage: React.FC = () => {
                               'MarkSheet Verification QR Code',
                               'নম্বরপত্র যাচাই QR কোড'
                             )}
-                            className="w-20 h-20 rounded-lg border border-slate-200 bg-white p-1"
+                            className="w-20 h-20 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-1"
                           />
                         ) : (
-                          <div className="w-20 h-20 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-400">
+                          <div className="w-20 h-20 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] flex items-center justify-center text-[#94A3B8]">
                             <QrCode className="w-8 h-8" />
                           </div>
                         )}
@@ -3033,8 +3291,8 @@ export const ResultsPage: React.FC = () => {
                     </div>
 
                     {/* Right: Headteacher Signature */}
-                    <div className="flex flex-col items-center sm:items-end text-center">
-                      <div className="w-40 sm:w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
+                    <div className="flex flex-col items-end text-center">
+                      <div className="w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
                         {settings.headteacherSignature ? (
                           <img
                             src={settings.headteacherSignature}
@@ -3048,7 +3306,7 @@ export const ResultsPage: React.FC = () => {
                           </span>
                         )}
                       </div>
-                      <div className="w-40 sm:w-44 text-center mt-1">
+                      <div className="w-44 text-center mt-1">
                         <p className="font-bold text-[#050505] leading-tight">
                           {getLocalizedHeadteacherName(settings)}
                         </p>
@@ -3061,29 +3319,9 @@ export const ResultsPage: React.FC = () => {
                 );
               })()}
             </>
-          )}
+            </div>
+          </div>
         </div>
-      )}
-
-      {previewVerifyOpen && activeMarksheet && (
-        <MarksheetVerifyView
-          resultId={activeMarksheet.id}
-          verifyQuery={{
-            resultId: activeMarksheet.id,
-            studentId: activeMarksheet.studentId,
-            exam: activeMarksheet.examName,
-            year: activeMarksheet.session,
-          }}
-          initialRecord={buildMarksheetRecordFromLocal(
-            activeMarksheet,
-            students.find((s) => s.id === activeMarksheet.studentId),
-            settings,
-            results,
-            resolveAssignedClassTeacher(settings, activeMarksheet.className, staff, users)
-          )}
-          language={language}
-          onClose={() => setPreviewVerifyOpen(false)}
-        />
       )}
     </div>
   );

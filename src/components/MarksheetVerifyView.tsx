@@ -1,29 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import html2canvas from 'html2canvas';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
   CheckCircle2,
-  FileText,
-  Image as ImageIcon,
+  Download,
   Loader2,
-  Share2,
   ShieldCheck,
   User,
   X,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { fmtDigits, localizeClassName, tx, type AppLang } from '../lib/i18n';
-import { createA4PdfBlobFromJpegDataUrl } from '../lib/admissionFormPdf';
+import { fmtDigits, tx, type AppLang } from '../lib/i18n';
 import {
   buildMarksheetRecordFromLocalQuery,
   buildMarksheetVerifyUrl,
-  downloadMarksheetPng,
   renderMarksheetToPngDataUrl,
   type MarksheetVerifyQuery,
 } from '../lib/marksheetImage';
 import {
+  getLocalProfileMediaSync,
   getLocalResultsSync,
   getLocalSchoolSettingsSync,
   getLocalSchoolSnapshotSync,
@@ -32,12 +28,11 @@ import {
   formatDateDMY,
   formatOrdinalRank,
   formatSubjectLabel,
-  localizeExamName,
+  normalizeOfficialSchoolAddress,
   resolveOfficialSubject,
   resolveSchoolLogoUrl,
-  stripRangpurFromAddress,
 } from '../lib/utils';
-import { downloadUniversalBlob, shareUniversalFile } from '../lib/universalDownload';
+import { downloadMarksheetPdfFromElement } from '../lib/universalDownload';
 import {
   DEFAULT_GRADE_SCALE,
   type MarksheetVerificationRecord,
@@ -89,36 +84,6 @@ interface MarksheetVerifyViewProps {
 
 const INVALID_QR_MESSAGE = 'Invalid MarkSheet QR Code / মার্কশিটটি পাওয়া যায়নি';
 
-function sanitizeColorPropsForHtml2Canvas(clonedDoc: Document, rootEl: HTMLElement): void {
-  clonedDoc.documentElement.style.color = '#050505';
-  clonedDoc.documentElement.style.backgroundColor = '#FFFFFF';
-  clonedDoc.body.style.color = '#050505';
-  clonedDoc.body.style.backgroundColor = '#FFFFFF';
-
-  const win = clonedDoc.defaultView;
-  if (!win) return;
-  const nodes: HTMLElement[] = [rootEl, ...Array.from(rootEl.querySelectorAll<HTMLElement>('*'))];
-  for (const el of nodes) {
-    const cs = win.getComputedStyle(el);
-    if (cs.color && /oklch|oklab|color-mix/i.test(cs.color)) {
-      el.style.color = '#050505';
-    }
-    if (cs.backgroundColor && /oklch|oklab|color-mix/i.test(cs.backgroundColor)) {
-      el.style.backgroundColor = 'transparent';
-    }
-    if (cs.borderColor && /oklch|oklab|color-mix/i.test(cs.borderColor)) {
-      el.style.borderColor = '#CBD5E1';
-    }
-    if (cs.boxShadow && /oklch|oklab|color-mix/i.test(cs.boxShadow)) {
-      el.style.boxShadow = 'none';
-    }
-  }
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): Promise<'shared' | 'downloaded' | 'cancelled'> {
-  return downloadUniversalBlob(blob, filename, blob.type || 'application/pdf');
-}
-
 export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
   resultId = '',
   verifyQuery = null,
@@ -132,9 +97,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(!initialRecord);
   const [error, setError] = useState<string>('');
-  const [downloadingPng, setDownloadingPng] = useState<boolean>(false);
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
-  const [sharingPdf, setSharingPdf] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<string>('');
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -252,9 +215,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               schoolCode: String(d.schoolCode || '491957'),
               emisCode: String(d.emisCode || '0070240143'),
               establishedYear: String(d.establishedYear || '2024'),
-              address:
-                stripRangpurFromAddress(String(d.address || '')) ||
-                'Council Bazar, Ranishankail, Thakurgaon',
+              address: normalizeOfficialSchoolAddress(String(d.address || '')),
               schoolLogoUrl: resolveSchoolLogoUrl(String(d.schoolLogoUrl || '')),
               headteacherName: String(d.headteacherName || ''),
               headteacherNameBn: String(d.headteacherNameBn || ''),
@@ -346,160 +307,29 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
     };
   }, [record]);
 
-  const safeFilenameBase = useMemo(() => {
-    if (!record) return 'Verified_Marksheet';
-    return `${record.studentName}_${record.className}_Roll_${record.rollNumber}_Verified_Marksheet`.replace(
-      /[^a-zA-Z0-9_-]+/g,
-      '_'
-    );
-  }, [record]);
-
-  const captureOfficialSheetCanvas = async (): Promise<HTMLCanvasElement> => {
-    const el = sheetRef.current;
-    if (!el) throw new Error('Marksheet preview not ready');
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready.catch(() => undefined);
-    }
-    return html2canvas(el, {
-      scale: 2,
-      useCORS: true,
-      allowTaint: false,
-      backgroundColor: '#FFFFFF',
-      logging: false,
-      windowWidth: Math.max(el.scrollWidth, 860),
-      onclone: (clonedDoc) => {
-        const clonedTarget = clonedDoc.querySelector<HTMLElement>('[data-verified-marksheet-root="true"]');
-        if (clonedTarget) {
-          sanitizeColorPropsForHtml2Canvas(clonedDoc, clonedTarget);
-        }
-      },
-    });
-  };
-
-  const handleDownloadPng = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!record || downloadingPng) return;
-    setDownloadingPng(true);
-    setActionMessage('');
-    try {
-      let pngUrl = '';
-      try {
-        const canvas = await captureOfficialSheetCanvas();
-        pngUrl = canvas.toDataURL('image/png');
-      } catch {
-        pngUrl = await renderMarksheetToPngDataUrl(record, viewLang);
-      }
-      const outcome = await downloadMarksheetPng(pngUrl, `${safeFilenameBase}.png`);
-      if (outcome !== 'cancelled') {
-        setActionMessage(
-          tx(viewLang, 'Verified Marksheet PNG downloaded ✓', 'যাচাইকৃত মার্কশিটের ছবি (PNG) ডাউনলোড হয়েছে ✓')
-        );
-      }
-    } catch {
-      setActionMessage(
-        tx(viewLang, 'Unable to export PNG right now.', 'এই মুহূর্তে PNG ডাউনলোড করা যায়নি।')
-      );
-    } finally {
-      setDownloadingPng(false);
-    }
-  };
-
-  const buildOfficialA4PdfBlob = async (): Promise<Blob> => {
-    if (!record) throw new Error('Marksheet not ready');
-    let sourceCanvas: HTMLCanvasElement;
-    try {
-      sourceCanvas = await captureOfficialSheetCanvas();
-    } catch {
-      const fallbackPng = await renderMarksheetToPngDataUrl(record, viewLang);
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const i = new Image();
-        i.onload = () => resolve(i);
-        i.onerror = () => reject(new Error('Fallback image load failed'));
-        i.src = fallbackPng;
-      });
-      sourceCanvas = document.createElement('canvas');
-      sourceCanvas.width = img.width;
-      sourceCanvas.height = img.height;
-      const fCtx = sourceCanvas.getContext('2d');
-      if (!fCtx) throw new Error('Canvas unavailable');
-      fCtx.drawImage(img, 0, 0);
-    }
-
-    // Composite onto crisp A4 Portrait canvas (1240 x 1754 px @ ~150 DPI)
-    const a4W = 1240;
-    const a4H = 1754;
-    const margin = 36;
-    const a4Canvas = document.createElement('canvas');
-    a4Canvas.width = a4W;
-    a4Canvas.height = a4H;
-    const ctx = a4Canvas.getContext('2d');
-    if (!ctx) throw new Error('A4 canvas unavailable');
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, a4W, a4H);
-
-    const availW = a4W - margin * 2;
-    const availH = a4H - margin * 2;
-    const ratio = Math.min(availW / sourceCanvas.width, availH / sourceCanvas.height);
-    const drawW = Math.round(sourceCanvas.width * ratio);
-    const drawH = Math.round(sourceCanvas.height * ratio);
-    const offsetX = Math.round((a4W - drawW) / 2);
-    const offsetY = Math.round((a4H - drawH) / 2);
-
-    ctx.drawImage(sourceCanvas, offsetX, offsetY, drawW, drawH);
-    const jpegDataUrl = a4Canvas.toDataURL('image/jpeg', 0.95);
-    return createA4PdfBlobFromJpegDataUrl(jpegDataUrl, a4W, a4H);
-  };
-
   const handleDownloadPdf = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!record || downloadingPdf) return;
     setDownloadingPdf(true);
     setActionMessage('');
     try {
-      const pdfBlob = await buildOfficialA4PdfBlob();
-      const outcome = await triggerBlobDownload(pdfBlob, `${safeFilenameBase}_A4.pdf`);
-      if (outcome !== 'cancelled') {
-        setActionMessage(
-          tx(viewLang, 'Verified A4 PDF downloaded ✓', 'যাচাইকৃত A4 PDF ডাউনলোড হয়েছে ✓')
-        );
-      }
+      const outcome = await downloadMarksheetPdfFromElement({
+        element: sheetRef.current,
+        studentName: record.studentName,
+        roll: record.rollNumber,
+        fallbackImageBuilder: () => renderMarksheetToPngDataUrl(record, viewLang),
+      });
+      setActionMessage(
+        outcome === 'shared'
+          ? tx(viewLang, 'Marksheet PDF saved & ready to open/share ✓', 'মার্কশিট PDF সংরক্ষিত হয়েছে ও খোলার জন্য প্রস্তুত ✓')
+          : tx(viewLang, 'Marksheet PDF downloaded ✓', 'মার্কশিট PDF ডাউনলোড হয়েছে ✓')
+      );
     } catch {
       setActionMessage(
-        tx(viewLang, 'Unable to generate A4 PDF right now.', 'এই মুহূর্তে A4 PDF তৈরি করা যায়নি।')
+        tx(viewLang, 'Unable to generate PDF right now.', 'এই মুহূর্তে PDF তৈরি করা যায়নি।')
       );
     } finally {
       setDownloadingPdf(false);
-    }
-  };
-
-  const handleSharePdf = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!record || sharingPdf) return;
-    setSharingPdf(true);
-    setActionMessage('');
-    try {
-      const pdfBlob = await buildOfficialA4PdfBlob();
-      const outcome = await shareUniversalFile({
-        blob: pdfBlob,
-        filename: `${safeFilenameBase}_A4.pdf`,
-        mimeType: 'application/pdf',
-      });
-      if (outcome === 'shared') {
-        setActionMessage(
-          tx(viewLang, 'Verified PDF ready to share / open ✓', 'যাচাইকৃত PDF শেয়ার / খোলার জন্য প্রস্তুত ✓')
-        );
-      } else if (outcome === 'downloaded') {
-        setActionMessage(
-          tx(viewLang, 'Verified A4 PDF saved to Downloads ✓', 'যাচাইকৃত A4 PDF ডাউনলোড ফোল্ডারে সংরক্ষিত হয়েছে ✓')
-        );
-      }
-    } catch {
-      setActionMessage(
-        tx(viewLang, 'Unable to share A4 PDF right now.', 'এই মুহূর্তে A4 PDF শেয়ার করা যায়নি।')
-      );
-    } finally {
-      setSharingPdf(false);
     }
   };
 
@@ -541,11 +371,69 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
   const showPracticalCol = enrichedSubjects.some((s) => s.practicalFull > 0);
 
   const logoSrc = resolveSchoolLogoUrl(record?.schoolLogoUrl);
-  const cleanAddress =
-    stripRangpurFromAddress(record?.address) || 'Council Bazar, Ranishankail, Thakurgaon';
   const schoolCode = record?.schoolCode || '491957';
-  const emisCode = record?.emisCode || '0070240143';
+  const rawEmis = String(record?.emisCode || '').trim();
+  const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const estdYear = record?.establishedYear || '2024';
+  const sessionYear = String(record?.session || '2026').trim() || '2026';
+  const examDisplayTitle = useMemo(() => {
+    const raw = String(record?.examName || '').trim();
+    const escapedYear = sessionYear.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cleaned = raw.replace(new RegExp(`\\s*${escapedYear}\\s*`, 'g'), ' ').replace(/\s+/g, ' ').trim();
+    return cleaned ? `${cleaned} ${sessionYear}` : sessionYear;
+  }, [record?.examName, sessionYear]);
+
+  const resolvedStudentPhoto = useMemo(() => {
+    if (!record) return '';
+    const recAny = record as unknown as Record<string, unknown>;
+    const direct = String(
+      record.studentAvatarUrl ||
+        recAny.photo ||
+        recAny.photoUrl ||
+        recAny.image ||
+        recAny.avatar ||
+        ''
+    ).trim();
+    if (direct) return direct;
+
+    try {
+      const snap = getLocalSchoolSnapshotSync();
+      const matchedStudent = (snap?.students || []).find(
+        (s) =>
+          (record.studentId && s.id === record.studentId) ||
+          (s.className.trim().toLowerCase() === record.className.trim().toLowerCase() &&
+            String(s.rollNumber).trim() === String(record.rollNumber).trim())
+      );
+      if (matchedStudent?.avatarUrl) return matchedStudent.avatarUrl;
+      const mediaMap = getLocalProfileMediaSync();
+      if (record.studentId && mediaMap[record.studentId]?.avatarUrl) {
+        return mediaMap[record.studentId].avatarUrl || '';
+      }
+      if (matchedStudent?.id && mediaMap[matchedStudent.id]?.avatarUrl) {
+        return mediaMap[matchedStudent.id].avatarUrl || '';
+      }
+      if (matchedStudent?.ownerId && mediaMap[matchedStudent.ownerId]?.avatarUrl) {
+        return mediaMap[matchedStudent.ownerId].avatarUrl || '';
+      }
+      const matchedUser = (snap?.users || []).find(
+        (u) =>
+          (matchedStudent?.ownerId && u.uid === matchedStudent.ownerId) ||
+          (matchedStudent?.normalizedPhone &&
+            u.normalizedPhone === matchedStudent.normalizedPhone &&
+            u.role === 'student') ||
+          (u.role === 'student' &&
+            String(u.studentClass || '').trim().toLowerCase() === record.className.trim().toLowerCase() &&
+            String(u.studentRoll || '').trim() === String(record.rollNumber).trim())
+      );
+      if (matchedUser?.avatarUrl) return matchedUser.avatarUrl;
+      if (matchedUser?.uid && mediaMap[matchedUser.uid]?.avatarUrl) {
+        return mediaMap[matchedUser.uid].avatarUrl || '';
+      }
+    } catch {
+      // ignore local storage lookup issues
+    }
+    return '';
+  }, [record]);
 
   const content = loading ? (
     <div
@@ -626,55 +514,19 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={downloadingPng}
-            onClick={(e) => void handleDownloadPng(e)}
-            className="flex-1 sm:flex-none min-h-[40px] px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-          >
-            {downloadingPng ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <ImageIcon className="w-4 h-4 shrink-0" />
-            )}
-            <span>
-              {downloadingPng
-                ? tx(viewLang, 'Capturing PNG...', 'PNG তৈরি হচ্ছে...')
-                : tx(viewLang, 'Download Marksheet Image (PNG)', 'মার্কশিট ছবি ডাউনলোড (PNG)')}
-            </span>
-          </button>
-
-          <button
-            type="button"
             disabled={downloadingPdf}
             onClick={(e) => void handleDownloadPdf(e)}
-            className="flex-1 sm:flex-none min-h-[40px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#082E6F] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+            className="flex-1 sm:flex-none min-h-[40px] px-4 rounded-xl bg-[#0B3B8C] hover:bg-[#082E6F] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
           >
             {downloadingPdf ? (
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             ) : (
-              <FileText className="w-4 h-4 shrink-0" />
+              <Download className="w-4 h-4 shrink-0" />
             )}
             <span>
               {downloadingPdf
-                ? tx(viewLang, 'Building PDF...', 'PDF তৈরি হচ্ছে...')
-                : tx(viewLang, 'Download PDF (A4)', 'PDF ডাউনলোড (A4)')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={sharingPdf || downloadingPdf}
-            onClick={(e) => void handleSharePdf(e)}
-            className="flex-1 sm:flex-none min-h-[40px] px-3.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-          >
-            {sharingPdf ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <Share2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>
-              {sharingPdf
-                ? tx(viewLang, 'Preparing...', 'প্রস্তুত হচ্ছে...')
-                : tx(viewLang, 'Share / Open PDF', 'PDF শেয়ার / খুলুন')}
+                ? tx(viewLang, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                : tx(viewLang, 'Download Marksheet (PDF)', 'মার্কশিট ডাউনলোড (PDF)')}
             </span>
           </button>
 
@@ -699,13 +551,13 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
         </div>
       )}
 
-      {/* Horizontal scroll container on small phones so the full A4 replica preserves exact official layout */}
-      <div className="overflow-x-auto pb-2 rounded-2xl">
-        {/* Official Full-Page Marksheet Replica (Strict Hex Colors for 100% Crisp html2canvas Capture) */}
+      {/* Horizontal scroll container on small phones so the full A4 replica preserves exact 794px official layout */}
+      <div className="w-full overflow-x-auto pb-2 rounded-2xl">
+        {/* Official Full-Page Marksheet Replica (Fixed 794px A4 width + Strict Hex Colors for 100% Crisp html2canvas Capture) */}
         <div
           ref={sheetRef}
           data-verified-marksheet-root="true"
-          className="relative bg-[#FFFFFF] text-[#050505] min-w-[760px] max-w-[880px] mx-auto p-3 sm:p-4 shadow-xl border-2 border-[#0B3B8C]"
+          className="relative bg-[#FFFFFF] text-[#050505] w-[794px] min-w-[794px] mx-auto p-3 sm:p-4 shadow-xl border-2 border-[#0B3B8C]"
         >
           {/* Inner Gold/Navy Frame */}
           <div className="relative border border-[#D4A017] p-5 sm:p-6 space-y-5 overflow-hidden bg-[#FFFFFF]">
@@ -724,216 +576,174 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               </div>
             </div>
 
-            {/* Header Block */}
-            <div className="relative z-20 border-b-2 border-[#0B3B8C] pb-4">
-              {/* Top Green Official Verification Strip */}
-              <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#E2E8F0] text-[11px]">
+            {/* 1. Top Header (Left: Logo & School Info | Right: Exam Title + Compact Grading Scale) */}
+            <div className="relative z-20 border-b-2 border-[#1E3A8A] pb-2.5 mb-3">
+              {/* Top Official Header Bar: School Code (Left) | Verified Badge (Center) | EMIS Code (Right) */}
+              <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#E2E8F0] text-[11px]">
                 <span className="font-mono-num font-bold text-[#0B3B8C]">
-                  School Code: {schoolCode} | EMIS Code: {emisCode}
+                  School Code: {schoolCode}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-[#10B981] text-[#047857] text-[10px] font-extrabold tracking-wider">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   VERIFIED OFFICIAL COPY
                 </span>
+                <span className="font-mono-num font-bold text-[#0B3B8C]">
+                  EMIS Code: {emisCode}
+                </span>
               </div>
 
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-[72px] h-[72px] rounded-full bg-[#FFFFFF] p-0.5 border-2 border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
-                    <img
-                      src={logoSrc}
-                      alt={record.schoolName || 'Council Collegiate School and College'}
-                      crossOrigin="anonymous"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full rounded-full object-contain"
-                    />
-                  </span>
+              <div className="flex justify-between items-start gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={logoSrc}
+                    alt={record.schoolName || 'Council Collegiate School and College'}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    className="w-14 h-14 object-contain shrink-0"
+                  />
                   <div className="min-w-0">
-                    <h1 className="text-lg sm:text-xl font-extrabold text-[#0B3B8C] leading-tight">
-                      {viewLang === 'bn'
-                        ? record.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
-                        : record.schoolName || 'Council Collegiate School and College'}
+                    <h1 className="text-lg font-bold text-[#172554] leading-tight whitespace-nowrap">
+                      {record.schoolName || 'Council Collegiate School and College'}
                     </h1>
-                    <p className="text-xs font-semibold text-[#334155] leading-snug mt-0.5">
-                      {viewLang === 'bn'
-                        ? record.schoolName || 'Council Collegiate School and College'
-                        : record.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'}
-                    </p>
-                    <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
-                      {cleanAddress} · ESTD-{estdYear}
+                    <p className="text-[11px] font-medium text-[#374151] mt-0.5 leading-snug">
+                      Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYear}
                     </p>
                   </div>
                 </div>
 
-                <div className="text-right shrink-0">
-                  <span className="inline-block px-3 py-1 rounded bg-[#0B3B8C] text-[#FFFFFF] text-xs font-extrabold tracking-wide">
-                    {tx(viewLang, 'ACADEMIC TRANSCRIPT', 'একাডেমিক ট্রান্সক্রিপ্ট')}
-                  </span>
-                  <p className="text-xs font-extrabold text-[#050505] mt-1.5">
-                    {localizeExamName(record.examName, viewLang)}
-                  </p>
-                  <p className="text-[11px] font-mono-num font-semibold text-[#475569]">
-                    {tx(viewLang, 'Session:', 'শিক্ষাবর্ষ:')}{' '}
-                    {fmtDigits(record.session || '2026', viewLang)}
-                  </p>
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <div className="text-right">
+                    <span
+                      data-marksheet-transcript-badge="true"
+                      className="inline-block leading-none pt-[4px] pb-[7px] px-[10px] bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold rounded"
+                    >
+                      ACADEMIC TRANSCRIPT
+                    </span>
+                    <p className="text-xs font-bold text-[#1F2937] mt-0.5">
+                      {examDisplayTitle}
+                    </p>
+                    <p className="text-[10px] text-[#4B5563] font-mono-num">
+                      Session: {sessionYear}
+                    </p>
+                  </div>
+
+                  {/* Compact Grading Scale (html2canvas-compensated vertical centering) */}
+                  <table
+                    data-marksheet-grade-table="true"
+                    className="border-collapse border border-[#D1D5DB] text-[7.5px] text-center bg-[#FFFFFF]"
+                  >
+                    <thead>
+                      <tr className="bg-[#1E3A8A] text-[#FFFFFF]">
+                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                          Grade
+                        </th>
+                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                          Marks %
+                        </th>
+                        <th className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold">
+                          GPA
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {gradeScaleRows.map((row) => (
+                        <tr key={row.grade}>
+                          <td
+                            className={`border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-bold ${
+                              row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#111827]'
+                            }`}
+                          >
+                            {row.grade}
+                          </td>
+                          <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#374151]">
+                            {row.minPercent}-{row.maxPercent}%
+                          </td>
+                          <td className="border border-[#D1D5DB] h-auto leading-none pt-[2px] pb-[5px] px-[4px] align-middle font-mono-num text-[#111827]">
+                            {row.gpa.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
 
-            {/* Student Information (Left, Bilingual + Photo) + Official Grading Scale Table (Right) */}
-            <div className="relative z-20 grid grid-cols-12 gap-4 items-stretch">
-              <div className="col-span-8 flex items-start justify-between gap-4 bg-[#F8FAFC] border border-[#CBD5E1] p-4 rounded-xl">
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs flex-1 min-w-0">
-                  <div className="col-span-2">
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, "Student's Name (English / বাংলা)", 'শিক্ষার্থীর নাম (বাংলা / English)')}
-                    </span>
-                    <p className="font-extrabold text-[#050505] text-sm leading-snug">
-                      {record.studentName || '—'}
-                    </p>
-                    {record.studentNameBn && (
-                      <p className="font-bold text-[#1E293B] text-xs leading-snug">
-                        {record.studentNameBn}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, "Father's Name", 'পিতার নাম')}
-                    </span>
-                    <p className="font-bold text-[#050505] leading-snug">
-                      {record.fatherName || record.fatherNameBn || '—'}
-                    </p>
-                    {record.fatherName && record.fatherNameBn && (
-                      <p className="text-[11px] font-medium text-[#475569]">
-                        {record.fatherNameBn}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, "Mother's Name", 'মাতার নাম')}
-                    </span>
-                    <p className="font-bold text-[#050505] leading-snug">
-                      {record.motherName || record.motherNameBn || '—'}
-                    </p>
-                    {record.motherName && record.motherNameBn && (
-                      <p className="text-[11px] font-medium text-[#475569]">
-                        {record.motherNameBn}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, 'Class & Section', 'শ্রেণি ও শাখা')}
-                    </span>
-                    <p className="font-extrabold text-[#050505]">
-                      {localizeClassName(record.className, viewLang)} ({record.section || 'A'})
-                    </p>
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, 'Roll Number', 'রোল নম্বর')}
-                    </span>
-                    <p className="font-extrabold font-mono-num text-[#0B3B8C]">
-                      {fmtDigits(record.rollNumber || '—', viewLang)}
-                    </p>
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, 'Final Result (GPA)', 'চূড়ান্ত ফলাফল (জিপিএ)')}
-                    </span>
-                    <p
-                      className={`font-extrabold font-mono-num ${
-                        record.letterGrade === 'F' ? 'text-[#E41E3F]' : 'text-[#047857]'
-                      }`}
-                    >
-                      {tx(viewLang, 'GPA', 'জিপিএ')}{' '}
-                      {fmtDigits(Number(record.gpa || 0).toFixed(2), viewLang)} ({record.letterGrade})
-                    </p>
-                  </div>
-
-                  <div>
-                    <span className="text-[#64748B] text-[11px] block">
-                      {tx(viewLang, 'Merit Position', 'মেধাক্রম')}
-                    </span>
-                    <p className="font-extrabold font-mono-num text-[#0B3B8C]">
-                      {record.meritRank
-                        ? `${formatOrdinalRank(record.meritRank, viewLang)}${
-                            record.classTotalStudents
-                              ? ` (${tx(viewLang, 'of', 'মোট')} ${fmtDigits(record.classTotalStudents, viewLang)})`
-                              : ''
-                          }`
-                        : '—'}
-                    </p>
-                  </div>
+            {/* 2. Student Info Box (bg-transparent so watermark shows cleanly | English Only | Left: Student Info | Right: Passport Photo) */}
+            <div className="relative z-20 flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3 mb-4">
+              <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs flex-1 min-w-0">
+                <div className="col-span-2">
+                  <span className="text-[10px] text-[#6B7280] block">Student&apos;s Name</span>
+                  <span className="font-bold text-[#111827]">{record.studentName || '—'}</span>
                 </div>
 
-                {/* Passport-Style Student Photo Frame */}
-                <div className="w-[88px] h-[108px] rounded-lg border-2 border-[#0B3B8C] bg-[#FFFFFF] p-0.5 overflow-hidden shrink-0 flex items-center justify-center">
-                  {record.studentAvatarUrl ? (
-                    <img
-                      src={record.studentAvatarUrl}
-                      alt={record.studentName}
-                      crossOrigin="anonymous"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover object-top rounded-[4px]"
-                    />
-                  ) : (
-                    <div className="w-full h-full rounded-[4px] bg-[#F1F5F9] flex flex-col items-center justify-center text-[#94A3B8]">
-                      <User className="w-7 h-7" />
-                      <span className="text-[9px] font-bold uppercase tracking-wide mt-0.5">
-                        {tx(viewLang, 'Photo', 'ছবি')}
-                      </span>
-                    </div>
-                  )}
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Father&apos;s Name</span>
+                  <span className="font-semibold text-[#1F2937]">
+                    {record.fatherName || '—'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Mother&apos;s Name</span>
+                  <span className="font-semibold text-[#1F2937]">
+                    {record.motherName || '—'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Class &amp; Section</span>
+                  <span className="font-semibold text-[#1F2937]">
+                    {record.className} ({record.section || 'A'})
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Roll Number</span>
+                  <span className="font-bold font-mono-num text-[#111827]">
+                    {record.rollNumber || '—'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Final Result (GPA)</span>
+                  <span
+                    className={`font-bold font-mono-num ${
+                      record.letterGrade === 'F' ? 'text-[#E41E3F]' : 'text-[#1E3A8A]'
+                    }`}
+                  >
+                    GPA {Number(record.gpa || 0).toFixed(2)} ({record.letterGrade})
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-[#6B7280] block">Merit Position</span>
+                  <span className="font-semibold font-mono-num text-[#1F2937]">
+                    {record.meritRank
+                      ? `${formatOrdinalRank(record.meritRank, 'en')}${
+                          record.classTotalStudents ? ` (of ${record.classTotalStudents})` : ''
+                        }`
+                      : '—'}
+                  </span>
                 </div>
               </div>
 
-              {/* Compact Official Grading Scale Table */}
-              <div className="col-span-4 rounded-xl border border-[#0B3B8C] overflow-hidden bg-[#FFFFFF] flex flex-col">
-                <div className="bg-[#0B3B8C] text-[#FFFFFF] text-[11px] font-extrabold tracking-wide text-center py-1.5">
-                  {tx(viewLang, 'GRADING SCALE', 'গ্রেডিং স্কেল')}
-                </div>
-                <table className="w-full text-[11px] border-collapse flex-1">
-                  <thead>
-                    <tr className="bg-[#EFF6FF] text-[#0B3B8C] font-bold">
-                      <th className="border-b border-r border-[#CBD5E1] py-1 px-1.5 text-center">
-                        {tx(viewLang, 'Grade', 'গ্রেড')}
-                      </th>
-                      <th className="border-b border-r border-[#CBD5E1] py-1 px-1.5 text-center">
-                        {tx(viewLang, 'Marks %', 'নম্বর %')}
-                      </th>
-                      <th className="border-b border-[#CBD5E1] py-1 px-1.5 text-center">
-                        {tx(viewLang, 'GPA', 'জিপিএ')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {gradeScaleRows.map((row, idx) => (
-                      <tr key={row.grade} className={idx % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}>
-                        <td
-                          className={`border-b border-r border-[#E2E8F0] py-0.5 px-1.5 text-center font-bold ${
-                            row.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#050505]'
-                          }`}
-                        >
-                          {row.grade}
-                        </td>
-                        <td className="border-b border-r border-[#E2E8F0] py-0.5 px-1.5 text-center font-mono-num text-[#334155]">
-                          {fmtDigits(row.minPercent, viewLang)}–{fmtDigits(row.maxPercent, viewLang)}%
-                        </td>
-                        <td className="border-b border-[#E2E8F0] py-0.5 px-1.5 text-center font-mono-num font-bold text-[#0B3B8C]">
-                          {fmtDigits(row.gpa.toFixed(2), viewLang)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              {/* Passport-Size Photo Box */}
+              <div className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4">
+                {resolvedStudentPhoto ? (
+                  <img
+                    src={resolvedStudentPhoto}
+                    alt={record.studentName}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover object-top"
+                  />
+                ) : (
+                  <div className="text-center text-[#9CA3AF] text-[9px] p-1 flex flex-col items-center justify-center">
+                    <User className="w-5 h-5 mb-0.5" />
+                    <span>PHOTO</span>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -320,7 +320,8 @@ export function getCertificateHeaderMetadata(
 } {
   const schoolCodeRaw = String(settings.schoolCode || '491957').trim();
   const estdRaw = String(settings.establishedYear || '2024').trim();
-  const emisRaw = String(settings.emisCode || '00702040143').trim();
+  const rawEmis = String(settings.emisCode || '').trim();
+  const emisRaw = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   return {
     schoolCodeText: `School Code: ${schoolCodeRaw}`,
     establishedText: `Established ${estdRaw}`,

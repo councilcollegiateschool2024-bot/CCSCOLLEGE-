@@ -3,6 +3,28 @@ import type { SchoolSettings, StaffMember, StudentRecord, UserProfile } from '..
 import { type AppLang, fmtDigits, localizeClassName, localizeRole } from './i18n';
 import { downloadUniversalDataUrl, shareUniversalFile } from './universalDownload';
 
+export const OFFICIAL_SCHOOL_CODE = '491957';
+
+export interface AttendanceQrPayload {
+  id: string;
+  type: 'student' | 'staff';
+  schoolCode: string;
+}
+
+export type ParsedAttendanceQrResult =
+  | {
+      ok: true;
+      id: string;
+      type: 'student' | 'staff' | null;
+      schoolCode: string;
+      format: 'json' | 'legacy';
+    }
+  | {
+      ok: false;
+      reason: 'INVALID_FORMAT' | 'SCHOOL_CODE_MISMATCH';
+      scannedSchoolCode?: string;
+    };
+
 export interface QrDownloadEntity {
   qrValue: string;
   entityType: 'student' | 'staff';
@@ -14,22 +36,127 @@ export interface QrDownloadEntity {
   filePrefix: string;
 }
 
-export function buildStudentQrPayload(student: StudentRecord): string {
-  if (student.qrCodeValue && student.qrCodeValue.trim()) {
-    return student.qrCodeValue.trim();
+/**
+ * Parses and validates an Attendance QR payload.
+ * Primary format: JSON {"id": "...", "type": "student"|"staff"|"teacher", "schoolCode": "491957"}
+ * Also retains backward compatibility for already-printed legacy CCS|STUDENT| / CCS|STAFF| ID cards.
+ */
+export function parseAttendanceQrPayload(
+  rawInput: string,
+  expectedSchoolCode = OFFICIAL_SCHOOL_CODE
+): ParsedAttendanceQrResult {
+  const raw = String(rawInput || '').trim();
+  if (!raw) {
+    return { ok: false, reason: 'INVALID_FORMAT' };
   }
-  return `CCS|STUDENT|${student.id}|${student.fullName}|${student.className}|${student.rollNumber}`;
+
+  const normalizedExpectedCode = String(expectedSchoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
+
+  // 1. Standard JSON QR payload validation
+  if (raw.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ok: false, reason: 'INVALID_FORMAT' };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'INVALID_FORMAT' };
+    }
+
+    const data = parsed as Record<string, unknown>;
+    const scannedCode = String(data.schoolCode ?? '').trim();
+    const id = String(data.id ?? '').trim();
+
+    if (scannedCode !== normalizedExpectedCode) {
+      return {
+        ok: false,
+        reason: 'SCHOOL_CODE_MISMATCH',
+        scannedSchoolCode: scannedCode,
+      };
+    }
+
+    if (!id) {
+      return { ok: false, reason: 'INVALID_FORMAT' };
+    }
+
+    const rawType = String(data.type ?? '').trim().toLowerCase();
+    const type: 'student' | 'staff' | null =
+      rawType === 'student'
+        ? 'student'
+        : rawType === 'staff' || rawType === 'teacher'
+          ? 'staff'
+          : null;
+
+    return {
+      ok: true,
+      id,
+      type,
+      schoolCode: scannedCode,
+      format: 'json',
+    };
+  }
+
+  // 2. Backward compatibility for previously printed legacy CCS Attendance ID cards
+  if (raw.startsWith('CCS|STUDENT|')) {
+    const id = raw.split('|')[2]?.trim() || '';
+    if (id) {
+      return { ok: true, id, type: 'student', schoolCode: normalizedExpectedCode, format: 'legacy' };
+    }
+  } else if (raw.startsWith('CCS|STAFF|')) {
+    const id = raw.split('|')[2]?.trim() || '';
+    if (id) {
+      return { ok: true, id, type: 'staff', schoolCode: normalizedExpectedCode, format: 'legacy' };
+    }
+  } else if (raw.startsWith('CCS-STU-')) {
+    return { ok: true, id: raw, type: 'student', schoolCode: normalizedExpectedCode, format: 'legacy' };
+  } else if (raw.startsWith('CCS-STF-')) {
+    return { ok: true, id: raw, type: 'staff', schoolCode: normalizedExpectedCode, format: 'legacy' };
+  }
+
+  return { ok: false, reason: 'INVALID_FORMAT' };
 }
 
-export function buildStaffQrPayload(member: StaffMember): string {
-  if (member.qrCodeValue && member.qrCodeValue.trim()) {
-    return member.qrCodeValue.trim();
+export function buildStudentQrPayload(
+  student: StudentRecord,
+  schoolCode = OFFICIAL_SCHOOL_CODE
+): string {
+  const code = String(schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
+  if (student.qrCodeValue && student.qrCodeValue.trim().startsWith('{')) {
+    const parsed = parseAttendanceQrPayload(student.qrCodeValue.trim(), code);
+    if (parsed.ok) return student.qrCodeValue.trim();
   }
-  return `CCS|STAFF|${member.id}|${member.fullName}|${member.designation || member.roleType}`;
+  const payload: AttendanceQrPayload = {
+    id: student.id,
+    type: 'student',
+    schoolCode: code,
+  };
+  return JSON.stringify(payload);
 }
 
-export function buildStudentQrDownloadEntity(student: StudentRecord): QrDownloadEntity {
-  const qrValue = buildStudentQrPayload(student);
+export function buildStaffQrPayload(
+  member: StaffMember,
+  schoolCode = OFFICIAL_SCHOOL_CODE
+): string {
+  const code = String(schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
+  if (member.qrCodeValue && member.qrCodeValue.trim().startsWith('{')) {
+    const parsed = parseAttendanceQrPayload(member.qrCodeValue.trim(), code);
+    if (parsed.ok) return member.qrCodeValue.trim();
+  }
+  const payload: AttendanceQrPayload = {
+    id: member.id,
+    type: 'staff',
+    schoolCode: code,
+  };
+  return JSON.stringify(payload);
+}
+
+export function buildStudentQrDownloadEntity(
+  student: StudentRecord,
+  schoolCode = OFFICIAL_SCHOOL_CODE
+): QrDownloadEntity {
+  const qrValue = buildStudentQrPayload(student, schoolCode);
   return {
     qrValue,
     entityType: 'student',
@@ -42,8 +169,11 @@ export function buildStudentQrDownloadEntity(student: StudentRecord): QrDownload
   };
 }
 
-export function buildStaffQrDownloadEntity(member: StaffMember): QrDownloadEntity {
-  const qrValue = buildStaffQrPayload(member);
+export function buildStaffQrDownloadEntity(
+  member: StaffMember,
+  schoolCode = OFFICIAL_SCHOOL_CODE
+): QrDownloadEntity {
+  const qrValue = buildStaffQrPayload(member, schoolCode);
   return {
     qrValue,
     entityType: 'staff',
@@ -59,18 +189,22 @@ export function buildStaffQrDownloadEntity(member: StaffMember): QrDownloadEntit
 export function buildUserProfileQrEntity(
   profile: UserProfile,
   linkedStudent: StudentRecord | null,
-  linkedStaff: StaffMember | null
+  linkedStaff: StaffMember | null,
+  schoolCode = OFFICIAL_SCHOOL_CODE
 ): QrDownloadEntity {
   if (linkedStudent) {
-    return buildStudentQrDownloadEntity(linkedStudent);
+    return buildStudentQrDownloadEntity(linkedStudent, schoolCode);
   }
   if (linkedStaff) {
-    return buildStaffQrDownloadEntity(linkedStaff);
+    return buildStaffQrDownloadEntity(linkedStaff, schoolCode);
   }
   const isStudent = profile.role === 'student';
-  const qrValue = isStudent
-    ? `CCS|STUDENT|${profile.uid}|${profile.fullName}|${profile.studentClass || 'One'}|${profile.studentRoll || '1'}`
-    : `CCS|STAFF|${profile.uid}|${profile.fullName}|${profile.designation || profile.role}`;
+  const code = String(schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
+  const qrValue = JSON.stringify({
+    id: profile.uid,
+    type: isStudent ? 'student' : 'staff',
+    schoolCode: code,
+  } satisfies AttendanceQrPayload);
   return {
     qrValue,
     entityType: isStudent ? 'student' : 'staff',
@@ -201,9 +335,13 @@ export async function renderEntityQrPngDataUrl(
   ctx.fillText(subtitle, width / 2, nextY, width - 100);
 
   // Footer Code Reference
+  const schoolCodeVal = String(settings.schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
   ctx.fillStyle = '#65676B';
   ctx.font = '600 20px monospace';
-  const codeLine = `${lang === 'bn' ? 'কোড' : 'CODE'}: ${entity.qrValue.slice(0, 48)}`;
+  const codeLine =
+    lang === 'bn'
+      ? `${entity.idLabel} · স্কুল কোড: ${fmtDigits(schoolCodeVal, 'bn')}`
+      : `${entity.idLabel} · School Code: ${schoolCodeVal}`;
   ctx.fillText(codeLine, width / 2, height - 54, width - 100);
 
   const dataUrl = canvas.toDataURL('image/png', 1.0);

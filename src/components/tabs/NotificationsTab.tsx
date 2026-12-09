@@ -35,6 +35,7 @@ import {
   formatTimestamp,
   generateSafeId,
   getTodayISO,
+  resolveClassFeeStructure,
   sanitizeTelHref,
 } from '../../lib/utils';
 import {
@@ -2814,6 +2815,13 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
           admission={approveAdmissionTarget}
           students={students}
           defaultSession={settings.academicSession}
+          defaultAdmissionFee={
+            resolveClassFeeStructure(
+              settings,
+              settings.academicSession,
+              approveAdmissionTarget.appliedClass
+            ).admissionFee
+          }
           language={language}
           busy={actionBusy}
           onCancel={() => setApproveAdmissionTarget(null)}
