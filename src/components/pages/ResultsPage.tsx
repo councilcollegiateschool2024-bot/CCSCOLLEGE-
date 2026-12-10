@@ -10,6 +10,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   Lock,
@@ -34,7 +35,11 @@ import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
 } from '../../lib/universalDownload';
-import { buildMarksheetPrintUrl } from '../../lib/printDocRoute';
+import {
+  buildBulkClassMarksheetsPrintUrl,
+  buildMarksheetPrintUrl,
+  buildSingleMarksheetPrintUrl,
+} from '../../lib/printDocRoute';
 import {
   buildExaminationOptions,
   compareRollAsc,
@@ -104,11 +109,20 @@ export const ResultsPage: React.FC = () => {
 
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState(false);
+  const [msBulkOrder, setMsBulkOrder] = useState<'roll' | 'merit'>('roll');
 
   const isStudent = effectiveRole === 'student';
   const canEnterMarks = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(
     effectiveRole
   );
+  // Admin, Headteacher, Assistant Headteacher, and all Teachers can export All-Class Bulk MarkSheets;
+  // Students remain strictly restricted to their own individual MarkSheet.
+  const canDownloadBulkMarksheets = [
+    'headteacher',
+    'assistant_headteacher',
+    'admin',
+    'teacher',
+  ].includes(effectiveRole);
   // Strictly Admin & Headteacher only for Main Exam & Class Mark System settings
   const canEditMarkSystem = ['headteacher', 'admin'].includes(effectiveRole);
 
@@ -426,7 +440,8 @@ export const ResultsPage: React.FC = () => {
             .filter(
               (s) =>
                 normalizeClassNameKey(s.className) === normalizeClassNameKey(selectedClass) &&
-                s.status !== 'alumni'
+                s.status !== 'alumni' &&
+                s.status !== 'left'
             )
             .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber))
         : [],
@@ -834,12 +849,16 @@ export const ResultsPage: React.FC = () => {
           })
         );
 
-    const merged = mergeAndRecalculateTabulationResults(
+    const leftStudentIds = new Set(students.filter((s) => s.status === 'left').map((s) => s.id));
+    const mergedRaw = mergeAndRecalculateTabulationResults(
       filteredRaw,
       markSystem.gradeScale,
       students,
       isStudent || (tabExamKey === 'tutorial' && !tabTutorialDate)
     );
+    const merged = isStudent
+      ? mergedRaw
+      : mergedRaw.filter((rec) => !leftStudentIds.has(rec.studentId));
 
     const byMerit = [...merged].sort(
       (a, b) =>
@@ -1049,6 +1068,7 @@ export const ResultsPage: React.FC = () => {
       });
     });
 
+    const leftStudentIds = new Set(students.filter((s) => s.status === 'left').map((s) => s.id));
     const merged = mergeAndRecalculateTabulationResults(
       filteredRaw,
       markSystem.gradeScale,
@@ -1056,7 +1076,9 @@ export const ResultsPage: React.FC = () => {
       isStudent || msExamKey === 'tutorial'
     );
 
-    const byMerit = [...merged].sort(
+    // Exclude Left School students from class merit list rankings
+    const meritEligible = merged.filter((rec) => !leftStudentIds.has(rec.studentId));
+    const byMerit = [...meritEligible].sort(
       (a, b) =>
         b.obtainedTotal - a.obtainedTotal ||
         b.gpa - a.gpa ||
@@ -1098,6 +1120,111 @@ export const ResultsPage: React.FC = () => {
       return nameEn.includes(q) || nameBn.includes(q) || roll.includes(q);
     });
   }, [msClassResults, msSearchQuery, students]);
+
+  // Active students' full MarkSheet records for All-Class Bulk PDF export (Admin, Headteacher, Teachers only)
+  const msActiveBulkRecords = useMemo(() => {
+    if (!canDownloadBulkMarksheets || !msClass || !msExamKey || msClassResults.length === 0) {
+      return [];
+    }
+    const assignedCt = resolveAssignedClassTeacher(settings, msClass, staff, users);
+    const activeOnly = msClassResults.filter((rec) => {
+      const stu = students.find((s) => s.id === rec.studentId);
+      return !stu || !stu.status || stu.status === 'active';
+    });
+
+    const mapped = activeOnly.map((rec) => {
+      const stu =
+        students.find((s) => s.id === rec.studentId) ||
+        students.find(
+          (s) =>
+            normalizeClassNameKey(s.className) === normalizeClassNameKey(rec.className) &&
+            String(s.rollNumber).trim() === String(rec.rollNumber).trim()
+        );
+      return buildMarksheetRecordFromLocal(rec, stu, settings, results, assignedCt);
+    });
+
+    return mapped.sort((a, b) => {
+      if (msBulkOrder === 'merit') {
+        const rankA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
+        const rankB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+        const diff = (b.obtainedTotal || 0) - (a.obtainedTotal || 0);
+        if (diff !== 0) return diff;
+      }
+      return compareRollAsc(a.rollNumber, b.rollNumber);
+    });
+  }, [
+    canDownloadBulkMarksheets,
+    msBulkOrder,
+    msClass,
+    msClassResults,
+    msExamKey,
+    results,
+    settings,
+    staff,
+    students,
+    users,
+  ]);
+
+  const bulkClassMarksheetUrl = useMemo(() => {
+    if (!canDownloadBulkMarksheets || !msClass || !msExamKey || msActiveBulkRecords.length === 0) {
+      return '';
+    }
+    return buildBulkClassMarksheetsPrintUrl({
+      className: msClass,
+      examName: msSelectedExamLabel || msActiveBulkRecords[0]?.examName || msExamKey,
+      year: msYear || defaultEducationYear,
+      order: msBulkOrder,
+      records: msActiveBulkRecords,
+    });
+  }, [
+    canDownloadBulkMarksheets,
+    defaultEducationYear,
+    msActiveBulkRecords,
+    msBulkOrder,
+    msClass,
+    msExamKey,
+    msSelectedExamLabel,
+    msYear,
+  ]);
+
+  const activeSingleMarksheetUrl = useMemo(() => {
+    if (!activeMarksheet) return '';
+    const stu =
+      students.find((s) => s.id === activeMarksheet.studentId) ||
+      students.find(
+        (s) =>
+          normalizeClassNameKey(s.className) === normalizeClassNameKey(activeMarksheet.className) &&
+          String(s.rollNumber).trim() === String(activeMarksheet.rollNumber).trim()
+      );
+    const assignedCt = resolveAssignedClassTeacher(
+      settings,
+      activeMarksheet.className,
+      staff,
+      users
+    );
+    const payload = buildMarksheetRecordFromLocal(
+      activeMarksheet,
+      stu,
+      settings,
+      results,
+      assignedCt
+    );
+    return buildSingleMarksheetPrintUrl(payload, {
+      studentId: activeMarksheet.studentId,
+      exam: activeMarksheet.examName,
+      year: activeMarksheet.session || settings.academicSession,
+      rid: activeMarksheet.id,
+    });
+  }, [activeMarksheet, results, settings, staff, students, users]);
+
+  // Keep Firestore marksheetSnapshots synced in background when viewing a class list so external Chrome always gets photos & signatures
+  const handleSyncClassSnapshotsBeforeBulk = () => {
+    if (!canDownloadBulkMarksheets || msClassResults.length === 0) return;
+    msClassResults.slice(0, 80).forEach((rec) => {
+      void syncMarksheetSnapshot(rec);
+    });
+  };
 
   // Auto-refresh open MarkSheet whenever newly saved marks update results
   useEffect(() => {
@@ -2621,10 +2748,10 @@ export const ResultsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Student File List (Search Results — clickable document cards) */}
+          {/* Student File List (Search Results — clickable document cards + All-Class Bulk Download) */}
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
+            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-[#DC2626] shrink-0" />
                 <h4 className="text-sm font-bold text-[#050505]">
                   {tx(language, 'Marksheet Files', 'নম্বরপত্র ফাইল তালিকা')}
@@ -2632,12 +2759,41 @@ export const ResultsPage: React.FC = () => {
                     ? ` (${fmtDigits(msFilteredResults.length, language)})`
                     : ''}
                 </h4>
+                {msYear && (isStudent || msClass) && msExamKey && (
+                  <span className="text-xs font-semibold text-[#65676B] hidden sm:inline">
+                    · {localizeClassName(isStudent ? linkedStudent?.className || msClass : msClass, language)}{' '}
+                    · {msSelectedExamLabel}
+                  </span>
+                )}
               </div>
-              {msYear && (isStudent || msClass) && msExamKey && (
-                <span className="text-xs font-semibold text-[#65676B]">
-                  {localizeClassName(isStudent ? linkedStudent?.className || msClass : msClass, language)}{' '}
-                  · {msSelectedExamLabel}
-                </span>
+
+              {canDownloadBulkMarksheets && bulkClassMarksheetUrl && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    aria-label={tx(language, 'All-Class PDF order', 'সকল মার্কশিটের ক্রম')}
+                    value={msBulkOrder}
+                    onChange={(e) => setMsBulkOrder(e.target.value === 'merit' ? 'merit' : 'roll')}
+                    className="h-9 px-2.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs font-bold text-[#050505]"
+                  >
+                    <option value="roll">{tx(language, 'Order: Roll No.', 'ক্রম: রোল নম্বর')}</option>
+                    <option value="merit">{tx(language, 'Order: Merit Position', 'ক্রম: মেধাক্রম')}</option>
+                  </select>
+
+                  <a
+                    href={bulkClassMarksheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleSyncClassSnapshotsBeforeBulk}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    {tx(
+                      language,
+                      `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
+                      `সম্পূর্ণ শ্রেণির মার্কশিট ডাউনলোড (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
+                    )}
+                  </a>
+                </div>
               )}
             </div>
 
@@ -2776,7 +2932,7 @@ export const ResultsPage: React.FC = () => {
       {/* Opened Marksheet Preview Section (Triggered ONLY when a Student File Card is clicked) */}
       {mode === 'marksheet' && activeMarksheet && (
         <div className="space-y-3">
-          {/* Top Action Bar: Back to Student List + ONLY ONE Download Marksheet (PDF) Button */}
+          {/* Top Action Bar: Back to Student List + Direct External Browser PDF Links (Single & All-Class) */}
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3 flex items-center justify-between gap-2.5 flex-wrap">
             <button
               type="button"
@@ -2787,17 +2943,55 @@ export const ResultsPage: React.FC = () => {
               {tx(language, 'Back to Student List', 'শিক্ষার্থী তালিকায় ফিরুন')}
             </button>
 
-            <button
-              type="button"
-              disabled={isDownloading}
-              onClick={() => void handleDownloadActiveMarksheetPdf()}
-              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs transition-colors"
-            >
-              <Download className="w-4 h-4 shrink-0" />
-              {isDownloading
-                ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
-                : tx(language, 'Download Marksheet (PDF)', 'মার্কশিট ডাউনলোড (PDF)')}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {activeSingleMarksheetUrl ? (
+                <a
+                  href={activeSingleMarksheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    if (activeMarksheet) void syncMarksheetSnapshot(activeMarksheet);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  {tx(
+                    language,
+                    'Download Single Marksheet (PDF)',
+                    'একক মার্কশিট ডাউনলোড (PDF)'
+                  )}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => void handleDownloadActiveMarksheetPdf()}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs transition-colors"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  {isDownloading
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download Single Marksheet (PDF)', 'একক মার্কশিট ডাউনলোড (PDF)')}
+                </button>
+              )}
+
+              {canDownloadBulkMarksheets && bulkClassMarksheetUrl && (
+                <a
+                  href={bulkClassMarksheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={handleSyncClassSnapshotsBeforeBulk}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  {tx(
+                    language,
+                    'Download All Class Marksheets (PDF)',
+                    'সম্পূর্ণ শ্রেণির মার্কশিট (PDF)'
+                  )}
+                </a>
+              )}
+            </div>
           </div>
 
           {/* Fixed 794px A4 Marksheet inside Horizontally Scrollable Wrapper */}

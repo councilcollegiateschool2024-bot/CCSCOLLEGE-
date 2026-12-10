@@ -404,7 +404,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const activeStudents = useMemo(
     () =>
       students
-        .filter((s) => s.status !== 'alumni')
+        .filter((s) => s.status !== 'alumni' && s.status !== 'left')
         .slice()
         .sort((a, b) => {
           const classesOrder: readonly string[] = CLASS_LIST;

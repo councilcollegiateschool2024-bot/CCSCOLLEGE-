@@ -13,6 +13,7 @@ import {
   Edit3,
   FileText,
   Megaphone,
+  Pencil,
   Phone,
   Plus,
   Save,
@@ -127,8 +128,9 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     pushToast,
   } = useSchool();
 
-  const canSeeFees = canAccessShortcut(effectiveRole, 'fees');
+  const canSeeFees = canAccessShortcut(effectiveRole, 'economic_account');
   const canReviewActions = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const isStrictAdminRole = effectiveRole === 'admin';
   const isLeadership =
     effectiveRole === 'headteacher' ||
     effectiveRole === 'admin' ||
@@ -144,13 +146,27 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [submittingLateReason, setSubmittingLateReason] = useState(false);
 
   const pendingAdminApprovals = useMemo(
-    () => adminApprovalRequests.filter((r) => r.status === 'PENDING'),
-    [adminApprovalRequests]
+    () =>
+      adminApprovalRequests.filter((r) => {
+        if (r.status !== 'PENDING') return false;
+        const requiresStrictAdmin =
+          r.type === 'EDIT_FEE_RECEIPT' || r.type === 'DELETE_FEE_RECEIPT';
+        return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
+      }),
+    [adminApprovalRequests, canReviewActions, isStrictAdminRole]
   );
 
   const processedAdminApprovals = useMemo(
-    () => adminApprovalRequests.filter((r) => r.status !== 'PENDING').slice(0, 10),
-    [adminApprovalRequests]
+    () =>
+      adminApprovalRequests
+        .filter((r) => {
+          if (r.status === 'PENDING') return false;
+          const requiresStrictAdmin =
+            r.type === 'EDIT_FEE_RECEIPT' || r.type === 'DELETE_FEE_RECEIPT';
+          return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
+        })
+        .slice(0, 10),
+    [adminApprovalRequests, canReviewActions, isStrictAdminRole]
   );
 
   const handleApproveAdminRequest = async (requestId: string) => {
@@ -451,8 +467,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       onOpenSubPage('notices');
       return;
     }
-    if (canAccessShortcut(effectiveRole, target)) {
-      onOpenSubPage(target as SubPageId);
+    const normalizedTarget =
+      target === 'fees' || target === 'teacher_salary' ? 'economic_account' : target;
+    if (canAccessShortcut(effectiveRole, normalizedTarget)) {
+      onOpenSubPage(normalizedTarget as SubPageId);
       return;
     }
     onNavigateTab('home');
@@ -738,15 +756,19 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
               {pendingAdminApprovals.map((req) => {
                 const isBusy = approvalBusyId === req.id;
                 const isFee = req.type === 'FEE_COLLECTION';
+                const isEditReceipt = req.type === 'EDIT_FEE_RECEIPT';
+                const isNonDestructive = isFee || isEditReceipt;
                 return (
                   <div key={req.id} className="p-4 flex flex-col gap-3">
                     <div className="flex items-start gap-3">
                       <div
                         className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                          isFee ? 'bg-[#E7F3FF] text-[#1877F2]' : 'bg-red-50 text-[#E41E3F]'
+                          isNonDestructive ? 'bg-[#E7F3FF] text-[#1877F2]' : 'bg-red-50 text-[#E41E3F]'
                         }`}
                       >
-                        {isFee ? (
+                        {isEditReceipt ? (
+                          <Pencil className="w-5 h-5" />
+                        ) : isFee ? (
                           <Banknote className="w-5 h-5" />
                         ) : (
                           <Trash2 className="w-5 h-5" />
@@ -758,9 +780,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                             {getAdminApprovalActionLabel(req.type, language)}
                           </span>
                           <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md whitespace-nowrap">
-                            {isFee
-                              ? tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')
-                              : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
+                            {isEditReceipt
+                              ? tx(language, 'Pending Edit Approval', 'এডিট অনুমোদনের অপেক্ষায়')
+                              : isFee
+                                ? tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')
+                                : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
                           </span>
                         </div>
                         <p className="text-sm text-[#050505] leading-relaxed">{req.details}</p>
@@ -790,7 +814,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         disabled={isBusy}
                         onClick={() => void handleApproveAdminRequest(req.id)}
                         className={`min-h-[42px] px-4 rounded-lg text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                          isFee
+                          isNonDestructive
                             ? 'bg-[#1877F2] hover:bg-[#166FE5]'
                             : 'bg-[#E41E3F] hover:bg-[#C81936]'
                         }`}
@@ -798,9 +822,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         <CheckCircle2 className="w-4 h-4" />
                         {isBusy
                           ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
-                          : isFee
-                            ? tx(language, 'Approve', 'অনুমোদন করুন')
-                            : tx(language, 'Approve Delete', 'ডিলিট অনুমোদন')}
+                          : isEditReceipt
+                            ? tx(language, 'Approve Edit', 'এডিট অনুমোদন')
+                            : isFee
+                              ? tx(language, 'Approve', 'অনুমোদন করুন')
+                              : tx(language, 'Approve Delete', 'ডিলিট অনুমোদন')}
                       </button>
                     </div>
                   </div>

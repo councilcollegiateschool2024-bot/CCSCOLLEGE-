@@ -4,6 +4,7 @@ import {
   Award,
   Banknote,
   Building2,
+  Calculator,
   CalendarCheck,
   CalendarClock,
   CalendarDays,
@@ -604,18 +605,6 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       visible: canAccessShortcut(effectiveRole, 'qr_scanner'),
     },
     {
-      id: 'fees',
-      label:
-        effectiveRole === 'headteacher'
-          ? t.collectFee
-          : effectiveRole === 'student'
-            ? tx(language, 'My Fee', 'আমার ফি')
-            : tx(language, 'Collect Fee', 'ফি সংগ্রহ'),
-      icon: <Banknote className="w-5 h-5 text-emerald-600 shrink-0" />,
-      onClick: () => onOpenSubPage('fees'),
-      visible: canAccessShortcut(effectiveRole, 'fees'),
-    },
-    {
       id: 'notices',
       label: ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole)
         ? t.postNotice
@@ -686,16 +675,6 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       icon: <Users className="w-5 h-5 text-emerald-600 shrink-0" />,
       onClick: () => onOpenSubPage('staff'),
       visible: canAccessShortcut(effectiveRole, 'staff'),
-    },
-    {
-      id: 'teacher_salary',
-      label:
-        effectiveRole === 'admin' || effectiveRole === 'headteacher'
-          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন')
-          : tx(language, 'My Salary', 'আমার বেতন'),
-      icon: <Wallet className="w-5 h-5 text-teal-600 shrink-0" />,
-      onClick: () => onOpenSubPage('teacher_salary'),
-      visible: canAccessShortcut(effectiveRole, 'teacher_salary'),
     },
     {
       id: 'certificates',
@@ -3028,6 +3007,36 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 </div>
               )}
           </div>
+        </div>
+      )}
+
+      {/* Economic Account — Placed Right Above Logout */}
+      {authUser && canAccessShortcut(effectiveRole, 'economic_account') && (
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => onOpenSubPage('economic_account')}
+            className="w-full min-h-[56px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#0B3B8C] to-[#1252B8] hover:from-[#092F70] hover:to-[#0E4399] active:scale-[0.99] text-white border border-[#0B3B8C]/20 font-semibold text-[14px] flex items-center justify-between gap-3 transition-all shadow-sm"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                <Calculator className="w-5 h-5 text-amber-300" />
+              </div>
+              <div className="text-left min-w-0">
+                <p className="font-bold text-[14.5px] leading-tight truncate">
+                  {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব (Economic Account)')}
+                </p>
+                <p className="text-[11px] text-blue-100/90 truncate">
+                  {tx(
+                    language,
+                    'Student Fees, School Expenses & Net Balance',
+                    'শিক্ষার্থী ফি, স্কুল খরচ ও নিট হিসাব'
+                  )}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-white/80 shrink-0" />
+          </button>
         </div>
       )}
 

@@ -573,11 +573,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               </p>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenSubPage('fees')}
-              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left hover:bg-[#FAFBFD] transition-colors"
-            >
+            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left">
               <div className="flex items-center justify-between">
                 <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
                   <CheckCircle2 className="w-5 h-5" />
@@ -597,13 +593,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
                 {tx(language, 'Paid Fees', 'পরিশোধিত ফি')}
               </p>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => onOpenSubPage('fees')}
-              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left hover:bg-[#FAFBFD] transition-colors"
-            >
+            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left">
               <div className="flex items-center justify-between">
                 <span
                   className={`w-9 h-9 rounded-xl flex items-center justify-center ${
@@ -631,7 +623,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
                 {tx(language, 'Annual Due (বকেয়া)', 'বার্ষিক বকেয়া')}
               </p>
-            </button>
+            </div>
           </div>
         )}
 
@@ -664,14 +656,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                       )}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onOpenSubPage('fees')}
-                className="min-h-[34px] px-3 rounded-xl bg-white text-[#1877F2] hover:bg-[#F0F7FF] text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs shrink-0"
-              >
-                <Banknote className="w-3.5 h-3.5" />
-                {tx(language, 'Open My Fee', 'আমার ফি দেখুন')}
-              </button>
             </div>
 
             {studentSelfService.feeSummary.monthlyDiscountAmount > 0 && (
@@ -724,6 +708,60 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                 </p>
               </div>
             </div>
+
+            {/* Automatic Monthly Accrued Balance Status (Due / Paid Clear / Advance) */}
+            <div
+              className={`rounded-xl px-3 py-2.5 border flex flex-wrap items-center justify-between gap-2 ${
+                studentSelfService.feeSummary.balanceStatus === 'due'
+                  ? 'bg-rose-500/25 border-rose-300/50'
+                  : studentSelfService.feeSummary.balanceStatus === 'advance'
+                    ? 'bg-sky-400/25 border-sky-200/50'
+                    : 'bg-emerald-500/25 border-emerald-300/50'
+              }`}
+            >
+              <div className="text-[11.5px] text-white/95">
+                <span className="font-bold">
+                  {tx(
+                    language,
+                    `Accrued Payable (${fmtDigits(studentSelfService.feeSummary.elapsedMonths, language)} mo):`,
+                    `চলতি মাস পর্যন্ত প্রদেয় (${fmtDigits(studentSelfService.feeSummary.elapsedMonths, 'bn')} মাস):`
+                  )}
+                </span>{' '}
+                <span className="font-extrabold font-mono-num">
+                  ৳{fmtDigits(Math.round(studentSelfService.feeSummary.accruedPayable).toLocaleString(), language)}
+                </span>
+                {studentSelfService.feeSummary.balanceStatus === 'advance' && (
+                  <span className="block text-[10.5px] text-sky-100 mt-0.5">
+                    {tx(
+                      language,
+                      'Advance automatically carries forward to cover upcoming months.',
+                      'অগ্রিম জমা টাকা পরবর্তী মাসগুলোর ফি হিসেবে স্বয়ংক্রিয়ভাবে সমন্বয় হবে।'
+                    )}
+                  </span>
+                )}
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-xs font-extrabold shadow-sm ${
+                  studentSelfService.feeSummary.balanceStatus === 'due'
+                    ? 'bg-rose-600 text-white'
+                    : studentSelfService.feeSummary.balanceStatus === 'advance'
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-emerald-500 text-white'
+                }`}
+              >
+                {studentSelfService.feeSummary.balanceStatus === 'due'
+                  ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
+                      Math.round(studentSelfService.feeSummary.accruedDueAmount).toLocaleString(),
+                      language
+                    )}`
+                  : studentSelfService.feeSummary.balanceStatus === 'advance'
+                    ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                        Math.round(studentSelfService.feeSummary.advanceAmount).toLocaleString(),
+                        language
+                      )}`
+                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+              </span>
+            </div>
           </div>
         )}
 
@@ -735,13 +773,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                 <Banknote className="w-4 h-4 text-emerald-600" />
                 {tx(language, 'My Fee Breakdown', 'আমার ফি বিবরণী')}
               </h3>
-              <button
-                type="button"
-                onClick={() => onOpenSubPage('fees')}
-                className="text-xs font-bold text-[#1877F2] hover:underline"
-              >
-                {tx(language, 'Full History & Receipts', 'সম্পূর্ণ ইতিহাস ও রসিদ')}
-              </button>
             </div>
             <div className="divide-y divide-[#E4E6EB]">
               {studentSelfService.feeSummary.items.map((item) => (

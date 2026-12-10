@@ -43,6 +43,7 @@ import { buildStaffQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrDow
 import {
   formatDateDMYDash,
   formatDisplayMobile,
+  formatTitleCaseName,
   getRoleLabel,
   getTodayISO,
   isImageFileCandidate,
@@ -625,7 +626,13 @@ export const StaffPage: React.FC = () => {
                 required
                 placeholder={tx(language, 'Enter full name in English *', 'ইংরেজিতে পূর্ণ নাম লিখুন *')}
                 value={form.fullName}
-                onChange={(e) => setForm((p) => ({ ...p, fullName: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    fullName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                  }))
+                }
+                onBlur={() => setForm((p) => ({ ...p, fullName: formatTitleCaseName(p.fullName) }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
               />
             </div>
@@ -652,7 +659,13 @@ export const StaffPage: React.FC = () => {
                 type="text"
                 placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
                 value={form.fatherName}
-                onChange={(e) => setForm((p) => ({ ...p, fatherName: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    fatherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                  }))
+                }
+                onBlur={() => setForm((p) => ({ ...p, fatherName: formatTitleCaseName(p.fatherName) }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
               />
             </div>
@@ -676,7 +689,13 @@ export const StaffPage: React.FC = () => {
                 type="text"
                 placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
                 value={form.motherName}
-                onChange={(e) => setForm((p) => ({ ...p, motherName: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    motherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                  }))
+                }
+                onBlur={() => setForm((p) => ({ ...p, motherName: formatTitleCaseName(p.motherName) }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
               />
             </div>

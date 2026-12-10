@@ -80,6 +80,7 @@ const STATUS_LABELS: Record<string, { en: string; bn: string }> = {
   approved: { en: 'Approved', bn: 'অনুমোদিত' },
   rejected: { en: 'Rejected', bn: 'বাতিল' },
   alumni: { en: 'Graduated', bn: 'প্রাক্তন' },
+  left: { en: 'Left School', bn: 'স্কুল ত্যাগ (Left)' },
   present: { en: 'Present', bn: 'উপস্থিত' },
   late: { en: 'Late', bn: 'বিলম্ব' },
   absent: { en: 'Absent', bn: 'অনুপস্থিত' },

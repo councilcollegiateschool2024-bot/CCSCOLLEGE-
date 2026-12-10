@@ -25,9 +25,10 @@ import {
   renderStudentSingleClassRoutineA4Assets,
   renderUnifiedExamRoutineA4Assets,
 } from '../lib/examRoutineUtils';
-import { renderMarksheetToPngDataUrl } from '../lib/marksheetImage';
+import { PrintableMarksheetSheet } from './PrintableMarksheetSheet';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+  downloadPDF,
   sanitizeDownloadFilename,
 } from '../lib/universalDownload';
 import { resolveSchoolLogoUrl } from '../lib/utils';
@@ -94,7 +95,94 @@ interface ResolvedPrintDocState {
   filename: string;
   orientation: 'portrait' | 'landscape';
   pageImages: string[];
+  marksheetRecords?: MarksheetVerificationRecord[];
+  isBulkMarksheet?: boolean;
   directServerPdfUrl?: string;
+}
+
+function hydrateMarksheetFromSnapshotDoc(
+  snapId: string,
+  d: Record<string, unknown>,
+  fallback?: MarksheetVerificationRecord | null
+): MarksheetVerificationRecord {
+  return {
+    ...(fallback || {}),
+    id: snapId,
+    schoolId: String(d.schoolId || fallback?.schoolId || 'ccs_main'),
+    examName: String(d.examName || fallback?.examName || ''),
+    session: String(d.session || fallback?.session || '2026'),
+    className: String(d.className || fallback?.className || ''),
+    studentId: String(d.studentId || fallback?.studentId || ''),
+    studentName: String(d.studentName || fallback?.studentName || ''),
+    studentNameBn: String(d.studentNameBn || fallback?.studentNameBn || ''),
+    fatherName: String(d.fatherName || fallback?.fatherName || ''),
+    fatherNameBn: String(d.fatherNameBn || fallback?.fatherNameBn || ''),
+    motherName: String(d.motherName || fallback?.motherName || ''),
+    motherNameBn: String(d.motherNameBn || fallback?.motherNameBn || ''),
+    rollNumber: String(d.rollNumber || fallback?.rollNumber || ''),
+    section: String(d.section || fallback?.section || 'A'),
+    studentAvatarUrl: String(d.studentAvatarUrl || fallback?.studentAvatarUrl || ''),
+    subjects: Array.isArray(d.subjects)
+      ? d.subjects
+      : Array.isArray(fallback?.subjects)
+        ? fallback.subjects
+        : [],
+    totalMarks: Number(d.totalMarks ?? fallback?.totalMarks ?? 0),
+    obtainedTotal: Number(d.obtainedTotal ?? fallback?.obtainedTotal ?? 0),
+    gpa: Number(d.gpa ?? fallback?.gpa ?? 0),
+    letterGrade: String(d.letterGrade || fallback?.letterGrade || 'F'),
+    meritRank: typeof d.meritRank === 'number' ? d.meritRank : fallback?.meritRank,
+    classTotalStudents:
+      typeof d.classTotalStudents === 'number'
+        ? d.classTotalStudents
+        : fallback?.classTotalStudents,
+    schoolName: String(
+      d.schoolName || fallback?.schoolName || 'Council Collegiate School and College'
+    ),
+    schoolNameBn: String(
+      d.schoolNameBn || fallback?.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
+    ),
+    eiin: '',
+    schoolCode: String(d.schoolCode || fallback?.schoolCode || '491957'),
+    emisCode: String(d.emisCode || fallback?.emisCode || '0070240143'),
+    establishedYear: String(d.establishedYear || fallback?.establishedYear || '2024'),
+    address: String(
+      d.address || fallback?.address || 'Council Bazar, Ranishankail, Thakurgaon'
+    ),
+    schoolLogoUrl: String(d.schoolLogoUrl || fallback?.schoolLogoUrl || ''),
+    classTeacherName: String(d.classTeacherName || fallback?.classTeacherName || ''),
+    classTeacherSignature: String(
+      d.classTeacherSignature || fallback?.classTeacherSignature || ''
+    ),
+    headteacherName: 'Md. Sohel Rana',
+    headteacherNameBn: String(d.headteacherNameBn || fallback?.headteacherNameBn || 'মোঃ সোহেল রানা'),
+    headteacherSignature: String(
+      d.headteacherSignature || fallback?.headteacherSignature || ''
+    ),
+  };
+}
+
+function sortMarksheetRecords(
+  records: MarksheetVerificationRecord[],
+  order: 'roll' | 'merit'
+): MarksheetVerificationRecord[] {
+  const compareRoll = (a?: string, b?: string) => {
+    const na = Number(String(a || '').replace(/\D+/g, ''));
+    const nb = Number(String(b || '').replace(/\D+/g, ''));
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return String(a || '').localeCompare(String(b || ''));
+  };
+
+  return [...records].sort((a, b) => {
+    if (order === 'merit') {
+      const rA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
+      const rB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
+      if (rA !== rB) return rA - rB;
+      const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
+      if (totDiff !== 0) return totDiff;
+    }
+    return compareRoll(a.rollNumber, b.rollNumber);
+  });
 }
 
 interface StandalonePrintDocViewProps {
@@ -105,8 +193,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [docState, setDocState] = useState<ResolvedPrintDocState | null>(null);
+  const [bulkOrder, setBulkOrder] = useState<'roll' | 'merit'>(route.order || 'roll');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [qrReadyCount, setQrReadyCount] = useState(0);
   const autoPrintTriggeredRef = useRef(false);
+  const stageRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -160,14 +251,129 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
         const decoded = decodePrintPayloadFromUrlParam<Record<string, unknown>>(route.encodedData);
 
-        // 2. MarkSheet (?printDoc=marksheet&studentId=...&exam=...&year=...&rid=...&d=...)
+        // 2A. Bulk All-Class MarkSheets (?bulkMarksheet=true&class=...&exam=...&year=...&order=roll|merit&rids=...)
+        if (route.type === 'bulk_marksheet') {
+          const targetClass = route.className || String(decoded?.className || '').trim();
+          const targetExam = route.exam || String(decoded?.examName || '').trim();
+          const targetYear = route.year || String(decoded?.year || '').trim();
+          const initialOrder: 'roll' | 'merit' =
+            route.order === 'merit' || decoded?.order === 'merit' ? 'merit' : 'roll';
+
+          const byKey = new Map<string, MarksheetVerificationRecord>();
+
+          // First seed from compact URL payload if present
+          if (decoded && Array.isArray(decoded.records)) {
+            for (const item of decoded.records) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = hydrateMarksheetFromSnapshotDoc(
+                String((item as Record<string, unknown>).id || ''),
+                item as Record<string, unknown>
+              );
+              const key = rec.id || rec.studentId || `${rec.rollNumber}_${rec.studentName}`;
+              if (key) byKey.set(key, rec);
+            }
+          }
+
+          // Second try server API (/api/marksheets/bulk) for full records with photos & signatures
+          if (targetClass) {
+            try {
+              const sp = new URLSearchParams({
+                class: targetClass,
+                ...(targetExam ? { exam: targetExam } : {}),
+                ...(targetYear ? { year: targetYear } : {}),
+                order: initialOrder,
+              });
+              const resp = await fetch(`/api/marksheets/bulk?${sp.toString()}`, {
+                cache: 'no-store',
+              });
+              if (resp.ok) {
+                const json = (await resp.json()) as {
+                  marksheets?: MarksheetVerificationRecord[];
+                };
+                if (Array.isArray(json?.marksheets)) {
+                  for (const m of json.marksheets) {
+                    const key = m.id || m.studentId || `${m.rollNumber}_${m.studentName}`;
+                    if (key) {
+                      const prev = byKey.get(key);
+                      byKey.set(key, prev ? { ...prev, ...m } : m);
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Static host (GitHub Pages) or offline — proceed with Firestore snapshots
+            }
+          }
+
+          // Third hydrate every rid from public Firestore marksheetSnapshots/{rid} (works on GitHub Pages with no login!)
+          const ridsToFetch = Array.from(
+            new Set([
+              ...(route.rids || []),
+              ...Array.from(byKey.values())
+                .map((r) => r.id)
+                .filter((id) => Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id))),
+            ])
+          ).slice(0, 120);
+
+          if (ridsToFetch.length > 0) {
+            const snapResults = await Promise.all(
+              ridsToFetch.map(async (rid) => {
+                try {
+                  const snap = await getDoc(doc(db, 'marksheetSnapshots', rid));
+                  return snap.exists()
+                    ? { id: snap.id, data: snap.data() as Record<string, unknown> }
+                    : null;
+                } catch {
+                  return null;
+                }
+              })
+            );
+            for (const item of snapResults) {
+              if (!item) continue;
+              const prev = byKey.get(item.id);
+              const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data, prev);
+              byKey.set(item.id, hydrated);
+            }
+          }
+
+          const allRecords = sortMarksheetRecords(Array.from(byKey.values()), initialOrder);
+          if (allRecords.length === 0) {
+            throw new Error(
+              'No class MarkSheets were found for this link. Please open "Download All Class Marksheets (PDF)" from the MarkSheets page.'
+            );
+          }
+
+          const resolvedClass = targetClass || allRecords[0].className || 'Class';
+          const resolvedExam = targetExam || allRecords[0].examName || 'Examination';
+          const safeSlug = sanitizeDownloadFilename(
+            `All_Marksheets_Class_${resolvedClass}_${resolvedExam}`,
+            'All_Class_Marksheets'
+          );
+
+          if (!active) return;
+          setBulkOrder(initialOrder);
+          setQrReadyCount(0);
+          setDocState({
+            title: `Class ${resolvedClass} MarkSheets — ${resolvedExam} (${allRecords.length} Students)`,
+            filename: `${safeSlug}.pdf`,
+            orientation: 'portrait',
+            pageImages: [],
+            marksheetRecords: allRecords,
+            isBulkMarksheet: true,
+          });
+          return;
+        }
+
+        // 2B. Single Student MarkSheet (?singleMarksheet=true&studentId=...&exam=...&year=...&rid=...&d=...)
         if (route.type === 'marksheet') {
           let record: MarksheetVerificationRecord | null =
             decoded && decoded.record && typeof decoded.record === 'object'
-              ? (decoded.record as MarksheetVerificationRecord)
+              ? hydrateMarksheetFromSnapshotDoc(
+                  String((decoded.record as Record<string, unknown>).id || route.rid || ''),
+                  decoded.record as Record<string, unknown>
+                )
               : null;
 
-          // Attempt to enrich with full photo & headteacher signature from public verification API or Firestore snapshot
           const hasStudent = Boolean(route.studentId && /^[a-zA-Z0-9_-]{1,128}$/.test(route.studentId));
           const hasRid = Boolean(route.rid && /^[a-zA-Z0-9_-]{1,128}$/.test(route.rid));
 
@@ -181,7 +387,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                     ...(hasRid && route.rid ? { rid: route.rid } : {}),
                   }).toString()}`
                 : `/api/marksheets/verify/${encodeURIComponent(route.rid || '')}`;
-              const resp = await fetch(apiUrl);
+              const resp = await fetch(apiUrl, { cache: 'no-store' });
               if (resp.ok) {
                 const json = (await resp.json()) as { marksheet?: MarksheetVerificationRecord };
                 if (json?.marksheet) {
@@ -189,7 +395,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 }
               }
             } catch {
-              // Static host (GitHub Pages) or offline — continue to Firestore/local fallback
+              // Static host (GitHub Pages) or offline — continue to Firestore fallback
             }
           }
 
@@ -204,65 +410,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             try {
               const snap = await getDoc(doc(db, 'marksheetSnapshots', snapshotLookupId));
               if (snap.exists()) {
-                const d = snap.data() as Record<string, unknown>;
-                const hydrated: MarksheetVerificationRecord = {
-                  ...(record || {}),
-                  id: snap.id,
-                  schoolId: String(d.schoolId || record?.schoolId || 'ccs-school-app-v2'),
-                  examName: String(d.examName || record?.examName || ''),
-                  session: String(d.session || record?.session || '2026'),
-                  className: String(d.className || record?.className || ''),
-                  studentId: String(d.studentId || record?.studentId || ''),
-                  studentName: String(d.studentName || record?.studentName || ''),
-                  studentNameBn: String(d.studentNameBn || record?.studentNameBn || ''),
-                  fatherName: String(d.fatherName || record?.fatherName || ''),
-                  fatherNameBn: String(d.fatherNameBn || record?.fatherNameBn || ''),
-                  motherName: String(d.motherName || record?.motherName || ''),
-                  motherNameBn: String(d.motherNameBn || record?.motherNameBn || ''),
-                  rollNumber: String(d.rollNumber || record?.rollNumber || ''),
-                  section: String(d.section || record?.section || 'A'),
-                  studentAvatarUrl: String(d.studentAvatarUrl || record?.studentAvatarUrl || ''),
-                  subjects: Array.isArray(d.subjects)
-                    ? d.subjects
-                    : Array.isArray(record?.subjects)
-                      ? record.subjects
-                      : [],
-                  totalMarks: Number(d.totalMarks ?? record?.totalMarks ?? 0),
-                  obtainedTotal: Number(d.obtainedTotal ?? record?.obtainedTotal ?? 0),
-                  gpa: Number(d.gpa ?? record?.gpa ?? 0),
-                  letterGrade: String(d.letterGrade || record?.letterGrade || 'F'),
-                  meritRank:
-                    typeof d.meritRank === 'number' ? d.meritRank : record?.meritRank,
-                  classTotalStudents:
-                    typeof d.classTotalStudents === 'number'
-                      ? d.classTotalStudents
-                      : record?.classTotalStudents,
-                  schoolName: String(
-                    d.schoolName || record?.schoolName || 'Council Collegiate School and College'
-                  ),
-                  schoolNameBn: String(
-                    d.schoolNameBn || record?.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
-                  ),
-                  eiin: '',
-                  schoolCode: String(d.schoolCode || record?.schoolCode || '491957'),
-                  emisCode: String(d.emisCode || record?.emisCode || '0070240143'),
-                  establishedYear: String(d.establishedYear || record?.establishedYear || '2024'),
-                  address: String(
-                    d.address || record?.address || 'Council Bazar, Ranishankail, Thakurgaon'
-                  ),
-                  schoolLogoUrl: String(d.schoolLogoUrl || record?.schoolLogoUrl || ''),
-                  classTeacherName: String(d.classTeacherName || record?.classTeacherName || ''),
-                  headteacherName: String(
-                    d.headteacherName || record?.headteacherName || 'Md. Sohel Rana'
-                  ),
-                  headteacherNameBn: String(
-                    d.headteacherNameBn || record?.headteacherNameBn || 'মোঃ সোহেল রানা'
-                  ),
-                  headteacherSignature: String(
-                    d.headteacherSignature || record?.headteacherSignature || ''
-                  ),
-                };
-                record = hydrated;
+                record = hydrateMarksheetFromSnapshotDoc(
+                  snap.id,
+                  snap.data() as Record<string, unknown>,
+                  record
+                );
               }
             } catch {
               // Ignore Firestore offline/permission errors; encoded URL payload is still valid
@@ -273,18 +425,17 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             throw new Error('MarkSheet data was not found for this print link.');
           }
 
-          const renderedPng = await renderMarksheetToPngDataUrl(record, 'en');
-          if (!isSafeRenderedImageDataUrl(renderedPng)) {
-            throw new Error('Failed to render MarkSheet document.');
-          }
           const safeRoll = sanitizeDownloadFilename(record.rollNumber || 'Roll', 'Roll');
           const safeStudent = sanitizeDownloadFilename(record.studentName || 'Student', 'Student');
           if (!active) return;
+          setQrReadyCount(0);
           setDocState({
             title: `MarkSheet — ${record.studentName || 'Student'}`,
             filename: `Marksheet_${safeRoll}_${safeStudent}.pdf`,
             orientation: 'portrait',
-            pageImages: [renderedPng],
+            pageImages: [],
+            marksheetRecords: [record],
+            isBulkMarksheet: false,
           });
           return;
         }
@@ -525,9 +676,17 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
     };
   }, [route]);
 
-  // Apply clean full-screen print isolation classes & trigger automatic window.print() once ready
+  const orderedMarksheets =
+    docState?.marksheetRecords && docState.marksheetRecords.length > 0
+      ? sortMarksheetRecords(docState.marksheetRecords, bulkOrder)
+      : [];
+
+  const totalRenderedPages =
+    orderedMarksheets.length > 0 ? orderedMarksheets.length : docState?.pageImages.length || 0;
+
+  // Apply clean full-screen print isolation classes & auto-trigger window.print() once all images & QR codes finish loading
   useEffect(() => {
-    if (!docState || docState.pageImages.length === 0) return;
+    if (!docState || totalRenderedPages === 0) return;
 
     const prevTitle = document.title;
     const cleanTitle = docState.filename.replace(/\.pdf$/i, '') || docState.title;
@@ -544,20 +703,61 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       document.body.classList.remove('pdf-print-landscape');
     }
 
-    let timer: number | null = null;
-    if (route.autoprint && !autoPrintTriggeredRef.current) {
-      autoPrintTriggeredRef.current = true;
-      timer = window.setTimeout(() => {
+    let cancelled = false;
+    let fallbackTimer: number | null = null;
+
+    const triggerAutoPrint = async () => {
+      if (!route.autoprint || autoPrintTriggeredRef.current) return;
+
+      // For HTML MarkSheet pages, wait until all QR codes have generated (or fallback timer fires)
+      if (orderedMarksheets.length > 0 && qrReadyCount < orderedMarksheets.length) {
+        fallbackTimer = window.setTimeout(() => {
+          if (cancelled || autoPrintTriggeredRef.current) return;
+          autoPrintTriggeredRef.current = true;
+          try {
+            window.print();
+          } catch {
+            // User can tap the floating "Save as PDF / Print All" button manually
+          }
+        }, 2200);
+        return;
+      }
+
+      // Wait for all <img> tags inside the print stage to finish loading (or settle on fallback)
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const imgs = Array.from(stageEl.querySelectorAll('img'));
+        await Promise.race([
+          Promise.all(
+            imgs.map((img) => {
+              if (img.complete) return Promise.resolve();
+              return new Promise<void>((resolve) => {
+                img.addEventListener('load', () => resolve(), { once: true });
+                img.addEventListener('error', () => resolve(), { once: true });
+              });
+            })
+          ),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+        ]);
+      }
+
+      if (cancelled || autoPrintTriggeredRef.current) return;
+      fallbackTimer = window.setTimeout(() => {
+        if (cancelled || autoPrintTriggeredRef.current) return;
+        autoPrintTriggeredRef.current = true;
         try {
           window.print();
         } catch {
-          // User can tap the floating "Save as PDF / Print" button manually
+          // User can tap the floating "Save as PDF / Print All" button manually
         }
-      }, 500);
-    }
+      }, 350);
+    };
+
+    void triggerAutoPrint();
 
     return () => {
-      if (timer !== null) window.clearTimeout(timer);
+      cancelled = true;
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
       document.body.classList.remove('pdf-print-preview-active', 'pdf-print-landscape');
       try {
         document.title = prevTitle;
@@ -565,7 +765,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
         // Ignore restore failure
       }
     };
-  }, [docState, route.autoprint]);
+  }, [docState, orderedMarksheets.length, qrReadyCount, route.autoprint, totalRenderedPages]);
 
   const handleManualPrint = () => {
     try {
@@ -591,6 +791,25 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
     setDownloadingPdf(true);
     try {
+      if (orderedMarksheets.length > 0 && stageRef.current) {
+        const pageNodes = Array.from(
+          stageRef.current.querySelectorAll<HTMLElement>('[data-bulk-marksheet-page="true"]')
+        );
+        if (pageNodes.length > 0) {
+          await downloadPDF(
+            { elements: pageNodes, orientation: 'portrait', marginMm: 4 },
+            docState.filename,
+            {
+              minCaptureWidth: 794,
+              containerPaddingPx: 0,
+              scale: 2,
+              dialogTitle: docState.title,
+            }
+          );
+          return;
+        }
+      }
+
       const orient = docState.orientation === 'landscape' ? 'l' : 'p';
       const pdf = new jsPDF(orient, 'mm', 'a4');
       const pageW = pdf.internal.pageSize.getWidth();
@@ -624,7 +843,6 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
       pdf.save(docState.filename);
     } catch {
-      // Fallback to native browser Save as PDF print dialog
       handleManualPrint();
     } finally {
       setDownloadingPdf(false);
@@ -636,9 +854,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       <div className="min-h-screen w-full bg-white flex flex-col items-center justify-center p-6 gap-3">
         <Loader2 className="w-9 h-9 animate-spin text-[#1877F2]" />
         <p className="text-sm font-bold text-[#050505]">Preparing Official A4 Document...</p>
-        <p className="text-xs text-[#65676B]">
-          Council Collegiate School and College
-        </p>
+        <p className="text-xs text-[#65676B]">Council Collegiate School and College</p>
       </div>
     );
   }
@@ -660,12 +876,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   }
 
   const isLandscape = docState.orientation === 'landscape';
+  const isBulk = Boolean(docState.isBulkMarksheet && orderedMarksheets.length > 0);
+  const logoFallback = resolveSchoolLogoUrl('') || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
 
   return (
-    <div
-      id="pdf-print-preview-root"
-      className="min-h-screen w-full bg-white flex flex-col"
-    >
+    <div id="pdf-print-preview-root" className="min-h-screen w-full bg-white flex flex-col">
       {/* Prominent Floating Action Bar (Automatically hidden during window.print() via .no-print) */}
       <header className="no-print sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-6 py-3 shadow-sm">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 flex-wrap">
@@ -676,22 +891,37 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 {docState.title}
               </h1>
               <span className="px-2 py-0.5 rounded bg-[#E7F3FF] text-[#1877F2] text-[10px] font-extrabold uppercase tracking-wide shrink-0">
-                A4 {isLandscape ? 'Landscape' : 'Portrait'}
+                A4 {isLandscape ? 'Landscape' : 'Portrait'} · {totalRenderedPages}{' '}
+                {totalRenderedPages === 1 ? 'Page' : 'Pages'}
               </span>
             </div>
             <p className="text-[11px] text-[#65676B] mt-0.5">
-              Tap <strong className="text-[#050505]">Download / Print PDF</strong> to save as PDF in your browser, or press &amp; hold the document image below to save it to your Gallery.
+              {isBulk
+                ? '1 student MarkSheet per A4 page. Tap "Save as PDF / Print All" and select "Save as PDF" in your browser.'
+                : 'Tap "Download / Print PDF" to save as PDF in your browser, or use "Save PDF File".'}
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {isBulk && (
+              <select
+                aria-label="MarkSheet page order"
+                value={bulkOrder}
+                onChange={(e) => setBulkOrder(e.target.value === 'merit' ? 'merit' : 'roll')}
+                className="min-h-[42px] px-3 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#050505]"
+              >
+                <option value="roll">Order: Roll No.</option>
+                <option value="merit">Order: Merit Position</option>
+              </select>
+            )}
+
             <button
               type="button"
               onClick={handleManualPrint}
               className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm"
             >
               <Printer className="w-4 h-4" />
-              Download / Print PDF
+              {isBulk ? 'Save as PDF / Print All' : 'Download / Print PDF'}
             </button>
 
             {docState.directServerPdfUrl ? (
@@ -715,30 +945,44 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 ) : (
                   <Download className="w-4 h-4" />
                 )}
-                {downloadingPdf ? 'Saving...' : 'Save PDF File'}
+                {downloadingPdf ? 'Preparing PDF...' : 'Save PDF File'}
               </button>
             )}
           </div>
         </div>
       </header>
 
-      {/* Clean Full-Screen White A4 Document Stage */}
-      <main className="pdf-print-scroll-stage flex-1 w-full bg-white py-4 px-2 sm:p-6 flex flex-col items-center gap-4">
-        {docState.pageImages.map((imgSrc, idx) => (
-          <div
-            key={idx}
-            className={`pdf-print-page bg-white border border-slate-200 shadow-md ${
-              isLandscape ? 'w-full max-w-[1122px]' : 'w-full max-w-[794px]'
-            }`}
-          >
-            <img
-              src={imgSrc}
-              alt={`${docState.title} - Page ${idx + 1}`}
-              draggable
-              className="w-full h-auto block pointer-events-auto select-auto [-webkit-touch-callout:default] [-webkit-user-select:auto]"
-            />
-          </div>
-        ))}
+      {/* Clean Full-Screen White A4 Document Stage (794px per page, page-break-after: always) */}
+      <main
+        ref={stageRef}
+        className="pdf-print-scroll-stage flex-1 w-full bg-slate-100 print:bg-white py-5 px-2 sm:p-6 print:p-0 flex flex-col items-center gap-6 print:gap-0 overflow-x-auto"
+      >
+        {orderedMarksheets.length > 0
+          ? orderedMarksheets.map((rec, idx) => (
+              <PrintableMarksheetSheet
+                key={`${rec.id || rec.studentId || idx}`}
+                record={rec}
+                schoolLogoFallback={logoFallback}
+                pageNumber={idx + 1}
+                totalPages={orderedMarksheets.length}
+                onQrReady={() => setQrReadyCount((c) => c + 1)}
+              />
+            ))
+          : docState.pageImages.map((imgSrc, idx) => (
+              <div
+                key={idx}
+                className={`pdf-print-page bg-white border border-slate-200 shadow-md ${
+                  isLandscape ? 'w-full max-w-[1122px]' : 'w-full max-w-[794px]'
+                }`}
+              >
+                <img
+                  src={imgSrc}
+                  alt={`${docState.title} - Page ${idx + 1}`}
+                  draggable
+                  className="w-full h-auto block pointer-events-auto select-auto [-webkit-touch-callout:default] [-webkit-user-select:auto]"
+                />
+              </div>
+            ))}
       </main>
     </div>
   );

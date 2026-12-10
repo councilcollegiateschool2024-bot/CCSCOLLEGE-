@@ -310,7 +310,8 @@ service cloud.firestore {
           'phoneCode', 'phoneNumber', 'normalizedPhone', 'address',
           'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
           'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
-          'bloodGroup', 'dateOfBirth', 'gender', 'status', 'admissionType', 'admissionYear',
+          'bloodGroup', 'dateOfBirth', 'gender', 'status', 'leftDate', 'leftReason',
+          'admissionType', 'admissionYear',
           'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee',
           'monthlyDiscountType', 'monthlyDiscountValue', 'monthlyDiscountNote', 'includeAdmissionFee',
           'extraDues', 'qrCodeValue', 'schoolId', 'ownerId',
@@ -321,7 +322,7 @@ service cloud.firestore {
         && data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 30
         && data.guardianName is string && data.guardianName.size() >= 1 && data.guardianName.size() <= 120
         && data.normalizedPhone is string && data.normalizedPhone.size() >= 6 && data.normalizedPhone.size() <= 32
-        && data.status in ['active', 'promoted', 'alumni']
+        && data.status in ['active', 'promoted', 'alumni', 'left']
         && data.schoolId == 'ccs_main'
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.createdAt is timestamp
@@ -348,6 +349,8 @@ service cloud.firestore {
         && isValidOptionalString(data, 'bloodGroup', 10)
         && isValidOptionalString(data, 'dateOfBirth', 24)
         && isValidOptionalString(data, 'gender', 20)
+        && isValidOptionalString(data, 'leftDate', 24)
+        && isValidOptionalString(data, 'leftReason', 240)
         && (!('admissionType' in data) || (data.admissionType is string && data.admissionType in ['new_admission', 'regular']))
         && isValidOptionalString(data, 'admissionYear', 16)
         && isValidOptionalBool(data, 'dafEnabled')
@@ -940,6 +943,33 @@ service cloud.firestore {
         && isValidOptionalString(data, 'notes', 300);
     }
 
+    function isValidSchoolExpense(data) {
+      return data.keys().hasAll([
+          'category', 'title', 'expenseDate', 'amount', 'paymentMethod',
+          'recordedBy', 'recordedByName', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'category', 'title', 'recipientName', 'staffId', 'periodMonth',
+          'expenseDate', 'amount', 'paymentMethod', 'notes', 'linkedSalaryId',
+          'recordedBy', 'recordedByName', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && data.category in ['teacher_salary', 'voucher', 'school_rent']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 16
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.paymentMethod in ['Cash', 'bKash', 'Nagad', 'Bank']
+        && data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120
+        && data.schoolId == 'ccs_main'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidOptionalString(data, 'recipientName', 120)
+        && isValidOptionalString(data, 'staffId', 128)
+        && isValidOptionalString(data, 'periodMonth', 32)
+        && isValidOptionalString(data, 'notes', 300)
+        && isValidOptionalString(data, 'linkedSalaryId', 128);
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -1088,8 +1118,10 @@ service cloud.firestore {
             'phoneCode', 'phoneNumber', 'normalizedPhone', 'address',
             'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
             'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
-            'bloodGroup', 'dateOfBirth', 'gender', 'status', 'admissionType', 'admissionYear',
-            'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee', 'includeAdmissionFee',
+            'bloodGroup', 'dateOfBirth', 'gender', 'status', 'leftDate', 'leftReason',
+            'admissionType', 'admissionYear',
+            'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee',
+            'monthlyDiscountType', 'monthlyDiscountValue', 'monthlyDiscountNote', 'includeAdmissionFee',
             'extraDues', 'qrCodeValue', 'updatedAt'
           ])) ||
           (isTeacherOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1377,8 +1409,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['feeType', 'month', 'amount', 'paymentMethod', 'notes', 'updatedAt'])
-        && isHeadteacher();
-      allow delete: if isVerified() && isValidId(feeId) && isHeadteacher();
+        && isStrictAdmin();
+      allow delete: if isVerified() && isValidId(feeId) && isStrictAdmin();
     }
 
     // 11. Leave Management (Days & Hours Reports; Permanent Delete on Reject)
@@ -1680,6 +1712,35 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isVerified() && isValidId(salaryId) && isAdmin();
+    }
+
+    // 19. Economic Account School Expenses (Teacher Salary, Voucher, School Rent)
+    match /schoolExpenses/{expenseId} {
+      allow get: if isVerified()
+        && isValidId(expenseId)
+        && (isAdmin() || isAccountant());
+      allow list: if isVerified()
+        && resource.data.schoolId == 'ccs_main'
+        && (isAdmin() || isAccountant());
+      allow create: if isVerified()
+        && isValidId(expenseId)
+        && isValidSchoolExpense(incoming())
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || isAccountant());
+      allow update: if isVerified()
+        && isValidId(expenseId)
+        && isValidSchoolExpense(incoming())
+        && incoming().recordedBy == existing().recordedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'title', 'recipientName', 'staffId', 'periodMonth',
+          'expenseDate', 'amount', 'paymentMethod', 'notes', 'updatedAt'
+        ])
+        && (isAdmin() || isAccountant());
+      allow delete: if isVerified() && isValidId(expenseId) && isAdmin();
     }
   }
 }

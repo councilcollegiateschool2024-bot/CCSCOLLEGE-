@@ -809,6 +809,7 @@ interface SchoolDbState {
   results: Array<Record<string, unknown>>;
   fees: Array<Record<string, unknown>>;
   teacherSalaries: Array<Record<string, unknown>>;
+  schoolExpenses: Array<Record<string, unknown>>;
   leaves: Array<Record<string, unknown>>;
   certificates: Array<Record<string, unknown>>;
   notifications: Array<Record<string, unknown>>;
@@ -1159,6 +1160,7 @@ function createInitialSeedState(): SchoolDbState {
     results: [],
     fees: [],
     teacherSalaries: [],
+    schoolExpenses: [],
     leaves: [],
     certificates: [],
     notifications: [],
@@ -1255,6 +1257,24 @@ function ensurePermanentCoreAccounts(state: SchoolDbState): boolean {
     }
   }
 
+  const isBlockedTabassumServer = (val?: unknown): boolean => {
+    const s = String(val || '').trim().toLowerCase();
+    return Boolean(s && (s.includes('tabassum') || s.includes('তাবাসসুম') || s.includes('তাবাচ্ছুম')));
+  };
+
+  // Permanently purge any stale Mst Tabassum Akter entries from staff/users/headteacher attendance
+  const beforeStaffLen = state.staff.length;
+  state.staff = state.staff.filter(
+    (s) => !isBlockedTabassumServer(s.fullName) && !isBlockedTabassumServer(s.fullNameBn)
+  );
+  if (state.staff.length !== beforeStaffLen) modified = true;
+
+  const beforeUsersLen = state.users.length;
+  state.users = state.users.filter(
+    (u) => !isBlockedTabassumServer(u.fullName) && !isBlockedTabassumServer(u.fullNameBn)
+  );
+  if (state.users.length !== beforeUsersLen) modified = true;
+
   // Safety invariant: always ensure at least one active approved Headteacher exists in the system
   if (countApprovedHeadteachers(state.users) === 0) {
     const fallbackHt =
@@ -1269,12 +1289,23 @@ function ensurePermanentCoreAccounts(state: SchoolDbState): boolean {
   }
 
   const currentHt = state.users.find((u) => u.role === 'headteacher' && u.status === 'approved');
+  const safeHtName =
+    currentHt && !isBlockedTabassumServer(currentHt.fullName) ? currentHt.fullName : 'Md Sohel Rana';
+  const safeHtNameBn =
+    currentHt && !isBlockedTabassumServer(currentHt.fullNameBn)
+      ? currentHt.fullNameBn || 'মোঃ সোহেল রানা'
+      : 'মোঃ সোহেল রানা';
+
   if (
-    currentHt &&
-    (!state.settings.headteacherName ||
-      state.settings.headteacherName === 'Headteacher, CCS&C')
+    !state.settings.headteacherName ||
+    state.settings.headteacherName === 'Headteacher, CCS&C' ||
+    isBlockedTabassumServer(state.settings.headteacherName)
   ) {
-    state.settings.headteacherName = currentHt.fullName;
+    state.settings.headteacherName = safeHtName;
+    modified = true;
+  }
+  if (!state.settings.headteacherNameBn || isBlockedTabassumServer(state.settings.headteacherNameBn)) {
+    state.settings.headteacherNameBn = safeHtNameBn;
     modified = true;
   }
 
@@ -1362,7 +1393,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
   // 2. Sync active Students directory records -> Guardian/Student login accounts
   for (const stu of state.students) {
     const status = String(stu.status || 'active');
-    if (status === 'alumni') continue;
+    if (status === 'alumni' || status === 'left') continue;
     const rawNorm = String(stu.normalizedPhone || '').trim();
     const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
     const rawLocal = String(stu.phoneNumber || '').trim();
@@ -2058,6 +2089,7 @@ function loadDb(): SchoolDbState {
       results: Array.isArray(parsed.results) ? parsed.results : [],
       fees: Array.isArray(parsed.fees) ? parsed.fees : [],
       teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
+      schoolExpenses: Array.isArray(parsed.schoolExpenses) ? parsed.schoolExpenses : [],
       leaves: Array.isArray(parsed.leaves) ? parsed.leaves : [],
       certificates: Array.isArray(parsed.certificates) ? parsed.certificates : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : seed.notifications,
@@ -2856,6 +2888,9 @@ function buildApiRouter(): express.Router {
     const salariesRestored = cleanArray(parsed.teacherSalaries, 'sal', 15000);
     if (salariesRestored) dbState.teacherSalaries = salariesRestored;
 
+    const expensesRestored = cleanArray(parsed.schoolExpenses, 'exp', 15000);
+    if (expensesRestored) dbState.schoolExpenses = expensesRestored;
+
     const leavesRestored = cleanArray(parsed.leaves, 'leave', 3000);
     if (leavesRestored) dbState.leaves = leavesRestored;
 
@@ -3256,6 +3291,7 @@ function buildApiRouter(): express.Router {
     const inStudentDirectory = dbState.students.some(
       (s) =>
         String(s.status || 'active') !== 'alumni' &&
+        String(s.status || 'active') !== 'left' &&
         isSamePhoneServer(
           s.normalizedPhone ||
             normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
@@ -4262,6 +4298,7 @@ function buildApiRouter(): express.Router {
         results: ownResults,
         fees: ownFees,
         teacherSalaries: [],
+        schoolExpenses: [],
         leaves: [],
         certificates: ownCertificates,
         notifications: ownNotifications,
@@ -4351,6 +4388,7 @@ function buildApiRouter(): express.Router {
       results: dbState.results,
       fees: scopedFees,
       teacherSalaries: scopedTeacherSalaries,
+      schoolExpenses: canViewSchoolFees ? dbState.schoolExpenses : [],
       leaves: dbState.leaves,
       certificates: dbState.certificates,
       notifications: scopedNotifications,
@@ -4545,6 +4583,100 @@ function buildApiRouter(): express.Router {
     res.json({
       ok: true,
       marksheet: buildSanitizedMarksheetPayload(result as Record<string, unknown>),
+    });
+  });
+
+  // 6B-1b. Bulk Class MarkSheet Lookup for Standalone All-Class Print Route
+  router.get('/marksheets/bulk', (req: Request, res: Response) => {
+    const className = String(req.query.class || req.query.className || '').trim();
+    const exam = String(req.query.exam || req.query.examId || '').trim();
+    const year = String(req.query.year || req.query.session || '').trim();
+    const order = String(req.query.order || 'roll').trim().toLowerCase() === 'merit' ? 'merit' : 'roll';
+
+    if (!className || className.length > 60) {
+      res.status(400).json({ error: 'Valid class parameter is required.' });
+      return;
+    }
+
+    const normClass = (v: unknown) =>
+      String(v || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^class\s+/i, '');
+
+    const normExamKey = (v: unknown) => {
+      const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+      if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+      if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+      if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+      if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+      return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+    };
+
+    const extractYr = (ex: unknown, sess: unknown) => {
+      const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+      if (m1) return m1[1];
+      const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+      if (m2) return m2[1];
+      return '';
+    };
+
+    const targetClassNorm = normClass(className);
+    const targetExamKey = exam ? normExamKey(exam) : '';
+    const targetYr = year ? year.match(/\b(20\d{2})\b/)?.[1] || year : '';
+
+    const studentById = new Map<string, Record<string, unknown>>();
+    for (const s of dbState.students) {
+      studentById.set(String(s.id), s as Record<string, unknown>);
+    }
+
+    const matchedRaw = dbState.results.filter((r) => {
+      if (normClass(r.className) !== targetClassNorm) return false;
+      if (targetExamKey && normExamKey(r.examName) !== targetExamKey) {
+        const rawLower = String(r.examName || '').trim().toLowerCase();
+        if (!rawLower.includes(exam.toLowerCase())) return false;
+      }
+      if (targetYr) {
+        const rYr = extractYr(r.examName, r.session);
+        if (rYr && rYr !== targetYr) return false;
+      }
+      const linkedStu = studentById.get(String(r.studentId || ''));
+      if (linkedStu && linkedStu.status && String(linkedStu.status).toLowerCase() !== 'active') {
+        return false;
+      }
+      return true;
+    });
+
+    const sanitized = matchedRaw.map((r) =>
+      buildSanitizedMarksheetPayload(r as Record<string, unknown>)
+    );
+
+    const compareRoll = (a: unknown, b: unknown) => {
+      const na = Number(String(a || '').replace(/\D+/g, ''));
+      const nb = Number(String(b || '').replace(/\D+/g, ''));
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+      return String(a || '').localeCompare(String(b || ''));
+    };
+
+    sanitized.sort((a, b) => {
+      if (order === 'merit') {
+        const rankA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
+        const rankB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+        const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
+        if (totDiff !== 0) return totDiff;
+      }
+      return compareRoll(a.rollNumber, b.rollNumber);
+    });
+
+    res.json({
+      ok: true,
+      className,
+      examName: exam,
+      year: targetYr || year,
+      order,
+      marksheets: sanitized,
     });
   });
 
@@ -5363,14 +5495,18 @@ function buildApiRouter(): express.Router {
             }
             if (typeof payload.signatureDataUrl === 'string') {
               user.signatureDataUrl = payload.signatureDataUrl.slice(0, 180000);
-              if (isHeadteacher(user)) {
+              if (isHeadteacher(user) && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(user.fullName || '')) {
                 dbState.settings.headteacherSignature = user.signatureDataUrl;
                 dbState.settings.headteacherName = user.fullName;
-                if (user.fullNameBn) dbState.settings.headteacherNameBn = user.fullNameBn;
+                if (user.fullNameBn && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(user.fullNameBn)) {
+                  dbState.settings.headteacherNameBn = user.fullNameBn;
+                }
               }
-            } else if (isHeadteacher(user)) {
+            } else if (isHeadteacher(user) && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(user.fullName || '')) {
               dbState.settings.headteacherName = user.fullName;
-              if (user.fullNameBn) dbState.settings.headteacherNameBn = user.fullNameBn;
+              if (user.fullNameBn && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(user.fullNameBn)) {
+                dbState.settings.headteacherNameBn = user.fullNameBn;
+              }
             }
           }
 
@@ -5655,9 +5791,11 @@ function buildApiRouter(): express.Router {
             );
           }
 
-          if (nextRole === 'headteacher' && nextStatus === 'approved') {
+          if (nextRole === 'headteacher' && nextStatus === 'approved' && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(target.fullName || '')) {
             dbState.settings.headteacherName = target.fullName;
-            if (target.fullNameBn) dbState.settings.headteacherNameBn = target.fullNameBn;
+            if (target.fullNameBn && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(target.fullNameBn)) {
+              dbState.settings.headteacherNameBn = target.fullNameBn;
+            }
             if (typeof payload.signatureDataUrl === 'string') {
               dbState.settings.headteacherSignature = target.signatureDataUrl || '';
             } else if (target.signatureDataUrl) {
@@ -5795,7 +5933,9 @@ function buildApiRouter(): express.Router {
           }
           target.updatedAt = nowIso;
 
-          dbState.settings.headteacherName = target.fullName;
+          if (!/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(target.fullName || '')) {
+            dbState.settings.headteacherName = target.fullName;
+          }
           dbState.settings.headteacherSignature = target.signatureDataUrl || '';
           dbState.settings.updatedBy = user.uid;
           dbState.settings.updatedAt = nowIso;
@@ -6123,8 +6263,30 @@ function buildApiRouter(): express.Router {
             cleanStuPatch.admissionYear = patch.admissionYear.trim().slice(0, 16);
           }
 
-          // Strictly restrict DAF / DMF discount fee edits to Admin or Headteacher
+          // Strictly restrict DAF / DMF discount fee edits and Left School status/date transitions to Admin or Headteacher
           if (isAdminOrAbove(user)) {
+            if ('status' in patch && typeof patch.status === 'string') {
+              const nextStatus = patch.status.trim();
+              if (['active', 'promoted', 'alumni', 'left'].includes(nextStatus)) {
+                cleanStuPatch.status = nextStatus;
+                if (nextStatus === 'active') {
+                  if (!('leftDate' in patch)) cleanStuPatch.leftDate = '';
+                  if (!('leftReason' in patch)) cleanStuPatch.leftReason = '';
+                }
+              }
+            }
+            if ('leftDate' in patch) {
+              cleanStuPatch.leftDate =
+                patch.leftDate === null || patch.leftDate === undefined
+                  ? ''
+                  : String(patch.leftDate).trim().slice(0, 24);
+            }
+            if ('leftReason' in patch) {
+              cleanStuPatch.leftReason =
+                patch.leftReason === null || patch.leftReason === undefined
+                  ? ''
+                  : String(patch.leftReason).trim().slice(0, 240);
+            }
             if ('dafEnabled' in patch) {
               cleanStuPatch.dafEnabled = Boolean(patch.dafEnabled);
             }
@@ -6763,7 +6925,9 @@ function buildApiRouter(): express.Router {
                 linkedUser.role = cleanPatch.roleType as UserRole;
                 if (linkedUser.role === 'headteacher') {
                   linkedUser.status = 'approved';
-                  dbState.settings.headteacherName = linkedUser.fullName;
+                  if (!/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(linkedUser.fullName || '')) {
+                    dbState.settings.headteacherName = linkedUser.fullName;
+                  }
                 }
               }
             }
@@ -6773,9 +6937,15 @@ function buildApiRouter(): express.Router {
               linkedUser.phoneCode = code;
               linkedUser.phoneNumber = newNorm.startsWith(code) ? newNorm.slice(code.length) : linkedUser.phoneNumber;
             }
-            if (linkedUser.role === 'headteacher' && linkedUser.status === 'approved') {
+            if (
+              linkedUser.role === 'headteacher' &&
+              linkedUser.status === 'approved' &&
+              !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(linkedUser.fullName || '')
+            ) {
               dbState.settings.headteacherName = linkedUser.fullName;
-              if (linkedUser.fullNameBn) dbState.settings.headteacherNameBn = linkedUser.fullNameBn;
+              if (linkedUser.fullNameBn && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(linkedUser.fullNameBn)) {
+                dbState.settings.headteacherNameBn = linkedUser.fullNameBn;
+              }
               if (typeof cleanPatch.signatureDataUrl === 'string') {
                 dbState.settings.headteacherSignature = cleanPatch.signatureDataUrl;
               }
@@ -7149,7 +7319,7 @@ function buildApiRouter(): express.Router {
           let markedCount = 0;
 
           for (const s of dbState.students) {
-            if (s.status === 'alumni') continue;
+            if (s.status === 'alumni' || s.status === 'left') continue;
             const sId = String(s.id || '').trim();
             if (!sId) continue;
             const docId = buildAttendanceDocIdServer(today, sId);
@@ -7624,7 +7794,7 @@ function buildApiRouter(): express.Router {
           }
 
           const classCount = dbState.students.filter(
-            (s) => s.status !== 'alumni' && s.className === adm.appliedClass
+            (s) => s.status !== 'alumni' && s.status !== 'left' && s.className === adm.appliedClass
           ).length;
           const assignedSection = String(payload.section || 'A').trim().slice(0, 20) || 'A';
           const assignedSession =
@@ -7637,6 +7807,7 @@ function buildApiRouter(): express.Router {
           const duplicateRoll = dbState.students.find(
             (s) =>
               s.status !== 'alumni' &&
+              s.status !== 'left' &&
               s.className === adm.appliedClass &&
               String(s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
               (!s.session ||
@@ -8891,8 +9062,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'collectFee': {
-          if (!isAdminOrAbove(user)) {
-            res.status(403).json({ error: 'Fee collection requires Headteacher or Admin authorization.' });
+          if (!isHeadteacher(user)) {
+            res.status(403).json({ error: 'Fee collection is strictly restricted to the Headteacher.' });
             return;
           }
           const amount = Number(payload.amount || 0);
@@ -8966,8 +9137,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'updateFee': {
-          if (!isHeadteacher(user)) {
-            res.status(403).json({ error: 'Only the Headteacher can edit fee entries.' });
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin is authorized to edit Money Receipts.' });
             return;
           }
           const feeId = String(payload.feeId || '').trim();
@@ -9007,8 +9178,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteFee': {
-          if (!isHeadteacher(user)) {
-            res.status(403).json({ error: 'Only the Headteacher can delete fee entries.' });
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin is authorized to delete Money Receipts.' });
             return;
           }
           const feeId = String(payload.feeId || '').trim();
@@ -9460,6 +9631,7 @@ function buildApiRouter(): express.Router {
           }
           if (isAdminOrAbove(user)) {
             mergeMissing(dbState.teacherSalaries, payload.teacherSalaries);
+            mergeMissing(dbState.schoolExpenses, payload.schoolExpenses);
           }
 
           if (restoredCount > 0) {
@@ -9565,6 +9737,117 @@ function buildApiRouter(): express.Router {
           if (exists) {
             dbState.teacherSalaries = dbState.teacherSalaries.filter((s) => String(s.id) !== salaryId);
             recordServerDeletion(salaryId);
+            saveDb();
+          }
+          res.json({ ok: true });
+          return;
+        }
+
+        case 'addSchoolExpense': {
+          if (!isAdminOrAbove(user) && user.role !== 'accountant') {
+            res.status(403).json({ error: 'Only Admin, Headteacher, or Accountant can record school expenses.' });
+            return;
+          }
+          const rawCategory = String(payload.category || 'voucher');
+          const category =
+            rawCategory === 'teacher_salary' || rawCategory === 'school_rent'
+              ? rawCategory
+              : 'voucher';
+          const parsedAmount = Number(payload.amount ?? 0);
+          const amount = Number.isFinite(parsedAmount)
+            ? Math.max(0, Math.min(10000000, Math.round(parsedAmount)))
+            : 0;
+          if (amount <= 0) {
+            res.status(400).json({ error: 'Expense amount must be greater than 0.' });
+            return;
+          }
+          const rawMethod = String(payload.paymentMethod || 'Cash');
+          const paymentMethod = ['Cash', 'bKash', 'Nagad', 'Bank'].includes(rawMethod)
+            ? rawMethod
+            : 'Cash';
+          const title = String(payload.title || 'School Expense').trim().slice(0, 160) || 'School Expense';
+          const expenseDate = String(payload.expenseDate || getTodayISO()).trim().slice(0, 16);
+          const id = generateId('exp');
+          const rec = {
+            id,
+            category,
+            title,
+            recipientName: String(payload.recipientName || '').trim().slice(0, 120),
+            staffId: String(payload.staffId || '').trim().slice(0, 128),
+            periodMonth: String(payload.periodMonth || '').trim().slice(0, 32),
+            expenseDate,
+            amount,
+            paymentMethod,
+            notes: String(payload.notes || '').trim().slice(0, 300),
+            linkedSalaryId: String(payload.linkedSalaryId || '').trim().slice(0, 128),
+            recordedBy: user.uid,
+            recordedByName: user.fullName.slice(0, 120),
+            schoolId: SCHOOL_ID,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          dbState.schoolExpenses.unshift(rec);
+          saveDb();
+          res.json({ ok: true, id, record: rec });
+          return;
+        }
+
+        case 'updateSchoolExpense': {
+          if (!isAdminOrAbove(user) && user.role !== 'accountant') {
+            res.status(403).json({ error: 'Only Admin, Headteacher, or Accountant can update school expenses.' });
+            return;
+          }
+          const expenseId = String(payload.expenseId || '').trim();
+          const idx = dbState.schoolExpenses.findIndex((e) => String(e.id) === expenseId);
+          if (idx < 0) {
+            res.status(404).json({ error: 'Expense record not found.' });
+            return;
+          }
+          const cur = dbState.schoolExpenses[idx];
+          const updated = {
+            ...cur,
+            ...(payload.category && ['teacher_salary', 'voucher', 'school_rent'].includes(String(payload.category))
+              ? { category: String(payload.category) }
+              : {}),
+            ...(payload.title !== undefined
+              ? { title: String(payload.title || 'School Expense').trim().slice(0, 160) || 'School Expense' }
+              : {}),
+            ...(payload.recipientName !== undefined
+              ? { recipientName: String(payload.recipientName || '').trim().slice(0, 120) }
+              : {}),
+            ...(payload.periodMonth !== undefined
+              ? { periodMonth: String(payload.periodMonth || '').trim().slice(0, 32) }
+              : {}),
+            ...(payload.expenseDate !== undefined
+              ? { expenseDate: String(payload.expenseDate || getTodayISO()).trim().slice(0, 16) }
+              : {}),
+            ...(payload.amount !== undefined
+              ? { amount: Math.max(1, Math.min(10000000, Math.round(Number(payload.amount) || 0))) }
+              : {}),
+            ...(payload.paymentMethod && ['Cash', 'bKash', 'Nagad', 'Bank'].includes(String(payload.paymentMethod))
+              ? { paymentMethod: String(payload.paymentMethod) }
+              : {}),
+            ...(payload.notes !== undefined
+              ? { notes: String(payload.notes || '').trim().slice(0, 300) }
+              : {}),
+            updatedAt: nowIso,
+          };
+          dbState.schoolExpenses[idx] = updated;
+          saveDb();
+          res.json({ ok: true, record: updated });
+          return;
+        }
+
+        case 'deleteSchoolExpense': {
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Only Admin or Headteacher can delete school expense records.' });
+            return;
+          }
+          const expenseId = String(payload.expenseId || '').trim();
+          const exists = dbState.schoolExpenses.some((e) => String(e.id) === expenseId);
+          if (exists) {
+            dbState.schoolExpenses = dbState.schoolExpenses.filter((e) => String(e.id) !== expenseId);
+            recordServerDeletion(expenseId);
             saveDb();
           }
           res.json({ ok: true });

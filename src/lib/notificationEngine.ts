@@ -104,7 +104,7 @@ function inferDefaultActionTab(
     case 'admission':
       return 'admission';
     case 'fee':
-      return 'fees';
+      return 'economic_account';
     case 'attendance':
       return 'attendance';
     case 'leave':
@@ -328,10 +328,26 @@ export function isNotificationSeenByUser(
   return Boolean(n.isRead);
 }
 
+export function isAbsenceAlertNotification(n: NotificationRecord): boolean {
+  const cat = String(n.category || n.type || '').toLowerCase();
+  if (cat !== 'attendance') return false;
+  if (n.alarmType === 'consecutive_late_person' || n.alarmType === 'consecutive_late_management') {
+    return false;
+  }
+  const combined = `${String(n.title || '')} ${String(n.message || '')}`;
+  if (/bypass present/i.test(combined)) return false;
+  return /\babsent\b|অনুপস্থিত/i.test(combined);
+}
+
 export function isNotificationVisibleToUser(
   n: NotificationRecord,
   ctx: NotificationVisibilityContext
 ): boolean {
+  // Absence alerts are disabled from bell/in-app notifications (tracked only in Attendance Reports & Absence Call List)
+  if (isAbsenceAlertNotification(n)) {
+    return false;
+  }
+
   const uid = String(ctx.userId || '').trim();
   const phone = String(ctx.normalizedPhone || '').trim();
 

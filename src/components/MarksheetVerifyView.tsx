@@ -31,6 +31,8 @@ import {
   normalizeOfficialSchoolAddress,
   resolveOfficialSubject,
   resolveSchoolLogoUrl,
+  sanitizeHeadteacherName,
+  sanitizeHeadteacherNameBn,
 } from '../lib/utils';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
@@ -221,8 +223,8 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               establishedYear: String(d.establishedYear || '2024'),
               address: normalizeOfficialSchoolAddress(String(d.address || '')),
               schoolLogoUrl: resolveSchoolLogoUrl(String(d.schoolLogoUrl || '')),
-              headteacherName: String(d.headteacherName || ''),
-              headteacherNameBn: String(d.headteacherNameBn || ''),
+              headteacherName: sanitizeHeadteacherName(String(d.headteacherName || '')),
+              headteacherNameBn: sanitizeHeadteacherNameBn(String(d.headteacherNameBn || '')),
               headteacherSignature: String(d.headteacherSignature || ''),
               classTeacherName: String(d.classTeacherName || ''),
               classTeacherNameBn: String(d.classTeacherNameBn || ''),

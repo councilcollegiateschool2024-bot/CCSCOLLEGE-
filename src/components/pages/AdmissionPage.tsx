@@ -45,6 +45,7 @@ import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import { downloadUniversalDataUrl } from '../../lib/universalDownload';
 import {
   formatTimestamp,
+  formatTitleCaseName,
   getOfficialPrintableMeta,
   isImageFileCandidate,
   optimizeProfilePhotoFile,
@@ -1175,9 +1176,15 @@ export const AdmissionPage: React.FC = () => {
                     required
                     value={form.applicantName}
                     onChange={(e) => {
-                      setForm((p) => ({ ...p, applicantName: e.target.value }));
+                      setForm((p) => ({
+                        ...p,
+                        applicantName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }));
                       clearFieldError('applicantName');
                     }}
+                    onBlur={() =>
+                      setForm((p) => ({ ...p, applicantName: formatTitleCaseName(p.applicantName) }))
+                    }
                     placeholder={tx(language, 'e.g. Mst. Tasnim Akter', 'যেমন: Mst. Tasnim Akter')}
                     className={inputBase('applicantName')}
                   />
@@ -1365,9 +1372,15 @@ export const AdmissionPage: React.FC = () => {
                     required
                     value={form.fatherName}
                     onChange={(e) => {
-                      setForm((p) => ({ ...p, fatherName: e.target.value }));
+                      setForm((p) => ({
+                        ...p,
+                        fatherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }));
                       clearFieldError('fatherName');
                     }}
+                    onBlur={() =>
+                      setForm((p) => ({ ...p, fatherName: formatTitleCaseName(p.fatherName) }))
+                    }
                     placeholder={tx(language, 'e.g. Md. Abdur Rahman', 'যেমন: Md. Abdur Rahman')}
                     className={inputBase('fatherName')}
                   />
@@ -1413,9 +1426,15 @@ export const AdmissionPage: React.FC = () => {
                     required
                     value={form.motherName}
                     onChange={(e) => {
-                      setForm((p) => ({ ...p, motherName: e.target.value }));
+                      setForm((p) => ({
+                        ...p,
+                        motherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }));
                       clearFieldError('motherName');
                     }}
+                    onBlur={() =>
+                      setForm((p) => ({ ...p, motherName: formatTitleCaseName(p.motherName) }))
+                    }
                     placeholder={tx(language, 'e.g. Mst. Salma Khatun', 'যেমন: Mst. Salma Khatun')}
                     className={inputBase('motherName')}
                   />
@@ -1563,9 +1582,15 @@ export const AdmissionPage: React.FC = () => {
                       required
                       value={form.guardianName}
                       onChange={(e) => {
-                        setForm((p) => ({ ...p, guardianName: e.target.value }));
+                        setForm((p) => ({
+                          ...p,
+                          guardianName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                        }));
                         clearFieldError('guardianName');
                       }}
+                      onBlur={() =>
+                        setForm((p) => ({ ...p, guardianName: formatTitleCaseName(p.guardianName) }))
+                      }
                       placeholder={tx(
                         language,
                         'Enter full name of guardian',
@@ -2176,7 +2201,13 @@ export const AdmissionPage: React.FC = () => {
                     required
                     value={reviewForm.applicantName}
                     onChange={(e) =>
-                      setReviewForm((p) => ({ ...p, applicantName: e.target.value }))
+                      setReviewForm((p) => ({
+                        ...p,
+                        applicantName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() =>
+                      setReviewForm((p) => ({ ...p, applicantName: formatTitleCaseName(p.applicantName) }))
                     }
                     className={`w-full h-10 px-3 rounded-xl text-sm ${
                       isReviewFieldFlagged('applicantName')
@@ -2224,7 +2255,15 @@ export const AdmissionPage: React.FC = () => {
                   <input
                     type="text"
                     value={reviewForm.fatherName}
-                    onChange={(e) => setReviewForm((p) => ({ ...p, fatherName: e.target.value }))}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({
+                        ...p,
+                        fatherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() =>
+                      setReviewForm((p) => ({ ...p, fatherName: formatTitleCaseName(p.fatherName) }))
+                    }
                     className={`w-full h-10 px-3 rounded-xl text-sm ${
                       isReviewFieldFlagged('fatherName')
                         ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 font-semibold'
@@ -2264,7 +2303,15 @@ export const AdmissionPage: React.FC = () => {
                   <input
                     type="text"
                     value={reviewForm.motherName}
-                    onChange={(e) => setReviewForm((p) => ({ ...p, motherName: e.target.value }))}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({
+                        ...p,
+                        motherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() =>
+                      setReviewForm((p) => ({ ...p, motherName: formatTitleCaseName(p.motherName) }))
+                    }
                     className={`w-full h-10 px-3 rounded-xl text-sm ${
                       isReviewFieldFlagged('motherName')
                         ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 font-semibold'
@@ -2371,7 +2418,15 @@ export const AdmissionPage: React.FC = () => {
                   <input
                     type="text"
                     value={reviewForm.guardianName}
-                    onChange={(e) => setReviewForm((p) => ({ ...p, guardianName: e.target.value }))}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({
+                        ...p,
+                        guardianName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() =>
+                      setReviewForm((p) => ({ ...p, guardianName: formatTitleCaseName(p.guardianName) }))
+                    }
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>

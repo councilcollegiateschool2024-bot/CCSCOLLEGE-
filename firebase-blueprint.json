@@ -152,7 +152,9 @@
         "bloodGroup": { "type": "string", "maxLength": 10 },
         "dateOfBirth": { "type": "string", "maxLength": 24 },
         "gender": { "type": "string", "maxLength": 20 },
-        "status": { "type": "string", "enum": ["active", "promoted", "alumni"] },
+        "status": { "type": "string", "enum": ["active", "promoted", "alumni", "left"] },
+        "leftDate": { "type": "string", "maxLength": 24, "description": "YYYY-MM-DD date when student left school (freezes monthly tuition accrual)" },
+        "leftReason": { "type": "string", "maxLength": 240, "description": "Optional note or reason recorded when marking student as Left School" },
         "admissionType": { "type": "string", "enum": ["new_admission", "regular"], "description": "Whether student is a New Admission (Admission Fee applies for admissionYear) or Regular/Promoted Student (Admission Fee is 0)" },
         "admissionYear": { "type": "string", "maxLength": 16, "description": "Education Year (e.g. 2026) when student was enrolled as a New Admission" },
         "dafEnabled": { "type": "boolean", "description": "Whether Discount Admission Fee (DAF) is enabled for this student" },
@@ -638,6 +640,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["staffId", "staffName", "type", "salaryMonth", "amount", "paymentMethod", "paymentDate", "recordedBy", "recordedByName", "schoolId", "createdAt", "updatedAt"]
+    },
+    "SchoolExpense": {
+      "title": "SchoolExpense",
+      "description": "Economic Account school expense entry (Teacher Salary, Voucher, or School Rent) managed by Admin, Headteacher, or Accountant",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["teacher_salary", "voucher", "school_rent"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "periodMonth": { "type": "string", "maxLength": 32 },
+        "expenseDate": { "type": "string", "maxLength": 16 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "bKash", "Nagad", "Bank"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "linkedSalaryId": { "type": "string", "maxLength": 128 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "schoolId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "title", "expenseDate", "amount", "paymentMethod", "recordedBy", "recordedByName", "schoolId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -712,6 +737,10 @@
     "/teacherSalaries/{salaryId}": {
       "schema": { "$ref": "#/entities/TeacherSalary" },
       "description": "Teacher and staff monthly salary payments, dues, and advance adjustments managed by Admin/Headteacher"
+    },
+    "/schoolExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SchoolExpense" },
+      "description": "Economic Account school expenses (Teacher Salary, Voucher, School Rent) managed by Admin, Headteacher, and Accountant"
     }
   }
 }

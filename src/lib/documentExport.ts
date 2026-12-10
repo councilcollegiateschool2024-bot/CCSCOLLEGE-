@@ -1,4 +1,10 @@
-import type { CertificateRecord, FeeReceiptRecord, SchoolSettings, StudentRecord } from '../types';
+import type {
+  CertificateRecord,
+  EconomicMoneyReceiptData,
+  FeeReceiptRecord,
+  SchoolSettings,
+  StudentRecord,
+} from '../types';
 import { fmtDigits, localizeClassName, type AppLang } from './i18n';
 import {
   formatDateDMY,
@@ -1470,6 +1476,477 @@ export async function renderFeeReceiptToPdfDataUrl(params: {
   localizedPaymentMethod: string;
 }): Promise<{ pdfDataUrl: string; pngDataUrl: string }> {
   const pngDataUrl = await renderFeeReceiptToPngDataUrl(params);
+  if (!pngDataUrl) {
+    return { pdfDataUrl: '', pngDataUrl: '' };
+  }
+  const pdfDataUrl = await renderImageDataUrlToA4PdfDataUrl(pngDataUrl, 'portrait');
+  return { pdfDataUrl, pngDataUrl };
+}
+
+/**
+ * Renders a multi-item Economic Account Money Receipt (Received Copy) as a high-res PNG.
+ */
+export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
+  receipt: EconomicMoneyReceiptData;
+  settings: SchoolSettings;
+  schoolLogoUrl: string;
+  language: AppLang;
+}): Promise<string> {
+  const { receipt, settings, schoolLogoUrl, language } = params;
+  const meta = getOfficialPrintableMeta(settings);
+  const items = Array.isArray(receipt.items) && receipt.items.length > 0 ? receipt.items : [];
+  const rowHeight = 46;
+  const tableRowsH = Math.max(1, items.length) * rowHeight;
+  const W = 1100;
+  const H = Math.max(880, 620 + tableRowsH + (receipt.notes ? 44 : 0));
+  const margin = 52;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Clean white background
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, W, H);
+
+  // Double institutional border
+  ctx.strokeStyle = '#0B3B8C';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(20, 20, W - 40, H - 40);
+  ctx.strokeStyle = '#D4A017';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(30, 30, W - 60, H - 60);
+
+  const [logoImg, sigImg] = await Promise.all([
+    loadCanvasImage(resolveSchoolLogoUrl(schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),
+    loadCanvasImage(settings.headteacherSignature),
+  ]);
+
+  // Top codes bar
+  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#334155';
+  ctx.textAlign = 'left';
+  ctx.fillText(`School Code: ${settings.schoolCode || '491957'}`, margin, 56);
+  ctx.textAlign = 'right';
+  ctx.fillText(`EMIS Code: ${settings.emisCode || '0070240143'}`, W - margin, 56);
+
+  // School Logo
+  if (logoImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(margin + 46, 118, 40, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(logoImg, margin + 6, 78, 80, 80);
+    ctx.restore();
+    ctx.strokeStyle = '#D4A017';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(margin + 46, 118, 40, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // School Title & Address
+  const headerMaxW = W - margin * 2 - 365;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0B3B8C';
+  ctx.font = '800 25px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    meta.primaryName || 'Council Collegiate School and College',
+    margin + 104,
+    102,
+    headerMaxW
+  );
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    meta.locationLine || 'Council Bazar, Ranishankail, Thakurgaon | ESTD-2024',
+    margin + 104,
+    126,
+    headerMaxW
+  );
+
+  ctx.fillStyle = '#0F766E';
+  ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    language === 'bn' ? 'অর্থনৈতিক হিসাব — ফি আদায়ের রসিদ' : 'Economic Account — Official Fee Receipt',
+    margin + 104,
+    148,
+    headerMaxW
+  );
+
+  // Right Received Copy Badge
+  ctx.fillStyle = '#059669';
+  ctx.beginPath();
+  ctx.roundRect(W - margin - 256, 74, 256, 40, 9);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.font = '800 14.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    language === 'bn' ? 'মানি রসিদ (রিসিভড কপি)' : 'MONEY RECEIPT (RECEIVED COPY)',
+    W - margin - 128,
+    99
+  );
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    `${language === 'bn' ? 'রসিদ নং:' : 'Receipt No:'} ${fmtDigits(receipt.receiptNo, language)}`,
+    W - margin,
+    136
+  );
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    `${language === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateDMY(receipt.date, language)}`,
+    W - margin,
+    157
+  );
+
+  // Header divider
+  ctx.strokeStyle = '#0B3B8C';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(margin, 178);
+  ctx.lineTo(W - margin, 178);
+  ctx.stroke();
+
+  // Student info card
+  const infoX = margin;
+  const infoY = 198;
+  const infoW = W - margin * 2;
+  const infoH = 116;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(infoX, infoY, infoW, infoH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  const col1X = infoX + 24;
+  const col2X = infoX + infoW * 0.52;
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(language === 'bn' ? 'শিক্ষার্থীর নাম' : 'Student Name', col1X, infoY + 28);
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '800 19px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(receipt.studentName, col1X, infoY + 52, infoW * 0.46);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(language === 'bn' ? 'শ্রেণি ও রোল' : 'Class & Roll', col2X, infoY + 28);
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 18px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    `${localizeClassName(receipt.className, language)}  |  ${language === 'bn' ? 'রোল' : 'Roll'}: ${
+      receipt.rollNumber ? fmtDigits(receipt.rollNumber, language) : '—'
+    }`,
+    col2X,
+    infoY + 52,
+    infoW * 0.44
+  );
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(language === 'bn' ? 'শিক্ষাবর্ষ / সেশন' : 'Session / Year', col1X, infoY + 84);
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(fmtDigits(receipt.session || settings.academicSession, language), col1X + 122, infoY + 84);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(language === 'bn' ? 'পেমেন্ট মাধ্যম' : 'Payment Method', col2X, infoY + 84);
+  ctx.fillStyle = '#047857';
+  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(receipt.paymentMethod || 'Cash', col2X + 132, infoY + 84);
+
+  // Itemized Fee Table
+  const tableX = margin;
+  const tableY = infoY + infoH + 22;
+  const tableW = W - margin * 2;
+  const headerH = 42;
+
+  ctx.fillStyle = '#0B3B8C';
+  ctx.beginPath();
+  ctx.roundRect(tableX, tableY, tableW, headerH, [8, 8, 0, 0]);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 14px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(language === 'bn' ? 'ক্রমিক' : 'SL', tableX + 18, tableY + 26);
+  ctx.fillText(language === 'bn' ? 'ফির বিবরণ' : 'Fee Description', tableX + 86, tableY + 26);
+  ctx.fillText(language === 'bn' ? 'সময়কাল / মাস' : 'Period / Month', tableX + 540, tableY + 26);
+  ctx.textAlign = 'right';
+  ctx.fillText(language === 'bn' ? 'পরিমাণ (৳)' : 'Amount (৳)', tableX + tableW - 22, tableY + 26);
+
+  let cursorY = tableY + headerH;
+  items.forEach((item, idx) => {
+    ctx.fillStyle = idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
+    ctx.fillRect(tableX, cursorY, tableW, rowHeight);
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tableX, cursorY, tableW, rowHeight);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(fmtDigits(String(idx + 1).padStart(2, '0'), language), tableX + 18, cursorY + 29);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '700 15.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(item.label, tableX + 86, cursorY + 29, 430);
+
+    ctx.fillStyle = '#64748B';
+    ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(
+      fmtDigits(item.month || receipt.session || settings.academicSession, language),
+      tableX + 540,
+      cursorY + 29,
+      200
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#047857';
+    ctx.font = '800 16px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(
+      `৳${fmtDigits(Math.round(item.amount).toLocaleString(), language)}`,
+      tableX + tableW - 22,
+      cursorY + 29
+    );
+
+    cursorY += rowHeight;
+  });
+
+  // Total Paid Row
+  const totalRowH = 52;
+  ctx.fillStyle = '#ECFDF5';
+  ctx.fillRect(tableX, cursorY, tableW, totalRowH);
+  ctx.strokeStyle = '#059669';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(tableX, cursorY, tableW, totalRowH);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#065F46';
+  ctx.font = '800 17px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    language === 'bn' ? 'মোট পরিশোধিত (এই রসিদে)' : 'TOTAL PAID (THIS RECEIPT)',
+    tableX + 20,
+    cursorY + 32
+  );
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#047857';
+  ctx.font = '800 22px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    `৳${fmtDigits(Math.round(receipt.totalPaid).toLocaleString(), language)}`,
+    tableX + tableW - 22,
+    cursorY + 33
+  );
+
+  cursorY += totalRowH + 20;
+
+  // Prominent 4-Item Summary Box:
+  // 1. Total Yearly Fee | 2. Current Paid (এখন জমা) | 3. Total Paid (মোট জমা) | 4. Remaining Due (বাকি)
+  const cardGap = 12;
+  const cardW = (tableW - cardGap * 3) / 4;
+  const cardH = 82;
+  const cumulativePaidVal =
+    typeof receipt.cumulativeTotalPaid === 'number' && Number.isFinite(receipt.cumulativeTotalPaid)
+      ? receipt.cumulativeTotalPaid
+      : Math.max(receipt.totalPaid, Math.max(0, receipt.totalPayable - receipt.remainingDue));
+
+  const summaryCards = [
+    {
+      label: language === 'bn' ? 'মোট বার্ষিক ফি' : 'Total Yearly Fee',
+      sub: language === 'bn' ? 'Total Yearly Fee' : 'বার্ষিক মোট ফি',
+      value: `৳${fmtDigits(Math.round(receipt.totalPayable).toLocaleString(), language)}`,
+      bg: '#F8FAFC',
+      border: '#CBD5E1',
+      color: '#0F172A',
+    },
+    {
+      label: 'Current Paid (এখন জমা)',
+      sub: language === 'bn' ? 'এই রসিদে জমা' : 'Paid Now',
+      value: `৳${fmtDigits(Math.round(receipt.totalPaid).toLocaleString(), language)}`,
+      bg: '#ECFDF5',
+      border: '#34D399',
+      color: '#047857',
+    },
+    {
+      label: 'Total Paid (মোট জমা)',
+      sub: language === 'bn' ? 'সর্বমোট জমা' : 'Cumulative Paid',
+      value: `৳${fmtDigits(Math.round(cumulativePaidVal).toLocaleString(), language)}`,
+      bg: '#EFF6FF',
+      border: '#93C5FD',
+      color: '#1D4ED8',
+    },
+    {
+      label: 'Remaining Due (বাকি)',
+      sub: language === 'bn' ? 'অবশিষ্ট বকেয়া' : 'Balance Due',
+      value: `৳${fmtDigits(Math.round(receipt.remainingDue).toLocaleString(), language)}`,
+      bg: receipt.remainingDue > 0 ? '#FFF1F2' : '#ECFDF5',
+      border: receipt.remainingDue > 0 ? '#FDA4AF' : '#6EE7B7',
+      color: receipt.remainingDue > 0 ? '#BE123C' : '#047857',
+    },
+  ];
+
+  summaryCards.forEach((sc, idx) => {
+    const cx = tableX + idx * (cardW + cardGap);
+    ctx.fillStyle = sc.bg;
+    ctx.strokeStyle = sc.border;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(cx, cursorY, cardW, cardH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#334155';
+    ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.label, cx + cardW / 2, cursorY + 24, cardW - 12);
+
+    ctx.fillStyle = sc.color;
+    ctx.font = '800 20px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.value, cx + cardW / 2, cursorY + 54, cardW - 12);
+
+    ctx.fillStyle = '#64748B';
+    ctx.font = '600 10.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.sub, cx + cardW / 2, cursorY + 72, cardW - 12);
+  });
+
+  cursorY += cardH + 12;
+
+  // Live Accrued Monthly Balance Status Strip (Due / Paid Clear / Advance)
+  if (receipt.balanceStatus) {
+    const statusText =
+      receipt.balanceStatus === 'due'
+        ? `${language === 'bn' ? 'চলতি হিসাব স্থিতি:' : 'Current Monthly Status:'} Due: ৳${fmtDigits(
+            Math.round(receipt.accruedDueAmount || 0).toLocaleString(),
+            language
+          )}${
+            receipt.accruedPayable !== undefined
+              ? ` (${language === 'bn' ? 'এখন পর্যন্ত প্রদেয়' : 'Accrued Payable'}: ৳${fmtDigits(
+                  Math.round(receipt.accruedPayable).toLocaleString(),
+                  language
+                )})`
+              : ''
+          }`
+        : receipt.balanceStatus === 'advance'
+          ? `${language === 'bn' ? 'চলতি হিসাব স্থিতি:' : 'Current Monthly Status:'} Advance: ৳${fmtDigits(
+              Math.round(receipt.advanceAmount || 0).toLocaleString(),
+              language
+            )} (${language === 'bn' ? 'পরবর্তী মাসে সমন্বয় হবে' : 'Auto-carried to upcoming months'})`
+          : `${language === 'bn' ? 'চলতি হিসাব স্থিতি:' : 'Current Monthly Status:'} Paid (Clear)`;
+
+    const stripBg =
+      receipt.balanceStatus === 'due'
+        ? '#FFF1F2'
+        : receipt.balanceStatus === 'advance'
+          ? '#EFF6FF'
+          : '#ECFDF5';
+    const stripBorder =
+      receipt.balanceStatus === 'due'
+        ? '#FDA4AF'
+        : receipt.balanceStatus === 'advance'
+          ? '#93C5FD'
+          : '#6EE7B7';
+    const stripColor =
+      receipt.balanceStatus === 'due'
+        ? '#BE123C'
+        : receipt.balanceStatus === 'advance'
+          ? '#1D4ED8'
+          : '#047857';
+
+    ctx.fillStyle = stripBg;
+    ctx.strokeStyle = stripBorder;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(tableX, cursorY, tableW, 34, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = stripColor;
+    ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(statusText, tableX + tableW / 2, cursorY + 21, tableW - 20);
+    cursorY += 44;
+  } else {
+    cursorY += 6;
+  }
+
+  if (receipt.notes) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(
+      `${language === 'bn' ? 'মন্তব্য:' : 'Note:'} ${receipt.notes}`,
+      tableX + 4,
+      cursorY + 14,
+      tableW - 8
+    );
+  }
+
+  // Footer Signatures
+  const sigY = H - 96;
+  const colSigX = margin + 125;
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(colSigX - 110, sigY);
+  ctx.lineTo(colSigX + 110, sigY);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(receipt.collectedByName || 'Accounts Office', colSigX, sigY - 10);
+  ctx.fillStyle = '#475569';
+  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(language === 'bn' ? 'সংগ্রহকারী / হিসাবরক্ষক' : 'Collected By / Accounts', colSigX, sigY + 24);
+
+  const htX = W - margin - 140;
+  const htName = getLocalizedHeadteacherName(settings) || 'Md Sohel Rana';
+  if (sigImg) {
+    ctx.drawImage(sigImg, htX - 75, sigY - 56, 150, 48);
+  } else {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#0B3B8C';
+    ctx.font = 'italic 18px Georgia, serif';
+    ctx.fillText(htName, htX, sigY - 12);
+  }
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(htX - 120, sigY);
+  ctx.lineTo(htX + 120, sigY);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillText(`${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${htName}`, htX, sigY + 24);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Renders a multi-item Economic Account Money Receipt directly as an A4 PDF data URL.
+ */
+export async function renderEconomicMoneyReceiptToPdfDataUrl(params: {
+  receipt: EconomicMoneyReceiptData;
+  settings: SchoolSettings;
+  schoolLogoUrl: string;
+  language: AppLang;
+}): Promise<{ pdfDataUrl: string; pngDataUrl: string }> {
+  const pngDataUrl = await renderEconomicMoneyReceiptToPngDataUrl(params);
   if (!pngDataUrl) {
     return { pdfDataUrl: '', pngDataUrl: '' };
   }

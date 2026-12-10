@@ -30,6 +30,7 @@ export interface ParsedSchoolBackup {
   results?: Array<Record<string, unknown>>;
   fees?: Array<Record<string, unknown>>;
   teacherSalaries?: Array<Record<string, unknown>>;
+  schoolExpenses?: Array<Record<string, unknown>>;
   leaves?: Array<Record<string, unknown>>;
   certificates?: Array<Record<string, unknown>>;
   notifications?: Array<Record<string, unknown>>;
@@ -132,6 +133,7 @@ export function backupHasMeaningfulRecords(parsed: ParsedSchoolBackup): boolean 
     parsed.results,
     parsed.fees,
     parsed.teacherSalaries,
+    parsed.schoolExpenses,
     parsed.leaves,
     parsed.certificates,
   ];
@@ -305,6 +307,7 @@ export function parseBackupSnapshot(rawText: string): ParsedSchoolBackup {
     'results',
     'fees',
     'teacherSalaries',
+    'schoolExpenses',
     'leaves',
     'certificates',
     'notifications',

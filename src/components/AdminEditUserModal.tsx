@@ -27,12 +27,15 @@ import { useSchool } from '../context/SchoolContext';
 import { localizeClassName, localizeRole, tx } from '../lib/i18n';
 import { findLinkedStaffForUser } from '../lib/performance';
 import {
+  extractEducationYear,
   findLinkedStudentsForProfile,
+  formatTitleCaseName,
   hasNonEnglishNameChars,
   isImageFileCandidate,
   isValidEnglishName,
   optimizeProfilePhotoFile,
   parseSmartPhoneInput,
+  toTitleCase,
 } from '../lib/utils';
 import {
   CLASS_LIST,
@@ -62,6 +65,8 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   onClose,
 }) => {
   const {
+    effectiveRole,
+    settings,
     language,
     users,
     students,
@@ -71,6 +76,8 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     updateStaff,
     pushToast,
   } = useSchool();
+
+  const canManageDueFee = ['headteacher', 'admin', 'accountant'].includes(effectiveRole);
 
   const resolvedLinkedStudent = useMemo(() => {
     if (student) return student;
@@ -123,6 +130,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [studentClass, setStudentClass] = useState<string>(CLASS_LIST[0]);
   const [studentSection, setStudentSection] = useState('A');
   const [studentRoll, setStudentRoll] = useState('');
+  const [previousDueAmount, setPreviousDueAmount] = useState('');
+  const [previousDueNote, setPreviousDueNote] = useState('');
+  const [initialDueAmount, setInitialDueAmount] = useState(0);
+  const [initialDueNote, setInitialDueNote] = useState('');
 
   // Teacher / Headteacher / Admin fields (NO Designation!)
   const [email, setEmail] = useState('');
@@ -191,6 +202,27 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setStudentSection(resolvedLinkedStudent?.section || 'A');
     setStudentRoll(user?.studentRoll || resolvedLinkedStudent?.rollNumber || '');
 
+    const targetEduYear = extractEducationYear(
+      resolvedLinkedStudent?.session || settings.academicSession
+    );
+    const activeYearDues = (resolvedLinkedStudent?.extraDues || []).filter(
+      (d) => !d.educationYear || extractEducationYear(d.educationYear) === targetEduYear
+    );
+    const existingDueTotal = activeYearDues.reduce(
+      (sum, d) => sum + Math.max(0, Number(d.amount) || 0),
+      0
+    );
+    const existingDueNote =
+      activeYearDues.length === 1
+        ? String(activeYearDues[0].note || '')
+        : activeYearDues.length > 1
+          ? activeYearDues.map((d) => d.note).filter(Boolean).join('; ').slice(0, 160)
+          : '';
+    setPreviousDueAmount(existingDueTotal > 0 ? String(existingDueTotal) : '');
+    setPreviousDueNote(existingDueNote);
+    setInitialDueAmount(existingDueTotal);
+    setInitialDueNote(existingDueNote);
+
     // Teacher / Headteacher / Admin fields
     setEmail(rawEmail);
     setQualification(user?.qualification || resolvedLinkedStaff?.qualification || '');
@@ -206,7 +238,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setPhotoFeedback(null);
     setSaveError('');
     setSaveSuccess('');
-  }, [resolvedLinkedStaff, resolvedLinkedStudent, user]);
+  }, [resolvedLinkedStaff, resolvedLinkedStudent, settings.academicSession, user]);
 
   const isStudentMode = role === 'student' || (!user && Boolean(resolvedLinkedStudent));
 
@@ -262,7 +294,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setSaveError('');
     setSaveSuccess('');
 
-    const trimmedName = fullName.trim();
+    const trimmedName = toTitleCase(fullName);
     if (!isValidEnglishName(trimmedName)) {
       setSaveError(
         tx(
@@ -300,14 +332,57 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       .filter(Boolean)
       .slice(0, 10);
 
+    const normalizedFather = toTitleCase(fatherName);
+    const normalizedMother = toTitleCase(motherName);
+
+    const parsedCustomDue = Math.max(
+      0,
+      Math.min(1000000, Math.round(Number(String(previousDueAmount).trim()) || 0))
+    );
+    const cleanedDueNote =
+      previousDueNote.trim().slice(0, 160) || 'Previous / Custom Due Fee';
+    const dueFeeChanged =
+      canManageDueFee &&
+      Boolean(resolvedLinkedStudent) &&
+      (parsedCustomDue !== initialDueAmount ||
+        (parsedCustomDue > 0 && previousDueNote.trim() !== initialDueNote.trim()));
+
+    const buildUpdatedExtraDues = () => {
+      if (!resolvedLinkedStudent) return undefined;
+      const targetEduYear = extractEducationYear(
+        resolvedLinkedStudent.session || settings.academicSession
+      );
+      const otherYearDues = (resolvedLinkedStudent.extraDues || []).filter(
+        (d) => d.educationYear && extractEducationYear(d.educationYear) !== targetEduYear
+      );
+      if (parsedCustomDue <= 0) {
+        return otherYearDues;
+      }
+      const existingPrimary = (resolvedLinkedStudent.extraDues || []).find(
+        (d) => !d.educationYear || extractEducationYear(d.educationYear) === targetEduYear
+      );
+      return [
+        ...otherYearDues,
+        {
+          id: existingPrimary?.id || `due_${Date.now().toString(36)}`,
+          amount: parsedCustomDue,
+          note: cleanedDueNote,
+          educationYear: targetEduYear,
+          addedAt: existingPrimary?.addedAt || new Date().toISOString(),
+          ...(existingPrimary?.addedBy ? { addedBy: existingPrimary.addedBy } : {}),
+          ...(existingPrimary?.addedByName ? { addedByName: existingPrimary.addedByName } : {}),
+        },
+      ];
+    };
+
     setSaving(true);
     try {
       if (user) {
         if (isStudentMode) {
           await updateUserAccount(user.uid || user.id, {
             fullName: trimmedName,
-            fatherName: fatherName.trim(),
-            motherName: motherName.trim(),
+            fatherName: normalizedFather,
+            motherName: normalizedMother,
             dateOfBirth: dateOfBirth.trim(),
             gender: gender.trim(),
             phoneCode,
@@ -321,14 +396,14 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             avatarUrl,
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
-          if (
+          const sectionChanged =
             resolvedLinkedStudent &&
             studentSection.trim() &&
-            studentSection.trim() !== (resolvedLinkedStudent.section || 'A')
-          ) {
+            studentSection.trim() !== (resolvedLinkedStudent.section || 'A');
+          if (resolvedLinkedStudent && (sectionChanged || dueFeeChanged)) {
             await updateStudent(resolvedLinkedStudent.id, {
-              section: studentSection.trim(),
-              avatarUrl,
+              ...(sectionChanged ? { section: studentSection.trim(), avatarUrl } : {}),
+              ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
             });
           }
         } else {
@@ -354,8 +429,8 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       } else if (resolvedLinkedStudent) {
         await updateStudent(resolvedLinkedStudent.id, {
           fullName: trimmedName,
-          fatherName: fatherName.trim(),
-          motherName: motherName.trim(),
+          fatherName: normalizedFather,
+          motherName: normalizedMother,
           dateOfBirth: dateOfBirth.trim(),
           gender: gender.trim(),
           className: studentClass.trim() || resolvedLinkedStudent.className,
@@ -366,6 +441,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           bloodGroup: bloodGroup.trim(),
           address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
           avatarUrl,
+          ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
         });
       } else if (resolvedLinkedStaff) {
         await updateStaff(resolvedLinkedStaff.id, {
@@ -612,7 +688,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     required
                     maxLength={120}
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) =>
+                      setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
                     placeholder="e.g., Md. Tanvir Ahmed"
                     className={`mt-1 w-full h-10 px-3 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
@@ -635,7 +714,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     type="text"
                     maxLength={120}
                     value={fatherName}
-                    onChange={(e) => setFatherName(e.target.value)}
+                    onChange={(e) =>
+                      setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -648,7 +730,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     type="text"
                     maxLength={120}
                     value={motherName}
-                    onChange={(e) => setMotherName(e.target.value)}
+                    onChange={(e) =>
+                      setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -749,6 +834,56 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Previous / Custom Due Fee (৳) Input for Authorized Roles */}
+              {canManageDueFee && resolvedLinkedStudent && (
+                <div className="mt-2 rounded-xl bg-amber-50/80 border border-amber-200 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                      <CreditCard className="w-3.5 h-3.5 text-amber-700" />
+                      {tx(
+                        language,
+                        'Previous / Custom Due Fee (৳)',
+                        'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳)'
+                      )}
+                    </label>
+                    <span className="text-[10.5px] font-semibold text-amber-800">
+                      {tx(
+                        language,
+                        'Added to total payable & due calculation',
+                        'মোট প্রদেয় ও বকেয়া হিসাবে স্বয়ংক্রিয়ভাবে যুক্ত হবে'
+                      )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1000000}
+                        value={previousDueAmount}
+                        onChange={(e) => setPreviousDueAmount(e.target.value)}
+                        placeholder={tx(language, '0 (No custom due)', '0 (কোনো বকেয়া নেই)')}
+                        className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm font-bold font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={previousDueNote}
+                        onChange={(e) => setPreviousDueNote(e.target.value)}
+                        placeholder={tx(
+                          language,
+                          'Reason / Note (e.g. Previous Year Due)',
+                          'কারণ / বিবরণ (যেমন: পূর্ববর্তী বছরের বকেয়া)'
+                        )}
+                        className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="bg-white rounded-xl border border-[#E4E6EB] p-3.5 space-y-3">
@@ -767,7 +902,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     required
                     maxLength={120}
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) =>
+                      setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
                     placeholder="e.g., Md. Sohel Rana"
                     className={`mt-1 w-full h-10 px-3 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)

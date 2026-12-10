@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  Archive,
   Award,
   Banknote,
   BookOpen,
@@ -19,6 +21,7 @@ import {
   Phone,
   PlusCircle,
   Receipt,
+  RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
@@ -46,6 +49,7 @@ import {
   getCurrentYYYYMM,
 } from '../lib/salaryUtils';
 import {
+  calculateStudentFeeSummary,
   extractEducationYear,
   formatDateDMY,
   formatDateDMYDash,
@@ -78,6 +82,7 @@ export const EntityProfileModal: React.FC = () => {
     fees,
     teacherSalaries,
     updateStaff,
+    updateStudent,
     recordTeacherSalary,
     pushToast,
   } = useSchool();
@@ -87,6 +92,12 @@ export const EntityProfileModal: React.FC = () => {
   const [editingJoinDate, setEditingJoinDate] = useState(false);
   const [joinDateDraft, setJoinDateDraft] = useState('');
   const [savingJoinDate, setSavingJoinDate] = useState(false);
+
+  // Mark as Left School / Re-activate state (Admin & Headteacher)
+  const [leftFormOpen, setLeftFormOpen] = useState(false);
+  const [leftDateDraft, setLeftDateDraft] = useState(() => getTodayISO());
+  const [leftReasonDraft, setLeftReasonDraft] = useState('');
+  const [leftActionBusy, setLeftActionBusy] = useState(false);
 
   const canAdminEditProfile =
     effectiveRole === 'admin' || effectiveRole === 'headteacher';
@@ -104,6 +115,10 @@ export const EntityProfileModal: React.FC = () => {
     setEditProfileOpen(false);
     setEditingJoinDate(false);
     setJoinDateDraft('');
+    setLeftFormOpen(false);
+    setLeftDateDraft(getTodayISO());
+    setLeftReasonDraft('');
+    setLeftActionBusy(false);
     setProfileSalaryAction('none');
     setProfDueAmount('');
     setProfDueNote('');
@@ -1315,6 +1330,81 @@ export const EntityProfileModal: React.FC = () => {
   const phoneDisplay = formatDisplayMobile(s.normalizedPhone, s.phoneNumber);
   const telHref = phoneDisplay ? `tel:${phoneDisplay.replace(/[^\d+]/g, '')}` : '';
   const isNewAdm = isNewAdmissionForEducationYear(s, settings.academicSession);
+  const isLeftStudent = s.status === 'left';
+  const studentFeeSummary = calculateStudentFeeSummary(
+    s,
+    fees,
+    settings,
+    s.session || settings.academicSession
+  );
+
+  const handleMarkAsLeftSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canAdminEditProfile || leftActionBusy) return;
+    const cleanDate = leftDateDraft.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      pushToast(
+        'error',
+        tx(language, 'Please select a valid Leaving Date.', 'অনুগ্রহ করে একটি সঠিক স্কুল ত্যাগের তারিখ নির্বাচন করুন।')
+      );
+      return;
+    }
+    setLeftActionBusy(true);
+    try {
+      await updateStudent(s.id, {
+        status: 'left',
+        leftDate: cleanDate,
+        leftReason: leftReasonDraft.trim(),
+      });
+      setLeftFormOpen(false);
+      pushToast(
+        'success',
+        tx(
+          language,
+          `${s.fullName} marked as Left School (${formatDateDMY(cleanDate, 'en')}). Monthly tuition is frozen and financial records are archived.`,
+          `${s.fullNameBn || s.fullName}-কে স্কুল ত্যাগ (Left) হিসেবে সংরক্ষণ করা হয়েছে। মাসিক বেতন স্থগিত ও বকেয়া হিসাব আর্কাইভে সংরক্ষিত থাকবে।`
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not mark student as Left School.', 'শিক্ষার্থীকে স্কুল ত্যাগ হিসেবে সংরক্ষণ করা যায়নি।')
+      );
+    } finally {
+      setLeftActionBusy(false);
+    }
+  };
+
+  const handleReactivateStudent = async () => {
+    if (!canAdminEditProfile || leftActionBusy) return;
+    setLeftActionBusy(true);
+    try {
+      await updateStudent(s.id, {
+        status: 'active',
+        leftDate: '',
+        leftReason: '',
+      });
+      pushToast(
+        'success',
+        tx(
+          language,
+          `${s.fullName} has been re-activated and restored to active class roster.`,
+          `${s.fullNameBn || s.fullName}-কে পুনরায় সক্রিয় (Active) শ্রেণি তালিকায় ফিরিয়ে আনা হয়েছে।`
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not re-activate student.', 'শিক্ষার্থীকে পুনরায় সক্রিয় করা যায়নি।')
+      );
+    } finally {
+      setLeftActionBusy(false);
+    }
+  };
 
   return (
     <div
@@ -1328,14 +1418,39 @@ export const EntityProfileModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Top Bar */}
-        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <GraduationCap className="w-5 h-5 text-[#1877F2] shrink-0" />
             <h2 className="text-sm sm:text-base font-extrabold text-[#050505] truncate">
               {tx(language, 'Full Student Profile', 'শিক্ষার্থীর পূর্ণ প্রোফাইল')}
             </h2>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+            {canAdminEditProfile && !isLeftStudent && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLeftDateDraft(getTodayISO());
+                  setLeftReasonDraft('');
+                  setLeftFormOpen((prev) => !prev);
+                }}
+                className="min-h-[34px] px-2.5 sm:px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 inline-flex items-center gap-1 shrink-0 transition-colors"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                {tx(language, 'Mark as Left School', 'স্কুল ত্যাগ (Left)')}
+              </button>
+            )}
+            {canAdminEditProfile && isLeftStudent && (
+              <button
+                type="button"
+                disabled={leftActionBusy}
+                onClick={handleReactivateStudent}
+                className="min-h-[34px] px-2.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {tx(language, 'Re-activate', 'পুনরায় সক্রিয়')}
+              </button>
+            )}
             {canAdminEditProfile && (
               <button
                 type="button"
@@ -1359,6 +1474,156 @@ export const EntityProfileModal: React.FC = () => {
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain p-3.5 sm:p-5 pb-[120px] space-y-4">
+          {/* Mark as Left School Confirmation Form (Admin & Headteacher) */}
+          {canAdminEditProfile && leftFormOpen && !isLeftStudent && (
+            <form
+              onSubmit={handleMarkAsLeftSubmit}
+              className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Archive className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-amber-950">
+                      {tx(language, 'Mark Student as Left School (Archive)', 'শিক্ষার্থীকে স্কুল ত্যাগ (Left / Archive) হিসেবে চিহ্নিত করুন')}
+                    </h3>
+                    <p className="text-xs text-amber-900 mt-0.5">
+                      {tx(
+                        language,
+                        'Monthly tuition will freeze from the leaving month onward. The student will be hidden from active rosters, QR attendance, auto-absence, and merit lists, while all financial history & unpaid dues stay preserved in Economic Account -> Left / Due Archive.',
+                        'স্কুল ত্যাগের মাস থেকে স্বয়ংক্রিয় মাসিক বেতন স্থগিত হবে। শিক্ষার্থী সক্রিয় শ্রেণি তালিকা, QR হাজিরা, অটো-অনুপস্থিতি ও মেধাতালিকা থেকে বাদ পড়বে, তবে সম্পূর্ণ আর্থিক হিসাব ও বকেয়া Economic Account -> Left / Due Archive-এ সংরক্ষিত থাকবে।'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLeftFormOpen(false)}
+                  className="p-1 rounded-lg hover:bg-amber-200/60 text-amber-900"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-amber-950 mb-1">
+                    {tx(language, 'Leaving Date *', 'স্কুল ত্যাগের তারিখ *')}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={leftDateDraft}
+                    onChange={(e) => setLeftDateDraft(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-xs font-bold font-mono-num text-[#050505]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-amber-950 mb-1">
+                    {tx(language, 'Reason / Note (Optional)', 'কারণ / মন্তব্য (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={leftReasonDraft}
+                    onChange={(e) => setLeftReasonDraft(e.target.value)}
+                    placeholder={tx(
+                      language,
+                      'e.g., Transferred / Left without clearing due',
+                      'যেমন: অন্যত্র বদলি / বকেয়া পরিশোধ না করে চলে গেছে'
+                    )}
+                    className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-xs text-[#050505]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <span className="text-xs font-bold text-amber-950">
+                  {tx(language, 'Current Unpaid Due:', 'বর্তমান বকেয়া:')}{' '}
+                  <span className="font-mono-num text-rose-700">
+                    ৳{fmtDigits(Math.round(studentFeeSummary.accruedDueAmount).toLocaleString(), language)}
+                  </span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLeftFormOpen(false)}
+                    className="h-9 px-3.5 rounded-xl bg-white border border-amber-300 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                  >
+                    {tx(language, 'Cancel', 'বাতিল')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={leftActionBusy}
+                    className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    {leftActionBusy
+                      ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(language, 'Confirm Mark as Left School', 'স্কুল ত্যাগ নিশ্চিত করুন')}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* Left School Status Banner */}
+          {isLeftStudent && (
+            <div className="bg-rose-50 border-2 border-rose-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-sm font-extrabold text-rose-900">
+                    {tx(language, 'Left School / Due Archive Student', 'স্কুল ত্যাগ / বকেয়া আর্কাইভ শিক্ষার্থী')}
+                  </p>
+                  <p className="text-xs text-rose-800">
+                    {tx(language, 'Leaving Date:', 'স্কুল ত্যাগের তারিখ:')}{' '}
+                    <span className="font-bold font-mono-num">
+                      {s.leftDate ? formatDateDMY(s.leftDate, language) : tx(language, 'Recorded', 'নথিভুক্ত')}
+                    </span>
+                    {' · '}
+                    {tx(
+                      language,
+                      'Automatic monthly tuition is frozen from leaving month onward.',
+                      'স্কুল ত্যাগের মাস থেকে স্বয়ংক্রিয় মাসিক বেতন স্থগিত রয়েছে।'
+                    )}
+                  </p>
+                  {s.leftReason && (
+                    <p className="text-xs text-rose-700">
+                      {tx(language, 'Note:', 'মন্তব্য:')} {s.leftReason}
+                    </p>
+                  )}
+                  <p className="text-xs font-extrabold">
+                    {studentFeeSummary.accruedDueAmount > 0 ? (
+                      <span className="text-rose-700">
+                        {tx(
+                          language,
+                          `Unpaid Due: ৳${Math.round(studentFeeSummary.accruedDueAmount).toLocaleString()} — Certificate & MarkSheet downloads are locked until due reaches ৳0.`,
+                          `অপরিশোধিত বকেয়া: ৳${fmtDigits(Math.round(studentFeeSummary.accruedDueAmount).toLocaleString(), 'bn')} — বকেয়া ৳০ না হওয়া পর্যন্ত সার্টিফিকেট ও মার্কশিট ডাউনলোড বন্ধ থাকবে।`
+                        )}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700">
+                        {tx(language, 'All Dues Cleared (৳0).', 'সকল বকেয়া পরিশোধিত (৳০)।')}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+              {canAdminEditProfile && (
+                <button
+                  type="button"
+                  disabled={leftActionBusy}
+                  onClick={handleReactivateStudent}
+                  className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {tx(language, 'Re-activate Student', 'পুনরায় সক্রিয় করুন')}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Student Hero Header — Bangla Name FIRST, then English Name */}
           <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
             {s.avatarUrl ? (
@@ -1404,16 +1669,22 @@ export const EntityProfileModal: React.FC = () => {
                 </span>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                    isNewAdm ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'
+                    isLeftStudent
+                      ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                      : isNewAdm
+                        ? 'bg-sky-50 text-sky-700'
+                        : 'bg-emerald-50 text-emerald-700'
                   }`}
                 >
-                  {isNewAdm
-                    ? tx(
-                        language,
-                        `New Admission (${extractEducationYear(settings.academicSession)})`,
-                        `নতুন ভর্তি (${fmtDigits(extractEducationYear(settings.academicSession), 'bn')})`
-                      )
-                    : localizeStatus(s.status, language)}
+                  {isLeftStudent
+                    ? localizeStatus('left', language)
+                    : isNewAdm
+                      ? tx(
+                          language,
+                          `New Admission (${extractEducationYear(settings.academicSession)})`,
+                          `নতুন ভর্তি (${fmtDigits(extractEducationYear(settings.academicSession), 'bn')})`
+                        )
+                      : localizeStatus(s.status, language)}
                 </span>
               </div>
 

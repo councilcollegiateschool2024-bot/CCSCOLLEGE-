@@ -22,8 +22,7 @@ export type SubPageId =
   | 'admit_card'
   | 'exam_routine'
   | 'results'
-  | 'fees'
-  | 'teacher_salary'
+  | 'economic_account'
   | 'qr_scanner'
   | 'certificates'
   | 'leaves';
@@ -329,7 +328,9 @@ export interface StudentRecord {
   bloodGroup?: string;
   dateOfBirth?: string;
   gender?: string;
-  status: 'active' | 'promoted' | 'alumni';
+  status: 'active' | 'promoted' | 'alumni' | 'left';
+  leftDate?: string; // YYYY-MM-DD leaving date (freezes automatic monthly tuition from this month onward)
+  leftReason?: string;
   admissionType?: StudentAdmissionType;
   admissionYear?: string;
   admissionFeeAmount?: number;
@@ -779,6 +780,59 @@ export interface FeeReceiptRecord {
   updatedAt?: Timestamp | string;
 }
 
+export type SchoolExpenseCategory = 'teacher_salary' | 'voucher' | 'school_rent';
+
+export interface SchoolExpenseRecord {
+  id: string;
+  category: SchoolExpenseCategory;
+  title: string;
+  recipientName?: string;
+  staffId?: string;
+  periodMonth?: string;
+  expenseDate: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
+  notes?: string;
+  linkedSalaryId?: string;
+  recordedBy: string;
+  recordedByName: string;
+  schoolId: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface EconomicReceiptItem {
+  label: string;
+  amount: number;
+  month?: string;
+}
+
+export interface EconomicMoneyReceiptData {
+  receiptNo: string;
+  receiptId?: string;
+  date: string;
+  studentId: string;
+  studentName: string;
+  studentNameBn?: string;
+  className: string;
+  rollNumber?: string;
+  session: string;
+  paymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
+  items: EconomicReceiptItem[];
+  totalPaid: number;
+  cumulativeTotalPaid: number;
+  totalPayable: number;
+  previousDue: number;
+  remainingDue: number;
+  accruedPayable?: number;
+  accruedDueAmount?: number;
+  advanceAmount?: number;
+  balanceStatus?: 'due' | 'paid' | 'advance';
+  elapsedMonths?: number;
+  notes?: string;
+  collectedByName: string;
+}
+
 export interface LeaveRecord {
   id: string;
   applicantId: string;
@@ -846,6 +900,7 @@ export type NotificationActionTab =
   | 'exam_routine'
   | 'results'
   | 'fees'
+  | 'economic_account'
   | 'teacher_salary'
   | 'certificates'
   | 'leaves';

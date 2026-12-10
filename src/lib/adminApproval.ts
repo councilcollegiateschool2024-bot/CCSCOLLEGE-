@@ -6,6 +6,8 @@ export const ADMIN_APPROVAL_EVENT_NAME = 'ccs:admin-approval-updated';
 
 export type AdminApprovalActionType =
   | 'FEE_COLLECTION'
+  | 'EDIT_FEE_RECEIPT'
+  | 'DELETE_FEE_RECEIPT'
   | 'DELETE_STUDENT'
   | 'DELETE_TEACHER';
 
@@ -44,8 +46,39 @@ export interface AdminApprovalDeleteTeacherPayload {
   staffCode?: string;
 }
 
+export interface AdminApprovalEditFeeReceiptPayload {
+  kind: 'EDIT_FEE_RECEIPT';
+  feeId: string;
+  receiptNo: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  previousAmount: number;
+  previousFeeType: string;
+  patch: {
+    feeType?: string;
+    month?: string;
+    amount?: number;
+    paymentMethod?: FeeReceiptRecord['paymentMethod'];
+    notes?: string;
+  };
+}
+
+export interface AdminApprovalDeleteFeeReceiptPayload {
+  kind: 'DELETE_FEE_RECEIPT';
+  feeId: string;
+  receiptNo: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  feeType: string;
+  amount: number;
+}
+
 export type AdminApprovalPayload =
   | AdminApprovalFeePayload
+  | AdminApprovalEditFeeReceiptPayload
+  | AdminApprovalDeleteFeeReceiptPayload
   | AdminApprovalDeleteStudentPayload
   | AdminApprovalDeleteTeacherPayload;
 
@@ -76,6 +109,22 @@ export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
     titleEn: 'Confirm Fee Collection',
     confirmBn: 'অনুমোদনের জন্য পাঠান',
     confirmEn: 'Send for Approval',
+  },
+  EDIT_FEE_RECEIPT: {
+    bn: 'আপনি কি এই মানি রসিদ এডিট করার অনুরোধ পাঠাতে চান? অ্যাডমিন অনুমোদন করার পরই পরিবর্তন কার্যকর হবে।',
+    en: 'Are you sure you want to request editing this Money Receipt? Changes will only apply once Admin approves.',
+    titleBn: 'মানি রসিদ এডিট অনুমোদন',
+    titleEn: 'Request Money Receipt Edit',
+    confirmBn: 'অ্যাডমিন অনুমোদনের জন্য পাঠান',
+    confirmEn: 'Send to Admin for Approval',
+  },
+  DELETE_FEE_RECEIPT: {
+    bn: 'সতর্কতা! আপনি কি এই মানি রসিদ ডিলিট করার অনুরোধ পাঠাতে চান? অ্যাডমিন অনুমোদন করার পরই রসিদটি ডিলিট হবে।',
+    en: 'Warning: Are you sure you want to request deleting this Money Receipt? It will only be deleted once Admin approves.',
+    titleBn: 'মানি রসিদ ডিলিট অনুমোদন',
+    titleEn: 'Request Money Receipt Deletion',
+    confirmBn: 'ডিলিট অনুরোধ পাঠান',
+    confirmEn: 'Send Delete Request to Admin',
   },
   DELETE_STUDENT: {
     bn: 'সতর্কতা! আপনি কি এই স্টুডেন্ট অ্যাকাউন্টটি ডিলিট করতে চান? ডিলিট করার জন্য অ্যাডমিনের অনুমতি প্রয়োজন।',
@@ -109,6 +158,12 @@ export function getAdminApprovalActionLabel(
 ): string {
   if (actionType === 'FEE_COLLECTION') {
     return lang === 'bn' ? 'ফি কালেকশন অনুমোদন' : 'Fee Collection Approval';
+  }
+  if (actionType === 'EDIT_FEE_RECEIPT') {
+    return lang === 'bn' ? 'মানি রসিদ এডিট অনুরোধ' : 'Edit Money Receipt Request';
+  }
+  if (actionType === 'DELETE_FEE_RECEIPT') {
+    return lang === 'bn' ? 'মানি রসিদ ডিলিট অনুরোধ' : 'Delete Money Receipt Request';
   }
   if (actionType === 'DELETE_STUDENT') {
     return lang === 'bn' ? 'স্টুডেন্ট ডিলিট অনুরোধ' : 'Delete Student Request';

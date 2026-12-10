@@ -560,16 +560,22 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
             u.uid === matchedStudent.ownerId
         );
         if (
+          matchedStudent.status === 'left' ||
           matchedStudent.status === 'alumni' ||
           (linkedAccount && linkedAccount.status !== 'approved')
         ) {
+          const isLeft = matchedStudent.status === 'left';
           setScanFeedback({
             outcome: 'error',
             reasonCode: 'INACTIVE_ACCOUNT',
-            headlineEn: 'Inactive / Suspended Account',
-            headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
-            detailEn: `${matchedStudent.fullName}'s student profile is currently inactive or graduated and cannot record daily attendance.`,
-            detailBn: `${displayName}-এর শিক্ষার্থী অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা প্রাক্তন অবস্থায় রয়েছে।`,
+            headlineEn: isLeft ? 'Left School / Archived Student' : 'Inactive / Suspended Account',
+            headlineBn: isLeft ? 'স্কুল ত্যাগ (Left / Archived) শিক্ষার্থী' : 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
+            detailEn: isLeft
+              ? `${matchedStudent.fullName} has been marked as Left School and cannot record daily QR attendance.`
+              : `${matchedStudent.fullName}'s student profile is currently inactive or graduated and cannot record daily attendance.`,
+            detailBn: isLeft
+              ? `${displayName}-কে স্কুল ত্যাগ (Left) হিসেবে সংরক্ষণ করা হয়েছে এবং দৈনিক QR হাজিরা গ্রহণযোগ্য নয়।`
+              : `${displayName}-এর শিক্ষার্থী অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা প্রাক্তন অবস্থায় রয়েছে।`,
             personName: displayName,
             personIdOrRoll: idOrRollLabel,
             classOrRole: classLabel,
@@ -577,7 +583,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           });
           pushToast(
             'error',
-            tx(language, 'Inactive / Suspended Account', 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে')
+            tx(
+              language,
+              isLeft ? 'Left School / Archived Student' : 'Inactive / Suspended Account',
+              isLeft ? 'স্কুল ত্যাগ (Left) শিক্ষার্থী' : 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে'
+            )
           );
           return;
         }

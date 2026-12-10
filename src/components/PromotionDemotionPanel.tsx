@@ -236,7 +236,8 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       }
       return (
         normalizeClassNameKey(s.className) === normalizeClassNameKey(sourceClass) &&
-        s.status !== 'alumni'
+        s.status !== 'alumni' &&
+        s.status !== 'left'
       );
     });
 
@@ -279,7 +280,8 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       .filter(
         (s) =>
           normalizeClassNameKey(s.className) === normalizeClassNameKey(computedTargetClass) &&
-          s.status !== 'alumni'
+          s.status !== 'alumni' &&
+          s.status !== 'left'
       )
       .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
   }, [computedTargetClass, sourceClass, students]);

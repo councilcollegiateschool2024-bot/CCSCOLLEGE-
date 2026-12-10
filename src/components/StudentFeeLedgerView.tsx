@@ -77,8 +77,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [showFullSchedule, setShowFullSchedule] = useState(defaultExpandSchedule);
 
-  // Previous / Extra Due Fee addition state
-  const [showExtraDueForm, setShowExtraDueForm] = useState(false);
+  // Previous / Custom Due Fee (৳) addition & inline edit state
+  const [editingExtraDueId, setEditingExtraDueId] = useState<string | null>(null);
   const [extraDueAmount, setExtraDueAmount] = useState('');
   const [extraDueNote, setExtraDueNote] = useState('');
   const [savingExtraDue, setSavingExtraDue] = useState(false);
@@ -273,7 +273,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     }
   };
 
-  const handleAddExtraDue = async (e: React.FormEvent) => {
+  const handleSaveExtraDue = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!allowExtraDue) return;
     const numericAmt = Math.round(Number(extraDueAmount) || 0);
@@ -284,22 +284,38 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
       );
       return;
     }
+    const cleanNote =
+      extraDueNote.trim().slice(0, 160) ||
+      tx(language, 'Previous / Custom Due Fee', 'পূর্ববর্তী / কাস্টম বকেয়া ফি');
     setSavingExtraDue(true);
     try {
-      await addStudentExtraDue(student.id, {
-        amount: numericAmt,
-        note: extraDueNote.trim() || tx(language, 'Previous / Extra Due Fee', 'পূর্ববর্তী / বকেয়া ফি'),
-        educationYear: selectedYear,
-      });
+      if (editingExtraDueId) {
+        const nextList = (student.extraDues || []).map((item) =>
+          item.id === editingExtraDueId
+            ? { ...item, amount: numericAmt, note: cleanNote }
+            : item
+        );
+        await updateStudent(student.id, { extraDues: nextList });
+        pushToast(
+          'success',
+          tx(language, 'Due fee updated successfully.', 'বকেয়া ফি সফলভাবে হালনাগাদ হয়েছে।')
+        );
+      } else {
+        await addStudentExtraDue(student.id, {
+          amount: numericAmt,
+          note: cleanNote,
+          educationYear: selectedYear,
+        });
+      }
+      setEditingExtraDueId(null);
       setExtraDueAmount('');
       setExtraDueNote('');
-      setShowExtraDueForm(false);
     } catch (err) {
       pushToast(
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to add due fee.', 'বকেয়া ফি যোগ করা যায়নি।')
+          : tx(language, 'Unable to save due fee.', 'বকেয়া ফি সংরক্ষণ করা যায়নি।')
       );
     } finally {
       setSavingExtraDue(false);
@@ -366,6 +382,15 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     )}
               </span>
             )}
+            {summary.isFrozenByLeft && (
+              <span className="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                {tx(
+                  language,
+                  `Left School${summary.frozenLeftDate ? ` (${formatDateDMYDash(summary.frozenLeftDate, 'en')})` : ''} · Tuition Frozen`,
+                  `স্কুল ত্যাগ${summary.frozenLeftDate ? ` (${formatDateDMYDash(summary.frozenLeftDate, 'bn')})` : ''} · বেতন স্থগিত`
+                )}
+              </span>
+            )}
           </div>
           <p className="text-[11.5px] text-[#65676B] mt-0.5">
             {tx(
@@ -419,11 +444,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             </div>
             <div className="text-[11.5px] text-white/80 mt-1">
               {(() => {
-                const examsTotal =
-                  summary.classFeeStructure.examFees.first_terminal +
-                  summary.classFeeStructure.examFees.second_terminal +
-                  summary.classFeeStructure.examFees.pre_test +
-                  summary.classFeeStructure.examFees.annual;
+                const examsTotal = summary.examFees.reduce((s, e) => s + e.payable, 0);
+                const billableM = summary.billableMonthsInYear;
                 const extraDueSuffix =
                   summary.extraDuesTotal > 0
                     ? tx(
@@ -432,21 +454,32 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                         ` + বকেয়া ফি (${formatTk(summary.extraDuesTotal)})`
                       )
                     : '';
+                const frozenSuffix = summary.isFrozenByLeft
+                  ? tx(
+                      language,
+                      ` · Frozen after month ${billableM}`,
+                      ` · ${fmtDigits(billableM, 'bn')} মাস পর স্থগিত`
+                    )
+                  : '';
                 if (summary.isNewAdmission) {
                   return (
                     tx(
                       language,
-                      `Admission (${formatTk(summary.admissionFeeApplied)}) + 12 × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.classFeeStructure.sessionFee)}) + Others (${formatTk(summary.classFeeStructure.othersFee)})`,
-                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ১২ × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.classFeeStructure.sessionFee)}) + অন্যান্য (${formatTk(summary.classFeeStructure.othersFee)})`
-                    ) + extraDueSuffix
+                      `Admission (${formatTk(summary.admissionFeeApplied)}) + ${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.sessionFee)}) + Others (${formatTk(summary.othersFee)})`,
+                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.sessionFee)}) + অন্যান্য (${formatTk(summary.othersFee)})`
+                    ) +
+                    extraDueSuffix +
+                    frozenSuffix
                   );
                 }
                 return (
                   tx(
                     language,
-                    `12 × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.classFeeStructure.sessionFee)}) + Others (${formatTk(summary.classFeeStructure.othersFee)}) · Admission Fee: ৳0 (Regular Student)`,
-                    `১২ × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.classFeeStructure.sessionFee)}) + অন্যান্য (${formatTk(summary.classFeeStructure.othersFee)}) · ভর্তি ফি: ৳০ (নিয়মিত শিক্ষার্থী)`
-                  ) + extraDueSuffix
+                    `${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.sessionFee)}) + Others (${formatTk(summary.othersFee)}) · Admission Fee: ৳0 (Regular Student)`,
+                    `${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.sessionFee)}) + অন্যান্য (${formatTk(summary.othersFee)}) · ভর্তি ফি: ৳০ (নিয়মিত শিক্ষার্থী)`
+                  ) +
+                  extraDueSuffix +
+                  frozenSuffix
                 );
               })()}
             </div>
@@ -484,6 +517,48 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               style={{ width: `${paidPercent}%` }}
             />
           </div>
+        </div>
+
+        {/* Automatic Monthly Accrued Balance Status (Due / Paid Clear / Advance) */}
+        <div
+          className={`mt-3 rounded-lg px-3 py-2 border flex flex-wrap items-center justify-between gap-2 ${
+            summary.balanceStatus === 'due'
+              ? 'bg-rose-500/25 border-rose-300/50'
+              : summary.balanceStatus === 'advance'
+                ? 'bg-sky-400/25 border-sky-200/50'
+                : 'bg-emerald-500/25 border-emerald-300/50'
+          }`}
+        >
+          <div className="text-[11.5px] text-white/95">
+            <span className="font-bold">
+              {tx(
+                language,
+                `Accrued Payable (${fmtDigits(summary.elapsedMonths, language)} mo):`,
+                `চলতি মাস পর্যন্ত প্রদেয় (${fmtDigits(summary.elapsedMonths, 'bn')} মাস):`
+              )}
+            </span>{' '}
+            <span className="font-extrabold font-mono-num">{formatTk(summary.accruedPayable)}</span>
+            {summary.balanceStatus === 'advance' && (
+              <span className="ml-1.5 text-[10.5px] text-sky-100">
+                ({tx(language, 'Carries forward to upcoming months', 'পরবর্তী মাসে সমন্বয় হবে')})
+              </span>
+            )}
+          </div>
+          <span
+            className={`px-2.5 py-0.5 rounded-md text-[11.5px] font-extrabold ${
+              summary.balanceStatus === 'due'
+                ? 'bg-rose-600 text-white'
+                : summary.balanceStatus === 'advance'
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-emerald-500 text-white'
+            }`}
+          >
+            {summary.balanceStatus === 'due'
+              ? `${tx(language, 'Due', 'বকেয়া')}: ${formatTk(summary.accruedDueAmount)}`
+              : summary.balanceStatus === 'advance'
+                ? `${tx(language, 'Advance', 'অগ্রিম')}: ${formatTk(summary.advanceAmount)}`
+                : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+          </span>
         </div>
       </div>
 
@@ -803,7 +878,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         </div>
       </div>
 
-      {/* STUDENT PREVIOUS / EXTRA DUE FEE SECTION (বকেয়া ফি যোগ করুন) */}
+      {/* STUDENT PREVIOUS / CUSTOM DUE FEE (৳) SECTION */}
       {(allowExtraDue || summary.extraDueRows.length > 0) && (
         <div className="bg-white rounded-xl border border-[#FFCDD2] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -813,7 +888,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               </div>
               <div>
                 <h4 className="text-[13.5px] font-bold text-[#1C1E21]">
-                  {tx(language, 'Previous / Extra Due Fees', 'পূর্ববর্তী / অতিরিক্ত বকেয়া ফি')}
+                  {tx(language, 'Previous / Custom Due Fee (৳)', 'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳)')}
                 </h4>
                 <p className="text-[11.5px] text-[#65676B]">
                   {summary.extraDuesTotal > 0
@@ -824,35 +899,27 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       )
                     : tx(
                         language,
-                        'Add previous year dues, fine, or extra payable fees for this student.',
-                        'এই শিক্ষার্থীর পূর্ববর্তী বছরের বকেয়া বা অতিরিক্ত প্রদেয় ফি যোগ করুন।'
+                        'Enter or update previous year dues, fine, or custom payable fees — automatically included in total payable & due.',
+                        'এই শিক্ষার্থীর পূর্ববর্তী বছরের বকেয়া বা কাস্টম ফি লিখুন বা হালনাগাদ করুন — মোট প্রদেয় ও বকেয়া হিসাবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।'
                       )}
                 </p>
               </div>
             </div>
-            {allowExtraDue && (
-              <button
-                type="button"
-                onClick={() => setShowExtraDueForm((prev) => !prev)}
-                className="px-3 py-1.5 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] text-white font-semibold text-[12px] inline-flex items-center gap-1.5"
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                {showExtraDueForm
-                  ? tx(language, 'Close Form', 'ফর্ম বন্ধ করুন')
-                  : tx(language, 'Add Due Fee', 'বকেয়া ফি যোগ করুন')}
-              </button>
-            )}
           </div>
 
-          {allowExtraDue && showExtraDueForm && (
+          {allowExtraDue && (
             <form
-              onSubmit={handleAddExtraDue}
+              onSubmit={handleSaveExtraDue}
               className="rounded-xl bg-[#FFF8F8] border border-[#FFCDD2] p-3 space-y-2.5"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-4">
                   <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-                    {tx(language, 'Due Amount (৳) *', 'বকেয়া পরিমাণ (৳) *')}
+                    {tx(
+                      language,
+                      'Previous / Custom Due Fee (৳) *',
+                      'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳) *'
+                    )}
                   </label>
                   <input
                     type="number"
@@ -865,43 +932,50 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13px] font-bold font-mono-num text-[#1C1E21]"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-5">
                   <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-                    {tx(language, 'Reason / Note *', 'কারণ / বিবরণ *')}
+                    {tx(language, 'Reason / Note (Optional)', 'কারণ / বিবরণ (ঐচ্ছিক)')}
                   </label>
                   <input
                     type="text"
-                    required
                     maxLength={140}
                     placeholder={tx(
                       language,
-                      'e.g. Previous year tuition due, transport fee, fine...',
-                      'যেমন: গত বছরের বকেয়া বেতন, পরিবহন ফি, জরিমানা...'
+                      'e.g. Previous year tuition due, fine...',
+                      'যেমন: গত বছরের বকেয়া বেতন, জরিমানা...'
                     )}
                     value={extraDueNote}
                     onChange={(e) => setExtraDueNote(e.target.value)}
                     className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13px] text-[#1C1E21]"
                   />
                 </div>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="submit"
-                  disabled={savingExtraDue}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] disabled:opacity-60 text-white text-[12px] font-bold inline-flex items-center gap-1.5"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingExtraDue
-                    ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                    : tx(language, 'Save Due Fee', 'বকেয়া ফি সংরক্ষণ করুন')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowExtraDueForm(false)}
-                  className="px-3 py-1.5 rounded-lg bg-white border border-[#CED0D4] text-[#65676B] text-[12px] font-semibold"
-                >
-                  {tx(language, 'Cancel', 'বাতিল')}
-                </button>
+                <div className="sm:col-span-3 flex items-end gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={savingExtraDue || !(Number(extraDueAmount) > 0)}
+                    className="flex-1 h-9 px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] disabled:opacity-60 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingExtraDue
+                      ? tx(language, 'Saving...', 'সংরক্ষণ...')
+                      : editingExtraDueId
+                        ? tx(language, 'Update', 'আপডেট')
+                        : tx(language, 'Save Due', 'বকেয়া সেভ')}
+                  </button>
+                  {editingExtraDueId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingExtraDueId(null);
+                        setExtraDueAmount('');
+                        setExtraDueNote('');
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-[#65676B] text-[12px] font-semibold"
+                    >
+                      {tx(language, 'Cancel', 'বাতিল')}
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
           )}
@@ -965,15 +1039,29 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       </button>
                     )}
                     {allowExtraDue && (
-                      <button
-                        type="button"
-                        disabled={removingExtraDueId === row.id}
-                        onClick={() => void handleRemoveExtraDue(row.id)}
-                        title={tx(language, 'Remove Due Item', 'বকেয়া মুছে ফেলুন')}
-                        className="p-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-[#E41E3F] disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingExtraDueId(row.id);
+                            setExtraDueAmount(String(row.amount));
+                            setExtraDueNote(row.note || '');
+                          }}
+                          title={tx(language, 'Edit Due Amount', 'বকেয়া সংশোধন করুন')}
+                          className="p-1.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={removingExtraDueId === row.id}
+                          onClick={() => void handleRemoveExtraDue(row.id)}
+                          title={tx(language, 'Remove Due Item', 'বকেয়া মুছে ফেলুন')}
+                          className="p-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-[#E41E3F] disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

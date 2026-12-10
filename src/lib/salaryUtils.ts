@@ -253,3 +253,136 @@ export function localizeSalaryTxType(type: TeacherSalaryTransaction['type'], lan
   if (type === 'due_payment') return tx(lang, 'Due Salary Paid (Receipt)', 'বকেয়া বেতন পরিশোধ (রসিদ)');
   return tx(lang, 'Monthly Salary Payment', 'মাসিক বেতন পরিশোধ');
 }
+
+export interface TeacherAccountSalarySummary {
+  staffId: string;
+  monthlyRate: number;
+  startYearMonth: string; // YYYY-MM
+  currentYearMonth: string; // YYYY-MM
+  elapsedMonths: number;
+  totalPayable: number;
+  totalPaid: number;
+  dueAmount: number;
+  advanceAmount: number;
+  status: 'due' | 'paid' | 'advance' | 'not_configured';
+  paymentCount: number;
+}
+
+/**
+ * Automatic Monthly Teacher Salary Due / Paid (Clear) / Advance Engine.
+ * Recalculates live against the current calendar Year-Month (YYYY-MM):
+ * - Total Payable = elapsedMonths (from joining/session start through current month) × monthlyRate
+ * - Total Paid = all teacher_salary school expenses for this teacher + unlinked salary ledger payouts
+ * - If Total Paid < Total Payable => Due: ৳ (Total Payable - Total Paid)
+ * - If Total Paid === Total Payable => Paid (Clear)
+ * - If Total Paid > Total Payable => Advance: ৳ (Total Paid - Total Payable)
+ * Rolls over automatically whenever a new calendar month begins without manual reset.
+ */
+export function calculateTeacherAccountSummary(
+  member: Pick<StaffMember, 'id' | 'fullName' | 'monthlySalary' | 'joiningDate'>,
+  schoolExpenses: Array<{
+    id: string;
+    category: string;
+    staffId?: string;
+    recipientName?: string;
+    amount: number;
+    linkedSalaryId?: string;
+  }>,
+  teacherSalaries: TeacherSalaryTransaction[],
+  academicSession?: string,
+  referenceDate: Date = new Date()
+): TeacherAccountSalarySummary {
+  const monthlyRate = Math.max(0, Math.round(Number(member.monthlySalary || 0)));
+  const curYear = referenceDate.getFullYear();
+  const curMonth = referenceDate.getMonth() + 1;
+  const currentYearMonth = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+
+  const sessionMatch = String(academicSession || '').match(/\d{4}/);
+  const sessionYear = sessionMatch ? Number(sessionMatch[0]) : curYear;
+  let startYear = sessionYear;
+  let startMonth = 1;
+
+  if (member.joiningDate && /^\d{4}-\d{2}/.test(member.joiningDate.trim())) {
+    const jYear = Number(member.joiningDate.slice(0, 4));
+    const jMonth = Number(member.joiningDate.slice(5, 7));
+    if (jYear >= 2000 && jYear <= 2100 && jMonth >= 1 && jMonth <= 12) {
+      // Start from joining date if it falls within or after the session start
+      const joinIndex = jYear * 12 + (jMonth - 1);
+      const sessionStartIndex = sessionYear * 12;
+      if (joinIndex >= sessionStartIndex) {
+        startYear = jYear;
+        startMonth = jMonth;
+      }
+    }
+  }
+
+  const startYearMonth = `${startYear}-${String(startMonth).padStart(2, '0')}`;
+  const startAbs = startYear * 12 + (startMonth - 1);
+  const curAbs = curYear * 12 + (curMonth - 1);
+  const elapsedMonths = curAbs >= startAbs ? curAbs - startAbs + 1 : 0;
+
+  const totalPayable = elapsedMonths * monthlyRate;
+
+  // Gather all paid amounts for this teacher without double-counting linked entries
+  const linkedSalaryIds = new Set<string>();
+  const normalizedMemberName = (member.fullName || '').trim().toLowerCase();
+  let totalPaid = 0;
+  let paymentCount = 0;
+
+  for (const exp of schoolExpenses) {
+    if (exp.category !== 'teacher_salary') continue;
+    const matchesStaff =
+      (exp.staffId && exp.staffId === member.id) ||
+      (!exp.staffId &&
+        normalizedMemberName &&
+        (exp.recipientName || '').trim().toLowerCase() === normalizedMemberName);
+    if (!matchesStaff) continue;
+    if (exp.linkedSalaryId) linkedSalaryIds.add(exp.linkedSalaryId);
+    const amt = Math.max(0, Math.round(Number(exp.amount) || 0));
+    if (amt > 0) {
+      totalPaid += amt;
+      paymentCount += 1;
+    }
+  }
+
+  for (const sal of teacherSalaries) {
+    if (sal.staffId !== member.id) continue;
+    if (linkedSalaryIds.has(sal.id)) continue;
+    const amt = Math.max(0, Math.round(Number(sal.amount) || 0));
+    if (amt <= 0) continue;
+    if (sal.type === 'salary_payment' || sal.type === 'advance' || sal.type === 'due_payment') {
+      totalPaid += amt;
+      paymentCount += 1;
+    } else if (sal.type === 'advance_refund') {
+      totalPaid = Math.max(0, totalPaid - amt);
+    }
+  }
+
+  const dueAmount = Math.max(0, totalPayable - totalPaid);
+  const advanceAmount = Math.max(0, totalPaid - totalPayable);
+
+  let status: TeacherAccountSalarySummary['status'] = 'not_configured';
+  if (monthlyRate === 0 && totalPaid === 0) {
+    status = 'not_configured';
+  } else if (totalPaid < totalPayable) {
+    status = 'due';
+  } else if (totalPaid > totalPayable) {
+    status = 'advance';
+  } else {
+    status = 'paid';
+  }
+
+  return {
+    staffId: member.id,
+    monthlyRate,
+    startYearMonth,
+    currentYearMonth,
+    elapsedMonths,
+    totalPayable,
+    totalPaid,
+    dueAmount,
+    advanceAmount,
+    status,
+    paymentCount,
+  };
+}

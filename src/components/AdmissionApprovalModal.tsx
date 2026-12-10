@@ -69,6 +69,7 @@ function computeNextSuggestedRoll(
   const matching = students.filter(
     (s) =>
       s.status !== 'alumni' &&
+      s.status !== 'left' &&
       s.className === className &&
       (s.section || 'A').trim().toLowerCase() === normSec &&
       (!normSess || !s.session || s.session.trim().toLowerCase() === normSess)
@@ -145,6 +146,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
       students.find(
         (s) =>
           s.status !== 'alumni' &&
+          s.status !== 'left' &&
           s.className === admission.appliedClass &&
           (s.section || 'A').trim().toLowerCase() === cleanSec &&
           (!cleanSess || !s.session || s.session.trim().toLowerCase() === cleanSess) &&
@@ -159,6 +161,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
     return students.filter(
       (s) =>
         s.status !== 'alumni' &&
+        s.status !== 'left' &&
         s.className === admission.appliedClass &&
         (s.section || 'A').trim().toLowerCase() === cleanSec &&
         (!cleanSess || !s.session || s.session.trim().toLowerCase() === cleanSess)

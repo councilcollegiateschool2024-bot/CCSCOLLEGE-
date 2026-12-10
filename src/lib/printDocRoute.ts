@@ -10,12 +10,14 @@ import type { AppLang } from './i18n';
 import type { AdmitCardRoutineRow } from './documentExport';
 import type { AdmissionFormPdfInput } from './admissionFormPdf';
 import { isCapacitorNative, sanitizeDownloadFilename } from './universalDownload';
+import { sanitizeHeadteacherName, sanitizeHeadteacherNameBn } from './utils';
 
 export const DEPLOYED_WEB_APP_URL =
   'https://councilcollegiateschool2024-bot.github.io/CCSCOLLEGE-/';
 
 export type PrintDocType =
   | 'marksheet'
+  | 'bulk_marksheet'
   | 'certificate'
   | 'admission'
   | 'routine'
@@ -26,9 +28,12 @@ export type PrintDocType =
 export interface ParsedPrintDocRoute {
   type: PrintDocType;
   studentId?: string;
+  className?: string;
   exam?: string;
   year?: string;
   rid?: string;
+  rids?: string[];
+  order?: 'roll' | 'merit';
   certId?: string;
   id?: string;
   tok?: string;
@@ -40,6 +45,7 @@ export interface ParsedPrintDocRoute {
 
 const VALID_PRINT_DOC_TYPES = new Set<PrintDocType>([
   'marksheet',
+  'bulk_marksheet',
   'certificate',
   'admission',
   'routine',
@@ -129,8 +135,8 @@ export function compactSettingsForPrint(settings: SchoolSettings): Partial<Schoo
     schoolCode: settings.schoolCode || '491957',
     emisCode: settings.emisCode || '0070240143',
     academicSession: settings.academicSession || String(new Date().getFullYear()),
-    headteacherName: settings.headteacherName || 'Md. Sohel Rana',
-    headteacherNameBn: settings.headteacherNameBn || 'মোঃ সোহেল রানা',
+    headteacherName: sanitizeHeadteacherName(settings.headteacherName),
+    headteacherNameBn: sanitizeHeadteacherNameBn(settings.headteacherNameBn),
     language: settings.language || 'en',
   };
 }
@@ -154,23 +160,18 @@ function buildPrintUrl(params: Record<string, string | undefined>, dataObj?: unk
   return url.toString();
 }
 
-export function buildMarksheetPrintUrl(
-  record: MarksheetVerificationRecord,
-  extra?: { studentId?: string; exam?: string; year?: string; rid?: string }
-): string {
-  // Strip large base64 photos/signatures from URL payload; standalone view hydrates them if available
-  const compactRecord: Partial<MarksheetVerificationRecord> = {
+function compactMarksheetRecord(
+  record: MarksheetVerificationRecord
+): Partial<MarksheetVerificationRecord> {
+  return {
     id: record.id,
     examName: record.examName,
     session: record.session,
     className: record.className,
     studentId: record.studentId,
     studentName: record.studentName,
-    studentNameBn: record.studentNameBn,
     fatherName: record.fatherName,
-    fatherNameBn: record.fatherNameBn,
     motherName: record.motherName,
-    motherNameBn: record.motherNameBn,
     rollNumber: record.rollNumber,
     section: record.section,
     subjects: record.subjects,
@@ -181,25 +182,89 @@ export function buildMarksheetPrintUrl(
     meritRank: record.meritRank,
     classTotalStudents: record.classTotalStudents,
     schoolName: record.schoolName,
-    schoolNameBn: record.schoolNameBn,
     schoolCode: record.schoolCode,
     emisCode: record.emisCode,
     establishedYear: record.establishedYear,
     address: record.address,
     classTeacherName: record.classTeacherName,
-    headteacherName: record.headteacherName,
-    headteacherNameBn: record.headteacherNameBn,
+    headteacherName: 'Md. Sohel Rana',
   };
+}
+
+export function buildSingleMarksheetPrintUrl(
+  record: MarksheetVerificationRecord,
+  extra?: { studentId?: string; exam?: string; year?: string; rid?: string }
+): string {
+  const compactRecord = compactMarksheetRecord(record);
 
   return buildPrintUrl(
     {
-      directPdf: 'marksheet',
-      id: extra?.studentId || record.studentId || '',
+      singleMarksheet: 'true',
+      studentId: extra?.studentId || record.studentId || '',
       exam: extra?.exam || record.examName || '',
       year: extra?.year || record.session || '',
       rid: extra?.rid || record.id || '',
     },
     { record: compactRecord }
+  );
+}
+
+export function buildMarksheetPrintUrl(
+  record: MarksheetVerificationRecord,
+  extra?: { studentId?: string; exam?: string; year?: string; rid?: string }
+): string {
+  return buildSingleMarksheetPrintUrl(record, extra);
+}
+
+export function buildBulkClassMarksheetsPrintUrl(params: {
+  className: string;
+  examName: string;
+  year: string;
+  order?: 'roll' | 'merit';
+  records: MarksheetVerificationRecord[];
+}): string {
+  const safeRids = params.records
+    .map((r) => String(r.id || '').trim())
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    .slice(0, 120);
+
+  const compactRecords = params.records.slice(0, 120).map((r) => ({
+    id: r.id,
+    examName: r.examName,
+    session: r.session,
+    className: r.className,
+    studentId: r.studentId,
+    studentName: r.studentName,
+    fatherName: r.fatherName,
+    motherName: r.motherName,
+    rollNumber: r.rollNumber,
+    section: r.section,
+    subjects: r.subjects,
+    totalMarks: r.totalMarks,
+    obtainedTotal: r.obtainedTotal,
+    gpa: r.gpa,
+    letterGrade: r.letterGrade,
+    meritRank: r.meritRank,
+    classTotalStudents: r.classTotalStudents,
+    classTeacherName: r.classTeacherName,
+  }));
+
+  return buildPrintUrl(
+    {
+      bulkMarksheet: 'true',
+      class: params.className,
+      exam: params.examName,
+      year: params.year,
+      order: params.order === 'merit' ? 'merit' : 'roll',
+      ...(safeRids.length > 0 ? { rids: safeRids.join(',') } : {}),
+    },
+    {
+      className: params.className,
+      examName: params.examName,
+      year: params.year,
+      order: params.order === 'merit' ? 'merit' : 'roll',
+      records: compactRecords,
+    }
   );
 }
 
@@ -472,23 +537,47 @@ export function parsePrintDocRouteFromSearch(search: string): ParsedPrintDocRout
   if (!search) return null;
   try {
     const sp = new URLSearchParams(search);
-    const rawType = (sp.get('directPdf') || sp.get('printDoc') || '')
+    const bulkFlag = (sp.get('bulkMarksheet') || '').trim().toLowerCase();
+    const singleFlag = (sp.get('singleMarksheet') || '').trim().toLowerCase();
+
+    let rawType = (sp.get('directPdf') || sp.get('printDoc') || '')
       .trim()
       .toLowerCase() as PrintDocType;
+
+    if (!rawType) {
+      if (bulkFlag === 'true' || bulkFlag === '1') {
+        rawType = 'bulk_marksheet';
+      } else if (singleFlag === 'true' || singleFlag === '1') {
+        rawType = 'marksheet';
+      }
+    }
+
     if (!rawType || !VALID_PRINT_DOC_TYPES.has(rawType)) return null;
 
     const copyRaw = (sp.get('copy') || '').trim().toLowerCase();
     const langRaw = (sp.get('lang') || '').trim().toLowerCase();
     const autoRaw = (sp.get('autoprint') || '1').trim().toLowerCase();
+    const orderRaw = (sp.get('order') || 'roll').trim().toLowerCase();
     const genericId = (sp.get('id') || '').trim() || undefined;
     const explicitStudentId = (sp.get('studentId') || '').trim() || undefined;
+    const rawRids = (sp.get('rids') || '').trim();
+    const parsedRids = rawRids
+      ? rawRids
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => /^[a-zA-Z0-9_-]{1,128}$/.test(s))
+          .slice(0, 120)
+      : undefined;
 
     return {
       type: rawType,
       studentId: explicitStudentId || genericId,
+      className: (sp.get('class') || sp.get('className') || '').trim() || undefined,
       exam: (sp.get('exam') || '').trim() || undefined,
-      year: (sp.get('year') || '').trim() || undefined,
+      year: (sp.get('year') || sp.get('session') || '').trim() || undefined,
       rid: (sp.get('rid') || '').trim() || undefined,
+      rids: parsedRids && parsedRids.length > 0 ? parsedRids : undefined,
+      order: orderRaw === 'merit' ? 'merit' : 'roll',
       certId: (sp.get('certId') || '').trim() || undefined,
       id: genericId || explicitStudentId,
       tok: (sp.get('tok') || '').trim() || undefined,

@@ -29,6 +29,7 @@ import { buildStudentQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrD
 import {
   compareRollAsc,
   extractEducationYear,
+  formatTitleCaseName,
   isImageFileCandidate,
   optimizeProfilePhotoFile,
   resolveClassFeeStructure,
@@ -65,6 +66,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     adminApprovalRequests,
     addStudent,
     updateStudent,
+    addStudentExtraDue,
     submitAdminApprovalRequest,
     pushToast,
     openEntityProfile,
@@ -135,6 +137,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     customAdmissionFee: '',
     dmfEnabled: false,
     customMonthlyFee: '',
+    previousDueAmount: '',
+    previousDueNote: '',
   });
 
   const canEdit = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
@@ -148,6 +152,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       return idx >= 0 ? idx : CLASS_LIST.length + 1;
     };
     return students
+      .filter((s) => s.status !== 'left' && s.status !== 'alumni')
       .filter((s) => (classFilter === 'All' ? true : s.className === classFilter))
       .filter((s) => {
         if (!q) return true;
@@ -208,6 +213,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       customAdmissionFee: '',
       dmfEnabled: false,
       customMonthlyFee: '',
+      previousDueAmount: '',
+      previousDueNote: '',
     });
   };
 
@@ -270,6 +277,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       customAdmissionFee: customAdmRaw,
       dmfEnabled,
       customMonthlyFee: customMonthlyRaw,
+      previousDueAmount: previousDueAmountRaw,
+      previousDueNote: previousDueNoteRaw,
       ...restForm
     } = form;
 
@@ -285,18 +294,48 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
         ? Math.max(0, Math.min(1000000, Math.round(Number(trimmedMonthly) || 0)))
         : null;
 
+    const parsedPreviousDue = Math.max(
+      0,
+      Math.min(1000000, Math.round(Number(String(previousDueAmountRaw ?? '').trim()) || 0))
+    );
+    const cleanedPreviousDueNote =
+      String(previousDueNoteRaw ?? '').trim() || 'Previous / Custom Due Fee';
+
     const existingStudent = editingId ? students.find((x) => x.id === editingId) : null;
     const targetYr = extractEducationYear(form.session || settings.academicSession);
 
+    const normalizedFullName = formatTitleCaseName(restForm.fullName);
+    const normalizedFatherName = formatTitleCaseName(restForm.fatherName);
+    const normalizedMotherName = formatTitleCaseName(restForm.motherName);
+    const normalizedGuardianName =
+      formatTitleCaseName(form.guardianName) || normalizedFatherName;
+
+    const initialExtraDues =
+      !editingId && canManageCustomFee && parsedPreviousDue > 0
+        ? [
+            {
+              id: `due_${Date.now().toString(36)}`,
+              amount: parsedPreviousDue,
+              note: cleanedPreviousDueNote.slice(0, 160),
+              educationYear: targetYr,
+              addedAt: new Date().toISOString(),
+            },
+          ]
+        : undefined;
+
     const payload = {
       ...restForm,
-      guardianName: form.guardianName.trim() || form.fatherName.trim(),
+      fullName: normalizedFullName,
+      fatherName: normalizedFatherName,
+      motherName: normalizedMotherName,
+      guardianName: normalizedGuardianName,
       address: formattedAddress,
       presentAddress: hasAddressData(form.presentAddress) ? form.presentAddress : undefined,
       permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
       admissionType: existingStudent?.admissionType || 'new_admission',
       admissionYear: existingStudent?.admissionYear || targetYr,
       includeAdmissionFee: existingStudent ? existingStudent.includeAdmissionFee ?? true : true,
+      ...(initialExtraDues ? { extraDues: initialExtraDues } : {}),
       ...(canManageCustomFee
         ? {
             dafEnabled: parsedCustomAdmFee !== null,
@@ -309,6 +348,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     try {
       if (editingId) {
         await updateStudent(editingId, payload);
+        if (canManageCustomFee && parsedPreviousDue > 0) {
+          await addStudentExtraDue(editingId, {
+            amount: parsedPreviousDue,
+            note: cleanedPreviousDueNote,
+            educationYear: targetYr,
+          });
+        }
       } else {
         await addStudent({ ...payload, status: 'active' });
       }
@@ -502,7 +548,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                       'ইংরেজিতে শিক্ষার্থীর পূর্ণ নাম লিখুন *'
                     )}
                     value={form.fullName}
-                    onChange={(e) => setForm((p) => ({ ...p, fullName: e.target.value }))}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        fullName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() => setForm((p) => ({ ...p, fullName: formatTitleCaseName(p.fullName) }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
@@ -530,7 +582,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     type="text"
                     placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
                     value={form.fatherName}
-                    onChange={(e) => setForm((p) => ({ ...p, fatherName: e.target.value }))}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        fatherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() => setForm((p) => ({ ...p, fatherName: formatTitleCaseName(p.fatherName) }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
@@ -554,7 +612,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     type="text"
                     placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
                     value={form.motherName}
-                    onChange={(e) => setForm((p) => ({ ...p, motherName: e.target.value }))}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        motherName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() => setForm((p) => ({ ...p, motherName: formatTitleCaseName(p.motherName) }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
@@ -608,7 +672,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     required
                     placeholder={tx(language, 'Guardian Full Name *', 'অভিভাবকের নাম লিখুন *')}
                     value={form.guardianName}
-                    onChange={(e) => setForm((p) => ({ ...p, guardianName: e.target.value }))}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        guardianName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
+                      }))
+                    }
+                    onBlur={() => setForm((p) => ({ ...p, guardianName: formatTitleCaseName(p.guardianName) }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
@@ -848,6 +918,57 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                             className="w-full h-9 px-3 rounded-lg bg-[#F7F8FA] border border-purple-200 text-sm font-mono-num"
                           />
                         )}
+                      </div>
+                    </div>
+
+                    {/* Previous / Custom Due Fee (৳) Entry */}
+                    <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="text-xs font-bold text-amber-950">
+                          {tx(
+                            language,
+                            'Previous / Custom Due Fee (৳)',
+                            'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳)'
+                          )}
+                        </p>
+                        <span className="text-[10.5px] font-semibold text-amber-800">
+                          {tx(
+                            language,
+                            'Included in total payable & due',
+                            'মোট প্রদেয় ও বকেয়া হিসাবে যুক্ত হবে'
+                          )}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          placeholder={tx(
+                            language,
+                            'Previous / Custom Due Fee (৳), e.g. 500',
+                            'পূর্ববর্তী / কাস্টম বকেয়া (৳), যেমন: 500'
+                          )}
+                          value={form.previousDueAmount}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, previousDueAmount: e.target.value }))
+                          }
+                          className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm font-bold font-mono-num"
+                        />
+                        <input
+                          type="text"
+                          maxLength={160}
+                          placeholder={tx(
+                            language,
+                            'Reason / Note (e.g. Previous Year Due)',
+                            'কারণ / মন্তব্য (যেমন: পূর্ববর্তী বছরের বকেয়া)'
+                          )}
+                          value={form.previousDueNote}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, previousDueNote: e.target.value }))
+                          }
+                          className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm"
+                        />
                       </div>
                     </div>
                   </div>

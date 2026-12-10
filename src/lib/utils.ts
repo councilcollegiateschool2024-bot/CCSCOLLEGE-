@@ -1967,8 +1967,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'admit_card',
       'exam_routine',
       'results',
-      'fees',
-      'teacher_salary',
+      'economic_account',
       'qr_scanner',
       'certificates',
       'leaves',
@@ -1981,7 +1980,6 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'admit_card',
       'exam_routine',
       'results',
-      'teacher_salary',
       'qr_scanner',
       'certificates',
       'leaves',
@@ -1994,8 +1992,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'admit_card',
       'exam_routine',
       'results',
-      'fees',
-      'teacher_salary',
+      'economic_account',
       'qr_scanner',
       'certificates',
       'leaves',
@@ -2008,13 +2005,12 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'admit_card',
       'exam_routine',
       'results',
-      'teacher_salary',
       'qr_scanner',
       'leaves',
     ],
-    staff: ['notices', 'students', 'admit_card', 'exam_routine', 'teacher_salary', 'qr_scanner', 'leaves'],
-    accountant: ['notices', 'students', 'fees', 'teacher_salary', 'qr_scanner', 'leaves'],
-    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'fees', 'certificates'],
+    staff: ['notices', 'students', 'admit_card', 'exam_routine', 'qr_scanner', 'leaves'],
+    accountant: ['notices', 'students', 'economic_account', 'qr_scanner', 'leaves'],
+    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'certificates'],
   };
   return (matrix[role] || []).includes(shortcutId);
 }
@@ -2146,9 +2142,16 @@ export interface StudentFeeSummary {
   admissionFeeApplied: number;
   examRate: number;
   elapsedMonths: number;
+  billableMonthsInYear: number;
+  isFrozenByLeft: boolean;
+  frozenLeftDate?: string;
   classFeeStructure: ClassFeeStructure;
   yearlyTotal: number;
   totalPayable: number;
+  accruedPayable: number;
+  accruedDueAmount: number;
+  advanceAmount: number;
+  balanceStatus: 'due' | 'paid' | 'advance';
   totalPaid: number;
   totalDue: number;
   remainingYearlyBalance: number;
@@ -2520,6 +2523,7 @@ export function calculateStudentFeeSummary(
     | 'className'
     | 'session'
     | 'status'
+    | 'leftDate'
     | 'admissionType'
     | 'admissionYear'
     | 'dafEnabled'
@@ -2544,10 +2548,43 @@ export function calculateStudentFeeSummary(
   const currentCalYear = now.getFullYear();
   const currentCalMonth = Math.max(1, Math.min(12, now.getMonth() + 1));
 
+  // If student left school, freeze automatic monthly tuition accrual from their Leaving Date month onward
+  const isFrozenByLeft = student.status === 'left';
+  let frozenLeftYear = currentCalYear;
+  let frozenLeftMonth = currentCalMonth;
+  let normalizedLeftDate = '';
+  if (isFrozenByLeft) {
+    const rawLeft = String(student.leftDate || '').trim();
+    if (/^\d{4}-(0[1-9]|1[0-2])/.test(rawLeft)) {
+      frozenLeftYear = Number(rawLeft.slice(0, 4));
+      frozenLeftMonth = Math.max(1, Math.min(12, Number(rawLeft.slice(5, 7))));
+      normalizedLeftDate = rawLeft.slice(0, 10);
+    } else {
+      normalizedLeftDate = `${currentCalYear}-${String(currentCalMonth).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    }
+  }
+
   const isPastYear = eduYearNum < currentCalYear;
   const isCurrentYear = eduYearNum === currentCalYear;
-  const elapsedMonths = isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0;
-  const presentMonthIndex = isCurrentYear ? currentCalMonth : isPastYear ? 12 : 1;
+  const rawElapsedMonths = isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0;
+  const billableMonthsInYear = isFrozenByLeft
+    ? eduYearNum < frozenLeftYear
+      ? 12
+      : eduYearNum === frozenLeftYear
+        ? frozenLeftMonth
+        : 0
+    : 12;
+  const elapsedMonths = isFrozenByLeft
+    ? Math.min(rawElapsedMonths, billableMonthsInYear)
+    : rawElapsedMonths;
+  const presentMonthIndex = isFrozenByLeft
+    ? Math.max(1, Math.min(12, billableMonthsInYear || 1))
+    : isCurrentYear
+      ? currentCalMonth
+      : isPastYear
+        ? 12
+        : 1;
+  const isAfterLeftYear = isFrozenByLeft && eduYearNum > frozenLeftYear;
 
   const classFeeStructure = resolveClassFeeStructure(settings, educationYear, student.className);
   const {
@@ -2674,24 +2711,27 @@ export function calculateStudentFeeSummary(
     applicable: applicableAdmissionFee,
     hasCustom: hasCustomAdmissionFee,
   } = getApplicableAdmissionFee(student, settings, educationYear);
-  const isNewAdmission = isNewAdmissionForEducationYear(student, educationYear);
+  const isNewAdmission = !isAfterLeftYear && isNewAdmissionForEducationYear(student, educationYear);
   const includeAdmissionFee = isNewAdmission;
   const admissionFeeApplied = isNewAdmission ? applicableAdmissionFee : 0;
 
-  // Build 12-month ledger
+  // Build 12-month ledger (months strictly after a Left student's leaving month have payable = 0)
   const monthlyLedger: MonthFeeRow[] = CALENDAR_MONTHS.map((m) => {
-    const payable = applicableMonthlyFee;
+    const isMonthFrozen = isFrozenByLeft && m.index > billableMonthsInYear;
+    const payable = isMonthFrozen ? 0 : applicableMonthlyFee;
     const paid = Math.min(payable > 0 ? payable : monthPaidMap[m.index], monthPaidMap[m.index]);
     const due = Math.max(0, payable - paid);
-    const period: MonthFeeRow['period'] = isPastYear
-      ? 'past'
-      : isCurrentYear
-        ? m.index < currentCalMonth
-          ? 'past'
-          : m.index === currentCalMonth
-            ? 'current'
-            : 'upcoming'
-        : 'upcoming';
+    const period: MonthFeeRow['period'] = isMonthFrozen
+      ? 'upcoming'
+      : isPastYear
+        ? 'past'
+        : isCurrentYear
+          ? m.index < currentCalMonth
+            ? 'past'
+            : m.index === currentCalMonth
+              ? 'current'
+              : 'upcoming'
+          : 'upcoming';
     const status: MonthFeeRow['status'] =
       payable === 0 || due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
     return {
@@ -2905,31 +2945,57 @@ export function calculateStudentFeeSummary(
 
   const previousDuesTotal = previousDueItems.reduce((sum, item) => sum + item.due, 0);
 
-  // Full Education Year Total:
-  // New Admission: Admission Fee + (12 × Monthly) + 4 Exam Fees + Session + Others + Extra Dues
-  // Existing / Regular / Promoted: (12 × Monthly) + 4 Exam Fees + Session + Others + Extra Dues
+  // Full Education Year Total (for Left students, freezes monthly tuition and future exams/fees after Leaving Date)
+  const effectiveExamTotal = EXAM_FEE_OPTIONS.reduce((sum, ex) => {
+    if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
+    return sum + classFeeStructure.examFees[ex.key];
+  }, 0);
+  const effectiveSessionFee = isAfterLeftYear ? 0 : classFeeStructure.sessionFee;
+  const effectiveOthersFee = isAfterLeftYear ? 0 : classFeeStructure.othersFee;
+
   const yearlyTotal =
     admissionFeeApplied +
-    12 * applicableMonthlyFee +
-    classFeeStructure.examFees.first_terminal +
-    classFeeStructure.examFees.second_terminal +
-    classFeeStructure.examFees.pre_test +
-    classFeeStructure.examFees.annual +
-    classFeeStructure.sessionFee +
-    classFeeStructure.othersFee +
+    billableMonthsInYear * applicableMonthlyFee +
+    effectiveExamTotal +
+    effectiveSessionFee +
+    effectiveOthersFee +
     extraDuesTotal;
 
   const remainingYearlyBalance = Math.max(0, yearlyTotal - totalPaid);
-  const totalDue = previousDuesTotal + (isCurrentYear ? presentMonth.due : 0);
-  const totalExamConfigured =
-    classFeeStructure.examFees.first_terminal +
-    classFeeStructure.examFees.second_terminal +
-    classFeeStructure.examFees.pre_test +
-    classFeeStructure.examFees.annual;
+
+  // Automatic Monthly Accrued Payable Engine (Monthly Tuition × elapsed months + arrived one-time/exam/previous dues)
+  // For Left students, elapsedMonths and exam schedule are capped at the Leaving Date month so no new dues accrue
+  const accruedMonthlyPayable = elapsedMonths * applicableMonthlyFee;
+  const accruedExamPayable = EXAM_FEE_OPTIONS.reduce((sum, ex) => {
+    if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
+    const effectiveMaxMonth = isFrozenByLeft
+      ? Math.min(isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0, billableMonthsInYear)
+      : isPastYear
+        ? 12
+        : isCurrentYear
+          ? currentCalMonth
+          : 0;
+    const isDueBySchedule = effectiveMaxMonth >= ex.dueMonth;
+    return sum + (isDueBySchedule ? classFeeStructure.examFees[ex.key] : 0);
+  }, 0);
+  const accruedOneTimePayable =
+    (!isAfterLeftYear && (isPastYear || isCurrentYear)
+      ? (includeAdmissionFee ? admissionFeeApplied : 0) +
+        effectiveSessionFee +
+        effectiveOthersFee
+      : 0) + extraDuesTotal;
+  const accruedPayable = accruedMonthlyPayable + accruedExamPayable + accruedOneTimePayable;
+  const accruedDueAmount = Math.max(0, accruedPayable - totalPaid);
+  const advanceAmount = Math.max(0, totalPaid - accruedPayable);
+  const balanceStatus: 'due' | 'paid' | 'advance' =
+    totalPaid < accruedPayable ? 'due' : totalPaid > accruedPayable ? 'advance' : 'paid';
+
+  const totalDue = accruedDueAmount;
+  const totalExamConfigured = effectiveExamTotal;
 
   // Backward-compatible summary items list
   const paidMonthlyTotal = monthlyLedger.reduce((s, m) => s + m.paid, 0);
-  const monthlyYearlyPayable = 12 * applicableMonthlyFee;
+  const monthlyYearlyPayable = billableMonthsInYear * applicableMonthlyFee;
   const monthlyYearlyDue = Math.max(0, monthlyYearlyPayable - paidMonthlyTotal);
   const totalExamPaid = examFeeRows.reduce((s, e) => s + e.paid, 0);
   const totalExamDue = examFeeRows.reduce((s, e) => s + e.due, 0);
@@ -3009,9 +3075,16 @@ export function calculateStudentFeeSummary(
     admissionFeeApplied,
     examRate: totalExamConfigured || Math.max(0, Number(settings.defaultExamFee) || 0),
     elapsedMonths,
+    billableMonthsInYear,
+    isFrozenByLeft,
+    ...(normalizedLeftDate ? { frozenLeftDate: normalizedLeftDate } : {}),
     classFeeStructure,
     yearlyTotal,
     totalPayable: yearlyTotal,
+    accruedPayable,
+    accruedDueAmount,
+    advanceAmount,
+    balanceStatus,
     totalPaid,
     totalDue,
     remainingYearlyBalance,
@@ -3027,6 +3100,44 @@ export function calculateStudentFeeSummary(
     otherFeeRows,
     receiptCount: studentReceipts.length,
     items,
+  };
+}
+
+/**
+ * Returns true if the student is no longer active on class rosters (Graduated/Alumni or Left School).
+ */
+export function isInactiveArchivedStudent(
+  student?: Pick<StudentRecord, 'status'> | null
+): boolean {
+  return Boolean(student && (student.status === 'alumni' || student.status === 'left'));
+}
+
+/**
+ * Checks whether a student with status 'left' still has an unpaid due balance > 0,
+ * which blocks Certificate and MarkSheet downloads until their due reaches 0.
+ */
+export function getLeftStudentUnpaidDueBlock(
+  student: StudentRecord | null | undefined,
+  allFees: FeeReceiptRecord[],
+  settings: Pick<
+    SchoolSettings,
+    'defaultMonthlyFee' | 'defaultExamFee' | 'academicSession' | 'feeStructure'
+  >
+): { blocked: boolean; dueAmount: number; leftDate: string } {
+  if (!student || student.status !== 'left') {
+    return { blocked: false, dueAmount: 0, leftDate: '' };
+  }
+  const summary = calculateStudentFeeSummary(
+    student,
+    allFees,
+    settings,
+    student.session || settings.academicSession
+  );
+  const dueAmount = Math.max(0, Math.round(summary.accruedDueAmount));
+  return {
+    blocked: dueAmount > 0,
+    dueAmount,
+    leftDate: student.leftDate || '',
   };
 }
 
@@ -3059,12 +3170,36 @@ export function getLocalizedSchoolName(settings: Pick<SchoolSettings, 'language'
     : settings.schoolName || 'Council Collegiate School and College';
 }
 
+export function isBlockedTabassumName(value?: string | null): boolean {
+  const s = String(value || '').trim().toLowerCase();
+  if (!s) return false;
+  return s.includes('tabassum') || s.includes('তাবাসসুম') || s.includes('তাবাচ্ছুম');
+}
+
+export function sanitizeHeadteacherName(
+  value?: string | null,
+  fallback = 'Md Sohel Rana'
+): string {
+  const clean = String(value || '').trim();
+  if (!clean || isBlockedTabassumName(clean)) return fallback;
+  return clean;
+}
+
+export function sanitizeHeadteacherNameBn(
+  value?: string | null,
+  fallback = 'মোঃ সোহেল রানা'
+): string {
+  const clean = String(value || '').trim();
+  if (!clean || isBlockedTabassumName(clean)) return fallback;
+  return clean;
+}
+
 export function getLocalizedHeadteacherName(
   settings: Pick<SchoolSettings, 'language' | 'headteacherName' | 'headteacherNameBn'>
 ): string {
   return settings.language === 'bn'
-    ? settings.headteacherNameBn || 'মোঃ সোহেল রানা'
-    : settings.headteacherName || 'Md. Sohel Rana';
+    ? sanitizeHeadteacherNameBn(settings.headteacherNameBn, 'মোঃ সোহেল রানা')
+    : sanitizeHeadteacherName(settings.headteacherName, 'Md Sohel Rana');
 }
 
 export const OFFICIAL_SCHOOL_ADDRESS = 'Council Bazar, Ranishankail, Thakurgaon';
@@ -3253,6 +3388,29 @@ export function computeClassMeritRanks(
   });
   return rankMap;
 }
+
+/**
+ * Automatically converts English name strings into clean Title Case
+ * (e.g. "md sohel rana" or "MD SOHEL RANA" -> "Md Sohel Rana", "md. al-amin" -> "Md. Al-Amin")
+ * while preserving Bengali/non-Latin characters untouched.
+ * Set `preserveTrailingSpace: true` during live `onChange` typing so spacing feels natural.
+ */
+export function toTitleCase(
+  str: string,
+  options?: { preserveTrailingSpace?: boolean }
+): string {
+  if (!str) return '';
+  const titled = String(str).replace(/[A-Za-z]+/g, (word) => {
+    if (word.length === 1) return word.toUpperCase();
+    return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  });
+  if (options?.preserveTrailingSpace) {
+    return titled;
+  }
+  return titled.replace(/\s+/g, ' ').trim();
+}
+
+export const formatTitleCaseName = toTitleCase;
 
 /**
  * Validates that a full name uses English letters (A-Z, a-z), spaces, dots, or hyphens only

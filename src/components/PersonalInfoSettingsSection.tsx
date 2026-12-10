@@ -29,6 +29,7 @@ import {
 } from '../lib/bdLocations';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import {
+  formatTitleCaseName,
   hasNonEnglishNameChars,
   isImageFileCandidate,
   isValidEnglishName,
@@ -237,7 +238,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     setSaveErrorMsg('');
     setSaveSuccessMsg('');
 
-    const trimmedName = fullName.trim();
+    const trimmedName = formatTitleCaseName(fullName);
     if (!isValidEnglishName(trimmedName)) {
       const msg = tx(
         language,
@@ -267,8 +268,8 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       if (isStudentAccount) {
         await updateOwnProfile({
           fullName: trimmedName,
-          fatherName: fatherName.trim(),
-          motherName: motherName.trim(),
+          fatherName: formatTitleCaseName(fatherName),
+          motherName: formatTitleCaseName(motherName),
           dateOfBirth: dateOfBirth.trim(),
           gender: gender.trim(),
           bloodGroup: bloodGroup.trim(),
@@ -525,7 +526,10 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     required
                     maxLength={120}
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) =>
+                      setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
                     placeholder={tx(language, 'e.g., Md. Tanvir Ahmed', 'যেমন: Md. Tanvir Ahmed')}
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
@@ -548,7 +552,10 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     type="text"
                     maxLength={120}
                     value={fatherName}
-                    onChange={(e) => setFatherName(e.target.value)}
+                    onChange={(e) =>
+                      setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
                     placeholder={tx(language, "Enter father's name", 'পিতার নাম লিখুন')}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
@@ -562,7 +569,10 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     type="text"
                     maxLength={120}
                     value={motherName}
-                    onChange={(e) => setMotherName(e.target.value)}
+                    onChange={(e) =>
+                      setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
                     placeholder={tx(language, "Enter mother's name", 'মাতার নাম লিখুন')}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
@@ -636,7 +646,10 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     required
                     maxLength={120}
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) =>
+                      setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
                     placeholder={tx(language, 'e.g., Md. Sohel Rana', 'যেমন: Md. Sohel Rana')}
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)

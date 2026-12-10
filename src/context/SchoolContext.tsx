@@ -52,12 +52,15 @@ import {
   normalizePhone,
   normalizeSubjectKey,
   normalizeTimeTo24h,
+  isBlockedTabassumName,
   parseTimeToMinutes,
   phoneToRegistryId,
   resolveAssignedClassTeacher,
   resolveOfficialSubject,
   mergeAndRecalculateTabulationResults,
   resolveSchoolLogoUrl,
+  sanitizeHeadteacherName,
+  sanitizeHeadteacherNameBn,
   SCHOOL_ID,
   SCHOOL_LOGO_URL,
   setCachedSchoolLogo,
@@ -178,6 +181,8 @@ import {
   type NotificationRecord,
   type PhoneRegistryRecord,
   type SalaryTransactionType,
+  type SchoolExpenseCategory,
+  type SchoolExpenseRecord,
   type SchoolSettings,
   type StaffMember,
   type StudentExtraDueItem,
@@ -288,6 +293,7 @@ interface SchoolContextValue {
   results: ExamResultRecord[];
   fees: FeeReceiptRecord[];
   teacherSalaries: TeacherSalaryTransaction[];
+  schoolExpenses: SchoolExpenseRecord[];
   leaves: LeaveRecord[];
   certificates: CertificateRecord[];
   notifications: NotificationRecord[];
@@ -608,6 +614,33 @@ interface SchoolContextValue {
     notes?: string;
   }) => Promise<TeacherSalaryTransaction>;
   deleteTeacherSalary: (salaryId: string) => Promise<void>;
+  addSchoolExpense: (input: {
+    category: SchoolExpenseCategory;
+    title: string;
+    recipientName?: string;
+    staffId?: string;
+    periodMonth?: string;
+    expenseDate: string;
+    amount: number;
+    paymentMethod: SchoolExpenseRecord['paymentMethod'];
+    notes?: string;
+    linkedSalaryId?: string;
+  }) => Promise<SchoolExpenseRecord>;
+  updateSchoolExpense: (
+    expenseId: string,
+    patch: {
+      category?: SchoolExpenseCategory;
+      title?: string;
+      recipientName?: string;
+      staffId?: string;
+      periodMonth?: string;
+      expenseDate?: string;
+      amount?: number;
+      paymentMethod?: SchoolExpenseRecord['paymentMethod'];
+      notes?: string;
+    }
+  ) => Promise<void>;
+  deleteSchoolExpense: (expenseId: string) => Promise<void>;
   submitLeave: (input: {
     leaveMode: LeaveRecord['leaveMode'];
     startDate: string;
@@ -724,6 +757,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [results, setResults] = useState<ExamResultRecord[]>(() => getLocalResultsSync());
   const [fees, setFees] = useState<FeeReceiptRecord[]>([]);
   const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryTransaction[]>([]);
+  const [schoolExpenses, setSchoolExpenses] = useState<SchoolExpenseRecord[]>([]);
   const [leaves, setLeaves] = useState<LeaveRecord[]>([]);
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>(() =>
@@ -994,6 +1028,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const resolvedSettings: SchoolSettings = {
       ...DEFAULT_SCHOOL_SETTINGS,
       ...raw,
+      headteacherName: sanitizeHeadteacherName(raw.headteacherName, 'Md Sohel Rana'),
+      headteacherNameBn: sanitizeHeadteacherNameBn(raw.headteacherNameBn, 'মোঃ সোহেল রানা'),
       unionWard: resolvedUnionWard,
       unionWardBn: resolvedUnionWardBn,
       emisCode: resolvedEmisCode,
@@ -1011,7 +1047,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void persistSchoolSettingsLocally(resolvedSettings);
     setCachedSchoolLogo(resolvedLogo);
 
-    const hydratedUsers = (data.users || []).map((u) => applyProfileMedia(u));
+    const hydratedUsers = (data.users || [])
+      .filter((u) => !isBlockedTabassumName(u.fullName) && !isBlockedTabassumName(u.fullNameBn))
+      .map((u) => applyProfileMedia(u));
     const localSnap = getLocalSchoolSnapshotSync();
     const idbSnap = await getIndexedDbSchoolSnapshot().catch(() => null);
     const cachedSnap = idbSnap || localSnap;
@@ -1058,19 +1096,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const hydratedStudents = studentsMerge.merged;
 
     const rawStaffMerge = mergeProtected(data.staff || [], cachedSnap?.staff);
-    const hydratedStaff = rawStaffMerge.merged.map((m) => {
-      const matchedUser = hydratedUsers.find(
-        (u) => u.normalizedPhone && u.normalizedPhone === m.normalizedPhone
-      );
-      const savedMedia =
-        cachedMediaMap[m.id] || (matchedUser ? cachedMediaMap[matchedUser.uid] : undefined);
-      return {
-        ...m,
-        avatarUrl: m.avatarUrl || matchedUser?.avatarUrl || savedMedia?.avatarUrl || '',
-        signatureDataUrl:
-          m.signatureDataUrl || matchedUser?.signatureDataUrl || savedMedia?.signatureDataUrl || '',
-      };
-    });
+    const hydratedStaff = rawStaffMerge.merged
+      .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
+      .map((m) => {
+        const matchedUser = hydratedUsers.find(
+          (u) => u.normalizedPhone && u.normalizedPhone === m.normalizedPhone
+        );
+        const savedMedia =
+          cachedMediaMap[m.id] || (matchedUser ? cachedMediaMap[matchedUser.uid] : undefined);
+        return {
+          ...m,
+          avatarUrl: m.avatarUrl || matchedUser?.avatarUrl || savedMedia?.avatarUrl || '',
+          signatureDataUrl:
+            m.signatureDataUrl || matchedUser?.signatureDataUrl || savedMedia?.signatureDataUrl || '',
+        };
+      });
 
     const attendanceMerge = mergeProtected(data.attendance || [], cachedSnap?.attendance);
     const noticesMerge = mergeProtected(data.notices || [], cachedSnap?.notices);
@@ -1100,6 +1140,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
     const hydratedFees = data.fees || [];
     const hydratedTeacherSalaries = data.teacherSalaries || [];
+    const hydratedSchoolExpenses = data.schoolExpenses || [];
     const hydratedLeaves = leavesMerge.merged;
     const hydratedCertificates = certsMerge.merged;
     const hydratedNotifications = data.notifications || [];
@@ -1150,6 +1191,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void persistResultsLocally(incomingResults);
     setFees(hydratedFees);
     setTeacherSalaries(hydratedTeacherSalaries);
+    setSchoolExpenses(hydratedSchoolExpenses);
     setLeaves(hydratedLeaves);
     setCertificates(hydratedCertificates);
     setNotifications(mergeIncomingNotifications(hydratedNotifications));
@@ -1170,6 +1212,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       results: incomingResults,
       fees: hydratedFees,
       teacherSalaries: hydratedTeacherSalaries,
+      schoolExpenses: hydratedSchoolExpenses,
       leaves: hydratedLeaves,
       certificates: hydratedCertificates,
       notifications: hydratedNotifications,
@@ -1680,9 +1723,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             if (bestMark.updatedAt) {
               void persistMarkSystemLocally(bestMark);
             }
+            const cleanHtName = sanitizeHeadteacherName(raw.headteacherName, 'Md Sohel Rana');
+            const cleanHtNameBn = sanitizeHeadteacherNameBn(
+              raw.headteacherNameBn,
+              'মোঃ সোহেল রানা'
+            );
             const mergedSettings: SchoolSettings = {
               ...DEFAULT_SCHOOL_SETTINGS,
               ...raw,
+              headteacherName: cleanHtName,
+              headteacherNameBn: cleanHtNameBn,
               schoolNameBn:
                 !raw.schoolNameBn || raw.schoolNameBn === 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ'
                   ? DEFAULT_SCHOOL_SETTINGS.schoolNameBn
@@ -1698,6 +1748,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setSettings(mergedSettings);
             void persistSchoolSettingsLocally(mergedSettings);
             setCachedSchoolLogo(resolvedLogo);
+
+            // Auto-heal Firestore schoolSettings/main if it contained a stale Tabassum entry
+            if (
+              (isBlockedTabassumName(raw.headteacherName) ||
+                isBlockedTabassumName(raw.headteacherNameBn)) &&
+              (actualRole === 'headteacher' || actualRole === 'admin')
+            ) {
+              void updateDoc(doc(db, 'schoolSettings', 'main'), {
+                headteacherName: cleanHtName,
+                headteacherNameBn: cleanHtNameBn,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {
+                // Non-blocking cleanup
+              });
+            }
           }
         },
         (err) => handleFirestoreError(err, OperationType.GET, 'schoolSettings/main')
@@ -1706,15 +1771,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const bindSchoolCollection = <T extends { id: string }>(
       colName: string,
-      setter: React.Dispatch<React.SetStateAction<T[]>>
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      transform?: (items: T[]) => T[]
     ) => {
       const q = query(collection(db, colName), where('schoolId', '==', SCHOOL_ID));
       unsubs.push(
         onSnapshot(
           q,
           (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) })) as T[];
-            setter(list);
+            const rawList = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            })) as T[];
+            setter(transform ? transform(rawList) : rawList);
           },
           (err) => handleFirestoreError(err, OperationType.LIST, colName)
         )
@@ -1722,7 +1791,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
 
     bindSchoolCollection<StudentRecord>('students', setStudents);
-    bindSchoolCollection<StaffMember>('staff', setStaff);
+    bindSchoolCollection<StaffMember>('staff', setStaff, (list) =>
+      list.filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
+    );
     bindSchoolCollection<AttendanceRecord>('attendance', setAttendance);
     bindSchoolCollection<NoticeRecord>('notices', setNotices);
     bindSchoolCollection<AdmissionRecord>('admissions', setAdmissions);
@@ -1784,6 +1855,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
     } else {
       setTeacherSalaries([]);
+    }
+    if (actualRole === 'headteacher' || actualRole === 'admin' || actualRole === 'accountant') {
+      bindSchoolCollection<SchoolExpenseRecord>('schoolExpenses', setSchoolExpenses);
+    } else {
+      setSchoolExpenses([]);
     }
     bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
     bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
@@ -1943,6 +2019,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       results,
       fees,
       teacherSalaries,
+      schoolExpenses,
       leaves,
       certificates,
       notifications,
@@ -1976,6 +2053,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         results,
         fees,
         teacherSalaries,
+        schoolExpenses,
         leaves,
         certificates,
         notifications,
@@ -2048,6 +2126,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     executeGoogleDrivePush,
     fees,
     teacherSalaries,
+    schoolExpenses,
     leaves,
     notices,
     notifications,
@@ -2323,7 +2402,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (a.targetType === 'staff') todayStaffRecordIds.add(a.targetId);
       }
 
-      const activeStudents = students.filter((s) => s.status !== 'alumni');
+      const activeStudents = students.filter((s) => s.status !== 'alumni' && s.status !== 'left');
       const activeStaff = staff.filter((m) => m.status !== 'inactive');
 
       const missingStudents = activeStudents.filter(
@@ -2422,51 +2501,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // 2. Staff Cutoff Absent Alert notification for Headteacher & Admin (once per staff/day)
-      if (effectiveRole !== 'headteacher' && effectiveRole !== 'admin') return;
-      const sentKey = `ccs_cutoff_absent_alert_${today}`;
-      let alreadySent: string[] = [];
-      try {
-        const raw = window.localStorage.getItem(sentKey);
-        alreadySent = raw ? (JSON.parse(raw) as string[]) : [];
-      } catch {
-        alreadySent = [];
-      }
-      const sentSet = new Set(alreadySent);
-      let added = false;
-
-      for (const member of activeStaff) {
-        if (sentSet.has(member.id)) continue;
-        const hasPresentOrLeave = attendance.some(
-          (a) =>
-            a.date === today &&
-            a.targetType === 'staff' &&
-            a.targetId === member.id &&
-            (a.status === 'present' || a.status === 'late' || a.status === 'leave')
-        );
-        const onApprovedLeave = hasApprovedLeaveFor([member.id, member.ownerId], member.fullName);
-        if (!hasPresentOrLeave && !onApprovedLeave) {
-          triggerNotification({
-            title: `Attendance Alert: ${member.fullName} marked Absent`,
-            message: `Attendance Alert: ${member.fullName} (${member.designation || member.roleType}) missed the ${formatTime12h(cutoffState.cutoffTimeStr)} cutoff time on ${formatDateDMY(today, 'en')} and is marked Absent.`,
-            type: 'attendance',
-            targetRoles: ['headteacher', 'admin'],
-            actionTab: 'attendance',
-            referenceId: buildAttendanceDocId(today, member.id),
-            relatedEntityType: 'attendance',
-          });
-          sentSet.add(member.id);
-          added = true;
-        }
-      }
-
-      if (added) {
-        try {
-          window.localStorage.setItem(sentKey, JSON.stringify(Array.from(sentSet)));
-        } catch {
-          // Ignore storage quota errors
-        }
-      }
+      // 2. Absence push/in-app bell notifications are intentionally disabled.
+      // Auto-absent records saved above remain fully visible in Daily/Monthly Attendance Reports & Absence Call List.
     };
 
     void runDailyAutoAbsenceCheck();
@@ -4103,7 +4139,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           type: 'fee',
           targetUserIds: contacts.targetUserIds,
           targetPhones: contacts.targetPhones,
-          actionTab: 'fees',
+          actionTab: 'economic_account',
           referenceId: studentId,
           relatedEntityType: 'fee',
         });
@@ -4220,6 +4256,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : {}),
         ...(effectiveRole === 'admin' || effectiveRole === 'headteacher'
           ? {
+              ...('leftDate' in patch
+                ? { leftDate: String(patch.leftDate || '').trim().slice(0, 24) }
+                : {}),
+              ...('leftReason' in patch
+                ? { leftReason: String(patch.leftReason || '').trim().slice(0, 240) }
+                : {}),
               ...('dafEnabled' in patch ? { dafEnabled: Boolean(patch.dafEnabled) } : {}),
               ...('customAdmissionFee' in patch
                 ? {
@@ -4951,15 +4993,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) return;
       const nowTime = getCurrentHHMM();
       const notifyStudentAttendance = (recordedTime: string) => {
+        // Never send push or in-app bell notifications when marked Absent (keep only in Attendance Reports & Absence Call List)
+        if (status === 'absent') return;
         const contacts = resolveStudentTargetContacts(student);
         const statusLabel =
           status === 'present'
             ? 'On Time'
             : status === 'late'
               ? 'Late'
-              : status === 'leave'
-                ? 'On Leave'
-                : 'Absent';
+              : 'On Leave';
         triggerNotification({
           title: `Attendance Recorded: ${student.fullName}`,
           message:
@@ -5093,11 +5135,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : 'present';
 
       const notifyStaffAttendanceAlert = () => {
-        if (isPastCutoff || isLate) {
-          const alertLabel = isPastCutoff ? 'Absent (Past Cutoff)' : 'Late';
+        // Only alert for Late arrivals; never send bell notifications when marked Absent (past cutoff)
+        if (isLate && !isPastCutoff) {
           triggerNotification({
-            title: `Attendance Alert: ${memberName} marked ${alertLabel}`,
-            message: `Attendance Alert: ${memberName} checked in at ${formatTime12h(inTime)} and was marked ${alertLabel}.`,
+            title: `Attendance Alert: ${memberName} marked Late`,
+            message: `Attendance Alert: ${memberName} checked in at ${formatTime12h(inTime)} and was marked Late.`,
             type: 'attendance',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'attendance',
@@ -5868,7 +5910,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const classStudents = students.filter(
-        (s) => s.status !== 'alumni' && s.className === admission.appliedClass
+        (s) => s.status !== 'alumni' && s.status !== 'left' && s.className === admission.appliedClass
       );
       const assignedSection = (options?.section || 'A').trim().slice(0, 20) || 'A';
       const assignedSession =
@@ -5975,6 +6017,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const duplicate = students.find(
         (s) =>
           s.status !== 'alumni' &&
+          s.status !== 'left' &&
           s.className === admission.appliedClass &&
           (s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
           (!s.session || s.session.trim().toLowerCase() === assignedSession.toLowerCase()) &&
@@ -7552,8 +7595,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const collectFee: SchoolContextValue['collectFee'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
-        throw new Error('Only Headteacher or Admin is authorized to collect fees.');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher is authorized to collect student fees.');
       }
       const matchedStudent = students.find((s) => s.id === input.studentId);
       const feeSession = (input.session || settings.academicSession).slice(0, 32);
@@ -7600,7 +7643,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           targetRoles: ['admin'],
           targetUserIds: contacts.targetUserIds,
           targetPhones: contacts.targetPhones,
-          actionTab: 'fees',
+          actionTab: 'economic_account',
           referenceId: receiptId,
           relatedEntityType: 'fee',
         });
@@ -7700,8 +7743,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateFee: SchoolContextValue['updateFee'] = useCallback(
     async (feeId, patch) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher is authorized to edit fee entries.');
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to edit Money Receipts.');
       }
       if (isMobileMode) {
         await runSchoolActionApi('updateFee', { feeId, ...patch });
@@ -7714,7 +7757,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           // Local state + storage already committed
         }
-        pushToast('success', 'Saved successfully! Fee entry updated.');
+        pushToast('success', 'Saved successfully! Money Receipt updated.');
         return;
       }
       try {
@@ -7725,7 +7768,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (patch.paymentMethod !== undefined) cleanPatch.paymentMethod = patch.paymentMethod;
         if (patch.notes !== undefined) cleanPatch.notes = patch.notes.slice(0, 240);
         await updateDoc(doc(db, 'fees', feeId), cleanPatch);
-        pushToast('success', 'Saved successfully! Fee entry updated.');
+        pushToast('success', 'Saved successfully! Money Receipt updated.');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `fees/${feeId}`);
       }
@@ -7736,8 +7779,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const deleteFee: SchoolContextValue['deleteFee'] = useCallback(
     async (feeId) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher is authorized to delete fee entries.');
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to delete Money Receipts.');
       }
       if (isMobileMode) {
         await runSchoolActionApi('deleteFee', { feeId });
@@ -7748,12 +7791,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           // Local state + storage already committed
         }
-        pushToast('success', 'Fee receipt deleted permanently');
+        pushToast('success', 'Money Receipt deleted permanently');
         return;
       }
       try {
         await deleteDoc(doc(db, 'fees', feeId));
-        pushToast('success', 'Fee receipt deleted permanently');
+        pushToast('success', 'Money Receipt deleted permanently');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `fees/${feeId}`);
       }
@@ -7996,6 +8039,200 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pushToast('success', 'Salary transaction deleted');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `teacherSalaries/${salaryId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const addSchoolExpense: SchoolContextValue['addSchoolExpense'] = useCallback(
+    async (input) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
+        throw new Error('Only Headteacher, Admin, or Accountant can record school expenses.');
+      }
+      const cleanAmount = Math.max(0, Math.min(10000000, Math.round(Number(input.amount) || 0)));
+      if (cleanAmount <= 0) {
+        throw new Error('Please enter a valid expense amount greater than 0.');
+      }
+      const defaultTitle =
+        input.category === 'teacher_salary'
+          ? input.recipientName
+            ? `Teacher Salary - ${input.recipientName}`
+            : 'Teacher Salary'
+          : input.category === 'school_rent'
+            ? 'School Rent'
+            : 'Voucher Expense';
+      const cleanTitle = (input.title || defaultTitle).trim().slice(0, 160) || defaultTitle;
+      const cleanDate = (input.expenseDate || getTodayISO()).trim().slice(0, 16);
+      const cleanMethod: SchoolExpenseRecord['paymentMethod'] = (
+        ['Cash', 'bKash', 'Nagad', 'Bank'].includes(input.paymentMethod) ? input.paymentMethod : 'Cash'
+      ) as SchoolExpenseRecord['paymentMethod'];
+      const cleanRecipient = (input.recipientName || '').trim().slice(0, 120);
+      const cleanStaffId = (input.staffId || '').trim().slice(0, 128);
+      const cleanPeriodMonth = (input.periodMonth || '').trim().slice(0, 32);
+      const cleanNotes = (input.notes || '').trim().slice(0, 300);
+      const cleanLinkedSalaryId = (input.linkedSalaryId || '').trim().slice(0, 128);
+      const recorderName = (currentProfile?.fullName || authUser.displayName || 'Admin').slice(0, 120);
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok: boolean; record: SchoolExpenseRecord }>(
+          'addSchoolExpense',
+          {
+            category: input.category,
+            title: cleanTitle,
+            recipientName: cleanRecipient,
+            staffId: cleanStaffId,
+            periodMonth: cleanPeriodMonth,
+            expenseDate: cleanDate,
+            amount: cleanAmount,
+            paymentMethod: cleanMethod,
+            notes: cleanNotes,
+            linkedSalaryId: cleanLinkedSalaryId,
+          }
+        );
+        const createdRecord: SchoolExpenseRecord = res?.record || {
+          id: generateSafeId('exp'),
+          category: input.category,
+          title: cleanTitle,
+          ...(cleanRecipient ? { recipientName: cleanRecipient } : {}),
+          ...(cleanStaffId ? { staffId: cleanStaffId } : {}),
+          ...(cleanPeriodMonth ? { periodMonth: cleanPeriodMonth } : {}),
+          expenseDate: cleanDate,
+          amount: cleanAmount,
+          paymentMethod: cleanMethod,
+          ...(cleanNotes ? { notes: cleanNotes } : {}),
+          ...(cleanLinkedSalaryId ? { linkedSalaryId: cleanLinkedSalaryId } : {}),
+          recordedBy: authUser.uid,
+          recordedByName: recorderName,
+          schoolId: SCHOOL_ID,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        setSchoolExpenses((prev) => [createdRecord, ...prev.filter((e) => e.id !== createdRecord.id)]);
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state + storage already committed
+        }
+        pushToast('success', `Expense saved (৳${cleanAmount.toLocaleString()})`);
+        return createdRecord;
+      }
+
+      const id = generateSafeId('exp');
+      const payload = {
+        category: input.category,
+        title: cleanTitle,
+        ...(cleanRecipient ? { recipientName: cleanRecipient } : {}),
+        ...(cleanStaffId ? { staffId: cleanStaffId } : {}),
+        ...(cleanPeriodMonth ? { periodMonth: cleanPeriodMonth } : {}),
+        expenseDate: cleanDate,
+        amount: cleanAmount,
+        paymentMethod: cleanMethod,
+        ...(cleanNotes ? { notes: cleanNotes } : {}),
+        ...(cleanLinkedSalaryId ? { linkedSalaryId: cleanLinkedSalaryId } : {}),
+        recordedBy: authUser.uid,
+        recordedByName: recorderName,
+        schoolId: SCHOOL_ID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'schoolExpenses', id), payload);
+        pushToast('success', `Expense saved (৳${cleanAmount.toLocaleString()})`);
+        return {
+          id,
+          ...payload,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as SchoolExpenseRecord;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `schoolExpenses/${id}`);
+      }
+    },
+    [actualRole, authUser, currentProfile?.fullName, isMobileMode, pushToast, refreshServerState]
+  );
+
+  const updateSchoolExpense: SchoolContextValue['updateSchoolExpense'] = useCallback(
+    async (expenseId, patch) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
+        throw new Error('Only Headteacher, Admin, or Accountant can update school expenses.');
+      }
+      const existing = schoolExpenses.find((e) => e.id === expenseId);
+      const nextPatch: Record<string, unknown> = {};
+      if (patch.category !== undefined) nextPatch.category = patch.category;
+      if (patch.title !== undefined) {
+        const t = patch.title.trim().slice(0, 160);
+        if (t) nextPatch.title = t;
+      }
+      if (patch.recipientName !== undefined) nextPatch.recipientName = patch.recipientName.trim().slice(0, 120);
+      if (patch.staffId !== undefined) nextPatch.staffId = patch.staffId.trim().slice(0, 128);
+      if (patch.periodMonth !== undefined) nextPatch.periodMonth = patch.periodMonth.trim().slice(0, 32);
+      if (patch.expenseDate !== undefined) nextPatch.expenseDate = patch.expenseDate.trim().slice(0, 16);
+      if (patch.amount !== undefined) {
+        const amt = Math.max(1, Math.min(10000000, Math.round(Number(patch.amount) || 0)));
+        nextPatch.amount = amt;
+      }
+      if (patch.paymentMethod !== undefined) nextPatch.paymentMethod = patch.paymentMethod;
+      if (patch.notes !== undefined) nextPatch.notes = patch.notes.trim().slice(0, 300);
+
+      if (isMobileMode) {
+        await runSchoolActionApi('updateSchoolExpense', { expenseId, patch: nextPatch });
+        setSchoolExpenses((prev) =>
+          prev.map((e) =>
+            e.id === expenseId
+              ? { ...e, ...(nextPatch as Partial<SchoolExpenseRecord>), updatedAt: new Date().toISOString() }
+              : e
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already updated
+        }
+        pushToast('success', 'Expense updated');
+        return;
+      }
+
+      if (!existing) throw new Error('Expense record not found');
+      try {
+        await updateDoc(doc(db, 'schoolExpenses', expenseId), {
+          ...nextPatch,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Expense updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `schoolExpenses/${expenseId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState, schoolExpenses]
+  );
+
+  const deleteSchoolExpense: SchoolContextValue['deleteSchoolExpense'] = useCallback(
+    async (expenseId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can delete school expenses.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('deleteSchoolExpense', { expenseId });
+        setSchoolExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already updated
+        }
+        pushToast('success', 'Expense deleted');
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'schoolExpenses', expenseId));
+        pushToast('success', 'Expense deleted');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `schoolExpenses/${expenseId}`);
       }
     },
     [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
@@ -8375,14 +8612,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const actionLabelEn = getAdminApprovalActionLabel(actionType, 'en');
       const actionLabelBn = getAdminApprovalActionLabel(actionType, 'bn');
-      const notifType: 'fee' | 'account' = actionType === 'FEE_COLLECTION' ? 'fee' : 'account';
-      const notifRelatedEntity: 'fee' | 'user' = actionType === 'FEE_COLLECTION' ? 'fee' : 'user';
-      const notifActionTab =
-        actionType === 'FEE_COLLECTION'
-          ? 'fees'
-          : actionType === 'DELETE_STUDENT'
-            ? 'students'
-            : 'staff';
+      const isFeeAction =
+        actionType === 'FEE_COLLECTION' ||
+        actionType === 'EDIT_FEE_RECEIPT' ||
+        actionType === 'DELETE_FEE_RECEIPT';
+      const isStrictAdminAction =
+        actionType === 'EDIT_FEE_RECEIPT' || actionType === 'DELETE_FEE_RECEIPT';
+      const notifType: 'fee' | 'account' = isFeeAction ? 'fee' : 'account';
+      const notifRelatedEntity: 'fee' | 'user' = isFeeAction ? 'fee' : 'user';
+      const notifActionTab = isFeeAction
+        ? 'economic_account'
+        : actionType === 'DELETE_STUDENT'
+          ? 'students'
+          : 'staff';
 
       triggerNotification({
         title:
@@ -8394,7 +8636,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? `${requesterName} অনুমোদনের অনুরোধ পাঠিয়েছেন — ${details}`
             : `${requesterName} requested approval — ${details}`,
         type: notifType,
-        targetRoles: ['admin', 'headteacher'],
+        targetRoles: isStrictAdminAction ? ['admin'] : ['admin', 'headteacher'],
         actionTab: notifActionTab,
         referenceId: created.id,
         relatedEntityType: notifRelatedEntity,
@@ -8415,12 +8657,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     useCallback(
       async (requestId: string) => {
         if (!authUser) throw new Error('Not signed in');
-        if (actualRole !== 'admin' && actualRole !== 'headteacher') {
-          throw new Error('Only Admin or Headteacher can approve this request.');
-        }
         const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
         if (!targetReq) {
           throw new Error('Approval request not found.');
+        }
+        const isStrictAdminAction =
+          targetReq.type === 'EDIT_FEE_RECEIPT' || targetReq.type === 'DELETE_FEE_RECEIPT';
+        if (isStrictAdminAction && actualRole !== 'admin') {
+          throw new Error('Only Admin is authorized to approve Money Receipt edits or deletions.');
+        }
+        if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
+          throw new Error('Only Admin or Headteacher can approve this request.');
         }
         if (targetReq.status !== 'PENDING') {
           pushToast(
@@ -8452,6 +8699,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             paymentMethod: targetReq.payload.paymentMethod,
             notes: targetReq.payload.notes,
           });
+        } else if (targetReq.type === 'EDIT_FEE_RECEIPT') {
+          if (!targetReq.payload || targetReq.payload.kind !== 'EDIT_FEE_RECEIPT') {
+            throw new Error('Money Receipt edit payload is missing.');
+          }
+          await updateFee(targetReq.payload.feeId, targetReq.payload.patch);
+        } else if (targetReq.type === 'DELETE_FEE_RECEIPT') {
+          const targetFeeId =
+            targetReq.payload && targetReq.payload.kind === 'DELETE_FEE_RECEIPT'
+              ? targetReq.payload.feeId
+              : targetReq.targetId;
+          await deleteFee(targetFeeId);
         } else if (targetReq.type === 'DELETE_STUDENT') {
           const targetStu = students.find((s) => s.id === targetReq.targetId);
           if (targetStu) {
@@ -8485,6 +8743,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         setGdrivePendingSync(true);
 
+        const isFeeAction =
+          targetReq.type === 'FEE_COLLECTION' ||
+          targetReq.type === 'EDIT_FEE_RECEIPT' ||
+          targetReq.type === 'DELETE_FEE_RECEIPT';
+
         triggerNotification({
           title:
             uiLanguage === 'bn'
@@ -8494,15 +8757,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             uiLanguage === 'bn'
               ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
               : `${reviewerName} approved & executed — ${targetReq.details}`,
-          type: targetReq.type === 'FEE_COLLECTION' ? 'fee' : 'account',
+          type: isFeeAction ? 'fee' : 'account',
           targetRoles: ['admin', 'headteacher'],
           targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-          actionTab:
-            targetReq.type === 'FEE_COLLECTION'
-              ? 'fees'
-              : targetReq.type === 'DELETE_STUDENT'
-                ? 'students'
-                : 'staff',
+          actionTab: isFeeAction
+            ? 'economic_account'
+            : targetReq.type === 'DELETE_STUDENT'
+              ? 'students'
+              : 'staff',
           referenceId: targetReq.id,
         });
 
@@ -8521,6 +8783,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         authUser,
         collectFee,
         currentProfile?.fullName,
+        deleteFee,
         deleteStaff,
         deleteStudent,
         pushToast,
@@ -8528,17 +8791,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         students,
         triggerNotification,
         uiLanguage,
+        updateFee,
       ]
     );
 
   const rejectAdminApprovalRequest: SchoolContextValue['rejectAdminApprovalRequest'] = useCallback(
     async (requestId: string) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'admin' && actualRole !== 'headteacher') {
-        throw new Error('Only Admin or Headteacher can reject this request.');
-      }
       const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
       if (!targetReq) return;
+      const isStrictAdminAction =
+        targetReq.type === 'EDIT_FEE_RECEIPT' || targetReq.type === 'DELETE_FEE_RECEIPT';
+      if (isStrictAdminAction && actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to reject Money Receipt edit/delete requests.');
+      }
+      if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
+        throw new Error('Only Admin or Headteacher can reject this request.');
+      }
 
       const reviewerName =
         currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
@@ -8561,6 +8830,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       setGdrivePendingSync(true);
 
+      const isFeeAction =
+        targetReq.type === 'FEE_COLLECTION' ||
+        targetReq.type === 'EDIT_FEE_RECEIPT' ||
+        targetReq.type === 'DELETE_FEE_RECEIPT';
+
       triggerNotification({
         title:
           uiLanguage === 'bn'
@@ -8570,15 +8844,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           uiLanguage === 'bn'
             ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
             : `${reviewerName} rejected the request — ${targetReq.details}`,
-        type: targetReq.type === 'FEE_COLLECTION' ? 'fee' : 'account',
+        type: isFeeAction ? 'fee' : 'account',
         targetRoles: ['admin', 'headteacher'],
         targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-        actionTab:
-          targetReq.type === 'FEE_COLLECTION'
-            ? 'fees'
-            : targetReq.type === 'DELETE_STUDENT'
-              ? 'students'
-              : 'staff',
+        actionTab: isFeeAction
+          ? 'economic_account'
+          : targetReq.type === 'DELETE_STUDENT'
+            ? 'students'
+            : 'staff',
         referenceId: targetReq.id,
       });
 
@@ -8661,6 +8934,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         results,
         fees,
         teacherSalaries,
+        schoolExpenses,
         leaves,
         certificates,
         notifications,
@@ -8682,6 +8956,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     notifications,
     phoneRegistry,
     results,
+    schoolExpenses,
     settings,
     staff,
     students,
@@ -8745,6 +9020,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
           teacherSalaries: Array.isArray(parsed.teacherSalaries)
             ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
+            : undefined,
+          schoolExpenses: Array.isArray(parsed.schoolExpenses)
+            ? (parsed.schoolExpenses as unknown as SchoolExpenseRecord[])
             : undefined,
           leaves: Array.isArray(parsed.leaves) ? (parsed.leaves as unknown as LeaveRecord[]) : undefined,
           certificates: Array.isArray(parsed.certificates)
@@ -8822,6 +9100,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await writeCollection('results', parsed.results, 'res');
       await writeCollection('fees', parsed.fees, 'fee');
       await writeCollection('teacherSalaries', parsed.teacherSalaries, 'sal');
+      await writeCollection('schoolExpenses', parsed.schoolExpenses, 'exp');
       await writeCollection('leaves', parsed.leaves, 'leave');
       await writeCollection('certificates', parsed.certificates, 'cert');
       await writeCollection('notifications', parsed.notifications, 'notif');
@@ -8872,6 +9151,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         examSchedules,
         results,
         fees,
+        teacherSalaries,
+        schoolExpenses,
         leaves,
         certificates,
         notifications,
@@ -8893,6 +9174,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         examSchedules,
         results,
         fees,
+        teacherSalaries,
+        schoolExpenses,
         leaves,
         certificates,
         notifications,
@@ -8930,9 +9213,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       pushToast,
       results,
       saveSettings,
+      schoolExpenses,
       settings,
       staff,
       students,
+      teacherSalaries,
       users,
     ]
   );
@@ -9092,6 +9377,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 const nextTeacherSalaries = Array.isArray(parsed.teacherSalaries)
                   ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
                   : teacherSalaries;
+                const nextSchoolExpenses = Array.isArray(parsed.schoolExpenses)
+                  ? (parsed.schoolExpenses as unknown as SchoolExpenseRecord[])
+                  : schoolExpenses;
                 const nextLeaves = Array.isArray(parsed.leaves)
                   ? (parsed.leaves as unknown as LeaveRecord[])
                   : leaves;
@@ -9144,6 +9432,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setResults(nextResults);
                 setFees(nextFees);
                 setTeacherSalaries(nextTeacherSalaries);
+                setSchoolExpenses(nextSchoolExpenses);
                 setLeaves(nextLeaves);
                 setCertificates(nextCertificates);
                 setNotifications(mergeIncomingNotifications(nextNotifications));
@@ -9176,6 +9465,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   results: nextResults,
                   fees: nextFees,
                   teacherSalaries: nextTeacherSalaries,
+                  schoolExpenses: nextSchoolExpenses,
                   leaves: nextLeaves,
                   certificates: nextCertificates,
                   notifications: nextNotifications,
@@ -9237,6 +9527,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       pushToast,
       refreshServerState,
       results,
+      schoolExpenses,
       settings,
       staff,
       students,
@@ -9284,6 +9575,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     results,
     fees,
     teacherSalaries,
+    schoolExpenses,
     leaves,
     certificates,
     notifications,
@@ -9347,6 +9639,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     updateStaffMonthlySalary,
     recordTeacherSalary,
     deleteTeacherSalary,
+    addSchoolExpense,
+    updateSchoolExpense,
+    deleteSchoolExpense,
     submitLeave,
     approveLeave,
     rejectAndDeleteLeave,

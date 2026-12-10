@@ -11,6 +11,7 @@ import type {
   MasterExamRoutineRecord,
   NoticeRecord,
   NotificationRecord,
+  SchoolExpenseRecord,
   SchoolSettings,
   StaffMember,
   StudentRecord,
@@ -51,6 +52,7 @@ export interface PermanentSchoolSnapshot {
   results?: ExamResultRecord[];
   fees?: FeeReceiptRecord[];
   teacherSalaries?: TeacherSalaryTransaction[];
+  schoolExpenses?: SchoolExpenseRecord[];
   leaves?: LeaveRecord[];
   certificates?: CertificateRecord[];
   notifications?: NotificationRecord[];

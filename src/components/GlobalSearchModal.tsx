@@ -111,7 +111,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     }
 
     // Permitted Students list
-    let permittedStudents = students.filter((s) => s.status !== 'alumni');
+    let permittedStudents = students.filter((s) => s.status !== 'alumni' && s.status !== 'left');
     let permittedClasses: string[] = [...CLASS_LIST];
     let canViewMobile = true;
     let canSearchStaffPhones = true;

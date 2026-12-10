@@ -12,6 +12,7 @@ import {
   getTodayISO,
   normalizeOfficialSchoolAddress,
   resolveSchoolLogoUrl,
+  sanitizeHeadteacherName,
 } from './utils';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
@@ -386,7 +387,7 @@ export async function renderAdmissionFormA4(
   const rawEmis = String(settings.emisCode || '').trim();
   const emisCode = !rawEmis || rawEmis === '00702040143' ? '0070240143' : rawEmis;
   const establishedYear = settings.establishedYear || '2024';
-  const headteacherName = settings.headteacherName || '';
+  const headteacherName = sanitizeHeadteacherName(settings.headteacherName);
 
   const [logoImg, studentPhotoImg, htSignImg] = await Promise.all([
     loadCanvasImage(resolveSchoolLogoUrl(settings.schoolLogoUrl), FALLBACK_SCHOOL_LOGO_SVG_DATA_URL),

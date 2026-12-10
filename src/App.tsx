@@ -5,6 +5,7 @@ import {
   Award,
   Banknote,
   Bell,
+  Calculator,
   CalendarCheck,
   CalendarClock,
   CalendarDays,
@@ -42,15 +43,14 @@ import { PdfPrintPreviewModal } from './components/PdfPrintPreviewModal';
 import { AdmissionPage } from './components/pages/AdmissionPage';
 import { AdmitCardPage } from './components/pages/AdmitCardPage';
 import { CertificatesPage } from './components/pages/CertificatesPage';
+import { EconomicAccountPage } from './components/pages/EconomicAccountPage';
 import { ExamRoutinePage } from './components/pages/ExamRoutinePage';
-import { FeesPage } from './components/pages/FeesPage';
 import { LeavesPage } from './components/pages/LeavesPage';
 import { ProfilePage } from './components/pages/ProfilePage';
 import { QrScannerPage } from './components/pages/QrScannerPage';
 import { ResultsPage } from './components/pages/ResultsPage';
 import { StaffPage } from './components/pages/StaffPage';
 import { StudentsPage } from './components/pages/StudentsPage';
-import { TeacherSalaryPage } from './components/pages/TeacherSalaryPage';
 import { AttendanceTab } from './components/tabs/AttendanceTab';
 import { HomeTab } from './components/tabs/HomeTab';
 import { MenuTab } from './components/tabs/MenuTab';
@@ -74,6 +74,7 @@ import {
   isValidBangladeshMobile,
   isValidEnglishName,
   parseSmartPhoneInput,
+  toTitleCase,
 } from './lib/utils';
 import {
   isNotificationSeenByUser,
@@ -107,8 +108,7 @@ const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
   admit_card: 'Admit Card',
   exam_routine: 'Exam Routine',
   results: 'Results & MarkSheet',
-  fees: 'Fees & Receipts',
-  teacher_salary: 'Teacher Salary & Advance',
+  economic_account: 'Economic Account',
   qr_scanner: 'QR Scanner & ID',
   certificates: 'Certificates',
   leaves: 'Leave Management',
@@ -123,8 +123,7 @@ const SUBPAGE_TITLES_BN: Record<SubPageId, string> = {
   admit_card: 'প্রবেশপত্র',
   exam_routine: 'পরীক্ষার রুটিন',
   results: 'ফলাফল ও মার্কশিট',
-  fees: 'ফি ও রসিদ',
-  teacher_salary: 'শিক্ষক বেতন ও অগ্রিম',
+  economic_account: 'অর্থনৈতিক হিসাব',
   qr_scanner: 'QR স্ক্যানার ও আইডি',
   certificates: 'সনদপত্র',
   leaves: 'ছুটি ব্যবস্থাপনা',
@@ -428,7 +427,7 @@ const PortalShell: React.FC = () => {
     }
     try {
       const result = await registerWithMobile({
-        fullName: fullName.trim(),
+        fullName: toTitleCase(fullName),
         phoneCode,
         phoneNumber,
         password,
@@ -453,7 +452,7 @@ const PortalShell: React.FC = () => {
   const t = getUiText(language);
   const localizedSchoolTitle = getLocalizedSchoolName(settings);
 
-  const canSeeFees = canAccessShortcut(effectiveRole, 'fees');
+  const canSeeFees = canAccessShortcut(effectiveRole, 'economic_account');
 
   const isAdminOrHeadteacher = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const isLeadership =
@@ -955,9 +954,10 @@ const PortalShell: React.FC = () => {
                       maxLength={120}
                       value={fullName}
                       onChange={(e) => {
-                        setFullName(e.target.value);
+                        setFullName(toTitleCase(e.target.value, { preserveTrailingSpace: true }));
                         if (authError) setAuthError('');
                       }}
+                      onBlur={() => setFullName((prev) => toTitleCase(prev))}
                       placeholder={tx(
                         language,
                         'e.g., Md. Rahim Uddin',
@@ -1370,10 +1370,8 @@ const PortalShell: React.FC = () => {
         return <ExamRoutinePage />;
       case 'results':
         return <ResultsPage />;
-      case 'fees':
-        return <FeesPage />;
-      case 'teacher_salary':
-        return effectiveRole === 'student' ? null : <TeacherSalaryPage />;
+      case 'economic_account':
+        return canAccessShortcut(effectiveRole, 'economic_account') ? <EconomicAccountPage /> : null;
       case 'qr_scanner':
         return effectiveRole === 'student' ? null : <QrScannerPage defaultMode="scanner" />;
       case 'certificates':
@@ -1406,28 +1404,17 @@ const PortalShell: React.FC = () => {
       icon: <FileSpreadsheet className="w-5 h-5 text-amber-600" />,
     },
     {
-      id: 'fees',
-      label:
-        effectiveRole === 'student'
-          ? tx(language, 'My Fee', 'আমার ফি')
-          : tx(language, 'Fees & Receipts', 'ফি ও রসিদ'),
-      icon: <Banknote className="w-5 h-5 text-teal-600" />,
-    },
-    {
-      id: 'teacher_salary',
-      label:
-        effectiveRole === 'admin' || effectiveRole === 'headteacher'
-          ? tx(language, 'Teacher Salary', 'শিক্ষক বেতন')
-          : tx(language, 'My Salary', 'আমার বেতন'),
-      icon: <Wallet className="w-5 h-5 text-emerald-600" />,
-    },
-    {
       id: 'qr_scanner',
       label: tx(language, 'QR Scanner & ID', 'QR স্ক্যানার ও আইডি'),
       icon: <QrCode className="w-5 h-5 text-sky-600" />,
     },
     { id: 'certificates', label: tx(language, 'Certificates', 'সনদপত্র'), icon: <Award className="w-5 h-5 text-orange-600" /> },
     { id: 'leaves', label: tx(language, 'Leave Management', 'ছুটি ব্যবস্থাপনা'), icon: <CalendarClock className="w-5 h-5 text-pink-600" /> },
+    {
+      id: 'economic_account',
+      label: tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব'),
+      icon: <Calculator className="w-5 h-5 text-[#0B3B8C]" />,
+    },
   ];
   const desktopRailItems = allDesktopRailItems.filter((item) =>
     canAccessShortcut(effectiveRole, item.id)
@@ -1435,7 +1422,6 @@ const PortalShell: React.FC = () => {
 
   const getSubPageTitle = (page: SubPageId): string => {
     if (effectiveRole === 'student') {
-      if (page === 'fees') return tx(language, 'My Fee', 'আমার ফি');
       if (page === 'admit_card') return tx(language, 'My Admit Card', 'আমার প্রবেশপত্র');
       if (page === 'results') return tx(language, 'My Results & MarkSheet', 'আমার ফলাফল ও নম্বরপত্র');
       if (page === 'profile') return tx(language, 'My Profile (Read-Only)', 'আমার প্রোফাইল (শুধুমাত্র দেখার জন্য)');

@@ -12,6 +12,7 @@ import type {
   NoticeRecord,
   NotificationRecord,
   PhoneRegistryRecord,
+  SchoolExpenseRecord,
   SchoolSettings,
   StaffMember,
   StructuredAddress,
@@ -53,6 +54,7 @@ export interface ServerSchoolState {
   results: ExamResultRecord[];
   fees: FeeReceiptRecord[];
   teacherSalaries?: TeacherSalaryTransaction[];
+  schoolExpenses?: SchoolExpenseRecord[];
   leaves: LeaveRecord[];
   certificates: CertificateRecord[];
   notifications: NotificationRecord[];
@@ -78,6 +80,7 @@ interface LocalStoreShape {
   results: ExamResultRecord[];
   fees: FeeReceiptRecord[];
   teacherSalaries: TeacherSalaryTransaction[];
+  schoolExpenses: SchoolExpenseRecord[];
   leaves: LeaveRecord[];
   certificates: CertificateRecord[];
   notifications: NotificationRecord[];
@@ -168,6 +171,7 @@ function getDefaultLocalStore(): LocalStoreShape {
     results: [],
     fees: [],
     teacherSalaries: [],
+    schoolExpenses: [],
     leaves: [],
     certificates: [],
     notifications: [],
@@ -261,6 +265,9 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
       teacherSalaries: Array.isArray(data.teacherSalaries)
         ? data.teacherSalaries
         : existing.teacherSalaries,
+      schoolExpenses: Array.isArray(data.schoolExpenses)
+        ? data.schoolExpenses
+        : existing.schoolExpenses,
       leaves: Array.isArray(data.leaves) ? data.leaves : existing.leaves,
       certificates: Array.isArray(data.certificates) ? data.certificates : existing.certificates,
       notifications: Array.isArray(data.notifications) ? data.notifications : existing.notifications,
@@ -449,6 +456,7 @@ export async function registerWithMobileApi(input: {
     const existingActiveStudent = store.students.find(
       (s) =>
         (s.status || 'active') !== 'alumni' &&
+        (s.status || 'active') !== 'left' &&
         isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
     );
     if (existingActiveUser || existingActiveStaff || existingActiveStudent) {
@@ -671,6 +679,7 @@ export async function fetchSchoolStateApi(): Promise<ServerSchoolState> {
       results: store.results,
       fees: store.fees,
       teacherSalaries: store.teacherSalaries,
+      schoolExpenses: store.schoolExpenses || [],
       leaves: store.leaves,
       certificates: store.certificates,
       notifications: store.notifications,
@@ -1729,7 +1738,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       );
       let markedCount = 0;
       for (const s of store.students) {
-        if (s.status === 'alumni' || existingStudentIds.has(s.id)) continue;
+        if (s.status === 'alumni' || s.status === 'left' || existingStudentIds.has(s.id)) continue;
         if (hasApprovedLeave([s.id, s.ownerId], s.fullName)) continue;
         const docId = `${dateStr}_${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
         store.attendance.unshift({
@@ -1813,6 +1822,79 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         if (activeUid && !seen.includes(activeUid)) seen.push(activeUid);
         return { ...n, isRead: true, seenByUserIds: seen };
       });
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'addSchoolExpense') {
+      const activeUser =
+        store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const rec: SchoolExpenseRecord = {
+        id: `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        category:
+          payload.category === 'teacher_salary' || payload.category === 'school_rent'
+            ? payload.category
+            : 'voucher',
+        title: String(payload.title || 'School Expense').trim().slice(0, 160),
+        recipientName: String(payload.recipientName || '').trim().slice(0, 120),
+        staffId: String(payload.staffId || '').trim().slice(0, 128),
+        periodMonth: String(payload.periodMonth || '').trim().slice(0, 32),
+        expenseDate: String(payload.expenseDate || now.slice(0, 10)).slice(0, 16),
+        amount: Math.max(0, Math.round(Number(payload.amount) || 0)),
+        paymentMethod: ['Cash', 'bKash', 'Nagad', 'Bank'].includes(String(payload.paymentMethod))
+          ? (String(payload.paymentMethod) as SchoolExpenseRecord['paymentMethod'])
+          : 'Cash',
+        notes: String(payload.notes || '').trim().slice(0, 300),
+        linkedSalaryId: String(payload.linkedSalaryId || '').trim().slice(0, 128),
+        recordedBy: activeUser?.uid || activeUid || '',
+        recordedByName: activeUser?.fullName || 'Admin',
+        schoolId: 'ccs_main',
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.schoolExpenses = [rec, ...(store.schoolExpenses || [])];
+      writeLocalStore(store);
+      return { ok: true, id: rec.id, record: rec } as unknown as T;
+    }
+
+    if (action === 'updateSchoolExpense') {
+      const expenseId = String(payload.expenseId || '').trim();
+      store.schoolExpenses = (store.schoolExpenses || []).map((e) =>
+        e.id === expenseId
+          ? {
+              ...e,
+              ...(payload.category ? { category: payload.category as SchoolExpenseRecord['category'] } : {}),
+              ...(payload.title !== undefined ? { title: String(payload.title).trim().slice(0, 160) } : {}),
+              ...(payload.recipientName !== undefined
+                ? { recipientName: String(payload.recipientName).trim().slice(0, 120) }
+                : {}),
+              ...(payload.periodMonth !== undefined
+                ? { periodMonth: String(payload.periodMonth).trim().slice(0, 32) }
+                : {}),
+              ...(payload.expenseDate !== undefined
+                ? { expenseDate: String(payload.expenseDate).trim().slice(0, 16) }
+                : {}),
+              ...(payload.amount !== undefined
+                ? { amount: Math.max(1, Math.round(Number(payload.amount) || 0)) }
+                : {}),
+              ...(payload.paymentMethod
+                ? { paymentMethod: payload.paymentMethod as SchoolExpenseRecord['paymentMethod'] }
+                : {}),
+              ...(payload.notes !== undefined ? { notes: String(payload.notes).trim().slice(0, 300) } : {}),
+              updatedAt: now,
+            }
+          : e
+      );
+      writeLocalStore(store);
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'deleteSchoolExpense') {
+      const expenseId = String(payload.expenseId || '').trim();
+      store.schoolExpenses = (store.schoolExpenses || []).filter((e) => e.id !== expenseId);
+      if (expenseId && !store.deletedIds.includes(expenseId)) {
+        store.deletedIds = [...store.deletedIds, expenseId];
+      }
       writeLocalStore(store);
       return { ok: true } as unknown as T;
     }

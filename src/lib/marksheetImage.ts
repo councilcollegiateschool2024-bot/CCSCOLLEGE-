@@ -12,6 +12,8 @@ import {
   normalizeOfficialSchoolAddress,
   resolveAssignedClassTeacher,
   resolveSchoolLogoUrl,
+  sanitizeHeadteacherName,
+  sanitizeHeadteacherNameBn,
 } from './utils';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
@@ -315,8 +317,8 @@ export function buildMarksheetRecordFromLocal(
     establishedYear: settings.establishedYear || '2024',
     address: normalizeOfficialSchoolAddress(settings.address),
     schoolLogoUrl: resolveSchoolLogoUrl(settings.schoolLogoUrl),
-    headteacherName: settings.headteacherName || '',
-    headteacherNameBn: settings.headteacherNameBn || '',
+    headteacherName: sanitizeHeadteacherName(settings.headteacherName),
+    headteacherNameBn: sanitizeHeadteacherNameBn(settings.headteacherNameBn),
     headteacherSignature: settings.headteacherSignature || '',
     ...(classTeacher?.name ? { classTeacherName: classTeacher.name } : {}),
     ...(classTeacher?.nameBn ? { classTeacherNameBn: classTeacher.nameBn } : {}),
