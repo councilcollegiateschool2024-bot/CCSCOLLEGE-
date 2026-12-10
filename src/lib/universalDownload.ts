@@ -36,6 +36,9 @@ export function isAndroidWebView(): boolean {
   if (/Android/i.test(ua) && /Version\/[\d.]+/i.test(ua) && /Chrome\/[\d.]+/i.test(ua)) {
     return true;
   }
+  if (typeof document !== 'undefined' && /^android-app:\/\//i.test(document.referrer || '')) {
+    return true;
+  }
   if (typeof window !== 'undefined' && (window.Android || window.AndroidInterface)) {
     return true;
   }
@@ -173,6 +176,8 @@ export interface PdfPrintPreviewPayload {
   orientation: 'portrait' | 'landscape';
   pageImages: string[];
   pdfBlob?: Blob;
+  externalPrintUrl?: string;
+  directPdfUrl?: string;
 }
 
 type PdfPrintPreviewListener = (payload: PdfPrintPreviewPayload) => void;
@@ -953,6 +958,7 @@ export interface DownloadPDFOptions {
   containerPaddingPx?: number;
   multiPage?: boolean;
   dialogTitle?: string;
+  externalPrintUrl?: string;
 }
 
 export type DownloadPDFSource =
@@ -1152,6 +1158,7 @@ interface DeliverPdfPreviewMeta {
   orientation: 'portrait' | 'landscape';
   pageImages: string[];
   title?: string;
+  externalPrintUrl?: string;
 }
 
 async function deliverPdfDocument(
@@ -1180,7 +1187,62 @@ async function deliverPdfDocument(
     }
   }
 
-  // 3. Attempt direct Web / WebView PDF download (pdf.save + Blob <a download> trigger)
+  const isRestrictedMobileWebView = isCapacitorNative() || isAndroidWebView();
+
+  // 3. On restricted Android WebViews / already-installed APKs:
+  //    blob:/data: <a download>, pdf.save(), and window.print() are silently ignored by WebView.
+  //    Prepare an HTTPS external Chrome print URL (?printDoc=...) + optional server handoff,
+  //    trigger external Chrome handoff, and open the Document Ready modal with real <a target="_blank">
+  //    and long-pressable rendered document <img>.
+  if (isRestrictedMobileWebView && previewMeta?.pageImages?.length) {
+    let pdfBlob: Blob | undefined;
+    let pdfBase64: string | undefined;
+    try {
+      pdfBlob = pdf.output('blob');
+      const dataUri = pdf.output('datauristring');
+      const commaIdx = dataUri.indexOf(',');
+      if (commaIdx > 0) pdfBase64 = dataUri.slice(commaIdx + 1);
+    } catch {
+      pdfBlob = undefined;
+    }
+
+    let resolvedExternalUrl = previewMeta.externalPrintUrl;
+    let directPdfUrl: string | undefined;
+
+    try {
+      const printRouteMod = await import('./printDocRoute');
+      const handoff = await printRouteMod.uploadServerPrintHandoff({
+        title: previewMeta.title || dialogTitle || safeName.replace(/\.pdf$/i, '').replace(/_/g, ' '),
+        filename: safeName,
+        orientation: previewMeta.orientation,
+        pageImages: previewMeta.pageImages,
+        pdfBase64,
+      });
+      if (handoff) {
+        if (!resolvedExternalUrl) {
+          resolvedExternalUrl = handoff.snapshotPrintUrl;
+        }
+        directPdfUrl = handoff.directPdfUrl;
+      }
+    } catch {
+      // Proceed cleanly to modal with whatever externalPrintUrl and rendered image we have
+    }
+
+    const opened = openPdfPrintPreview({
+      title: previewMeta.title || dialogTitle || safeName.replace(/\.pdf$/i, '').replace(/_/g, ' '),
+      filename: safeName,
+      orientation: previewMeta.orientation,
+      pageImages: previewMeta.pageImages,
+      pdfBlob,
+      externalPrintUrl: resolvedExternalUrl,
+      directPdfUrl,
+    });
+    if (opened) {
+      return 'shared';
+    }
+  }
+
+  // 4. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): direct PDF download
   let directDownloadSucceeded = false;
   try {
     pdf.save(safeName);
@@ -1205,11 +1267,7 @@ async function deliverPdfDocument(
     }
   }
 
-  // 4. For Android WebViews / already-installed APKs (which often block silent background downloads)
-  //    OR if direct browser download failed: seamlessly open full-screen Print / Save-as-PDF Preview modal
-  //    with prominent "Save as PDF / Print" (window.print()) that opens Android's built-in Save as PDF dialog.
-  const isRestrictedMobileWebView = isCapacitorNative() || isAndroidWebView();
-  if ((isRestrictedMobileWebView || !directDownloadSucceeded) && previewMeta?.pageImages?.length) {
+  if (!directDownloadSucceeded && previewMeta?.pageImages?.length) {
     let pdfBlob: Blob | undefined;
     try {
       pdfBlob = pdf.output('blob');
@@ -1222,6 +1280,7 @@ async function deliverPdfDocument(
       orientation: previewMeta.orientation,
       pageImages: previewMeta.pageImages,
       pdfBlob,
+      externalPrintUrl: previewMeta.externalPrintUrl,
     });
     if (opened) {
       return 'shared';
@@ -1242,9 +1301,9 @@ async function deliverPdfDocument(
  * Routines, Receipts, Admit Cards, Leaves, Notices).
  * - Clones element into a clean fixed-width A4 off-screen container (`794px` portrait / `1122px` landscape)
  * - Runs `sanitizeImagesForPDF` before `html2canvas` so broken/CORS images NEVER crash PDF export
- * - Attempts direct PDF download (`pdf.save` + `<a download>` Blob)
- * - In already-installed Android APKs / WebViews without native file plugins, seamlessly opens the
- *   full-screen Print / Save-as-PDF Preview modal with `window.print()` (Android native Save as PDF).
+ * - Attempts direct PDF download on web browsers (`pdf.save`)
+ * - In already-installed Android APKs / WebViews, hands off to Chrome via `?printDoc=...` and opens
+ *   the Document Ready modal with a real `<a target="_blank">` link and long-pressable image.
  */
 export async function exportDocumentToPDF(
   elementIdOrEl: string | HTMLElement,
@@ -1287,6 +1346,7 @@ export async function exportDocumentToPDF(
     orientation: orient,
     pageImages: previewImage ? [previewImage] : [],
     title: options.dialogTitle || 'Document Preview',
+    externalPrintUrl: options.externalPrintUrl,
   });
 }
 
@@ -1389,13 +1449,14 @@ export async function downloadPDF(
     orientation: resolvedOrient,
     pageImages,
     title: dialogTitle,
+    externalPrintUrl: options.externalPrintUrl,
   });
 }
 
 /**
  * High-resolution A4 Marksheet PDF exporter powered by `exportDocumentToPDF` (off-screen 794px A4 container
  * + `sanitizeImagesForPDF` + `html2canvas` + `jsPDF`).
- * - On Android/iOS Capacitor APK: writes PDF to Directory.Cache and opens native Share/Save popup.
+ * - On Android WebView / Capacitor APK: hands off to external Chrome via `?printDoc=marksheet&...` and opens Document Ready modal.
  * - On Web browsers: saves PDF directly via jsPDF.save(fileName).
  * - Automatic Canvas 2D fallback if DOM capture throws an unexpected error, rethrowing the exact error message.
  */
@@ -1404,6 +1465,7 @@ export async function downloadMarksheetPdfFromElement(params: {
   element?: HTMLElement | null;
   studentName: string;
   roll: string;
+  externalPrintUrl?: string;
   fallbackImageBuilder?: () => Promise<string>;
 }): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeRoll = sanitizeDownloadFilename(params.roll || 'Roll', 'Roll');
@@ -1427,6 +1489,7 @@ export async function downloadMarksheetPdfFromElement(params: {
         scale: 2,
         multiPage: false,
         dialogTitle: 'Open or Save Marksheet PDF',
+        externalPrintUrl: params.externalPrintUrl,
       });
     } catch (err) {
       primaryError = err;
@@ -1439,7 +1502,10 @@ export async function downloadMarksheetPdfFromElement(params: {
       return await downloadPDF(
         { imageDataUrl: imgData, orientation: 'portrait', marginMm: 0 },
         fileName,
-        { dialogTitle: 'Open or Save Marksheet PDF' }
+        {
+          dialogTitle: 'Open or Save Marksheet PDF',
+          externalPrintUrl: params.externalPrintUrl,
+        }
       );
     } catch (fallbackErr) {
       const msg =

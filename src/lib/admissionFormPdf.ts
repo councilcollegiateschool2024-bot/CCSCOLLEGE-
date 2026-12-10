@@ -940,7 +940,8 @@ export function createA4PdfBlobFromJpegDataUrl(
 
 export function downloadAdmissionFormPdf(
   rendered: RenderedAdmissionFormA4,
-  filename: string
+  filename: string,
+  externalPrintUrl?: string
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   const sourceImage = rendered.jpegDataUrl || rendered.pngDataUrl;
@@ -950,6 +951,9 @@ export function downloadAdmissionFormPdf(
   return downloadPDF(
     { imageDataUrl: sourceImage, orientation: 'portrait', marginMm: 0 },
     safeName,
-    { dialogTitle: 'Open or Save Admission Form PDF' }
+    {
+      dialogTitle: 'Open or Save Admission Form PDF',
+      externalPrintUrl,
+    }
   );
 }

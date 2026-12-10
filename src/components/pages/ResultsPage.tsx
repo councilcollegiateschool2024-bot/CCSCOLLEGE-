@@ -34,6 +34,7 @@ import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
 } from '../../lib/universalDownload';
+import { buildMarksheetPrintUrl } from '../../lib/printDocRoute';
 import {
   buildExaminationOptions,
   compareRollAsc,
@@ -1119,29 +1120,34 @@ export const ResultsPage: React.FC = () => {
     if (!activeMarksheet || isDownloading) return;
     const studentName = activeMarksheet.studentName;
     const roll = activeMarksheet.rollNumber;
+    const stu = students.find((s) => s.id === activeMarksheet.studentId);
+    const assignedCt = resolveAssignedClassTeacher(
+      settings,
+      activeMarksheet.className,
+      staff,
+      users
+    );
+    const marksheetPayload = buildMarksheetRecordFromLocal(
+      activeMarksheet,
+      stu,
+      settings,
+      results,
+      assignedCt
+    );
+    const externalPrintUrl = buildMarksheetPrintUrl(marksheetPayload, {
+      studentId: activeMarksheet.studentId,
+      exam: activeMarksheet.examName,
+      year: activeMarksheet.session || settings.academicSession,
+      rid: activeMarksheet.id,
+    });
     setIsDownloading(true);
     try {
       const outcome = await downloadMarksheetPdfFromElement({
         elementId: 'marksheet-print-area',
         studentName,
         roll,
-        fallbackImageBuilder: async () => {
-          const stu = students.find((s) => s.id === activeMarksheet.studentId);
-          const assignedCt = resolveAssignedClassTeacher(
-            settings,
-            activeMarksheet.className,
-            staff,
-            users
-          );
-          const payload = buildMarksheetRecordFromLocal(
-            activeMarksheet,
-            stu,
-            settings,
-            results,
-            assignedCt
-          );
-          return renderMarksheetToPngDataUrl(payload, 'en');
-        },
+        externalPrintUrl,
+        fallbackImageBuilder: async () => renderMarksheetToPngDataUrl(marksheetPayload, 'en'),
       });
       if (outcome !== 'cancelled') {
         pushToast(

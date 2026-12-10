@@ -9,6 +9,7 @@ import {
   downloadPDF,
   downloadUniversalDataUrl,
 } from '../../lib/universalDownload';
+import { buildAdmitCardPrintUrl } from '../../lib/printDocRoute';
 import {
   extractClassRoutineEntries,
   formatExamTimeRange,
@@ -71,6 +72,7 @@ export const AdmitCardPage: React.FC = () => {
     subtitle: string;
     imageDataUrl: string | null;
     filename: string;
+    externalPrintUrl?: string;
     loading: boolean;
   }>({
     open: false,
@@ -78,6 +80,7 @@ export const AdmitCardPage: React.FC = () => {
     subtitle: '',
     imageDataUrl: null,
     filename: 'admit_card.png',
+    externalPrintUrl: undefined,
     loading: false,
   });
 
@@ -156,6 +159,13 @@ export const AdmitCardPage: React.FC = () => {
 
   const handlePreviewAdmitCard = async (student: StudentRecord) => {
     const filename = buildAdmitFilename(student);
+    const externalPrintUrl = buildAdmitCardPrintUrl({
+      student,
+      examName: displayExamName,
+      routineRows: admitRoutineRows,
+      settings,
+      language,
+    });
     setPreviewState({
       open: true,
       title: `${tx(language, 'Admit Card', 'প্রবেশপত্র')} — ${
@@ -168,6 +178,7 @@ export const AdmitCardPage: React.FC = () => {
       )} ${fmtDigits(student.rollNumber, language)}`,
       imageDataUrl: null,
       filename,
+      externalPrintUrl,
       loading: true,
     });
     try {
@@ -234,10 +245,17 @@ export const AdmitCardPage: React.FC = () => {
       });
       if (dataUrl) {
         const pdfName = buildAdmitFilename(student).replace(/\.png$/i, '.pdf');
+        const externalPrintUrl = buildAdmitCardPrintUrl({
+          student,
+          examName: displayExamName,
+          routineRows: admitRoutineRows,
+          settings,
+          language,
+        });
         const outcome = await downloadPDF(
           { imageDataUrl: dataUrl, orientation: 'portrait' },
           pdfName,
-          { dialogTitle: 'Open or Save Admit Card PDF' }
+          { dialogTitle: 'Open or Save Admit Card PDF', externalPrintUrl }
         );
         if (outcome !== 'cancelled') {
           pushToast(
@@ -343,10 +361,20 @@ export const AdmitCardPage: React.FC = () => {
               const filename = isStudent
                 ? `Admit_Card_${safeCls}_${(classStudents[0]?.rollNumber || 'Roll').replace(/[^a-zA-Z0-9._-]+/g, '_')}.pdf`
                 : `Admit_Cards_Class_${safeCls}.pdf`;
+              const firstStudent = classStudents[0];
+              const externalPrintUrl = firstStudent
+                ? buildAdmitCardPrintUrl({
+                    student: firstStudent,
+                    examName: displayExamName,
+                    routineRows: admitRoutineRows,
+                    settings,
+                    language,
+                  })
+                : undefined;
               const outcome = await downloadPDF(
                 { elements: pageNodes, orientation: 'portrait', marginMm: 6 },
                 filename,
-                { dialogTitle: 'Open or Save Admit Card PDF' }
+                { dialogTitle: 'Open or Save Admit Card PDF', externalPrintUrl }
               );
               if (outcome !== 'cancelled') {
                 pushToast(
@@ -614,6 +642,7 @@ export const AdmitCardPage: React.FC = () => {
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.filename}
         loading={previewState.loading}
+        externalPrintUrl={previewState.externalPrintUrl}
         onDownloadPdf={async () => {
           if (!previewState.imageDataUrl) return;
           try {
@@ -621,7 +650,10 @@ export const AdmitCardPage: React.FC = () => {
             const outcome = await downloadPDF(
               { imageDataUrl: previewState.imageDataUrl, orientation: 'portrait' },
               pdfName,
-              { dialogTitle: 'Open or Save Admit Card PDF' }
+              {
+                dialogTitle: 'Open or Save Admit Card PDF',
+                externalPrintUrl: previewState.externalPrintUrl,
+              }
             );
             if (outcome !== 'cancelled') {
               pushToast(

@@ -38,6 +38,7 @@ import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   exportDocumentToPDF,
 } from '../../lib/universalDownload';
+import { buildCertificatePrintUrl } from '../../lib/printDocRoute';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import { formatDisplayMobile } from '../../lib/utils';
 import { CLASS_LIST, type CertificateRecord, type StudentRecord } from '../../types';
@@ -127,6 +128,7 @@ export const CertificatesPage: React.FC = () => {
     pngFilename: string;
     pdfFilename: string;
     loading: boolean;
+    externalPrintUrl?: string;
   }>({
     open: false,
     title: '',
@@ -136,6 +138,7 @@ export const CertificatesPage: React.FC = () => {
     pngFilename: 'certificate.png',
     pdfFilename: 'certificate.pdf',
     loading: false,
+    externalPrintUrl: undefined,
   });
 
   // Dynamic filtering by Class Dropdown + Smart Search (Name EN/BN, Roll, Father, Mother, Guardian, Mobile)
@@ -493,6 +496,7 @@ export const CertificatesPage: React.FC = () => {
     const heading = getCertificateHeading(enriched.certType);
     const { pdfFilename, pngFilename } = buildCertFilenames(enriched);
     const eduYear = normalizeEducationalYear(enriched.session, enriched.issueDate);
+    const externalPrintUrl = buildCertificatePrintUrl(enriched, settings);
 
     setPreviewState({
       open: true,
@@ -502,6 +506,7 @@ export const CertificatesPage: React.FC = () => {
       rendered: null,
       pngFilename,
       pdfFilename,
+      externalPrintUrl,
       loading: true,
     });
 
@@ -527,6 +532,7 @@ export const CertificatesPage: React.FC = () => {
   const handleDirectDownloadPdf = async (cert: CertificateRecord) => {
     const enriched = enrichCertificateForExport(cert);
     const { pdfFilename } = buildCertFilenames(enriched);
+    const externalPrintUrl = buildCertificatePrintUrl(enriched, settings);
 
     setExportBusy(true);
     try {
@@ -537,7 +543,7 @@ export const CertificatesPage: React.FC = () => {
           settings,
           schoolLogoUrl,
         });
-        outcome = await downloadLandscapeCertificatePdf(rendered, pdfFilename);
+        outcome = await downloadLandscapeCertificatePdf(rendered, pdfFilename, externalPrintUrl);
       } catch (canvasErr) {
         // Fallback to direct off-screen DOM capture if Canvas renderer encounters any device issue
         const certDomEl = document.getElementById('certificate-print-area');
@@ -548,6 +554,7 @@ export const CertificatesPage: React.FC = () => {
           marginMm: 4,
           multiPage: false,
           dialogTitle: 'Open or Save Certificate PDF',
+          externalPrintUrl,
         });
       }
       if (outcome !== 'cancelled') {
@@ -1308,12 +1315,14 @@ export const CertificatesPage: React.FC = () => {
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.pngFilename}
         loading={previewState.loading}
+        externalPrintUrl={previewState.externalPrintUrl}
         downloadPdfLabel={tx(language, 'Download PDF', 'PDF ডাউনলোড')}
         onDownloadPdf={async () => {
           if (!previewState.rendered) return;
           const outcome = await downloadLandscapeCertificatePdf(
             previewState.rendered,
-            previewState.pdfFilename
+            previewState.pdfFilename,
+            previewState.externalPrintUrl
           );
           if (outcome !== 'cancelled') {
             pushToast(

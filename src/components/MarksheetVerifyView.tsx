@@ -36,6 +36,7 @@ import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
 } from '../lib/universalDownload';
+import { buildMarksheetPrintUrl } from '../lib/printDocRoute';
 import {
   DEFAULT_GRADE_SCALE,
   type MarksheetVerificationRecord,
@@ -316,10 +317,17 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
     setDownloadingPdf(true);
     setActionMessage('');
     try {
+      const externalPrintUrl = buildMarksheetPrintUrl(record, {
+        studentId: record.studentId,
+        exam: record.examName,
+        year: record.session,
+        rid: record.id,
+      });
       const outcome = await downloadMarksheetPdfFromElement({
         element: sheetRef.current,
         studentName: record.studentName,
         roll: record.rollNumber,
+        externalPrintUrl,
         fallbackImageBuilder: () => renderMarksheetToPngDataUrl(record, 'en'),
       });
       if (outcome !== 'cancelled') {

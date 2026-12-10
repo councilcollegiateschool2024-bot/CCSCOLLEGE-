@@ -68,6 +68,7 @@ import {
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
+import { buildAdmissionPrintUrl, buildFeeReceiptPrintUrl } from '../../lib/printDocRoute';
 
 interface VerifyDocumentsResponse {
   ok?: boolean;
@@ -174,6 +175,7 @@ export const AdmissionPage: React.FC = () => {
   const [pdfRendered, setPdfRendered] = useState<RenderedAdmissionFormA4 | null>(null);
   const [pdfFilename, setPdfFilename] = useState('Admission_Form_Student.pdf');
   const [pdfSubtitle, setPdfSubtitle] = useState('');
+  const [pdfExternalPrintUrl, setPdfExternalPrintUrl] = useState<string | undefined>(undefined);
   const [downloadingCardId, setDownloadingCardId] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -331,6 +333,7 @@ export const AdmissionPage: React.FC = () => {
     setPdfSubtitle(
       `${pdfInput.applicantName || tx(language, 'Draft Application', 'খসড়া আবেদন')} · ${tx(language, 'Class', 'শ্রেণি')} ${localizeClassName(pdfInput.appliedClass, language)}`
     );
+    setPdfExternalPrintUrl(buildAdmissionPrintUrl(pdfInput, settings));
     setPdfPreviewOpen(true);
     setPdfPreviewLoading(true);
     setPdfRendered(null);
@@ -354,9 +357,11 @@ export const AdmissionPage: React.FC = () => {
     if (cardId) setDownloadingCardId(cardId);
     try {
       const rendered = await renderAdmissionFormA4(pdfInput, settings);
+      const externalPrintUrl = buildAdmissionPrintUrl(pdfInput, settings);
       const outcome = await downloadAdmissionFormPdf(
         rendered,
-        buildAdmissionPdfFilename(pdfInput.applicantName)
+        buildAdmissionPdfFilename(pdfInput.applicantName),
+        externalPrintUrl
       );
       if (outcome !== 'cancelled') {
         pushToast(
@@ -2469,9 +2474,14 @@ export const AdmissionPage: React.FC = () => {
         imageDataUrl={pdfRendered?.pngDataUrl || null}
         filename={pdfFilename.replace(/\.pdf$/i, '.png')}
         loading={pdfPreviewLoading}
+        externalPrintUrl={pdfExternalPrintUrl}
         onDownloadPdf={async () => {
           if (!pdfRendered) return;
-          const outcome = await downloadAdmissionFormPdf(pdfRendered, pdfFilename);
+          const outcome = await downloadAdmissionFormPdf(
+            pdfRendered,
+            pdfFilename,
+            pdfExternalPrintUrl
+          );
           if (outcome !== 'cancelled') {
             pushToast(
               'success',
@@ -2504,6 +2514,17 @@ export const AdmissionPage: React.FC = () => {
             : 'Admission_Fee_Receipt.png'
         }
         loading={receiptPreview.loading}
+        externalPrintUrl={
+          receiptPreview.receipt
+            ? buildFeeReceiptPrintUrl({
+                receipt: receiptPreview.receipt,
+                settings,
+                language,
+                localizedFeeType: tx(language, 'Admission Fee', 'ভর্তি ফি'),
+                localizedPaymentMethod: receiptPreview.receipt.paymentMethod || 'Cash',
+              })
+            : undefined
+        }
         onDownloadPdf={async () => {
           if (receiptPreview.receipt) {
             await handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);

@@ -34,6 +34,7 @@ import {
   renderFeeReceiptToPngDataUrl,
 } from '../../lib/documentExport';
 import { downloadPDF, shareUniversalFile } from '../../lib/universalDownload';
+import { buildFeeReceiptPrintUrl } from '../../lib/printDocRoute';
 import {
   ADMIN_APPROVAL_ALERT_MESSAGES,
   getAdminApprovalAlertMessage,
@@ -238,6 +239,7 @@ export const FeesPage: React.FC = () => {
     imageDataUrl: string | null;
     filename: string;
     loading: boolean;
+    externalPrintUrl?: string;
   }>({
     open: false,
     title: '',
@@ -245,6 +247,7 @@ export const FeesPage: React.FC = () => {
     imageDataUrl: null,
     filename: 'fee_receipt.png',
     loading: false,
+    externalPrintUrl: undefined,
   });
 
   // Filters & inspected student account for school-wide ledger & due list
@@ -769,17 +772,27 @@ export const FeesPage: React.FC = () => {
 
   const handleOpenReceiptPreviewModal = async (receipt: FeeReceiptRecord) => {
     const filename = `${buildReceiptBaseName(receipt)}.png`;
+    const localizedFeeType = localizeFeeType(receipt.feeType, language);
+    const localizedPaymentMethod = localizePaymentMethod(receipt.paymentMethod, language);
+    const externalPrintUrl = buildFeeReceiptPrintUrl({
+      receipt,
+      settings,
+      language,
+      localizedFeeType,
+      localizedPaymentMethod,
+    });
     setReceiptPreviewState({
       open: true,
       title: `${tx(language, 'Official Money Receipt', 'অফিসিয়াল মানি রসিদ')} — ${fmtDigits(
         receipt.receiptNo,
         language
       )}`,
-      subtitle: `${receipt.studentName} · ${localizeFeeType(receipt.feeType, language)} · ৳${fmtAmount(
+      subtitle: `${receipt.studentName} · ${localizedFeeType} · ৳${fmtAmount(
         Number(receipt.amount)
       )}`,
       imageDataUrl: null,
       filename,
+      externalPrintUrl,
       loading: true,
     });
     try {
@@ -788,8 +801,8 @@ export const FeesPage: React.FC = () => {
         settings,
         schoolLogoUrl,
         language,
-        localizedFeeType: localizeFeeType(receipt.feeType, language),
-        localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
+        localizedFeeType,
+        localizedPaymentMethod,
       });
       setReceiptPreviewState((prev) => ({ ...prev, imageDataUrl: dataUrl, loading: false }));
     } catch {
@@ -804,22 +817,31 @@ export const FeesPage: React.FC = () => {
   const handleDownloadReceiptPdf = async (receipt: FeeReceiptRecord) => {
     setDownloadingReceiptId(receipt.id);
     try {
+      const localizedFeeType = localizeFeeType(receipt.feeType, language);
+      const localizedPaymentMethod = localizePaymentMethod(receipt.paymentMethod, language);
       const pngDataUrl = await renderFeeReceiptToPngDataUrl({
         receipt,
         settings,
         schoolLogoUrl,
         language,
-        localizedFeeType: localizeFeeType(receipt.feeType, language),
-        localizedPaymentMethod: localizePaymentMethod(receipt.paymentMethod, language),
+        localizedFeeType,
+        localizedPaymentMethod,
       });
       if (!pngDataUrl) {
         throw new Error('Could not render receipt image for PDF export.');
       }
       const pdfName = `${buildReceiptBaseName(receipt)}.pdf`;
+      const externalPrintUrl = buildFeeReceiptPrintUrl({
+        receipt,
+        settings,
+        language,
+        localizedFeeType,
+        localizedPaymentMethod,
+      });
       const outcome = await downloadPDF(
         { imageDataUrl: pngDataUrl, orientation: 'portrait', marginMm: 6 },
         pdfName,
-        { dialogTitle: 'Open or Save Fee Receipt PDF' }
+        { dialogTitle: 'Open or Save Fee Receipt PDF', externalPrintUrl }
       );
       if (outcome !== 'cancelled') {
         pushToast(
@@ -1374,6 +1396,7 @@ export const FeesPage: React.FC = () => {
           imageDataUrl={receiptPreviewState.imageDataUrl}
           filename={receiptPreviewState.filename}
           loading={receiptPreviewState.loading}
+          externalPrintUrl={receiptPreviewState.externalPrintUrl}
           onClose={() => setReceiptPreviewState((prev) => ({ ...prev, open: false }))}
         />
       </div>
@@ -2712,6 +2735,7 @@ export const FeesPage: React.FC = () => {
         imageDataUrl={receiptPreviewState.imageDataUrl}
         filename={receiptPreviewState.filename}
         loading={receiptPreviewState.loading}
+        externalPrintUrl={receiptPreviewState.externalPrintUrl}
         onClose={() => setReceiptPreviewState((prev) => ({ ...prev, open: false }))}
       />
     </div>

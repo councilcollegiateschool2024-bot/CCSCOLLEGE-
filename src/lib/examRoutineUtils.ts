@@ -21,6 +21,7 @@ import {
   loadSafeCanvasImage,
   sanitizeDownloadFilename,
 } from './universalDownload';
+import { buildExamRoutinePrintUrl } from './printDocRoute';
 
 const WEEKDAYS_EN = [
   'Sunday',
@@ -981,6 +982,12 @@ export async function downloadTeachersCopyA4Pdf(params: {
   });
   if (!assets) return;
   const filename = buildMasterRoutinePdfFilename(params.sheet.examName);
+  const externalPrintUrl = buildExamRoutinePrintUrl({
+    sheet: params.sheet,
+    copyType: 'master',
+    settings: params.settings,
+    language: params.language,
+  });
   return downloadPDF(
     {
       imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
@@ -988,7 +995,10 @@ export async function downloadTeachersCopyA4Pdf(params: {
       marginMm: 0,
     },
     filename,
-    { dialogTitle: 'Open or Save Exam Routine PDF' }
+    {
+      dialogTitle: 'Open or Save Exam Routine PDF',
+      externalPrintUrl,
+    }
   );
 }
 
@@ -1013,6 +1023,13 @@ export async function downloadStudentsCopyA4Pdf(params: {
   });
   if (!assets) return;
   const filename = buildStudentsCopyPdfFilename(targetClass, params.sheet.examName);
+  const externalPrintUrl = buildExamRoutinePrintUrl({
+    sheet: params.sheet,
+    copyType: 'student',
+    className: targetClass,
+    settings: params.settings,
+    language: params.language,
+  });
   return downloadPDF(
     {
       imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
@@ -1020,6 +1037,9 @@ export async function downloadStudentsCopyA4Pdf(params: {
       marginMm: 0,
     },
     filename,
-    { dialogTitle: 'Open or Save Exam Routine PDF' }
+    {
+      dialogTitle: 'Open or Save Exam Routine PDF',
+      externalPrintUrl,
+    }
   );
 }

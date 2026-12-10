@@ -87,10 +87,15 @@ import {
 } from './types';
 import { EntityProfileModal } from './components/EntityProfileModal';
 import { MarksheetVerifyView } from './components/MarksheetVerifyView';
+import { StandalonePrintDocView } from './components/StandalonePrintDocView';
 import {
   buildMarksheetVerifyQueryFromSearch,
   type MarksheetVerifyQuery,
 } from './lib/marksheetImage';
+import {
+  parsePrintDocRouteFromSearch,
+  type ParsedPrintDocRoute,
+} from './lib/printDocRoute';
 import { OfficialSchoolProfileCard } from './components/OfficialSchoolProfileCard';
 
 const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
@@ -1906,6 +1911,11 @@ const PortalShell: React.FC = () => {
 };
 
 export default function App() {
+  const [printDocRoute] = useState<ParsedPrintDocRoute | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return parsePrintDocRouteFromSearch(window.location.search);
+  });
+
   const [verifyMarksheetParam] = useState<{
     active: boolean;
     id: string;
@@ -1929,6 +1939,14 @@ export default function App() {
       return 'en';
     }
   }, []);
+
+  if (printDocRoute) {
+    return (
+      <ErrorBoundary>
+        <StandalonePrintDocView route={printDocRoute} />
+      </ErrorBoundary>
+    );
+  }
 
   if (verifyMarksheetParam.active) {
     return (

@@ -618,7 +618,8 @@ export function createA4LandscapePdfBlobFromJpegDataUrl(
 
 export function downloadLandscapeCertificatePdf(
   rendered: RenderedLandscapeCertificate,
-  filename: string
+  filename: string,
+  externalPrintUrl?: string
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   const sourceImage = rendered.jpegDataUrl || rendered.pngDataUrl;
@@ -628,7 +629,10 @@ export function downloadLandscapeCertificatePdf(
   return downloadPDF(
     { imageDataUrl: sourceImage, orientation: 'landscape', marginMm: 0 },
     safeName,
-    { dialogTitle: 'Open or Save Certificate PDF' }
+    {
+      dialogTitle: 'Open or Save Certificate PDF',
+      externalPrintUrl,
+    }
   );
 }
 

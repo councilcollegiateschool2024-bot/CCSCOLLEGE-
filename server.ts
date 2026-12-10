@@ -4548,6 +4548,152 @@ function buildApiRouter(): express.Router {
     });
   });
 
+  // 6B-2. Short-lived HTTPS Print / PDF Handoff for External Chrome Browser (Android WebView APK support)
+  interface StoredPrintHandoff {
+    title: string;
+    filename: string;
+    orientation: 'portrait' | 'landscape';
+    pageImages: string[];
+    pdfBuffer?: Buffer;
+    expiresAt: number;
+  }
+  const printHandoffStore = new Map<string, StoredPrintHandoff>();
+  const PRINT_HANDOFF_TTL_MS = 15 * 60 * 1000;
+  const PRINT_HANDOFF_MAX_ENTRIES = 40;
+
+  function prunePrintHandoffStore(): void {
+    const now = Date.now();
+    for (const [k, v] of printHandoffStore.entries()) {
+      if (v.expiresAt <= now) {
+        printHandoffStore.delete(k);
+      }
+    }
+    while (printHandoffStore.size > PRINT_HANDOFF_MAX_ENTRIES) {
+      const oldestKey = printHandoffStore.keys().next().value;
+      if (!oldestKey) break;
+      printHandoffStore.delete(oldestKey);
+    }
+  }
+
+  router.post('/print-handoff', async (req: Request, res: Response) => {
+    const authCtx = getAuthenticatedUser(req);
+    if (!authCtx) {
+      const authHeader = String(req.headers.authorization || '');
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const fbClaims = bearerToken ? await verifyFirebaseIdToken(bearerToken) : null;
+      if (!fbClaims || !fbClaims.emailVerified) {
+        res.status(401).json({ error: 'Authentication required to prepare print handoff.' });
+        return;
+      }
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const title = String(body.title || 'Official Document').trim().slice(0, 160) || 'Official Document';
+    const rawFilename = String(body.filename || 'document.pdf')
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 120);
+    const filename = rawFilename.toLowerCase().endsWith('.pdf')
+      ? rawFilename
+      : `${rawFilename || 'document'}.pdf`;
+    const orientation: 'portrait' | 'landscape' =
+      body.orientation === 'landscape' ? 'landscape' : 'portrait';
+
+    const rawImages = Array.isArray(body.pageImages) ? body.pageImages : [];
+    const pageImages: string[] = [];
+    let totalImageChars = 0;
+    for (const item of rawImages.slice(0, 10)) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+        continue;
+      }
+      totalImageChars += trimmed.length;
+      if (totalImageChars > 14_000_000) break;
+      pageImages.push(trimmed);
+    }
+
+    if (pageImages.length === 0) {
+      res.status(400).json({ error: 'No valid document preview images supplied.' });
+      return;
+    }
+
+    let pdfBuffer: Buffer | undefined;
+    if (typeof body.pdfBase64 === 'string' && body.pdfBase64.trim().length > 0) {
+      const cleanB64 = body.pdfBase64
+        .trim()
+        .replace(/^data:application\/pdf(?:;[^,]*)?;base64,/i, '')
+        .replace(/\s+/g, '');
+      if (cleanB64.length <= 16_000_000 && /^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+        const decoded = Buffer.from(cleanB64, 'base64');
+        if (decoded.length > 0 && decoded.length <= 12 * 1024 * 1024 && decoded.subarray(0, 4).toString('ascii') === '%PDF') {
+          pdfBuffer = decoded;
+        }
+      }
+    }
+
+    prunePrintHandoffStore();
+    const token = crypto.randomBytes(16).toString('hex');
+    printHandoffStore.set(token, {
+      title,
+      filename,
+      orientation,
+      pageImages,
+      pdfBuffer,
+      expiresAt: Date.now() + PRINT_HANDOFF_TTL_MS,
+    });
+
+    res.json({
+      ok: true,
+      token,
+      hasPdf: Boolean(pdfBuffer),
+    });
+  });
+
+  router.get('/print-handoff/:token', (req: Request, res: Response) => {
+    const token = String(req.params.token || '').trim();
+    if (!/^[a-f0-9]{32}$/.test(token)) {
+      res.status(400).json({ error: 'Invalid print handoff token.' });
+      return;
+    }
+    prunePrintHandoffStore();
+    const item = printHandoffStore.get(token);
+    if (!item || item.expiresAt <= Date.now()) {
+      res.status(404).json({ error: 'Print link expired. Please generate the document again from the app.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      handoff: {
+        title: item.title,
+        filename: item.filename,
+        orientation: item.orientation,
+        pageImages: item.pageImages,
+        hasPdf: Boolean(item.pdfBuffer),
+      },
+    });
+  });
+
+  router.get('/print-handoff/:token/pdf', (req: Request, res: Response) => {
+    const token = String(req.params.token || '').trim();
+    if (!/^[a-f0-9]{32}$/.test(token)) {
+      res.status(400).send('Invalid print link.');
+      return;
+    }
+    prunePrintHandoffStore();
+    const item = printHandoffStore.get(token);
+    if (!item || item.expiresAt <= Date.now() || !item.pdfBuffer) {
+      res.status(404).send('PDF link expired. Please generate the document again from the app.');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${item.filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(item.pdfBuffer);
+  });
+
   // 6C. Admission Document & Typing Cross-Check Endpoint (Server-side Gemini + Deterministic Validation)
   router.post('/admissions/verify-documents', async (req: Request, res: Response) => {
     try {

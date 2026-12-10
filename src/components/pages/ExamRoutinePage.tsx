@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
+import { buildExamRoutinePrintUrl } from '../../lib/printDocRoute';
 import { useSchool } from '../../context/SchoolContext';
 import {
   buildMasterRoutinePdfFilename,
@@ -435,6 +436,7 @@ export const ExamRoutinePage: React.FC = () => {
     subtitle: string;
     imageDataUrl: string | null;
     filename: string;
+    externalPrintUrl?: string;
     loading: boolean;
   }>({
     open: false,
@@ -444,6 +446,7 @@ export const ExamRoutinePage: React.FC = () => {
     subtitle: '',
     imageDataUrl: null,
     filename: 'exam_routine.pdf',
+    externalPrintUrl: undefined,
     loading: false,
   });
 
@@ -549,6 +552,13 @@ export const ExamRoutinePage: React.FC = () => {
       subtitle: `${examTitle} · ${timeRange}`,
       imageDataUrl: null,
       filename,
+      externalPrintUrl: buildExamRoutinePrintUrl({
+        sheet: activePublishedSheet,
+        copyType: enforcedStudentCopy ? 'student' : 'master',
+        className: enforcedClass,
+        settings,
+        language,
+      }),
       loading: true,
     });
 
@@ -1713,6 +1723,7 @@ export const ExamRoutinePage: React.FC = () => {
         imageDataUrl={previewState.imageDataUrl}
         filename={previewState.filename}
         loading={previewState.loading}
+        externalPrintUrl={previewState.externalPrintUrl}
         singlePdfActionOnly={true}
         onDownloadPdf={() =>
           handleDownloadActiveRoutinePdf(
