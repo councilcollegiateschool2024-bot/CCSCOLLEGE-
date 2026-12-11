@@ -45,7 +45,7 @@ import {
   resolveNotificationActionTab,
   sortNotificationsForUser,
 } from '../../lib/notificationEngine';
-import { getAdminApprovalActionLabel } from '../../lib/adminApproval';
+import { getAdminApprovalActionLabel, isDeleteApprovalAction } from '../../lib/adminApproval';
 import {
   createEmptySubjectsMap,
   formatExamTimeRange,
@@ -150,7 +150,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       adminApprovalRequests.filter((r) => {
         if (r.status !== 'PENDING') return false;
         const requiresStrictAdmin =
-          r.type === 'EDIT_FEE_RECEIPT' || r.type === 'DELETE_FEE_RECEIPT';
+          r.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(r.type);
         return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
       }),
     [adminApprovalRequests, canReviewActions, isStrictAdminRole]
@@ -162,7 +162,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         .filter((r) => {
           if (r.status === 'PENDING') return false;
           const requiresStrictAdmin =
-            r.type === 'EDIT_FEE_RECEIPT' || r.type === 'DELETE_FEE_RECEIPT';
+            r.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(r.type);
           return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
         })
         .slice(0, 10),

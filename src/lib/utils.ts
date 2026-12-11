@@ -1857,6 +1857,86 @@ export function scoreToGrade(
   return { grade: 'F', gpa: 0.0 };
 }
 
+export function getEffectiveSubjectPassMarks(
+  sub: Pick<SubjectMark, 'fullMarks' | 'passMarks'>
+): number {
+  const full = Math.max(1, Number(sub.fullMarks) || 100);
+  if (
+    sub.passMarks !== undefined &&
+    sub.passMarks !== null &&
+    Number.isFinite(Number(sub.passMarks)) &&
+    Number(sub.passMarks) > 0
+  ) {
+    return Number(sub.passMarks);
+  }
+  if (full === 100) return 33;
+  if (full === 50) return 17;
+  return Math.ceil((full * 33) / 100);
+}
+
+export function isSubjectFailed(sub: SubjectMark): boolean {
+  const obtained = Number(sub.obtainedMarks) || 0;
+  const passMarks = getEffectiveSubjectPassMarks(sub);
+  if (obtained < passMarks) return true;
+  if (String(sub.grade || '').trim().toUpperCase() === 'F') return true;
+  if (sub.gpa !== undefined && Number(sub.gpa) <= 0) return true;
+  return false;
+}
+
+export function countFailedSubjects(record: {
+  subjects?: SubjectMark[];
+  letterGrade?: string;
+  gpa?: number;
+  failedSubjectCount?: number;
+}): number {
+  if (Array.isArray(record.subjects) && record.subjects.length > 0) {
+    return record.subjects.reduce((count, sub) => count + (isSubjectFailed(sub) ? 1 : 0), 0);
+  }
+  if (
+    typeof record.failedSubjectCount === 'number' &&
+    Number.isFinite(record.failedSubjectCount) &&
+    record.failedSubjectCount >= 0
+  ) {
+    return Math.floor(record.failedSubjectCount);
+  }
+  const grade = String(record.letterGrade || '').trim().toUpperCase();
+  if (grade === 'F' || Number(record.gpa || 0) <= 0) return 1;
+  return 0;
+}
+
+export function compareMeritRanking(
+  a: {
+    subjects?: SubjectMark[];
+    failedSubjectCount?: number;
+    obtainedTotal?: number;
+    gpa?: number;
+    letterGrade?: string;
+    rollNumber?: string;
+  },
+  b: {
+    subjects?: SubjectMark[];
+    failedSubjectCount?: number;
+    obtainedTotal?: number;
+    gpa?: number;
+    letterGrade?: string;
+    rollNumber?: string;
+  }
+): number {
+  // Priority 1: Failed subject count ascending (0 fails first -> 1 fail -> 2 fails -> 3 fails...)
+  const failDiff = countFailedSubjects(a) - countFailedSubjects(b);
+  if (failDiff !== 0) return failDiff;
+
+  // Priority 2: Total obtained marks descending (highest to lowest within the same fail-count group)
+  const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
+  if (totalDiff !== 0) return totalDiff;
+
+  // Priority 3: GPA descending, then previous Roll Number ascending
+  const gpaDiff = (Number(b.gpa) || 0) - (Number(a.gpa) || 0);
+  if (gpaDiff !== 0) return gpaDiff;
+
+  return compareRollAsc(a.rollNumber, b.rollNumber);
+}
+
 export function calculateOverallResult(
   subjects: SubjectMark[],
   gradeScale?: GradeBandRule[]
@@ -1871,12 +1951,7 @@ export function calculateOverallResult(
   }
   const totalMarks = subjects.reduce((s, x) => s + (Number(x.fullMarks) || 0), 0);
   const obtainedTotal = subjects.reduce((s, x) => s + (Number(x.obtainedMarks) || 0), 0);
-  const hasFail = subjects.some(
-    (s) =>
-      s.grade === 'F' ||
-      s.gpa === 0 ||
-      (s.passMarks !== undefined && s.passMarks > 0 && Number(s.obtainedMarks) < Number(s.passMarks))
-  );
+  const hasFail = subjects.some((s) => isSubjectFailed(s));
   if (hasFail) {
     return { totalMarks, obtainedTotal, gpa: 0, letterGrade: 'F' };
   }
@@ -3363,25 +3438,22 @@ export function formatOrdinalRank(rank: number | undefined | null, lang: 'en' | 
 }
 
 /**
- * Sorts a class exam's results strictly by Grand Total Marks descending
- * (breaking ties by GPA descending, then Roll Number ascending)
+ * Sorts a class exam's results strictly by:
+ * 1) Failed Subject Count ascending (0 fails -> 1 fail -> 2 fails -> ...)
+ * 2) Total Obtained Marks descending (within same fail-count group)
+ * 3) GPA descending, then Roll Number ascending
  * and returns a map of record.id -> 1-based merit position.
  */
 export function computeClassMeritRanks(
-  records: Array<Pick<ExamResultRecord, 'id' | 'obtainedTotal' | 'gpa' | 'rollNumber'>>
-): Map<string, number> {
-  const sorted = [...records].sort((a, b) => {
-    const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
-    if (totalDiff !== 0) return totalDiff;
-    const gpaDiff = (Number(b.gpa) || 0) - (Number(a.gpa) || 0);
-    if (gpaDiff !== 0) return gpaDiff;
-    const rollA = parseInt(String(a.rollNumber || '0').replace(/\D/g, ''), 10);
-    const rollB = parseInt(String(b.rollNumber || '0').replace(/\D/g, ''), 10);
-    if (Number.isFinite(rollA) && Number.isFinite(rollB) && rollA !== rollB) {
-      return rollA - rollB;
+  records: Array<
+    Pick<ExamResultRecord, 'id' | 'obtainedTotal' | 'gpa' | 'rollNumber'> & {
+      subjects?: SubjectMark[];
+      letterGrade?: string;
+      failedSubjectCount?: number;
     }
-    return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''));
-  });
+  >
+): Map<string, number> {
+  const sorted = [...records].sort(compareMeritRanking);
   const rankMap = new Map<string, number>();
   sorted.forEach((rec, index) => {
     rankMap.set(rec.id, index + 1);

@@ -76,6 +76,11 @@
     margin: 8mm;
   }
 
+  @page landscape-tabulation {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
   body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -209,5 +214,28 @@
     page-break-after: auto !important;
     break-after: auto !important;
   }
+
+  .tabulation-print-page {
+    page: landscape-tabulation;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 186mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .tabulation-print-page:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
 }
+
 

@@ -10,7 +10,11 @@ import type { AppLang } from './i18n';
 import type { AdmitCardRoutineRow } from './documentExport';
 import type { AdmissionFormPdfInput } from './admissionFormPdf';
 import { isCapacitorNative, sanitizeDownloadFilename } from './universalDownload';
-import { sanitizeHeadteacherName, sanitizeHeadteacherNameBn } from './utils';
+import {
+  countFailedSubjects,
+  sanitizeHeadteacherName,
+  sanitizeHeadteacherNameBn,
+} from './utils';
 
 export const DEPLOYED_WEB_APP_URL =
   'https://councilcollegiateschool2024-bot.github.io/CCSCOLLEGE-/';
@@ -18,6 +22,7 @@ export const DEPLOYED_WEB_APP_URL =
 export type PrintDocType =
   | 'marksheet'
   | 'bulk_marksheet'
+  | 'tabulation'
   | 'certificate'
   | 'admission'
   | 'routine'
@@ -46,6 +51,7 @@ export interface ParsedPrintDocRoute {
 const VALID_PRINT_DOC_TYPES = new Set<PrintDocType>([
   'marksheet',
   'bulk_marksheet',
+  'tabulation',
   'certificate',
   'admission',
   'routine',
@@ -264,6 +270,81 @@ export function buildBulkClassMarksheetsPrintUrl(params: {
       year: params.year,
       order: params.order === 'merit' ? 'merit' : 'roll',
       records: compactRecords,
+    }
+  );
+}
+
+export function buildTabulationPrintUrl(params: {
+  className: string;
+  examName: string;
+  year: string;
+  rows: Array<{
+    id: string;
+    studentId: string;
+    studentName: string;
+    rollNumber: string;
+    className: string;
+    examName: string;
+    session?: string;
+    subjects?: Array<{
+      subjectCode?: string;
+      subject: string;
+      fullMarks: number;
+      passMarks?: number;
+      writtenMarks?: number;
+      oralMarks?: number;
+      practicalMarks?: number;
+      writtenFull?: number;
+      oralFull?: number;
+      practicalFull?: number;
+      obtainedMarks: number;
+      grade: string;
+      gpa: number;
+    }>;
+    failedSubjectCount?: number;
+    totalMarks: number;
+    obtainedTotal: number;
+    gpa: number;
+    letterGrade: string;
+  }>;
+  settings: SchoolSettings;
+  classTeacherName?: string;
+}): string {
+  const safeRids = params.rows
+    .map((r) => String(r.id || '').trim())
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    .slice(0, 120);
+
+  const compactRows = params.rows.slice(0, 120).map((r) => ({
+    id: r.id,
+    studentId: r.studentId,
+    studentName: r.studentName,
+    rollNumber: r.rollNumber,
+    className: r.className,
+    examName: r.examName,
+    session: r.session,
+    totalMarks: r.totalMarks,
+    obtainedTotal: r.obtainedTotal,
+    gpa: r.gpa,
+    letterGrade: r.letterGrade,
+    failedSubjectCount: countFailedSubjects(r),
+  }));
+
+  return buildPrintUrl(
+    {
+      printTabulation: 'true',
+      class: params.className,
+      exam: params.examName,
+      year: params.year,
+      ...(safeRids.length > 0 ? { rids: safeRids.join(',') } : {}),
+    },
+    {
+      className: params.className,
+      examName: params.examName,
+      year: params.year,
+      classTeacherName: params.classTeacherName || '',
+      settings: compactSettingsForPrint(params.settings),
+      rows: compactRows,
     }
   );
 }
@@ -539,13 +620,16 @@ export function parsePrintDocRouteFromSearch(search: string): ParsedPrintDocRout
     const sp = new URLSearchParams(search);
     const bulkFlag = (sp.get('bulkMarksheet') || '').trim().toLowerCase();
     const singleFlag = (sp.get('singleMarksheet') || '').trim().toLowerCase();
+    const tabulationFlag = (sp.get('printTabulation') || '').trim().toLowerCase();
 
     let rawType = (sp.get('directPdf') || sp.get('printDoc') || '')
       .trim()
       .toLowerCase() as PrintDocType;
 
     if (!rawType) {
-      if (bulkFlag === 'true' || bulkFlag === '1') {
+      if (tabulationFlag === 'true' || tabulationFlag === '1') {
+        rawType = 'tabulation';
+      } else if (bulkFlag === 'true' || bulkFlag === '1') {
         rawType = 'bulk_marksheet';
       } else if (singleFlag === 'true' || singleFlag === '1') {
         rawType = 'marksheet';

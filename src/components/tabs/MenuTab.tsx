@@ -92,6 +92,7 @@ import { FeeStructureEditor } from '../FeeStructureEditor';
 import { MarkSystemEditor } from '../MarkSystemEditor';
 import { OfficialSchoolProfileCard } from '../OfficialSchoolProfileCard';
 import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
+import { TeacherSalarySettingsSection } from '../TeacherSalarySettingsSection';
 
 interface MenuTabProps {
   onNavigateTab?: (tab: TabId) => void;
@@ -107,6 +108,7 @@ type AccordionKey =
   | 'roles'
   | 'class_teachers'
   | 'school_attendance'
+  | 'teacher_salary'
   | 'mark_system'
   | 'sms'
   | 'backup';
@@ -1429,7 +1431,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                                 </button>
                               )}
 
-                              {!isSelf && !isProtectedAdmin && !isSoleHeadteacher && (
+                              {u.status === 'pending' && !isSelf && !isProtectedAdmin && !isSoleHeadteacher && (
                                 <button
                                   type="button"
                                   onClick={() => setRejectUserTarget(u)}
@@ -2686,6 +2688,47 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Row: Teacher Salary Settings (Headteacher configures, Admin read-only) */}
+            {canEditSettings && (
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={openAccordion === 'teacher_salary'}
+                  onClick={() => toggleAccordion('teacher_salary')}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] transition-colors text-left"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Banknote className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <span className="block text-sm font-bold text-[#050505] leading-snug">
+                        {tx(language, 'Teacher Salary Settings', 'শিক্ষক বেতন সেটিংস')}
+                      </span>
+                      <span className="block text-xs text-[#65676B] truncate">
+                        {tx(
+                          language,
+                          'Set active teachers’ Monthly Salary Rate & Salary Start Month',
+                          'সক্রিয় শিক্ষকদের মাসিক বেতনের হার ও বেতন শুরুর মাস নির্ধারণ করুন'
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    className={`w-5 h-5 text-[#65676B] shrink-0 transition-transform duration-200 ${
+                      openAccordion === 'teacher_salary' ? 'rotate-90 text-[#1877F2]' : ''
+                    }`}
+                  />
+                </button>
+
+                {openAccordion === 'teacher_salary' && (
+                  <div className="px-4 pb-4 pt-3 border-t border-gray-100 bg-[#F7F8FA]">
+                    <TeacherSalarySettingsSection />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Row: Exam & Mark System Settings */}
             <div>

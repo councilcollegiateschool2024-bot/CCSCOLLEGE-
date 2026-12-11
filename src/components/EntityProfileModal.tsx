@@ -14,6 +14,7 @@ import {
   FileText,
   GraduationCap,
   IdCard,
+  Lock,
   Mail,
   MapPin,
   PenTool,
@@ -44,7 +45,7 @@ import {
   getPerformanceTierBadgeClass,
 } from '../lib/performance';
 import {
-  calculateTeacherSalaryLedger,
+  calculateTeacherAccountSummary,
   formatYYYYMM,
   getCurrentYYYYMM,
 } from '../lib/salaryUtils';
@@ -81,9 +82,12 @@ export const EntityProfileModal: React.FC = () => {
     notices,
     fees,
     teacherSalaries,
+    schoolExpenses,
     updateStaff,
     updateStudent,
     recordTeacherSalary,
+    markStaffResigned,
+    reactivateResignedStaff,
     pushToast,
   } = useSchool();
 
@@ -101,15 +105,18 @@ export const EntityProfileModal: React.FC = () => {
 
   const canAdminEditProfile =
     effectiveRole === 'admin' || effectiveRole === 'headteacher';
+  const isHeadteacherOnly = effectiveRole === 'headteacher';
 
-  // Quick inline Teacher Due Salary & Pay Due forms inside Profile Modal
-  const [profileSalaryAction, setProfileSalaryAction] = useState<'none' | 'add_due' | 'pay_due'>('none');
+  // Quick inline Teacher Due Salary, Pay Due & Resignation forms inside Profile Modal (Headteacher Only)
+  const [profileSalaryAction, setProfileSalaryAction] = useState<'none' | 'add_due' | 'pay_due' | 'resign'>('none');
   const [profDuePeriodType, setProfDuePeriodType] = useState<'month' | 'previous'>('month');
   const [profDueMonth, setProfDueMonth] = useState<string>(() => getCurrentYYYYMM());
   const [profDueAmount, setProfDueAmount] = useState('');
   const [profDueNote, setProfDueNote] = useState('');
   const [profPayMethod, setProfPayMethod] = useState<TeacherSalaryTransaction['paymentMethod']>('Cash');
   const [profSalaryBusy, setProfSalaryBusy] = useState(false);
+  const [profResignDate, setProfResignDate] = useState<string>(() => getTodayISO());
+  const [profResignReason, setProfResignReason] = useState('');
 
   useEffect(() => {
     setEditProfileOpen(false);
@@ -122,6 +129,8 @@ export const EntityProfileModal: React.FC = () => {
     setProfileSalaryAction('none');
     setProfDueAmount('');
     setProfDueNote('');
+    setProfResignDate(getTodayISO());
+    setProfResignReason('');
   }, [activeEntityProfile]);
 
   const resolved = useMemo(() => {
@@ -690,7 +699,7 @@ export const EntityProfileModal: React.FC = () => {
             {/* Attendance Percentage & Summary */}
             {renderAttendanceSummaryCard(resolved.attStats)}
 
-            {/* Teacher Salary, Due & Advance Summary (Visible strictly to Admin/Headteacher or the Staff Member themselves) */}
+            {/* Teacher Salary, Due, Advance & Resignation Settlement Summary (Visible to Admin/Headteacher or the Staff Member themselves; Editable strictly by Headteacher) */}
             {(() => {
               const isOwnStaffProfile =
                 Boolean(currentProfile?.uid && u?.uid === currentProfile.uid) ||
@@ -700,54 +709,252 @@ export const EntityProfileModal: React.FC = () => {
                     m.normalizedPhone === currentProfile.normalizedPhone
                 );
               if (!m || (!isAdminOrHt && !isOwnStaffProfile)) return null;
-              const sal = calculateTeacherSalaryLedger(m, teacherSalaries, getCurrentYYYYMM());
+              const sal = calculateTeacherAccountSummary(
+                m,
+                schoolExpenses,
+                teacherSalaries,
+                settings.academicSession
+              );
+              const activeHeadteacherCount = staff.filter(
+                (s) => s.roleType === 'headteacher' && s.status !== 'inactive'
+              ).length;
+              const isSoleActiveHeadteacher =
+                m.roleType === 'headteacher' && m.status !== 'inactive' && activeHeadteacherCount <= 1;
+
               return (
                 <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2">
-                      <Banknote className="w-4 h-4 text-emerald-600" />
-                      {tx(language, 'Monthly Salary, Due & Advance Summary', 'মাসিক বেতন, বকেয়া ও অগ্রিম সারসংক্ষেপ')}
-                    </h3>
-                    <span className="text-[11px] font-bold text-[#65676B] font-mono-num">
-                      {tx(language, 'Current Month:', 'চলতি মাস:')} {fmtDigits(sal.targetMonth, language)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5">
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm font-extrabold text-[#050505] flex items-center gap-2 flex-wrap">
+                        <Banknote className="w-4 h-4 text-emerald-600" />
+                        <span>
+                          {tx(language, 'Monthly Salary & Account Status', 'মাসিক বেতন ও হিসাব অবস্থা')}
+                        </span>
+                        {sal.isResigned && sal.resignationDate && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-extrabold font-mono-num">
+                            {tx(language, 'Resigned', 'পদত্যাগ')}: {formatDateDMY(sal.resignationDate, language)}
+                          </span>
+                        )}
+                      </h3>
                       <p className="text-[11px] text-[#65676B]">
-                        {tx(language, 'Monthly Salary', 'মাসিক বেতন')}
-                      </p>
-                      <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
-                        ৳{fmtDigits(sal.monthlySalary.toLocaleString('en-US'), language)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
-                      <p className="text-[11px] text-emerald-800">
-                        {tx(language, 'Paid (This Month)', 'পরিশোধ (এই মাস)')}
-                      </p>
-                      <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
-                        ৳{fmtDigits(sal.monthTotalSettled.toLocaleString('en-US'), language)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5">
-                      <p className="text-[11px] text-rose-800">
-                        {tx(language, 'Total Salary Due', 'মোট বকেয়া বেতন')}
-                      </p>
-                      <p className="text-sm font-extrabold font-mono-num text-[#E41E3F] mt-0.5">
-                        ৳{fmtDigits(sal.cumulativeDue.toLocaleString('en-US'), language)}
+                        {sal.hasConfiguredSalary
+                          ? sal.isResigned && sal.resignationDate
+                            ? tx(
+                                language,
+                                `Salary Start: ${formatYYYYMM(sal.startYearMonth, 'en')} · Frozen on ${formatDateDMY(sal.resignationDate, 'en')}`,
+                                `বেতন শুরু: ${formatYYYYMM(sal.startYearMonth, 'bn')} · স্থগিত: ${formatDateDMY(sal.resignationDate, 'bn')}`
+                              )
+                            : tx(
+                                language,
+                                `Salary Start: ${formatYYYYMM(sal.startYearMonth, 'en')} · Active through ${formatYYYYMM(sal.currentYearMonth, 'en')} (${sal.elapsedMonths} mo)`,
+                                `বেতন শুরু: ${formatYYYYMM(sal.startYearMonth, 'bn')} · ${formatYYYYMM(sal.currentYearMonth, 'bn')} পর্যন্ত (${fmtDigits(sal.elapsedMonths, 'bn')} মাস)`
+                              )
+                          : tx(
+                              language,
+                              'Monthly salary not yet configured by Headteacher.',
+                              'প্রধান শিক্ষক কর্তৃক মাসিক বেতন এখনো নির্ধারিত হয়নি।'
+                            )}
                       </p>
                     </div>
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
-                      <p className="text-[11px] text-amber-800">
-                        {tx(language, 'Advance Balance', 'অগ্রিম ব্যালেন্স')}
-                      </p>
-                      <p className="text-sm font-extrabold font-mono-num text-amber-700 mt-0.5">
-                        ৳{fmtDigits(sal.outstandingAdvance.toLocaleString('en-US'), language)}
-                      </p>
-                    </div>
+                    {!isHeadteacherOnly && isAdminOrHt && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                        <Lock className="w-3 h-3" />
+                        {tx(language, 'Headteacher Only Edit', 'শুধু প্রধান শিক্ষক এডিট করবেন')}
+                      </span>
+                    )}
                   </div>
 
-                  {isAdminOrHt && (
+                  {/* Final Salary Settlement Banner when Resigned */}
+                  {sal.isResigned && sal.resignationDate ? (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          {tx(
+                            language,
+                            'Final Salary Settlement (Accrual Frozen After Resignation)',
+                            'চূড়ান্ত বেতন নিষ্পত্তি (পদত্যাগের পর বেতন যুক্ত হওয়া বন্ধ)'
+                          )}
+                        </p>
+                        {m.resignationReason && (
+                          <span className="text-[11px] text-rose-700 font-medium">
+                            {m.resignationReason}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="rounded-xl bg-white border border-rose-200/80 p-2.5">
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            {tx(language, 'Earned up to Resignation', 'পদত্যাগ পর্যন্ত অর্জিত')}
+                          </p>
+                          <p className="text-sm font-extrabold font-mono-num text-slate-900 mt-0.5">
+                            ৳{fmtDigits(Math.round(sal.monthlyAccruedPayable).toLocaleString('en-US'), language)}
+                          </p>
+                          {sal.resignationMonthProrated &&
+                            sal.resignationWorkedDays &&
+                            sal.resignationMonthTotalDays && (
+                              <p className="text-[10px] text-slate-500 mt-0.5">
+                                {fmtDigits(sal.resignationWorkedDays, language)}/
+                                {fmtDigits(sal.resignationMonthTotalDays, language)}{' '}
+                                {tx(language, 'days last mo', 'দিন শেষ মাসে')}
+                              </p>
+                            )}
+                        </div>
+                        <div className="rounded-xl bg-white border border-amber-200 p-2.5">
+                          <p className="text-[10px] font-semibold text-amber-800">
+                            {tx(language, 'Previous / Added Due', 'পূর্বের / যোগকৃত বকেয়া')}
+                          </p>
+                          <p className="text-sm font-extrabold font-mono-num text-amber-900 mt-0.5">
+                            +৳{fmtDigits(Math.round(sal.manualDueTotal).toLocaleString('en-US'), language)}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-white border border-emerald-200 p-2.5">
+                          <p className="text-[10px] font-semibold text-emerald-700">
+                            {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                          </p>
+                          <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                            −৳{fmtDigits(Math.round(sal.totalPaid).toLocaleString('en-US'), language)}
+                          </p>
+                        </div>
+                        <div
+                          className={`rounded-xl border p-2.5 ${
+                            sal.dueAmount > 0
+                              ? 'bg-rose-100/70 border-rose-300'
+                              : sal.advanceAmount > 0
+                                ? 'bg-blue-50 border-blue-200'
+                                : 'bg-emerald-50 border-emerald-300'
+                          }`}
+                        >
+                          <p className="text-[10px] font-bold text-slate-700">
+                            {tx(language, 'Final Settlement', 'চূড়ান্ত নিষ্পত্তি')}
+                          </p>
+                          <p
+                            className={`text-sm font-extrabold font-mono-num mt-0.5 ${
+                              sal.dueAmount > 0
+                                ? 'text-[#E41E3F]'
+                                : sal.advanceAmount > 0
+                                  ? 'text-blue-700'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {sal.dueAmount > 0
+                              ? `${tx(language, 'Payable Due', 'পরিশোধযোগ্য')}: ৳${fmtDigits(
+                                  Math.round(sal.dueAmount).toLocaleString('en-US'),
+                                  language
+                                )}`
+                              : sal.advanceAmount > 0
+                                ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                                    Math.round(sal.advanceAmount).toLocaleString('en-US'),
+                                    language
+                                  )}`
+                                : tx(language, 'Settled (Clear)', 'নিষ্পন্ন (ক্লিয়ার)')}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5">
+                        <p className="text-[11px] text-[#65676B]">
+                          {tx(language, 'Current Month Salary', 'চলতি মাসের বেতন')}
+                        </p>
+                        <p className="text-sm font-extrabold font-mono-num text-[#050505] mt-0.5">
+                          ৳{fmtDigits(sal.currentMonthSalary.toLocaleString('en-US'), language)}
+                        </p>
+                        <p className="text-[10px] text-[#65676B] mt-0.5">
+                          {formatYYYYMM(sal.currentYearMonth, language)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
+                        <p className="text-[11px] text-amber-800">
+                          {tx(language, 'Added / Previous Due', 'যোগকৃত / পূর্বের বকেয়া')}
+                        </p>
+                        <p className="text-sm font-extrabold font-mono-num text-amber-800 mt-0.5">
+                          ৳{fmtDigits(sal.manualDueTotal.toLocaleString('en-US'), language)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
+                        <p className="text-[11px] text-emerald-800">
+                          {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                        </p>
+                        <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                          ৳{fmtDigits(sal.totalPaid.toLocaleString('en-US'), language)}
+                        </p>
+                      </div>
+                      <div
+                        className={`rounded-xl border p-2.5 ${
+                          sal.status === 'due'
+                            ? 'bg-rose-50 border-rose-200'
+                            : sal.status === 'advance'
+                              ? 'bg-blue-50 border-blue-200'
+                              : sal.status === 'paid'
+                                ? 'bg-emerald-50 border-emerald-200'
+                                : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <p className="text-[11px] text-slate-700 font-semibold">
+                          {tx(language, 'Current Status', 'বর্তমান অবস্থা')}
+                        </p>
+                        <p
+                          className={`text-sm font-extrabold font-mono-num mt-0.5 ${
+                            sal.status === 'due'
+                              ? 'text-[#E41E3F]'
+                              : sal.status === 'advance'
+                                ? 'text-blue-700'
+                                : sal.status === 'paid'
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-600'
+                          }`}
+                        >
+                          {sal.status === 'due'
+                            ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(sal.dueAmount.toLocaleString('en-US'), language)}`
+                            : sal.status === 'advance'
+                              ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(sal.advanceAmount.toLocaleString('en-US'), language)}`
+                              : sal.status === 'paid'
+                                ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                                : tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Strictly Accrued Months Strip (ONLY from salaryStartMonth — zero backfilled months) */}
+                  {sal.monthlyBreakdown.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-[#65676B]">
+                        {tx(
+                          language,
+                          `Monthly Accrual Log (from ${formatYYYYMM(sal.startYearMonth, 'en')})`,
+                          `মাসিক বেতন তালিকা (${formatYYYYMM(sal.startYearMonth, 'bn')} থেকে)`
+                        )}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sal.monthlyBreakdown.map((entry) => (
+                          <span
+                            key={entry.yearMonth}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold font-mono-num ${
+                              entry.isResignationMonth
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-[#F7F8FA] border-[#E4E6EB] text-slate-800'
+                            }`}
+                          >
+                            <span>{formatYYYYMM(entry.yearMonth, language)}</span>
+                            <span className="font-extrabold">
+                              ৳{fmtDigits(entry.earned.toLocaleString('en-US'), language)}
+                            </span>
+                            {entry.isProrated && entry.workedDays && entry.totalDays && (
+                              <span className="text-[10px] text-rose-700">
+                                ({fmtDigits(entry.workedDays, language)}/{fmtDigits(entry.totalDays, language)}d)
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Headteacher-Only Salary & Resignation Controls */}
+                  {isHeadteacherOnly && (
                     <div className="pt-2 border-t border-[#E4E6EB] space-y-2.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -768,26 +975,159 @@ export const EntityProfileModal: React.FC = () => {
                           <PlusCircle className="w-3.5 h-3.5" />
                           {tx(language, '+ Add Due Salary', '+ বকেয়া বেতন যোগ করুন')}
                         </button>
-                        {sal.cumulativeDue > 0 && (
+                        {sal.dueAmount > 0 && (
                           <button
                             type="button"
                             onClick={() => {
                               if (profileSalaryAction === 'pay_due') {
                                 setProfileSalaryAction('none');
                               } else {
-                                setProfDueAmount(String(sal.cumulativeDue));
-                                setProfDueNote('');
+                                setProfDueAmount(String(sal.dueAmount));
+                                setProfDueNote(
+                                  sal.isResigned
+                                    ? tx(language, 'Final salary settlement', 'চূড়ান্ত বেতন পরিশোধ')
+                                    : ''
+                                );
                                 setProfileSalaryAction('pay_due');
                               }
                             }}
                             className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
                           >
                             <Receipt className="w-3.5 h-3.5" />
-                            {tx(language, 'Pay Due', 'বকেয়া পরিশোধ')} (৳
-                            {fmtDigits(sal.cumulativeDue.toLocaleString('en-US'), language)})
+                            {sal.isResigned
+                              ? tx(language, 'Pay Final Settlement', 'চূড়ান্ত বকেয়া পরিশোধ')
+                              : tx(language, 'Pay Due', 'বকেয়া পরিশোধ')}{' '}
+                            (৳{fmtDigits(sal.dueAmount.toLocaleString('en-US'), language)})
+                          </button>
+                        )}
+                        {!sal.isResigned && !isSoleActiveHeadteacher && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (profileSalaryAction === 'resign') {
+                                setProfileSalaryAction('none');
+                              } else {
+                                setProfResignDate(getTodayISO());
+                                setProfResignReason('');
+                                setProfileSalaryAction('resign');
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            {tx(language, 'Mark as Resigned', 'পদত্যাগ হিসেবে চিহ্নিত করুন')}
+                          </button>
+                        )}
+                        {sal.isResigned && (
+                          <button
+                            type="button"
+                            disabled={profSalaryBusy}
+                            onClick={async () => {
+                              setProfSalaryBusy(true);
+                              try {
+                                await reactivateResignedStaff(m.id);
+                              } catch (err) {
+                                pushToast(
+                                  'error',
+                                  err instanceof Error
+                                    ? err.message
+                                    : tx(language, 'Unable to restore teacher', 'শিক্ষককে পুনরায় সক্রিয় করা যায়নি')
+                                );
+                              } finally {
+                                setProfSalaryBusy(false);
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1 disabled:opacity-60"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {tx(language, 'Restore to Active', 'পুনরায় সক্রিয় করুন')}
                           </button>
                         )}
                       </div>
+
+                      {profileSalaryAction === 'resign' && !sal.isResigned && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!profResignDate) {
+                              pushToast(
+                                'error',
+                                tx(language, 'Please select a resignation date.', 'অনুগ্রহ করে পদত্যাগের তারিখ নির্বাচন করুন।')
+                              );
+                              return;
+                            }
+                            setProfSalaryBusy(true);
+                            try {
+                              await markStaffResigned(m.id, profResignDate, profResignReason);
+                              setProfileSalaryAction('none');
+                            } catch (err) {
+                              pushToast(
+                                'error',
+                                err instanceof Error
+                                  ? err.message
+                                  : tx(language, 'Unable to mark resigned', 'পদত্যাগ সংরক্ষণ করা যায়নি')
+                              );
+                            } finally {
+                              setProfSalaryBusy(false);
+                            }
+                          }}
+                          className="rounded-xl bg-rose-50/80 border border-rose-200 p-3 space-y-2"
+                        >
+                          <p className="text-xs font-extrabold text-rose-800">
+                            {tx(
+                              language,
+                              'Record Teacher Resignation Date (Freezes Future Monthly Salary Accrual)',
+                              'শিক্ষকের পদত্যাগের তারিখ নির্ধারণ করুন (পরবর্তী মাসিক বেতন যোগ হওয়া বন্ধ হবে)'
+                            )}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-bold text-rose-800 mb-1">
+                                {tx(language, 'Resignation Date *', 'পদত্যাগের তারিখ *')}
+                              </label>
+                              <input
+                                type="date"
+                                required
+                                value={profResignDate}
+                                onChange={(e) => setProfResignDate(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-lg border border-rose-300 bg-white text-xs font-bold font-mono-num"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-rose-800 mb-1">
+                                {tx(language, 'Note / Reason (optional)', 'কারণ / নোট (ঐচ্ছিক)')}
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={240}
+                                value={profResignReason}
+                                onChange={(e) => setProfResignReason(e.target.value)}
+                                placeholder={tx(language, 'e.g. Relocated / Personal', 'যেমন: ব্যক্তিগত কারণ')}
+                                className="w-full h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 pt-0.5">
+                            <button
+                              type="submit"
+                              disabled={profSalaryBusy}
+                              className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {profSalaryBusy
+                                ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                                : tx(language, 'Confirm Resignation', 'পদত্যাগ নিশ্চিত করুন')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProfileSalaryAction('none')}
+                              className="h-8 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-xs font-semibold text-[#65676B]"
+                            >
+                              {tx(language, 'Cancel', 'বাতিল')}
+                            </button>
+                          </div>
+                        </form>
+                      )}
 
                       {profileSalaryAction === 'add_due' && (
                         <form
@@ -889,12 +1229,12 @@ export const EntityProfileModal: React.FC = () => {
                         </form>
                       )}
 
-                      {profileSalaryAction === 'pay_due' && sal.cumulativeDue > 0 && (
+                      {profileSalaryAction === 'pay_due' && sal.dueAmount > 0 && (
                         <form
                           onSubmit={async (e) => {
                             e.preventDefault();
                             const amt = Math.max(0, Math.round(Number(profDueAmount) || 0));
-                            if (amt <= 0 || amt > sal.cumulativeDue) {
+                            if (amt <= 0 || amt > sal.dueAmount) {
                               pushToast(
                                 'error',
                                 tx(language, 'Enter a valid amount up to Total Due.', 'মোট বকেয়ার মধ্যে সঠিক পরিমাণ লিখুন।')
@@ -906,14 +1246,16 @@ export const EntityProfileModal: React.FC = () => {
                               await recordTeacherSalary({
                                 staffId: m.id,
                                 type: 'due_payment',
-                                salaryMonth: getCurrentYYYYMM(),
+                                salaryMonth: sal.effectiveEndYearMonth || getCurrentYYYYMM(),
                                 amount: amt,
                                 advanceAdjusted: 0,
                                 paymentMethod: profPayMethod,
                                 paymentDate: getTodayISO(),
                                 notes:
                                   profDueNote.trim() ||
-                                  tx(language, 'Due salary paid', 'বকেয়া বেতন পরিশোধ'),
+                                  (sal.isResigned
+                                    ? tx(language, 'Final salary settlement paid', 'চূড়ান্ত বেতন পরিশোধ')
+                                    : tx(language, 'Due salary paid', 'বকেয়া বেতন পরিশোধ')),
                               });
                               setProfileSalaryAction('none');
                               setProfDueAmount('');
@@ -936,7 +1278,7 @@ export const EntityProfileModal: React.FC = () => {
                               type="number"
                               required
                               min={1}
-                              max={sal.cumulativeDue}
+                              max={sal.dueAmount}
                               value={profDueAmount}
                               onChange={(e) => setProfDueAmount(e.target.value)}
                               placeholder={tx(language, 'Pay Due Amount (৳)', 'পরিশোধের পরিমাণ (৳)')}

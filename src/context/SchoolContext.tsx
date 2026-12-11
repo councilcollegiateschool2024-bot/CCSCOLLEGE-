@@ -42,6 +42,7 @@ import {
   getCachedSchoolLogo,
   getCurrentHHMM,
   getTodayISO,
+  compareMeritRanking,
   isSameExamBucket,
   isSamePhoneNumber,
   isSchoolHolidayDate,
@@ -87,6 +88,7 @@ import {
   ADMIN_APPROVAL_EVENT_NAME,
   ADMIN_APPROVAL_STORAGE_KEY,
   getAdminApprovalActionLabel,
+  isDeleteApprovalAction,
   loadAdminApprovalRequests,
   mergeAdminApprovalRequests,
   requestAdminApproval,
@@ -101,6 +103,11 @@ import {
   getCertificateFixedIssueDateISO,
   normalizeEducationalYear,
 } from '../lib/documentExport';
+import {
+  getCurrentYYYYMM,
+  isValidISODate,
+  isValidYYYYMM,
+} from '../lib/salaryUtils';
 import {
   getExplicitDeletedIdsSync,
   getIndexedDbExplicitDeletedIds,
@@ -602,7 +609,17 @@ interface SchoolContextValue {
     input: { amount: number; note: string; educationYear?: string }
   ) => Promise<void>;
   removeStudentExtraDue: (studentId: string, dueId: string) => Promise<void>;
-  updateStaffMonthlySalary: (staffId: string, monthlySalary: number) => Promise<void>;
+  updateStaffMonthlySalary: (
+    staffId: string,
+    monthlySalary: number,
+    salaryStartMonth?: string
+  ) => Promise<void>;
+  markStaffResigned: (
+    staffId: string,
+    resignationDate: string,
+    resignationReason?: string
+  ) => Promise<void>;
+  reactivateResignedStaff: (staffId: string) => Promise<void>;
   recordTeacherSalary: (input: {
     staffId: string;
     type: SalaryTransactionType;
@@ -4371,6 +4388,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteStudent = useCallback(
     async (student: StudentRecord) => {
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to permanently delete students after approval.');
+      }
       const stuNorm =
         student.normalizedPhone || normalizePhone(student.phoneCode || '+880', student.phoneNumber || '');
       const siblingUsesPhone =
@@ -4428,7 +4448,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.DELETE, `students/${student.id}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, releasePhoneLock, students, users]
+    [actualRole, isMobileMode, pushToast, refreshServerState, releasePhoneLock, students, users]
   );
 
   const promoteStudents = useCallback(
@@ -4580,8 +4600,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!norm || norm.length < 6) {
         throw new Error('Please enter a valid mobile number.');
       }
+      const canSetSalary = actualRole === 'headteacher';
+      const cleanMonthlySalary =
+        canSetSalary && Number(input.monthlySalary) > 0
+          ? Math.max(0, Math.min(10000000, Math.round(Number(input.monthlySalary))))
+          : 0;
+      const cleanSalaryStartMonth =
+        canSetSalary && cleanMonthlySalary > 0
+          ? isValidYYYYMM(input.salaryStartMonth)
+            ? input.salaryStartMonth!.trim()
+            : getCurrentYYYYMM()
+          : '';
       if (isMobileMode) {
-        await runSchoolActionApi('addStaff', { ...input });
+        const sanitizedInput = canSetSalary
+          ? {
+              ...input,
+              monthlySalary: cleanMonthlySalary,
+              ...(cleanSalaryStartMonth ? { salaryStartMonth: cleanSalaryStartMonth } : {}),
+            }
+          : { ...input, monthlySalary: 0, salaryStartMonth: '' };
+        await runSchoolActionApi('addStaff', sanitizedInput);
         await refreshServerState();
         pushToast('success', `${input.fullName.trim()} added to Teachers & Staff`);
         return;
@@ -4624,6 +4662,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         normalizedPhone: norm,
         email: (input.email || '').trim().slice(0, 160),
         joiningDate: (input.joiningDate || getTodayISO()).slice(0, 24),
+        monthlySalary: cleanMonthlySalary,
+        ...(cleanSalaryStartMonth ? { salaryStartMonth: cleanSalaryStartMonth } : {}),
         status: input.status || 'active',
         qrCodeValue: `CCS|STAFF|${id}|${input.fullName.trim()}|${input.roleType}`.slice(0, 120),
         schoolId: SCHOOL_ID,
@@ -4639,7 +4679,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.CREATE, `staff/${id}`);
       }
     },
-    [authUser, checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock]
+    [actualRole, authUser, checkDuplicatePhone, isMobileMode, pushToast, refreshServerState, registerPhoneLock]
   );
 
   const updateStaff = useCallback(
@@ -4663,11 +4703,33 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
+      const isHtEditor = actualRole === 'headteacher';
+      const safePatch: Partial<StaffMember> = { ...patch };
+      if (!isHtEditor) {
+        delete safePatch.monthlySalary;
+        delete safePatch.salaryStartMonth;
+        delete safePatch.resignationDate;
+        delete safePatch.resignationReason;
+      } else if ('monthlySalary' in safePatch) {
+        const cleanNextSalary = Math.max(
+          0,
+          Math.min(10000000, Math.round(Number(safePatch.monthlySalary ?? 0) || 0))
+        );
+        safePatch.monthlySalary = cleanNextSalary;
+        if (
+          cleanNextSalary > 0 &&
+          !isValidYYYYMM(safePatch.salaryStartMonth) &&
+          !isValidYYYYMM(existing?.salaryStartMonth)
+        ) {
+          safePatch.salaryStartMonth = getCurrentYYYYMM();
+        }
+      }
+
       if (isMobileMode) {
-        await runSchoolActionApi('updateStaff', { staffId, patch });
+        await runSchoolActionApi('updateStaff', { staffId, patch: safePatch });
         setStaff((prev) =>
           prev.map((m) =>
-            m.id === staffId ? { ...m, ...patch, updatedAt: new Date().toISOString() } : m
+            m.id === staffId ? { ...m, ...safePatch, updatedAt: new Date().toISOString() } : m
           )
         );
         setGdrivePendingSync(true);
@@ -4680,8 +4742,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       if (!existing) return;
-      const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
-      const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
+      const code = safePatch.phoneCode ?? existing.phoneCode ?? '+880';
+      const num = safePatch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
       if (norm && !isSamePhoneNumber(norm, existing.normalizedPhone)) {
         const linkedStaffUserPre = users.find(
@@ -4699,52 +4761,67 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         await releasePhoneLock(existing.normalizedPhone, staffExcludeIds);
         await registerPhoneLock(norm, 'staff', staffId);
       }
-      const subjects = (patch.subjects ?? existing.subjects ?? []).slice(0, 10);
-      const assignedClasses = (patch.assignedClasses ?? existing.assignedClasses ?? []).slice(0, 15);
-      const nextAvatarUrl = (patch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 350000);
-      const nextSignatureUrl = (patch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 180000);
+      const subjects = (safePatch.subjects ?? existing.subjects ?? []).slice(0, 10);
+      const assignedClasses = (safePatch.assignedClasses ?? existing.assignedClasses ?? []).slice(0, 15);
+      const nextAvatarUrl = (safePatch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 350000);
+      const nextSignatureUrl = (safePatch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 180000);
+      const htSalaryFields: Record<string, unknown> = {};
+      if (isHtEditor) {
+        if ('monthlySalary' in safePatch) {
+          htSalaryFields.monthlySalary = Math.max(
+            0,
+            Math.min(10000000, Math.round(Number(safePatch.monthlySalary ?? 0) || 0))
+          );
+        }
+        if ('salaryStartMonth' in safePatch) {
+          htSalaryFields.salaryStartMonth = isValidYYYYMM(safePatch.salaryStartMonth)
+            ? safePatch.salaryStartMonth!.trim()
+            : '';
+        }
+        if ('resignationDate' in safePatch) {
+          htSalaryFields.resignationDate = isValidISODate(safePatch.resignationDate)
+            ? safePatch.resignationDate!.trim()
+            : '';
+        }
+        if ('resignationReason' in safePatch) {
+          htSalaryFields.resignationReason = (safePatch.resignationReason || '').trim().slice(0, 240);
+        }
+      }
       try {
         await updateDoc(doc(db, 'staff', staffId), {
-          fullName: (patch.fullName ?? existing.fullName).slice(0, 120),
-          fullNameBn: (patch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 120),
-          fatherName: (patch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
-          fatherNameBn: (patch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 120),
-          motherName: (patch.motherName ?? existing.motherName ?? '').slice(0, 120),
-          motherNameBn: (patch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
-          roleType: patch.roleType ?? existing.roleType,
+          fullName: (safePatch.fullName ?? existing.fullName).slice(0, 120),
+          fullNameBn: (safePatch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 120),
+          fatherName: (safePatch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
+          fatherNameBn: (safePatch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 120),
+          motherName: (safePatch.motherName ?? existing.motherName ?? '').slice(0, 120),
+          motherNameBn: (safePatch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
+          roleType: safePatch.roleType ?? existing.roleType,
           designation: '',
-          qualification: (patch.qualification ?? existing.qualification ?? '').slice(0, 160),
-          nidNumber: (patch.nidNumber ?? existing.nidNumber ?? '').trim().slice(0, 40),
-          bloodGroup: (patch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
+          qualification: (safePatch.qualification ?? existing.qualification ?? '').slice(0, 160),
+          nidNumber: (safePatch.nidNumber ?? existing.nidNumber ?? '').trim().slice(0, 40),
+          bloodGroup: (safePatch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
           subjects,
           assignedClasses,
-          bio: (patch.bio ?? existing.bio ?? '').slice(0, 500),
+          bio: (safePatch.bio ?? existing.bio ?? '').slice(0, 500),
           avatarUrl: nextAvatarUrl,
           signatureDataUrl: nextSignatureUrl,
-          address: (patch.address ?? existing.address ?? '').slice(0, 240),
-          ...(patch.presentAddress !== undefined ? { presentAddress: patch.presentAddress } : {}),
-          ...(patch.permanentAddress !== undefined ? { permanentAddress: patch.permanentAddress } : {}),
-          sameAsPresentAddress: Boolean(patch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
-          identityDocType: patch.identityDocType ?? existing.identityDocType ?? 'nid',
-          ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
-          ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
-          ...(patch.academicCertificates !== undefined ? { academicCertificates: patch.academicCertificates } : {}),
-          ...(patch.trainingCertificates !== undefined ? { trainingCertificates: patch.trainingCertificates } : {}),
+          address: (safePatch.address ?? existing.address ?? '').slice(0, 240),
+          ...(safePatch.presentAddress !== undefined ? { presentAddress: safePatch.presentAddress } : {}),
+          ...(safePatch.permanentAddress !== undefined ? { permanentAddress: safePatch.permanentAddress } : {}),
+          sameAsPresentAddress: Boolean(safePatch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
+          identityDocType: safePatch.identityDocType ?? existing.identityDocType ?? 'nid',
+          ...(safePatch.identityDoc !== undefined ? { identityDoc: safePatch.identityDoc } : {}),
+          ...(safePatch.nidDocuments !== undefined ? { nidDocuments: safePatch.nidDocuments } : {}),
+          ...(safePatch.academicCertificates !== undefined ? { academicCertificates: safePatch.academicCertificates } : {}),
+          ...(safePatch.trainingCertificates !== undefined ? { trainingCertificates: safePatch.trainingCertificates } : {}),
           phoneCode: code.slice(0, 10),
           phoneNumber: num.slice(0, 24),
           normalizedPhone: norm,
-          email: (patch.email ?? existing.email ?? '').slice(0, 160),
-          joiningDate: (patch.joiningDate ?? existing.joiningDate ?? '').slice(0, 24),
-          ...('monthlySalary' in patch || existing.monthlySalary !== undefined
-            ? {
-                monthlySalary: Math.max(
-                  0,
-                  Math.min(10000000, Math.round(Number(patch.monthlySalary ?? existing.monthlySalary ?? 0) || 0))
-                ),
-              }
-            : {}),
-          status: patch.status ?? existing.status,
-          qrCodeValue: `CCS|STAFF|${staffId}|${(patch.fullName ?? existing.fullName)}|${(patch.roleType ?? existing.roleType)}`.slice(0, 120),
+          email: (safePatch.email ?? existing.email ?? '').slice(0, 160),
+          joiningDate: (safePatch.joiningDate ?? existing.joiningDate ?? '').slice(0, 24),
+          ...htSalaryFields,
+          status: safePatch.status ?? existing.status,
+          qrCodeValue: `CCS|STAFF|${staffId}|${(safePatch.fullName ?? existing.fullName)}|${(safePatch.roleType ?? existing.roleType)}`.slice(0, 120),
           updatedAt: serverTimestamp(),
         });
         // Mirror edits to linked user account (non-fatal)
@@ -4789,6 +4866,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [
+      actualRole,
       checkDuplicatePhone,
       isMobileMode,
       pushToast,
@@ -4802,6 +4880,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteStaff = useCallback(
     async (member: StaffMember) => {
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to permanently delete teacher/staff accounts after approval.');
+      }
       const memberNorm =
         member.normalizedPhone || normalizePhone(member.phoneCode || '+880', member.phoneNumber || '');
       const linkedUsers = users.filter(
@@ -4874,7 +4955,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.DELETE, `staff/${member.id}`);
       }
     },
-    [authUser?.uid, isMobileMode, pushToast, refreshServerState, releasePhoneLock, users]
+    [actualRole, authUser?.uid, isMobileMode, pushToast, refreshServerState, releasePhoneLock, users]
   );
 
   const triggerThreeDayLateAlarmFirestore = useCallback(
@@ -7439,12 +7520,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           markSystem.gradeScale,
           students
         );
-        const peers = [...mergedPeers].sort(
-          (a, b) =>
-            (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0) ||
-            (Number(b.gpa) || 0) - (Number(a.gpa) || 0) ||
-            Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
-        );
+        const peers = [...mergedPeers].sort(compareMeritRanking);
         const rankIdx = peers.findIndex(
           (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
         );
@@ -7537,12 +7613,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         markSystem.gradeScale,
         students
       );
-      const peers = [...mergedPeers].sort(
-        (a, b) =>
-          (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0) ||
-          (Number(b.gpa) || 0) - (Number(a.gpa) || 0) ||
-          Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
-      );
+      const peers = [...mergedPeers].sort(compareMeritRanking);
       const rankIdx = peers.findIndex(
         (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
       );
@@ -7906,39 +7977,182 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const updateStaffMonthlySalary: SchoolContextValue['updateStaffMonthlySalary'] = useCallback(
-    async (staffId, monthlySalary) => {
+    async (staffId, monthlySalary, salaryStartMonthInput) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
-        throw new Error('Only Admin or Headteacher can set teacher monthly salary.');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can set or edit teacher monthly salaries.');
       }
+      const existing = staff.find((s) => s.id === staffId);
       const cleanSalary = Math.max(0, Math.min(10000000, Math.round(Number(monthlySalary) || 0)));
+      const effectiveStartMonth = isValidYYYYMM(salaryStartMonthInput)
+        ? salaryStartMonthInput!.trim()
+        : isValidYYYYMM(existing?.salaryStartMonth)
+          ? existing!.salaryStartMonth!.trim()
+          : cleanSalary > 0
+            ? getCurrentYYYYMM()
+            : '';
+
+      const patchPayload: Partial<StaffMember> = {
+        monthlySalary: cleanSalary,
+        ...(effectiveStartMonth ? { salaryStartMonth: effectiveStartMonth } : {}),
+      };
+
       if (isMobileMode) {
         await runSchoolActionApi('updateStaff', {
           staffId,
-          patch: { monthlySalary: cleanSalary },
+          patch: patchPayload,
         });
-        await refreshServerState();
-        pushToast('success', `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`);
+        setStaff((prev) =>
+          prev.map((m) =>
+            m.id === staffId
+              ? { ...m, ...patchPayload, updatedAt: new Date().toISOString() }
+              : m
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state updated
+        }
+        pushToast(
+          'success',
+          effectiveStartMonth
+            ? `Monthly salary set to ৳${cleanSalary.toLocaleString()} (starting ${effectiveStartMonth})`
+            : `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`
+        );
         return;
       }
       try {
         await updateDoc(doc(db, 'staff', staffId), {
-          monthlySalary: cleanSalary,
+          ...patchPayload,
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`);
+        pushToast(
+          'success',
+          effectiveStartMonth
+            ? `Monthly salary set to ৳${cleanSalary.toLocaleString()} (starting ${effectiveStartMonth})`
+            : `Monthly salary updated to ৳${cleanSalary.toLocaleString()}`
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
       }
     },
-    [actualRole, authUser, isMobileMode, pushToast, refreshServerState]
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState, staff]
+  );
+
+  const markStaffResigned: SchoolContextValue['markStaffResigned'] = useCallback(
+    async (staffId, resignationDate, resignationReason) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can mark a teacher as resigned.');
+      }
+      const cleanDate = (resignationDate || '').trim();
+      if (!isValidISODate(cleanDate)) {
+        throw new Error('Please select a valid Resignation Date (YYYY-MM-DD).');
+      }
+      const member = staff.find((s) => s.id === staffId);
+      if (!member) throw new Error('Teacher/Staff member not found.');
+      if (member.roleType === 'headteacher') {
+        const activeHeadteachers = staff.filter(
+          (s) => s.roleType === 'headteacher' && s.status !== 'inactive'
+        );
+        if (activeHeadteachers.length <= 1) {
+          throw new Error('Cannot mark the sole active Headteacher as resigned.');
+        }
+      }
+      const cleanReason = (resignationReason || '').trim().slice(0, 240);
+      const patchPayload: Partial<StaffMember> = {
+        status: 'inactive',
+        resignationDate: cleanDate,
+        resignationReason: cleanReason,
+      };
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStaff', { staffId, patch: patchPayload });
+        setStaff((prev) =>
+          prev.map((m) =>
+            m.id === staffId ? { ...m, ...patchPayload, updatedAt: new Date().toISOString() } : m
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already updated
+        }
+        pushToast(
+          'success',
+          `${member.fullName} marked as Resigned (${cleanDate}). Monthly salary accrual frozen.`
+        );
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          status: 'inactive',
+          resignationDate: cleanDate,
+          resignationReason: cleanReason,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast(
+          'success',
+          `${member.fullName} marked as Resigned (${cleanDate}). Monthly salary accrual frozen.`
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState, staff]
+  );
+
+  const reactivateResignedStaff: SchoolContextValue['reactivateResignedStaff'] = useCallback(
+    async (staffId) => {
+      if (!authUser) throw new Error('Not signed in');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can restore a resigned teacher to active status.');
+      }
+      const member = staff.find((s) => s.id === staffId);
+      if (!member) throw new Error('Teacher/Staff member not found.');
+      const patchPayload: Partial<StaffMember> = {
+        status: 'active',
+        resignationDate: '',
+        resignationReason: '',
+      };
+      if (isMobileMode) {
+        await runSchoolActionApi('updateStaff', { staffId, patch: patchPayload });
+        setStaff((prev) =>
+          prev.map((m) =>
+            m.id === staffId ? { ...m, ...patchPayload, updatedAt: new Date().toISOString() } : m
+          )
+        );
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state updated
+        }
+        pushToast('success', `${member.fullName} restored to Active status.`);
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          status: 'active',
+          resignationDate: '',
+          resignationReason: '',
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', `${member.fullName} restored to Active status.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
+      }
+    },
+    [actualRole, authUser, isMobileMode, pushToast, refreshServerState, staff]
   );
 
   const recordTeacherSalary: SchoolContextValue['recordTeacherSalary'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
-        throw new Error('Only Admin or Headteacher can record teacher salaries or advances.');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can add or record teacher salaries, dues, or advances.');
       }
       const member = staff.find((s) => s.id === input.staffId);
       if (!member) throw new Error('Teacher/Staff member not found.');
@@ -8047,6 +8261,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addSchoolExpense: SchoolContextValue['addSchoolExpense'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
+      if (input.category === 'teacher_salary' && actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can record teacher salary payments.');
+      }
       if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
         throw new Error('Only Headteacher, Admin, or Accountant can record school expenses.');
       }
@@ -8213,8 +8430,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const deleteSchoolExpense: SchoolContextValue['deleteSchoolExpense'] = useCallback(
     async (expenseId) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
-        throw new Error('Only Admin or Headteacher can delete school expenses.');
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin is authorized to permanently delete school expenses after approval.');
       }
       if (isMobileMode) {
         await runSchoolActionApi('deleteSchoolExpense', { expenseId });
@@ -8590,6 +8807,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const submitAdminApprovalRequest: SchoolContextValue['submitAdminApprovalRequest'] = useCallback(
     async ({ actionType, targetId, details, payload }) => {
       if (!authUser) throw new Error('Not signed in');
+      const isDeleteAction = isDeleteApprovalAction(actionType);
+      if (isDeleteAction && actualRole !== 'headteacher') {
+        throw new Error(
+          uiLanguage === 'bn'
+            ? 'শুধুমাত্র প্রধান শিক্ষক ডিলিট অনুরোধ পাঠাতে পারবেন। অ্যাডমিন শুধুমাত্র অনুমোদন বা বাতিল করতে পারবেন।'
+            : 'Only Headteacher can submit deletion requests. Admin can only approve or reject pending deletion requests.'
+        );
+      }
       const requesterName =
         currentProfile?.fullName || authUser.displayName || authUser.email || 'Staff Member';
       const res = await requestAdminApproval(actionType, targetId, details, requesterName, {
@@ -8612,15 +8837,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const actionLabelEn = getAdminApprovalActionLabel(actionType, 'en');
       const actionLabelBn = getAdminApprovalActionLabel(actionType, 'bn');
-      const isFeeAction =
+      const isFeeOrExpenseAction =
         actionType === 'FEE_COLLECTION' ||
         actionType === 'EDIT_FEE_RECEIPT' ||
-        actionType === 'DELETE_FEE_RECEIPT';
-      const isStrictAdminAction =
-        actionType === 'EDIT_FEE_RECEIPT' || actionType === 'DELETE_FEE_RECEIPT';
-      const notifType: 'fee' | 'account' = isFeeAction ? 'fee' : 'account';
-      const notifRelatedEntity: 'fee' | 'user' = isFeeAction ? 'fee' : 'user';
-      const notifActionTab = isFeeAction
+        actionType === 'DELETE_FEE_RECEIPT' ||
+        actionType === 'DELETE_SCHOOL_EXPENSE';
+      const isStrictAdminAction = isDeleteAction || actionType === 'EDIT_FEE_RECEIPT';
+      const notifType: 'fee' | 'account' = isFeeOrExpenseAction ? 'fee' : 'account';
+      const notifRelatedEntity: 'fee' | 'user' = isFeeOrExpenseAction ? 'fee' : 'user';
+      const notifActionTab = isFeeOrExpenseAction
         ? 'economic_account'
         : actionType === 'DELETE_STUDENT'
           ? 'students'
@@ -8662,9 +8887,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           throw new Error('Approval request not found.');
         }
         const isStrictAdminAction =
-          targetReq.type === 'EDIT_FEE_RECEIPT' || targetReq.type === 'DELETE_FEE_RECEIPT';
+          targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
         if (isStrictAdminAction && actualRole !== 'admin') {
-          throw new Error('Only Admin is authorized to approve Money Receipt edits or deletions.');
+          throw new Error('Only Admin is authorized to approve deletion or Money Receipt edit requests.');
         }
         if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
           throw new Error('Only Admin or Headteacher can approve this request.');
@@ -8710,6 +8935,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ? targetReq.payload.feeId
               : targetReq.targetId;
           await deleteFee(targetFeeId);
+        } else if (targetReq.type === 'DELETE_SCHOOL_EXPENSE') {
+          const targetExpenseId =
+            targetReq.payload && targetReq.payload.kind === 'DELETE_SCHOOL_EXPENSE'
+              ? targetReq.payload.expenseId
+              : targetReq.targetId;
+          await deleteSchoolExpense(targetExpenseId);
         } else if (targetReq.type === 'DELETE_STUDENT') {
           const targetStu = students.find((s) => s.id === targetReq.targetId);
           if (targetStu) {
@@ -8743,10 +8974,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         setGdrivePendingSync(true);
 
-        const isFeeAction =
+        const isFeeOrExpenseAction =
           targetReq.type === 'FEE_COLLECTION' ||
           targetReq.type === 'EDIT_FEE_RECEIPT' ||
-          targetReq.type === 'DELETE_FEE_RECEIPT';
+          targetReq.type === 'DELETE_FEE_RECEIPT' ||
+          targetReq.type === 'DELETE_SCHOOL_EXPENSE';
 
         triggerNotification({
           title:
@@ -8757,10 +8989,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             uiLanguage === 'bn'
               ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
               : `${reviewerName} approved & executed — ${targetReq.details}`,
-          type: isFeeAction ? 'fee' : 'account',
+          type: isFeeOrExpenseAction ? 'fee' : 'account',
           targetRoles: ['admin', 'headteacher'],
           targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-          actionTab: isFeeAction
+          actionTab: isFeeOrExpenseAction
             ? 'economic_account'
             : targetReq.type === 'DELETE_STUDENT'
               ? 'students'
@@ -8784,6 +9016,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         collectFee,
         currentProfile?.fullName,
         deleteFee,
+        deleteSchoolExpense,
         deleteStaff,
         deleteStudent,
         pushToast,
@@ -8801,9 +9034,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
       if (!targetReq) return;
       const isStrictAdminAction =
-        targetReq.type === 'EDIT_FEE_RECEIPT' || targetReq.type === 'DELETE_FEE_RECEIPT';
+        targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
       if (isStrictAdminAction && actualRole !== 'admin') {
-        throw new Error('Only Admin is authorized to reject Money Receipt edit/delete requests.');
+        throw new Error('Only Admin is authorized to reject deletion or Money Receipt edit requests.');
       }
       if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
         throw new Error('Only Admin or Headteacher can reject this request.');
@@ -8830,10 +9063,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       setGdrivePendingSync(true);
 
-      const isFeeAction =
+      const isFeeOrExpenseAction =
         targetReq.type === 'FEE_COLLECTION' ||
         targetReq.type === 'EDIT_FEE_RECEIPT' ||
-        targetReq.type === 'DELETE_FEE_RECEIPT';
+        targetReq.type === 'DELETE_FEE_RECEIPT' ||
+        targetReq.type === 'DELETE_SCHOOL_EXPENSE';
 
       triggerNotification({
         title:
@@ -8844,10 +9078,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           uiLanguage === 'bn'
             ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
             : `${reviewerName} rejected the request — ${targetReq.details}`,
-        type: isFeeAction ? 'fee' : 'account',
+        type: isFeeOrExpenseAction ? 'fee' : 'account',
         targetRoles: ['admin', 'headteacher'],
         targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-        actionTab: isFeeAction
+        actionTab: isFeeOrExpenseAction
           ? 'economic_account'
           : targetReq.type === 'DELETE_STUDENT'
             ? 'students'
@@ -9637,6 +9871,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     addStudentExtraDue,
     removeStudentExtraDue,
     updateStaffMonthlySalary,
+    markStaffResigned,
+    reactivateResignedStaff,
     recordTeacherSalary,
     deleteTeacherSalary,
     addSchoolExpense,

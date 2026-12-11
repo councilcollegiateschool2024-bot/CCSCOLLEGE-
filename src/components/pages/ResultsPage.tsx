@@ -39,10 +39,17 @@ import {
   buildBulkClassMarksheetsPrintUrl,
   buildMarksheetPrintUrl,
   buildSingleMarksheetPrintUrl,
+  buildTabulationPrintUrl,
 } from '../../lib/printDocRoute';
 import {
+  PrintableTabulationSheet,
+  compareTabulationMeritDesc,
+} from '../PrintableTabulationSheet';
+import {
   buildExaminationOptions,
+  compareMeritRanking,
   compareRollAsc,
+  countFailedSubjects,
   extractEducationYear,
   extractResultYear,
   extractTutorialExamDate,
@@ -50,6 +57,7 @@ import {
   formatOrdinalRank,
   formatSubjectLabel,
   formatTutorialExamName,
+  getLeftStudentUnpaidDueBlock,
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
   localizeExamName,
@@ -97,6 +105,7 @@ export const ResultsPage: React.FC = () => {
     markSystem,
     schoolLogoUrl,
     students,
+    fees,
     linkedStudents,
     linkedStudent,
     results,
@@ -860,23 +869,16 @@ export const ResultsPage: React.FC = () => {
       ? mergedRaw
       : mergedRaw.filter((rec) => !leftStudentIds.has(rec.studentId));
 
-    const byMerit = [...merged].sort(
-      (a, b) =>
-        b.obtainedTotal - a.obtainedTotal ||
-        b.gpa - a.gpa ||
-        compareRollAsc(a.rollNumber, b.rollNumber)
-    );
+    const byMerit = [...merged].sort(compareTabulationMeritDesc);
     const rankMap = new Map<string, number>();
     byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
-
-    const byRollAsc = [...merged].sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
 
     // Collect ordered unique subject columns across all students in this tabulation view
     const subjectColMap = new Map<
       string,
       { key: string; code: string; name: string; fullMarks: number }
     >();
-    for (const rec of byRollAsc) {
+    for (const rec of byMerit) {
       for (const sub of rec.subjects) {
         const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
         if (!key || subjectColMap.has(key)) continue;
@@ -896,18 +898,25 @@ export const ResultsPage: React.FC = () => {
       return a.name.localeCompare(b.name);
     });
 
-    const passedCount = byRollAsc.filter((r) => r.letterGrade !== 'F' && r.gpa > 0).length;
+    const passedRows = byMerit.filter(
+      (r) => countFailedSubjects(r) === 0 && r.letterGrade !== 'F' && r.gpa > 0
+    );
+    const passedCount = passedRows.length;
     const highestTotal =
-      byRollAsc.length > 0 ? Math.max(...byRollAsc.map((r) => Number(r.obtainedTotal) || 0)) : 0;
+      passedRows.length > 0
+        ? Math.max(...passedRows.map((r) => Number(r.obtainedTotal) || 0))
+        : byMerit.length > 0
+          ? Math.max(...byMerit.map((r) => Number(r.obtainedTotal) || 0))
+          : 0;
 
     return {
-      classResults: byRollAsc,
+      classResults: byMerit,
       meritRankById: rankMap,
       tabulationSubjects: orderedSubjects,
       tabulationStats: {
-        totalStudents: byRollAsc.length,
+        totalStudents: byMerit.length,
         passedCount,
-        failedCount: byRollAsc.length - passedCount,
+        failedCount: byMerit.length - passedCount,
         highestTotal,
       },
     };
@@ -1078,12 +1087,7 @@ export const ResultsPage: React.FC = () => {
 
     // Exclude Left School students from class merit list rankings
     const meritEligible = merged.filter((rec) => !leftStudentIds.has(rec.studentId));
-    const byMerit = [...meritEligible].sort(
-      (a, b) =>
-        b.obtainedTotal - a.obtainedTotal ||
-        b.gpa - a.gpa ||
-        compareRollAsc(a.rollNumber, b.rollNumber)
-    );
+    const byMerit = [...meritEligible].sort(compareMeritRanking);
     const rankMap = new Map<string, number>();
     byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
 
@@ -1145,11 +1149,7 @@ export const ResultsPage: React.FC = () => {
 
     return mapped.sort((a, b) => {
       if (msBulkOrder === 'merit') {
-        const rankA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
-        const rankB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
-        if (rankA !== rankB) return rankA - rankB;
-        const diff = (b.obtainedTotal || 0) - (a.obtainedTotal || 0);
-        if (diff !== 0) return diff;
+        return compareMeritRanking(a, b);
       }
       return compareRollAsc(a.rollNumber, b.rollNumber);
     });
@@ -1226,6 +1226,45 @@ export const ResultsPage: React.FC = () => {
     });
   };
 
+  const tabulationClassTeacher = useMemo(
+    () => resolveAssignedClassTeacher(settings, tabClass, staff, users),
+    [settings, staff, tabClass, users]
+  );
+
+  const tabulationPrintUrl = useMemo(() => {
+    if (isStudent || !canDownloadBulkMarksheets || classResults.length === 0) return '';
+    return buildTabulationPrintUrl({
+      className: tabClass,
+      examName:
+        tabExamKey === 'tutorial' && tabTutorialDate
+          ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
+          : tabExamName,
+      year: educationYear || defaultEducationYear,
+      rows: classResults,
+      settings,
+      classTeacherName: tabulationClassTeacher?.name || '',
+    });
+  }, [
+    canDownloadBulkMarksheets,
+    classResults,
+    defaultEducationYear,
+    educationYear,
+    isStudent,
+    settings,
+    tabClass,
+    tabExamKey,
+    tabExamName,
+    tabTutorialDate,
+    tabulationClassTeacher?.name,
+  ]);
+
+  const handleSyncTabulationSnapshots = () => {
+    if (!canDownloadBulkMarksheets || classResults.length === 0) return;
+    classResults.slice(0, 80).forEach((rec) => {
+      void syncMarksheetSnapshot(rec);
+    });
+  };
+
   // Auto-refresh open MarkSheet whenever newly saved marks update results
   useEffect(() => {
     if (!activeMarksheet) return;
@@ -1243,8 +1282,31 @@ export const ResultsPage: React.FC = () => {
     }
   }, [activeMarksheet, classResults, msClassResults]);
 
+  const activeMarksheetDueBlock = useMemo(() => {
+    if (!activeMarksheet) return { blocked: false, dueAmount: 0, leftDate: '' };
+    const stu =
+      students.find((s) => s.id === activeMarksheet.studentId) ||
+      students.find(
+        (s) =>
+          normalizeClassNameKey(s.className) === normalizeClassNameKey(activeMarksheet.className) &&
+          String(s.rollNumber).trim() === String(activeMarksheet.rollNumber).trim()
+      );
+    return getLeftStudentUnpaidDueBlock(stu, fees, settings);
+  }, [activeMarksheet, fees, settings, students]);
+
   const handleDownloadActiveMarksheetPdf = async () => {
     if (!activeMarksheet || isDownloading) return;
+    if (activeMarksheetDueBlock.blocked) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          `MarkSheet download blocked: ${activeMarksheet.studentName} left school with ৳${activeMarksheetDueBlock.dueAmount.toLocaleString()} unpaid due. Clear dues in Economic Account -> Left / Due Archive first.`,
+          `মার্কশিট ডাউনলোড বন্ধ: ${activeMarksheet.studentName}-এর ৳${fmtDigits(activeMarksheetDueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া পরিশোধ না হওয়া পর্যন্ত ডাউনলোড বন্ধ থাকবে।`
+        )
+      );
+      return;
+    }
     const studentName = activeMarksheet.studentName;
     const roll = activeMarksheet.rollNumber;
     const stu = students.find((s) => s.id === activeMarksheet.studentId);
@@ -2291,47 +2353,63 @@ export const ResultsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Tabulation Sheet — Strictly Sorted by Roll Number Ascending (1, 2, 3...) */}
+      {/* Tabulation Sheet — Strictly Sorted in Descending Merit Order (Highest to Lowest Total Marks) */}
       {mode === 'tabulation' && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-          <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-2">
+          <div className="no-print px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-3">
             <div>
               <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-amber-600" />
                 {isStudent
                   ? tx(language, 'My Published Results & Transcripts', 'আমার প্রকাশিত ফলাফল ও নম্বরপত্র')
-                  : tx(language, 'Class Tabulation Sheet (Roll Ascending)', 'শ্রেণি ট্যাবুলেশন শিট (রোল ক্রমানুসারে)')}
+                  : 'Tabulation Sheet (Descending Merit Order)'}
               </h3>
               {!isStudent && (
                 <p className="text-[11px] font-semibold text-[#65676B] mt-0.5">
-                  {localizeClassName(tabClass, language)} · {localizeExamName(tabExamName, language)}
+                  Class {tabClass} · {tabExamName}
                   {tabExamKey === 'tutorial' && tabTutorialDate
-                    ? ` · ${formatDateDMY(tabTutorialDate, language)}`
-                    : ''}
+                    ? ` · ${formatDateDMY(tabTutorialDate, 'en')}`
+                    : ''}{' '}
+                  · Session {educationYear}
                 </p>
               )}
             </div>
+
             {!isStudent && classResults.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold font-mono-num">
-                <span className="px-2 py-0.5 rounded-md bg-[#F0F2F5] text-[#050505]">
-                  {tx(language, 'Students:', 'শিক্ষার্থী:')}{' '}
-                  {fmtDigits(tabulationStats.totalStudents, language)}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#1877F2]">
-                  {tx(language, 'Subjects:', 'বিষয়:')}{' '}
-                  {fmtDigits(tabulationSubjects.length, language)}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
-                  {tx(language, 'Pass:', 'উত্তীর্ণ:')}{' '}
-                  {fmtDigits(tabulationStats.passedCount, language)}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700">
-                  {tx(language, 'Highest:', 'সর্বোচ্চ:')}{' '}
-                  {fmtDigits(tabulationStats.highestTotal, language)}
-                </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold font-mono-num">
+                  <span className="px-2 py-0.5 rounded-md bg-[#F0F2F5] text-[#050505]">
+                    Students: {tabulationStats.totalStudents}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                    Pass: {tabulationStats.passedCount}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-rose-50 text-[#E41E3F]">
+                    Fail: {tabulationStats.failedCount}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700">
+                    Highest: {tabulationStats.highestTotal}
+                  </span>
+                </div>
+
+                {canDownloadBulkMarksheets && tabulationPrintUrl && (
+                  <a
+                    href={tabulationPrintUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleSyncTabulationSnapshots}
+                    onMouseEnter={handleSyncTabulationSnapshots}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm no-underline transition-colors"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>Download Tabulation Sheet (PDF)</span>
+                    <ExternalLink className="w-3.5 h-3.5 opacity-85 shrink-0" />
+                  </a>
+                )}
               </div>
             )}
           </div>
+
           {classResults.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#65676B]">
               {isStudent
@@ -2340,191 +2418,94 @@ export const ResultsPage: React.FC = () => {
                     'No published exam results recorded for your account yet.',
                     'আপনার অ্যাকাউন্টের জন্য এখনো কোনো প্রকাশিত ফলাফল সংরক্ষিত নেই।'
                   )
-                : tx(
-                    language,
-                    `No marks entered for Class ${tabClass} (${tabExamName}) yet.`,
-                    `${localizeClassName(tabClass, 'bn')} শ্রেণির (${localizeExamName(tabExamName, 'bn')}) কোনো নম্বর এখনো এন্ট্রি করা হয়নি।`
-                  )}
+                : `No marks entered for Class ${tabClass} (${tabExamName}) yet.`}
+            </div>
+          ) : !isStudent ? (
+            <div className="overflow-x-auto bg-slate-50/70 p-3 sm:p-4">
+              <PrintableTabulationSheet
+                classNameLabel={tabClass}
+                examName={
+                  tabExamKey === 'tutorial' && tabTutorialDate
+                    ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
+                    : tabExamName
+                }
+                session={educationYear || defaultEducationYear}
+                rows={classResults}
+                schoolCode={settings.schoolCode || '491957'}
+                emisCode={settings.emisCode || '0070240143'}
+                schoolName={settings.schoolName || 'Council Collegiate School and College'}
+                address={settings.address || 'Council Bazar, Ranishankail, Thakurgaon'}
+                establishedYear={settings.establishedYear || '2024'}
+                schoolLogoUrl={schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
+                classTeacherName={tabulationClassTeacher?.name || ''}
+                classTeacherSignature={tabulationClassTeacher?.signatureDataUrl || ''}
+                headteacherSignature={settings.headteacherSignature || ''}
+                onOpenStudentProfile={(studentId) =>
+                  openEntityProfile({ kind: 'student', studentId })
+                }
+                onViewMarksheet={(rowId) => {
+                  const res = classResults.find((item) => item.id === rowId);
+                  if (!res) return;
+                  const yr = extractResultYear(res, educationYear);
+                  const normKey = normalizeExamKey(res.examName);
+                  setMsYear(yr);
+                  setMsClass(res.className);
+                  setMsExamKey(
+                    normKey || `custom:${String(res.examName || '').trim().toLowerCase()}`
+                  );
+                  setActiveMarksheet(res);
+                  setMode('marksheet');
+                }}
+              />
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs sm:text-sm">
                 <thead>
                   <tr className="bg-[#F7F8FA] text-left text-xs font-bold text-[#65676B] border-b border-[#E4E6EB]">
-                    <th className="px-3 py-3 whitespace-nowrap">{tx(language, 'Roll', 'রোল')}</th>
-                    <th className="px-3 py-3 whitespace-nowrap">{tx(language, 'Merit', 'মেধাক্রম')}</th>
-                    <th className="px-3 py-3 min-w-[160px]">
-                      {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
-                    </th>
-                    {!isStudent &&
-                      tabulationSubjects.map((subCol) => (
-                        <th
-                          key={subCol.key}
-                          className="px-2.5 py-2.5 text-center whitespace-nowrap border-l border-[#E4E6EB]/70"
-                        >
-                          <div className="text-[11px] font-bold text-[#050505] leading-tight">
-                            {subCol.name}
-                          </div>
-                          <div className="text-[10px] font-mono-num text-[#65676B]">
-                            {subCol.code ? `${fmtDigits(subCol.code, language)} · ` : ''}
-                            /{fmtDigits(subCol.fullMarks, language)}
-                          </div>
-                        </th>
-                      ))}
-                    {isStudent && (
-                      <th className="px-3 py-3">
-                        {tx(language, 'Subject-wise Marks', 'বিষয়ভিত্তিক নম্বর')}
-                      </th>
-                    )}
-                    <th className="px-3 py-3 text-center whitespace-nowrap border-l border-[#E4E6EB]/70">
-                      {tx(language, 'Grand Total', 'মোট নম্বর')}
-                    </th>
-                    <th className="px-3 py-3 text-center whitespace-nowrap">
-                      {tx(language, 'GPA', 'জিপিএ')}
-                    </th>
-                    <th className="px-3 py-3 text-center whitespace-nowrap">
-                      {tx(language, 'Grade', 'গ্রেড')}
-                    </th>
-                    <th className="px-3 py-3 text-right whitespace-nowrap">
-                      {tx(language, 'MarkSheet', 'নম্বরপত্র')}
-                    </th>
+                    <th className="px-3 py-3 whitespace-nowrap">Merit</th>
+                    <th className="px-3 py-3 whitespace-nowrap">Roll</th>
+                    <th className="px-3 py-3 min-w-[160px]">Student Name</th>
+                    <th className="px-3 py-3 text-center whitespace-nowrap">Total Marks</th>
+                    <th className="px-3 py-3 text-center whitespace-nowrap">GPA &amp; Grade</th>
+                    <th className="px-3 py-3 text-right whitespace-nowrap">View</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4E6EB]">
                   {classResults.map((res) => {
                     const meritRank = meritRankById.get(res.id) ?? 1;
-                    const subByKey = new Map(
-                      res.subjects.map((sub) => [
-                        normalizeSubjectKey(sub.subject, sub.subjectCode),
-                        sub,
-                      ])
-                    );
+                    const failedCnt = countFailedSubjects(res);
+                    const passed = failedCnt === 0 && res.letterGrade !== 'F' && res.gpa > 0;
                     return (
                       <tr key={res.id} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-3 font-mono-num font-extrabold text-[#050505] whitespace-nowrap">
-                          {fmtDigits(res.rollNumber, language)}
-                        </td>
                         <td className="px-3 py-3 font-mono-num font-extrabold text-[#1877F2] whitespace-nowrap">
-                          {formatOrdinalRank(meritRank, language)}
+                          {formatOrdinalRank(meritRank, 'en')}
+                        </td>
+                        <td className="px-3 py-3 font-mono-num font-extrabold text-[#050505] whitespace-nowrap">
+                          {res.rollNumber}
                         </td>
                         <td className="px-3 py-3">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openEntityProfile({ kind: 'student', studentId: res.studentId })
-                              }
-                              className="font-bold text-[#050505] hover:text-[#1877F2] hover:underline text-left cursor-pointer"
-                            >
-                              {res.studentName}
-                            </button>
-                            {isStudent && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#F0F2F5] text-[10px] font-semibold text-[#65676B]">
-                                {localizeExamName(res.examName, language)}
-                              </span>
-                            )}
-                            {tabExamKey === 'tutorial' && extractTutorialExamDate(res.examName) && (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold font-mono-num text-[#1877F2]">
-                                {formatDateDMY(extractTutorialExamDate(res.examName), language)}
-                              </span>
-                            )}
+                            <span className="font-bold text-[#050505]">{res.studentName}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#F0F2F5] text-[10px] font-semibold text-[#65676B]">
+                              {res.examName}
+                            </span>
                           </div>
                         </td>
-                        {!isStudent &&
-                          tabulationSubjects.map((subCol) => {
-                            const sub = subByKey.get(subCol.key);
-                            if (!sub) {
-                              return (
-                                <td
-                                  key={subCol.key}
-                                  className="px-2.5 py-3 text-center text-[#CED0D4] font-mono-num border-l border-[#E4E6EB]/50"
-                                >
-                                  —
-                                </td>
-                              );
-                            }
-                            const resRules = markSystem.classes[res.className] || [];
-                            const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-                            const matchedRule = resRules.find((r) => r.name === official.name);
-                            const wFull = sub.writtenFull ?? matchedRule?.writtenMarks ?? sub.fullMarks;
-                            const oFull = sub.oralFull ?? matchedRule?.oralMarks ?? 0;
-                            const pFull = sub.practicalFull ?? matchedRule?.practicalMarks ?? 0;
-                            const parts: string[] = [];
-                            if (oFull > 0 || pFull > 0) {
-                              if (wFull > 0) {
-                                parts.push(
-                                  `${tx(language, 'W', 'লি')}:${fmtDigits(sub.writtenMarks ?? 0, language)}`
-                                );
-                              }
-                              if (oFull > 0) {
-                                parts.push(
-                                  `${tx(language, 'O', 'মৌ')}:${fmtDigits(sub.oralMarks ?? 0, language)}`
-                                );
-                              }
-                              if (pFull > 0) {
-                                parts.push(
-                                  `${tx(language, 'P', 'ব্যা')}:${fmtDigits(sub.practicalMarks ?? 0, language)}`
-                                );
-                              }
-                            }
-                            return (
-                              <td
-                                key={subCol.key}
-                                className="px-2.5 py-2.5 text-center border-l border-[#E4E6EB]/50 whitespace-nowrap"
-                              >
-                                <div
-                                  className={`font-mono-num font-bold ${
-                                    sub.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#050505]'
-                                  }`}
-                                >
-                                  {fmtDigits(sub.obtainedMarks, language)}
-                                  <span className="text-[10px] font-semibold text-[#65676B]">
-                                    /{fmtDigits(sub.fullMarks, language)}
-                                  </span>
-                                </div>
-                                {parts.length > 0 && (
-                                  <div className="text-[9px] text-[#65676B] font-mono-num">
-                                    {parts.join(' · ')}
-                                  </div>
-                                )}
-                              </td>
-                            );
-                          })}
-                        {isStudent && (
-                          <td className="px-3 py-3">
-                            <div className="flex flex-wrap gap-1">
-                              {res.subjects.map((sub, sIdx) => (
-                                <span
-                                  key={sIdx}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F0F2F5] text-[10px] font-semibold text-[#050505]"
-                                >
-                                  <span>{formatSubjectLabel(sub.subject, sub.subjectCode)}:</span>
-                                  <strong
-                                    className={`font-mono-num ${
-                                      sub.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#1877F2]'
-                                    }`}
-                                  >
-                                    {fmtDigits(sub.obtainedMarks, language)}/
-                                    {fmtDigits(sub.fullMarks, language)}
-                                  </strong>
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                        )}
-                        <td className="px-3 py-3 text-center font-mono-num font-bold text-[#050505] whitespace-nowrap border-l border-[#E4E6EB]/70">
-                          {fmtDigits(res.obtainedTotal, language)} /{' '}
-                          {fmtDigits(res.totalMarks, language)}
+                        <td className="px-3 py-3 text-center font-mono-num font-bold text-[#050505] whitespace-nowrap">
+                          {res.obtainedTotal} / {res.totalMarks}
                         </td>
                         <td className="px-3 py-3 text-center font-mono-num font-bold whitespace-nowrap">
-                          {fmtDigits(res.gpa.toFixed(2), language)}
-                        </td>
-                        <td
-                          className={`px-3 py-3 text-center font-extrabold whitespace-nowrap ${
-                            res.letterGrade === 'F' ? 'text-[#E41E3F]' : 'text-emerald-700'
-                          }`}
-                        >
-                          {res.letterGrade}
+                          {res.gpa.toFixed(2)}{' '}
+                          <span
+                            className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-extrabold ${
+                              passed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-rose-50 text-[#E41E3F]'
+                            }`}
+                          >
+                            {res.letterGrade}
+                          </span>
                         </td>
                         <td className="px-3 py-3 text-right whitespace-nowrap">
                           <button
@@ -2540,9 +2521,9 @@ export const ResultsPage: React.FC = () => {
                               setActiveMarksheet(res);
                               setMode('marksheet');
                             }}
-                            className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] text-[#1877F2] text-xs font-bold hover:bg-[#D8EAFF]"
+                            className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] text-[#1877F2] text-xs font-bold hover:bg-[#D8EAFF] cursor-pointer"
                           >
-                            {tx(language, 'View', 'দেখুন')}
+                            View
                           </button>
                         </td>
                       </tr>
@@ -2863,6 +2844,7 @@ export const ResultsPage: React.FC = () => {
                   const isFailed = res.letterGrade === 'F' || res.gpa <= 0;
                   const meritRank = msMeritRankById.get(res.id);
                   const displayStudentName = stu?.fullName || res.studentName;
+                  const cardDueBlock = getLeftStudentUnpaidDueBlock(stu, fees, settings);
                   return (
                     <button
                       key={res.id}
@@ -2872,17 +2854,33 @@ export const ResultsPage: React.FC = () => {
                     >
                       {/* PDF / Marksheet File Icon */}
                       <div className="w-11 h-12 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] flex flex-col items-center justify-center shrink-0">
-                        <FileText className="w-5 h-5" />
+                        {cardDueBlock.blocked ? (
+                          <Lock className="w-5 h-5" />
+                        ) : (
+                          <FileText className="w-5 h-5" />
+                        )}
                         <span className="text-[8px] font-black tracking-wider leading-none mt-0.5">
-                          PDF
+                          {cardDueBlock.blocked ? 'LOCK' : 'PDF'}
                         </span>
                       </div>
 
                       {/* Student Info */}
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-bold text-[#050505] group-hover:text-[#1877F2] truncate transition-colors">
-                          {displayStudentName}
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-sm font-bold text-[#050505] group-hover:text-[#1877F2] truncate transition-colors">
+                            {displayStudentName}
+                          </p>
+                          {cardDueBlock.blocked && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-[10px] font-extrabold text-rose-700 inline-flex items-center gap-0.5">
+                              <Lock className="w-2.5 h-2.5" />
+                              {tx(
+                                language,
+                                `Left · Due ৳${cardDueBlock.dueAmount.toLocaleString()}`,
+                                `বকেয়া ৳${fmtDigits(cardDueBlock.dueAmount.toLocaleString(), 'bn')}`
+                              )}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-2 flex-wrap mt-1 text-xs text-[#65676B]">
                           <span className="font-mono-num font-bold text-[#050505]">
                             {tx(language, 'Roll', 'রোল')}: {fmtDigits(res.rollNumber, language)}
@@ -2944,7 +2942,20 @@ export const ResultsPage: React.FC = () => {
             </button>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {activeSingleMarksheetUrl ? (
+              {activeMarksheetDueBlock.blocked ? (
+                <button
+                  type="button"
+                  disabled
+                  className="min-h-[40px] px-4 rounded-xl bg-rose-100 border border-rose-300 text-rose-800 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-not-allowed whitespace-nowrap"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  {tx(
+                    language,
+                    `Download Locked (Due ৳${activeMarksheetDueBlock.dueAmount.toLocaleString()})`,
+                    `ডাউনলোড বন্ধ (বকেয়া ৳${fmtDigits(activeMarksheetDueBlock.dueAmount.toLocaleString(), 'bn')})`
+                  )}
+                </button>
+              ) : activeSingleMarksheetUrl ? (
                 <a
                   href={activeSingleMarksheetUrl}
                   target="_blank"
@@ -2993,6 +3004,28 @@ export const ResultsPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {activeMarksheetDueBlock.blocked && (
+            <div className="no-print rounded-2xl bg-rose-50 border-2 border-rose-300 p-4 flex items-start gap-3">
+              <Lock className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sm font-extrabold text-rose-900">
+                  {tx(
+                    language,
+                    'MarkSheet Download Blocked — Unpaid Left School Due',
+                    'মার্কশিট ডাউনলোড বন্ধ — স্কুল ত্যাগের অপরিশোধিত বকেয়া রয়েছে'
+                  )}
+                </p>
+                <p className="text-xs text-rose-800">
+                  {tx(
+                    language,
+                    `${activeMarksheet.studentName} is marked as Left School with ৳${activeMarksheetDueBlock.dueAmount.toLocaleString()} unpaid due. MarkSheet PDF download stays locked until their due balance reaches ৳0 in Economic Account -> Left / Due Archive.`,
+                    `${activeMarksheet.studentName} স্কুল ত্যাগ (Left) তালিকায় আছেন এবং ৳${fmtDigits(activeMarksheetDueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া অপরিশোধিত রয়েছে। Economic Account -> Left / Due Archive থেকে বকেয়া ৳০ না হওয়া পর্যন্ত মার্কশিট PDF ডাউনলোড বন্ধ থাকবে।`
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Fixed 794px A4 Marksheet inside Horizontally Scrollable Wrapper */}
           <div className="w-full overflow-x-auto pb-2">

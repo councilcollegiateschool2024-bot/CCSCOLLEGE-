@@ -4427,6 +4427,36 @@ function buildApiRouter(): express.Router {
     const targetYr = extractYr(result.examName, result.session);
 
     const student = dbState.students.find((s) => String(s.id) === String(result.studentId));
+    const countFailedSubsServer = (rec: {
+      subjects?: Array<Record<string, unknown>>;
+      letterGrade?: unknown;
+      gpa?: unknown;
+    }): number => {
+      if (Array.isArray(rec.subjects) && rec.subjects.length > 0) {
+        return rec.subjects.reduce((cnt, sub) => {
+          const full = Math.max(1, Number(sub.fullMarks) || 100);
+          const rawPass = Number(sub.passMarks);
+          const passMarks =
+            Number.isFinite(rawPass) && rawPass > 0
+              ? rawPass
+              : full === 100
+                ? 33
+                : full === 50
+                  ? 17
+                  : Math.ceil((full * 33) / 100);
+          const obtained = Number(sub.obtainedMarks) || 0;
+          const grade = String(sub.grade || '').trim().toUpperCase();
+          const failed =
+            obtained < passMarks ||
+            grade === 'F' ||
+            (sub.gpa !== undefined && Number(sub.gpa) <= 0);
+          return cnt + (failed ? 1 : 0);
+        }, 0);
+      }
+      const grade = String(rec.letterGrade || '').trim().toUpperCase();
+      return grade === 'F' || Number(rec.gpa || 0) <= 0 ? 1 : 0;
+    };
+
     const peers = dbState.results
       .filter((r) => {
         if (normClassKey(r.className) !== targetCls) return false;
@@ -4438,11 +4468,18 @@ function buildApiRouter(): express.Router {
         return true;
       })
       .sort((a, b) => {
+        const failDiff =
+          countFailedSubsServer(a as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown }) -
+          countFailedSubsServer(b as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown });
+        if (failDiff !== 0) return failDiff;
         const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
         if (totDiff !== 0) return totDiff;
         const gpaDiff = Number(b.gpa || 0) - Number(a.gpa || 0);
         if (gpaDiff !== 0) return gpaDiff;
-        return Number(a.rollNumber || 0) - Number(b.rollNumber || 0);
+        const rA = Number(String(a.rollNumber || '').replace(/\D+/g, ''));
+        const rB = Number(String(b.rollNumber || '').replace(/\D+/g, ''));
+        if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
+        return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''));
       });
     const meritIdx = peers.findIndex(
       (p) => String(p.id) === String(result.id) || String(p.studentId) === String(result.studentId)
@@ -6443,8 +6480,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteStudent': {
-          if (!isAdminOrAbove(user)) {
-            res.status(403).json({ error: 'Only Headteacher or Admin can delete students.' });
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin can permanently delete students after approval.' });
             return;
           }
           const studentId = String(payload.studentId || '');
@@ -6738,9 +6775,19 @@ function buildApiRouter(): express.Router {
             normalizedPhone: norm,
             email: String(payload.email || '').trim().slice(0, 160),
             joiningDate: String(payload.joiningDate || getTodayISO()).trim().slice(0, 24),
-            monthlySalary: Number.isFinite(Number(payload.monthlySalary))
-              ? Math.max(0, Math.min(10000000, Math.round(Number(payload.monthlySalary))))
-              : 0,
+            monthlySalary:
+              user.role === 'headteacher' && Number.isFinite(Number(payload.monthlySalary))
+                ? Math.max(0, Math.min(10000000, Math.round(Number(payload.monthlySalary))))
+                : 0,
+            ...(user.role === 'headteacher' && Number(payload.monthlySalary) > 0
+              ? {
+                  salaryStartMonth: /^\d{4}-(0[1-9]|1[0-2])$/.test(
+                    String(payload.salaryStartMonth || '').trim()
+                  )
+                    ? String(payload.salaryStartMonth).trim()
+                    : getTodayISO().slice(0, 7),
+                }
+              : {}),
             status: 'active',
             qrCodeValue: `CCS|STAFF|${id}|${String(payload.fullName || '').slice(0, 40)}|${String(payload.roleType || 'teacher')}`.slice(0, 120),
             schoolId: SCHOOL_ID,
@@ -6875,11 +6922,49 @@ function buildApiRouter(): express.Router {
           if (typeof patch.joiningDate === 'string') {
             cleanPatch.joiningDate = patch.joiningDate.trim().slice(0, 24);
           }
-          if ('monthlySalary' in patch) {
-            const parsedSalary = Number(patch.monthlySalary);
-            cleanPatch.monthlySalary = Number.isFinite(parsedSalary)
-              ? Math.max(0, Math.min(10000000, Math.round(parsedSalary)))
-              : 0;
+          if (
+            user.role !== 'headteacher' &&
+            ('monthlySalary' in patch ||
+              'salaryStartMonth' in patch ||
+              'resignationDate' in patch ||
+              'resignationReason' in patch)
+          ) {
+            delete cleanPatch.monthlySalary;
+            delete cleanPatch.salaryStartMonth;
+            delete cleanPatch.resignationDate;
+            delete cleanPatch.resignationReason;
+          }
+          if (user.role === 'headteacher') {
+            if ('monthlySalary' in patch) {
+              const parsedSalary = Number(patch.monthlySalary);
+              const nextSalary = Number.isFinite(parsedSalary)
+                ? Math.max(0, Math.min(10000000, Math.round(parsedSalary)))
+                : 0;
+              cleanPatch.monthlySalary = nextSalary;
+              const existingStart = String(existing.salaryStartMonth || '').trim();
+              const patchStart = String(patch.salaryStartMonth || '').trim();
+              if (/^\d{4}-(0[1-9]|1[0-2])$/.test(patchStart)) {
+                cleanPatch.salaryStartMonth = patchStart;
+              } else if (nextSalary > 0 && !/^\d{4}-(0[1-9]|1[0-2])$/.test(existingStart)) {
+                cleanPatch.salaryStartMonth = getTodayISO().slice(0, 7);
+              }
+            } else if ('salaryStartMonth' in patch) {
+              const patchStart = String(patch.salaryStartMonth || '').trim();
+              cleanPatch.salaryStartMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(patchStart)
+                ? patchStart
+                : '';
+            }
+            if ('resignationDate' in patch) {
+              const rawResignDate = String(patch.resignationDate || '').trim();
+              cleanPatch.resignationDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(
+                rawResignDate
+              )
+                ? rawResignDate
+                : '';
+            }
+            if ('resignationReason' in patch) {
+              cleanPatch.resignationReason = String(patch.resignationReason || '').trim().slice(0, 240);
+            }
           }
 
           dbState.staff[idx] = {
@@ -6961,8 +7046,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteStaff': {
-          if (!isAdminOrAbove(user)) {
-            res.status(403).json({ error: 'Only Headteacher or Admin can delete staff.' });
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin can permanently delete teacher/staff accounts after approval.' });
             return;
           }
           const staffId = String(payload.staffId || '');
@@ -9644,8 +9729,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'recordTeacherSalary': {
-          if (!isAdminOrAbove(user)) {
-            res.status(403).json({ error: 'Only Admin or Headteacher can manage teacher salaries.' });
+          if (user.role !== 'headteacher') {
+            res.status(403).json({ error: 'Only the Headteacher can set, add, or record teacher salaries.' });
             return;
           }
           const staffId = String(payload.staffId || '').trim().slice(0, 128);
@@ -9753,6 +9838,10 @@ function buildApiRouter(): express.Router {
             rawCategory === 'teacher_salary' || rawCategory === 'school_rent'
               ? rawCategory
               : 'voucher';
+          if (category === 'teacher_salary' && user.role !== 'headteacher') {
+            res.status(403).json({ error: 'Only the Headteacher can record teacher salary payments.' });
+            return;
+          }
           const parsedAmount = Number(payload.amount ?? 0);
           const amount = Number.isFinite(parsedAmount)
             ? Math.max(0, Math.min(10000000, Math.round(parsedAmount)))
@@ -9839,8 +9928,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteSchoolExpense': {
-          if (!isAdminOrAbove(user)) {
-            res.status(403).json({ error: 'Only Admin or Headteacher can delete school expense records.' });
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin can permanently delete school expenses after approval.' });
             return;
           }
           const expenseId = String(payload.expenseId || '').trim();

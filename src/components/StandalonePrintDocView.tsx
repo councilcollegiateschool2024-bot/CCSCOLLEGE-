@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import { AlertCircle, Download, FileText, Loader2, Printer } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, FileText, Loader2, Printer } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { db } from '../lib/firebase';
 import {
@@ -27,11 +27,18 @@ import {
 } from '../lib/examRoutineUtils';
 import { PrintableMarksheetSheet } from './PrintableMarksheetSheet';
 import {
+  PrintableTabulationSheet,
+  TABULATION_ROWS_PER_PAGE,
+  sortTabulationRowsDescending,
+  type TabulationRowData,
+} from './PrintableTabulationSheet';
+import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadPDF,
   sanitizeDownloadFilename,
+  waitForDomPaint,
 } from '../lib/universalDownload';
-import { resolveSchoolLogoUrl } from '../lib/utils';
+import { compareMeritRanking, resolveSchoolLogoUrl } from '../lib/utils';
 import type { AppLang } from '../lib/i18n';
 import type {
   CertificateRecord,
@@ -97,6 +104,21 @@ interface ResolvedPrintDocState {
   pageImages: string[];
   marksheetRecords?: MarksheetVerificationRecord[];
   isBulkMarksheet?: boolean;
+  tabulationData?: {
+    className: string;
+    examName: string;
+    session: string;
+    rows: TabulationRowData[];
+    schoolCode: string;
+    emisCode: string;
+    schoolName: string;
+    address: string;
+    establishedYear: string;
+    schoolLogoUrl: string;
+    classTeacherName: string;
+    classTeacherSignature: string;
+    headteacherSignature: string;
+  };
   directServerPdfUrl?: string;
 }
 
@@ -175,11 +197,7 @@ function sortMarksheetRecords(
 
   return [...records].sort((a, b) => {
     if (order === 'merit') {
-      const rA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
-      const rB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
-      if (rA !== rB) return rA - rB;
-      const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
-      if (totDiff !== 0) return totDiff;
+      return compareMeritRanking(a, b);
     }
     return compareRoll(a.rollNumber, b.rollNumber);
   });
@@ -195,8 +213,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   const [docState, setDocState] = useState<ResolvedPrintDocState | null>(null);
   const [bulkOrder, setBulkOrder] = useState<'roll' | 'merit'>(route.order || 'roll');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const downloadingPdfRef = useRef(false);
+  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'generating' | 'saved' | 'error'>('idle');
+  const [progressLabel, setProgressLabel] = useState('');
   const [qrReadyCount, setQrReadyCount] = useState(0);
-  const autoPrintTriggeredRef = useRef(false);
+  const autoDownloadTriggeredRef = useRef(false);
   const stageRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -360,6 +381,171 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             pageImages: [],
             marksheetRecords: allRecords,
             isBulkMarksheet: true,
+          });
+          return;
+        }
+
+        // 2AA. Standalone A4 Landscape Tabulation Sheet (?printTabulation=true&class=...&exam=...&year=...&rids=...&d=...)
+        if (route.type === 'tabulation') {
+          const targetClass = route.className || String(decoded?.className || '').trim();
+          const targetExam = route.exam || String(decoded?.examName || '').trim();
+          const targetYear =
+            route.year || String(decoded?.year || new Date().getFullYear()).trim();
+          const settings = mergeSettings(
+            decoded?.settings as Partial<SchoolSettings> | undefined
+          );
+
+          const byKey = new Map<string, TabulationRowData>();
+          let resolvedClassTeacherName = String(decoded?.classTeacherName || '').trim();
+          let resolvedClassTeacherSignature = '';
+          let resolvedHeadteacherSignature = '';
+          let resolvedSchoolLogo = logoUrl;
+
+          const decodedRows = Array.isArray(decoded?.rows)
+            ? decoded.rows
+            : Array.isArray(decoded?.records)
+              ? decoded.records
+              : [];
+          for (const item of decodedRows) {
+            if (!item || typeof item !== 'object') continue;
+            const rawItem = item as Record<string, unknown>;
+            const rec = hydrateMarksheetFromSnapshotDoc(
+              String(rawItem.id || ''),
+              rawItem
+            );
+            const rowWithFailCount: TabulationRowData = {
+              ...rec,
+              ...(typeof rawItem.failedSubjectCount === 'number' &&
+              Number.isFinite(rawItem.failedSubjectCount)
+                ? { failedSubjectCount: rawItem.failedSubjectCount }
+                : {}),
+            };
+            const key = rec.id || rec.studentId || `${rec.rollNumber}_${rec.studentName}`;
+            if (key) byKey.set(key, rowWithFailCount);
+          }
+
+          // Enrich or load from server API (/api/marksheets/bulk) when available
+          if (targetClass) {
+            try {
+              const sp = new URLSearchParams({
+                class: targetClass,
+                ...(targetExam ? { exam: targetExam } : {}),
+                ...(targetYear ? { year: targetYear } : {}),
+                order: 'merit',
+              });
+              const resp = await fetch(`/api/marksheets/bulk?${sp.toString()}`, {
+                cache: 'no-store',
+              });
+              if (resp.ok) {
+                const json = (await resp.json()) as {
+                  marksheets?: MarksheetVerificationRecord[];
+                };
+                if (Array.isArray(json?.marksheets)) {
+                  for (const m of json.marksheets) {
+                    const key = m.id || m.studentId || `${m.rollNumber}_${m.studentName}`;
+                    if (key) {
+                      const prev = byKey.get(key);
+                      byKey.set(key, prev ? { ...prev, ...m } : m);
+                    }
+                    if (!resolvedClassTeacherName && m.classTeacherName) {
+                      resolvedClassTeacherName = m.classTeacherName;
+                    }
+                    if (!resolvedClassTeacherSignature && m.classTeacherSignature) {
+                      resolvedClassTeacherSignature = m.classTeacherSignature;
+                    }
+                    if (!resolvedHeadteacherSignature && m.headteacherSignature) {
+                      resolvedHeadteacherSignature = m.headteacherSignature;
+                    }
+                    if (m.schoolLogoUrl) {
+                      resolvedSchoolLogo = m.schoolLogoUrl;
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Static host (GitHub Pages) or offline — proceed with URL payload & Firestore snapshots
+            }
+          }
+
+          // Enrich from public Firestore marksheetSnapshots/{rid} (works on GitHub Pages with zero login)
+          const ridsToFetch = Array.from(
+            new Set([
+              ...(route.rids || []),
+              ...Array.from(byKey.values())
+                .map((r) => r.id)
+                .filter((id) => Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id))),
+            ])
+          ).slice(0, 120);
+
+          if (ridsToFetch.length > 0) {
+            const snapResults = await Promise.all(
+              ridsToFetch.map(async (rid) => {
+                try {
+                  const snap = await getDoc(doc(db, 'marksheetSnapshots', rid));
+                  return snap.exists()
+                    ? { id: snap.id, data: snap.data() as Record<string, unknown> }
+                    : null;
+                } catch {
+                  return null;
+                }
+              })
+            );
+            for (const item of snapResults) {
+              if (!item) continue;
+              const prev = byKey.get(item.id) as MarksheetVerificationRecord | undefined;
+              const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data, prev);
+              byKey.set(item.id, hydrated);
+              if (!resolvedClassTeacherName && hydrated.classTeacherName) {
+                resolvedClassTeacherName = hydrated.classTeacherName;
+              }
+              if (!resolvedClassTeacherSignature && hydrated.classTeacherSignature) {
+                resolvedClassTeacherSignature = hydrated.classTeacherSignature;
+              }
+              if (!resolvedHeadteacherSignature && hydrated.headteacherSignature) {
+                resolvedHeadteacherSignature = hydrated.headteacherSignature;
+              }
+              if (hydrated.schoolLogoUrl) {
+                resolvedSchoolLogo = hydrated.schoolLogoUrl;
+              }
+            }
+          }
+
+          const sortedRows = sortTabulationRowsDescending(Array.from(byKey.values()));
+          if (sortedRows.length === 0) {
+            throw new Error(
+              'No tabulation records were found for this link. Please open "Download Tabulation Sheet (PDF)" from the Tabulation tab.'
+            );
+          }
+
+          const resolvedClass = targetClass || sortedRows[0].className || 'Class';
+          const resolvedExam = targetExam || sortedRows[0].examName || 'Examination';
+          const resolvedSession = targetYear || sortedRows[0].session || settings.academicSession;
+          const safeSlug = sanitizeDownloadFilename(
+            `Tabulation_Sheet_Class_${resolvedClass}_${resolvedExam}_${resolvedSession}`,
+            'Tabulation_Sheet'
+          );
+
+          if (!active) return;
+          setDocState({
+            title: `Tabulation Sheet — Class ${resolvedClass} (${resolvedExam})`,
+            filename: `${safeSlug}.pdf`,
+            orientation: 'landscape',
+            pageImages: [],
+            tabulationData: {
+              className: resolvedClass,
+              examName: resolvedExam,
+              session: resolvedSession,
+              rows: sortedRows,
+              schoolCode: settings.schoolCode || '491957',
+              emisCode: settings.emisCode || '0070240143',
+              schoolName: settings.schoolName || 'Council Collegiate School and College',
+              address: settings.address || 'Council Bazar, Ranishankail, Thakurgaon',
+              establishedYear: settings.establishedYear || '2024',
+              schoolLogoUrl: resolvedSchoolLogo,
+              classTeacherName: resolvedClassTeacherName,
+              classTeacherSignature: resolvedClassTeacherSignature,
+              headteacherSignature: resolvedHeadteacherSignature,
+            },
           });
           return;
         }
@@ -681,91 +867,16 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       ? sortMarksheetRecords(docState.marksheetRecords, bulkOrder)
       : [];
 
+  const tabulationPageCount = docState?.tabulationData
+    ? Math.max(1, Math.ceil(docState.tabulationData.rows.length / TABULATION_ROWS_PER_PAGE))
+    : 0;
+
   const totalRenderedPages =
-    orderedMarksheets.length > 0 ? orderedMarksheets.length : docState?.pageImages.length || 0;
-
-  // Apply clean full-screen print isolation classes & auto-trigger window.print() once all images & QR codes finish loading
-  useEffect(() => {
-    if (!docState || totalRenderedPages === 0) return;
-
-    const prevTitle = document.title;
-    const cleanTitle = docState.filename.replace(/\.pdf$/i, '') || docState.title;
-    try {
-      document.title = cleanTitle;
-    } catch {
-      // Ignore read-only title
-    }
-
-    document.body.classList.add('pdf-print-preview-active');
-    if (docState.orientation === 'landscape') {
-      document.body.classList.add('pdf-print-landscape');
-    } else {
-      document.body.classList.remove('pdf-print-landscape');
-    }
-
-    let cancelled = false;
-    let fallbackTimer: number | null = null;
-
-    const triggerAutoPrint = async () => {
-      if (!route.autoprint || autoPrintTriggeredRef.current) return;
-
-      // For HTML MarkSheet pages, wait until all QR codes have generated (or fallback timer fires)
-      if (orderedMarksheets.length > 0 && qrReadyCount < orderedMarksheets.length) {
-        fallbackTimer = window.setTimeout(() => {
-          if (cancelled || autoPrintTriggeredRef.current) return;
-          autoPrintTriggeredRef.current = true;
-          try {
-            window.print();
-          } catch {
-            // User can tap the floating "Save as PDF / Print All" button manually
-          }
-        }, 2200);
-        return;
-      }
-
-      // Wait for all <img> tags inside the print stage to finish loading (or settle on fallback)
-      const stageEl = stageRef.current;
-      if (stageEl) {
-        const imgs = Array.from(stageEl.querySelectorAll('img'));
-        await Promise.race([
-          Promise.all(
-            imgs.map((img) => {
-              if (img.complete) return Promise.resolve();
-              return new Promise<void>((resolve) => {
-                img.addEventListener('load', () => resolve(), { once: true });
-                img.addEventListener('error', () => resolve(), { once: true });
-              });
-            })
-          ),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
-        ]);
-      }
-
-      if (cancelled || autoPrintTriggeredRef.current) return;
-      fallbackTimer = window.setTimeout(() => {
-        if (cancelled || autoPrintTriggeredRef.current) return;
-        autoPrintTriggeredRef.current = true;
-        try {
-          window.print();
-        } catch {
-          // User can tap the floating "Save as PDF / Print All" button manually
-        }
-      }, 350);
-    };
-
-    void triggerAutoPrint();
-
-    return () => {
-      cancelled = true;
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
-      document.body.classList.remove('pdf-print-preview-active', 'pdf-print-landscape');
-      try {
-        document.title = prevTitle;
-      } catch {
-        // Ignore restore failure
-      }
-    };
-  }, [docState, orderedMarksheets.length, qrReadyCount, route.autoprint, totalRenderedPages]);
+    orderedMarksheets.length > 0
+      ? orderedMarksheets.length
+      : tabulationPageCount > 0
+        ? tabulationPageCount
+        : docState?.pageImages.length || 0;
 
   const handleManualPrint = () => {
     try {
@@ -775,8 +886,8 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
     }
   };
 
-  const handleDirectChromePdfDownload = async () => {
-    if (!docState || downloadingPdf) return;
+  const handleDirectChromePdfDownload = useCallback(async () => {
+    if (!docState || loading || downloadingPdfRef.current) return;
     if (docState.directServerPdfUrl) {
       const a = document.createElement('a');
       a.href = docState.directServerPdfUrl;
@@ -786,28 +897,73 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       window.setTimeout(() => {
         if (a.parentNode) a.parentNode.removeChild(a);
       }, 1500);
+      setDownloadStatus('saved');
       return;
     }
 
+    downloadingPdfRef.current = true;
     setDownloadingPdf(true);
+    setDownloadStatus('generating');
+    setProgressLabel('Preparing PDF...');
+
     try {
+      // Ensure DOM paint & images have fully settled before capturing (prevents blank white canvases)
+      await waitForDomPaint(600);
+
+      if (docState.tabulationData && stageRef.current) {
+        const tabNodes = Array.from(
+          stageRef.current.querySelectorAll<HTMLElement>('[data-tabulation-page="true"]')
+        );
+        if (tabNodes.length === 0) {
+          throw new Error('Tabulation Sheet has not finished rendering yet.');
+        }
+        await downloadPDF(
+          { elements: tabNodes, orientation: 'landscape', marginMm: 4 },
+          docState.filename,
+          {
+            minCaptureWidth: 1122,
+            containerPaddingPx: 0,
+            scale: 2,
+            settleMs: 300,
+            directDownloadOnly: true,
+            dialogTitle: docState.title,
+            onPageProgress: (cur, tot) =>
+              setProgressLabel(`Generating PDF (Page ${cur} of ${tot})...`),
+          }
+        );
+        setDownloadStatus('saved');
+        setProgressLabel('');
+        return;
+      }
+
       if (orderedMarksheets.length > 0 && stageRef.current) {
         const pageNodes = Array.from(
           stageRef.current.querySelectorAll<HTMLElement>('[data-bulk-marksheet-page="true"]')
         );
-        if (pageNodes.length > 0) {
-          await downloadPDF(
-            { elements: pageNodes, orientation: 'portrait', marginMm: 4 },
-            docState.filename,
-            {
-              minCaptureWidth: 794,
-              containerPaddingPx: 0,
-              scale: 2,
-              dialogTitle: docState.title,
-            }
-          );
-          return;
+        if (pageNodes.length === 0) {
+          throw new Error('MarkSheet pages have not finished rendering yet.');
         }
+        await downloadPDF(
+          { elements: pageNodes, orientation: 'portrait', marginMm: 2 },
+          docState.filename,
+          {
+            minCaptureWidth: 794,
+            containerPaddingPx: 0,
+            scale: 2,
+            settleMs: 300,
+            directDownloadOnly: true,
+            dialogTitle: docState.title,
+            onPageProgress: (cur, tot) =>
+              setProgressLabel(`Generating PDF (Page ${cur} of ${tot})...`),
+          }
+        );
+        setDownloadStatus('saved');
+        setProgressLabel('');
+        return;
+      }
+
+      if (docState.pageImages.length === 0) {
+        throw new Error('No printable pages are ready yet.');
       }
 
       const orient = docState.orientation === 'landscape' ? 'l' : 'p';
@@ -816,9 +972,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       const pageH = pdf.internal.pageSize.getHeight();
 
       for (let i = 0; i < docState.pageImages.length; i += 1) {
+        setProgressLabel(`Generating PDF (Page ${i + 1} of ${docState.pageImages.length})...`);
         const src = docState.pageImages[i];
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const el = new Image();
+          el.crossOrigin = 'anonymous';
           el.onload = () => resolve(el);
           el.onerror = () => reject(new Error('Unable to load rendered page image.'));
           el.src = src;
@@ -842,12 +1000,98 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       }
 
       pdf.save(docState.filename);
+      setDownloadStatus('saved');
+      setProgressLabel('');
     } catch {
-      handleManualPrint();
+      setDownloadStatus('error');
+      setProgressLabel('');
     } finally {
+      downloadingPdfRef.current = false;
       setDownloadingPdf(false);
     }
-  };
+  }, [docState, loading, orderedMarksheets.length]);
+
+  // Apply clean print isolation classes and auto-trigger direct PDF download ONLY after loading===false, data rendered, images/QR loaded, and >=600ms DOM paint settle
+  useEffect(() => {
+    if (loading || !docState || totalRenderedPages === 0) return;
+
+    const prevTitle = document.title;
+    const cleanTitle = docState.filename.replace(/\.pdf$/i, '') || docState.title;
+    try {
+      document.title = cleanTitle;
+    } catch {
+      // Ignore read-only title
+    }
+
+    document.body.classList.add('pdf-print-preview-active');
+    if (docState.orientation === 'landscape') {
+      document.body.classList.add('pdf-print-landscape');
+    } else {
+      document.body.classList.remove('pdf-print-landscape');
+    }
+
+    let cancelled = false;
+    let fallbackTimer: number | null = null;
+
+    const triggerDirectAutoDownload = async () => {
+      if (!route.autoprint || autoDownloadTriggeredRef.current) return;
+
+      // For HTML MarkSheet pages, wait strictly until all QR codes have generated (with safety cap)
+      if (orderedMarksheets.length > 0 && qrReadyCount < orderedMarksheets.length) {
+        fallbackTimer = window.setTimeout(() => {
+          if (cancelled || autoDownloadTriggeredRef.current) return;
+          autoDownloadTriggeredRef.current = true;
+          void handleDirectChromePdfDownload();
+        }, 3000);
+        return;
+      }
+
+      // Wait for all <img> tags inside the rendered document stage to finish loading
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const imgs = Array.from(stageEl.querySelectorAll('img'));
+        await Promise.race([
+          Promise.all(
+            imgs.map((img) => {
+              if (img.complete) return Promise.resolve();
+              return new Promise<void>((resolve) => {
+                img.addEventListener('load', () => resolve(), { once: true });
+                img.addEventListener('error', () => resolve(), { once: true });
+              });
+            })
+          ),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+        ]);
+      }
+
+      // Wait at least 600ms after DOM paint before generating the PDF canvas
+      await waitForDomPaint(600);
+      if (cancelled || autoDownloadTriggeredRef.current) return;
+      autoDownloadTriggeredRef.current = true;
+      void handleDirectChromePdfDownload();
+    };
+
+    void triggerDirectAutoDownload();
+
+    return () => {
+      cancelled = true;
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      document.body.classList.remove('pdf-print-preview-active', 'pdf-print-landscape');
+      try {
+        document.title = prevTitle;
+      } catch {
+        // Ignore restore failure
+      }
+    };
+  }, [
+    docState,
+    handleDirectChromePdfDownload,
+    loading,
+    orderedMarksheets.length,
+    qrReadyCount,
+    route.autoprint,
+    totalRenderedPages,
+  ]);
 
   if (loading) {
     return (
@@ -877,6 +1121,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
   const isLandscape = docState.orientation === 'landscape';
   const isBulk = Boolean(docState.isBulkMarksheet && orderedMarksheets.length > 0);
+  const isTabulation = Boolean(docState.tabulationData);
   const logoFallback = resolveSchoolLogoUrl('') || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
 
   return (
@@ -894,11 +1139,25 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 A4 {isLandscape ? 'Landscape' : 'Portrait'} · {totalRenderedPages}{' '}
                 {totalRenderedPages === 1 ? 'Page' : 'Pages'}
               </span>
+              {downloadStatus === 'saved' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold shrink-0">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Saved to Downloads
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-[#65676B] mt-0.5">
-              {isBulk
-                ? '1 student MarkSheet per A4 page. Tap "Save as PDF / Print All" and select "Save as PDF" in your browser.'
-                : 'Tap "Download / Print PDF" to save as PDF in your browser, or use "Save PDF File".'}
+              {downloadingPdf && progressLabel
+                ? progressLabel
+                : downloadStatus === 'saved'
+                  ? `"${docState.filename}" has been downloaded directly to your device. Use "Print / Save PDF" if you also want to print.`
+                  : downloadStatus === 'error'
+                    ? 'Tap "Download PDF" to retry direct download, or use "Print / Save PDF" as a backup.'
+                    : isTabulation
+                      ? 'A4 Landscape (10 students/page). Direct PDF download starts automatically once painted.'
+                      : isBulk
+                        ? 'A4 Portrait (1 student/page). Direct PDF download starts automatically once painted.'
+                        : 'A4 Portrait PDF. Direct download starts automatically once painted.'}
             </p>
           </div>
 
@@ -915,15 +1174,6 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
               </select>
             )}
 
-            <button
-              type="button"
-              onClick={handleManualPrint}
-              className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm"
-            >
-              <Printer className="w-4 h-4" />
-              {isBulk ? 'Save as PDF / Print All' : 'Download / Print PDF'}
-            </button>
-
             {docState.directServerPdfUrl ? (
               <a
                 href={docState.directServerPdfUrl}
@@ -931,58 +1181,91 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm no-underline"
               >
                 <Download className="w-4 h-4" />
-                Save PDF File
+                Download PDF
               </a>
             ) : (
               <button
                 type="button"
                 disabled={downloadingPdf}
                 onClick={() => void handleDirectChromePdfDownload()}
-                className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+                className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
               >
                 {downloadingPdf ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Download className="w-4 h-4" />
                 )}
-                {downloadingPdf ? 'Preparing PDF...' : 'Save PDF File'}
+                {downloadingPdf
+                  ? progressLabel || 'Generating PDF...'
+                  : downloadStatus === 'saved'
+                    ? 'Download PDF Again'
+                    : 'Download PDF'}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleManualPrint}
+              className="min-h-[42px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] border border-[#CED0D4] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              Print / Save PDF
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Clean Full-Screen White A4 Document Stage (794px per page, page-break-after: always) */}
+      {/* Clean Full-Screen White A4 Document Stage (794px Portrait / 1122px Landscape) */}
       <main
         ref={stageRef}
         className="pdf-print-scroll-stage flex-1 w-full bg-slate-100 print:bg-white py-5 px-2 sm:p-6 print:p-0 flex flex-col items-center gap-6 print:gap-0 overflow-x-auto"
       >
-        {orderedMarksheets.length > 0
-          ? orderedMarksheets.map((rec, idx) => (
-              <PrintableMarksheetSheet
-                key={`${rec.id || rec.studentId || idx}`}
-                record={rec}
-                schoolLogoFallback={logoFallback}
-                pageNumber={idx + 1}
-                totalPages={orderedMarksheets.length}
-                onQrReady={() => setQrReadyCount((c) => c + 1)}
+        {docState.tabulationData ? (
+          <PrintableTabulationSheet
+            classNameLabel={docState.tabulationData.className}
+            examName={docState.tabulationData.examName}
+            session={docState.tabulationData.session}
+            rows={docState.tabulationData.rows}
+            schoolCode={docState.tabulationData.schoolCode}
+            emisCode={docState.tabulationData.emisCode}
+            schoolName={docState.tabulationData.schoolName}
+            address={docState.tabulationData.address}
+            establishedYear={docState.tabulationData.establishedYear}
+            schoolLogoUrl={docState.tabulationData.schoolLogoUrl || logoFallback}
+            classTeacherName={docState.tabulationData.classTeacherName}
+            classTeacherSignature={docState.tabulationData.classTeacherSignature}
+            headteacherSignature={docState.tabulationData.headteacherSignature}
+            paginateForPrint
+            rowsPerPage={TABULATION_ROWS_PER_PAGE}
+          />
+        ) : orderedMarksheets.length > 0 ? (
+          orderedMarksheets.map((rec, idx) => (
+            <PrintableMarksheetSheet
+              key={`${rec.id || rec.studentId || idx}`}
+              record={rec}
+              schoolLogoFallback={logoFallback}
+              pageNumber={idx + 1}
+              totalPages={orderedMarksheets.length}
+              onQrReady={() => setQrReadyCount((c) => c + 1)}
+            />
+          ))
+        ) : (
+          docState.pageImages.map((imgSrc, idx) => (
+            <div
+              key={idx}
+              className={`pdf-print-page bg-white border border-slate-200 shadow-md ${
+                isLandscape ? 'w-full max-w-[1122px]' : 'w-full max-w-[794px]'
+              }`}
+            >
+              <img
+                src={imgSrc}
+                alt={`${docState.title} - Page ${idx + 1}`}
+                draggable
+                className="w-full h-auto block pointer-events-auto select-auto [-webkit-touch-callout:default] [-webkit-user-select:auto]"
               />
-            ))
-          : docState.pageImages.map((imgSrc, idx) => (
-              <div
-                key={idx}
-                className={`pdf-print-page bg-white border border-slate-200 shadow-md ${
-                  isLandscape ? 'w-full max-w-[1122px]' : 'w-full max-w-[794px]'
-                }`}
-              >
-                <img
-                  src={imgSrc}
-                  alt={`${docState.title} - Page ${idx + 1}`}
-                  draggable
-                  className="w-full h-auto block pointer-events-auto select-auto [-webkit-touch-callout:default] [-webkit-user-select:auto]"
-                />
-              </div>
-            ))}
+            </div>
+          ))
+        )}
       </main>
     </div>
   );

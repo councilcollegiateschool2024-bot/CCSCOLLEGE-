@@ -390,6 +390,9 @@ export interface StaffMember {
   email?: string;
   joiningDate?: string;
   monthlySalary?: number;
+  salaryStartMonth?: string; // YYYY-MM when monthly salary was first configured
+  resignationDate?: string; // YYYY-MM-DD when teacher resigned (freezes salary accrual)
+  resignationReason?: string;
   status: 'active' | 'inactive';
   qrCodeValue?: string;
   schoolId: string;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { QrCode, ShieldCheck, User } from 'lucide-react';
 import type { MarksheetVerificationRecord } from '../types';
@@ -88,6 +88,9 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
     [record.examName, record.id, record.studentId, sessionYear]
   );
 
+  const onQrReadyRef = useRef(onQrReady);
+  onQrReadyRef.current = onQrReady;
+
   useEffect(() => {
     let active = true;
     QRCode.toDataURL(verifyUrl, {
@@ -99,17 +102,17 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
       .then((url) => {
         if (!active) return;
         setQrDataUrl(url);
-        onQrReady?.();
+        onQrReadyRef.current?.();
       })
       .catch(() => {
         if (!active) return;
         setQrDataUrl('');
-        onQrReady?.();
+        onQrReadyRef.current?.();
       });
     return () => {
       active = false;
     };
-  }, [verifyUrl, onQrReady]);
+  }, [verifyUrl]);
 
   const gradeScaleRows = useMemo(() => {
     const raw =

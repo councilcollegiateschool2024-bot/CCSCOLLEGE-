@@ -132,6 +132,8 @@ export const StaffPage: React.FC = () => {
   });
 
   const canManage = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+  const canRequestDelete = effectiveRole === 'headteacher';
+  const isHeadteacherOnly = effectiveRole === 'headteacher';
 
   // Enrich staff directory records with latest synced user profile fields
   const enrichedStaff = useMemo(() => {
@@ -403,8 +405,12 @@ export const StaffPage: React.FC = () => {
       phoneNumber: form.phoneNumber,
       email: form.email,
       joiningDate: form.joiningDate.trim() || undefined,
-      monthlySalary:
-        Number(form.monthlySalary) > 0 ? Math.round(Number(form.monthlySalary)) : 0,
+      ...(isHeadteacherOnly
+        ? {
+            monthlySalary:
+              Number(form.monthlySalary) > 0 ? Math.round(Number(form.monthlySalary)) : 0,
+          }
+        : {}),
     };
 
     try {
@@ -848,20 +854,22 @@ export const StaffPage: React.FC = () => {
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                {tx(language, 'Monthly Salary (৳)', 'মাসিক বেতন (৳)')}
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={100}
-                placeholder={tx(language, 'e.g. 15000 (optional)', 'যেমন: ১৫০০০ (ঐচ্ছিক)')}
-                value={form.monthlySalary}
-                onChange={(e) => setForm((p) => ({ ...p, monthlySalary: e.target.value }))}
-                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-              />
-            </div>
+            {isHeadteacherOnly && (
+              <div>
+                <label className="block text-xs font-semibold text-[#65676B] mb-1">
+                  {tx(language, 'Monthly Salary (৳)', 'মাসিক বেতন (৳)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  placeholder={tx(language, 'e.g. 15000 (optional)', 'যেমন: ১৫০০০ (ঐচ্ছিক)')}
+                  value={form.monthlySalary}
+                  onChange={(e) => setForm((p) => ({ ...p, monthlySalary: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                />
+              </div>
+            )}
           </div>
 
           {/* Cascading Present & Permanent Address */}
@@ -1042,6 +1050,11 @@ export const StaffPage: React.FC = () => {
                           {tx(language, 'Present', 'উপস্থিত')}:{' '}
                           {fmtDigits(attStats.presentPercent, language)}%
                         </span>
+                        {m.resignationDate && (
+                          <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 font-mono-num">
+                            {tx(language, 'Resigned', 'পদত্যাগ')}: {formatDateDMYDash(m.resignationDate, language)}
+                          </span>
+                        )}
                       </div>
 
                       {secondaryName && (
@@ -1155,7 +1168,7 @@ export const StaffPage: React.FC = () => {
                           <Pencil className="w-3.5 h-3.5" />
                           {tx(language, 'Edit', 'সম্পাদনা')}
                         </button>
-                        {!isSoleHeadteacher && (
+                        {canRequestDelete && !isSoleHeadteacher && (
                           pendingDeleteStaffIds.has(m.id) ? (
                             <span className="min-h-[36px] px-3 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
                               <Trash2 className="w-3.5 h-3.5" />

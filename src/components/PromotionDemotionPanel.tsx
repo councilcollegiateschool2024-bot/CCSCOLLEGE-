@@ -17,6 +17,7 @@ import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
 import {
   buildExaminationOptions,
   compareRollAsc,
+  countFailedSubjects,
   extractEducationYear,
   extractResultYear,
   formatOrdinalRank,
@@ -43,6 +44,7 @@ interface RankedStudentRow {
   examResult: ExamResultRecord | null;
   isPassed: boolean;
   hasResult: boolean;
+  failedSubjectCount: number;
   gpa: number;
   obtainedTotal: number;
   totalMarks: number;
@@ -51,25 +53,27 @@ interface RankedStudentRow {
 }
 
 /**
- * Exact 4-tier Merit-Based Ranking Comparator:
- * 1) Pass status first (Passed students rank strictly above Failed / No-Result students)
- * 2) Higher GPA first
- * 3) Higher Grand Total Obtained Marks (if GPA is tied)
- * 4) Previous Roll Number ascending (if both GPA and Total Marks are tied)
+ * Exact Multi-Tier Pass-First, Fail-Count-Based Merit Ranking Comparator:
+ * 1) Exam participants before No-Result students
+ * 2) Failed Subject Count ascending (0 fails first -> 1 fail -> 2 fails -> 3 fails...)
+ * 3) Total Obtained Marks descending (highest to lowest within the exact same fail-count group)
+ * 4) GPA descending, then Previous Roll Number ascending
  */
-function compareMeritOrder(a: Omit<RankedStudentRow, 'meritPosition'>, b: Omit<RankedStudentRow, 'meritPosition'>): number {
-  const passA = a.isPassed ? 1 : 0;
-  const passB = b.isPassed ? 1 : 0;
-  if (passA !== passB) return passB - passA;
-
-  if (a.gpa !== b.gpa) return b.gpa - a.gpa;
-
-  if (a.obtainedTotal !== b.obtainedTotal) return b.obtainedTotal - a.obtainedTotal;
-
-  // Students who actually sat the exam rank above students with no result record if GPA & marks are both 0
+function compareMeritOrder(
+  a: Omit<RankedStudentRow, 'meritPosition'>,
+  b: Omit<RankedStudentRow, 'meritPosition'>
+): number {
   const hasResA = a.hasResult ? 1 : 0;
   const hasResB = b.hasResult ? 1 : 0;
   if (hasResA !== hasResB) return hasResB - hasResA;
+
+  if (a.failedSubjectCount !== b.failedSubjectCount) {
+    return a.failedSubjectCount - b.failedSubjectCount;
+  }
+
+  if (a.obtainedTotal !== b.obtainedTotal) return b.obtainedTotal - a.obtainedTotal;
+
+  if (a.gpa !== b.gpa) return b.gpa - a.gpa;
 
   return compareRollAsc(a.student.rollNumber, b.student.rollNumber);
 }
@@ -250,13 +254,15 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       const obtainedTotal = examResult ? Number(examResult.obtainedTotal) || 0 : 0;
       const totalMarks = examResult ? Number(examResult.totalMarks) || 0 : 0;
       const letterGrade = examResult?.letterGrade || (hasResult ? 'F' : '—');
-      const isPassed = Boolean(hasResult && letterGrade !== 'F' && gpa > 0);
+      const failedSubjectCount = hasResult && examResult ? countFailedSubjects(examResult) : Number.MAX_SAFE_INTEGER;
+      const isPassed = Boolean(hasResult && failedSubjectCount === 0 && letterGrade !== 'F' && gpa > 0);
 
       return {
         student: stu,
         examResult,
         isPassed,
         hasResult,
+        failedSubjectCount,
         gpa,
         obtainedTotal,
         totalMarks,

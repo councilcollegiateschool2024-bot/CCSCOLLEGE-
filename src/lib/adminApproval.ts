@@ -9,7 +9,17 @@ export type AdminApprovalActionType =
   | 'EDIT_FEE_RECEIPT'
   | 'DELETE_FEE_RECEIPT'
   | 'DELETE_STUDENT'
-  | 'DELETE_TEACHER';
+  | 'DELETE_TEACHER'
+  | 'DELETE_SCHOOL_EXPENSE';
+
+export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boolean {
+  return (
+    actionType === 'DELETE_FEE_RECEIPT' ||
+    actionType === 'DELETE_STUDENT' ||
+    actionType === 'DELETE_TEACHER' ||
+    actionType === 'DELETE_SCHOOL_EXPENSE'
+  );
+}
 
 export type AdminApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -75,12 +85,22 @@ export interface AdminApprovalDeleteFeeReceiptPayload {
   amount: number;
 }
 
+export interface AdminApprovalDeleteSchoolExpensePayload {
+  kind: 'DELETE_SCHOOL_EXPENSE';
+  expenseId: string;
+  title: string;
+  category: string;
+  amount: number;
+  expenseDate?: string;
+}
+
 export type AdminApprovalPayload =
   | AdminApprovalFeePayload
   | AdminApprovalEditFeeReceiptPayload
   | AdminApprovalDeleteFeeReceiptPayload
   | AdminApprovalDeleteStudentPayload
-  | AdminApprovalDeleteTeacherPayload;
+  | AdminApprovalDeleteTeacherPayload
+  | AdminApprovalDeleteSchoolExpensePayload;
 
 export interface AdminApprovalRequest {
   id: string;
@@ -128,19 +148,27 @@ export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
   },
   DELETE_STUDENT: {
     bn: 'সতর্কতা! আপনি কি এই স্টুডেন্ট অ্যাকাউন্টটি ডিলিট করতে চান? ডিলিট করার জন্য অ্যাডমিনের অনুমতি প্রয়োজন।',
-    en: 'Warning: Are you sure you want to delete this account? A deletion request will be sent to the Admin for approval.',
+    en: 'Warning: Are you sure you want to delete this student account? A deletion request will be sent to the Admin for approval.',
     titleBn: 'স্টুডেন্ট অ্যাকাউন্ট ডিলিট অনুমোদন',
-    titleEn: 'Confirm Account Deletion',
+    titleEn: 'Request Student Deletion',
     confirmBn: 'ডিলিট অনুরোধ পাঠান',
-    confirmEn: 'Request Deletion',
+    confirmEn: 'Send Delete Request to Admin',
   },
   DELETE_TEACHER: {
     bn: 'সতর্কতা! আপনি কি এই টিচার অ্যাকাউন্টটি ডিলিট করতে চান? ডিলিট করার জন্য অ্যাডমিনের অনুমতি প্রয়োজন।',
-    en: 'Warning: Are you sure you want to delete this account? A deletion request will be sent to the Admin for approval.',
+    en: 'Warning: Are you sure you want to delete this teacher account? A deletion request will be sent to the Admin for approval.',
     titleBn: 'টিচার অ্যাকাউন্ট ডিলিট অনুমোদন',
-    titleEn: 'Confirm Account Deletion',
+    titleEn: 'Request Teacher Deletion',
     confirmBn: 'ডিলিট অনুরোধ পাঠান',
-    confirmEn: 'Request Deletion',
+    confirmEn: 'Send Delete Request to Admin',
+  },
+  DELETE_SCHOOL_EXPENSE: {
+    bn: 'সতর্কতা! আপনি কি এই স্কুল খরচের রেকর্ডটি ডিলিট করার অনুরোধ পাঠাতে চান? অ্যাডমিন অনুমোদন করার পরই এটি স্থায়ীভাবে ডিলিট হবে।',
+    en: 'Warning: Are you sure you want to request deleting this School Expense? It will remain intact until Admin approves.',
+    titleBn: 'স্কুল খরচ ডিলিট অনুমোদন',
+    titleEn: 'Request Expense Deletion',
+    confirmBn: 'ডিলিট অনুরোধ পাঠান',
+    confirmEn: 'Send Delete Request to Admin',
   },
 };
 
@@ -167,6 +195,9 @@ export function getAdminApprovalActionLabel(
   }
   if (actionType === 'DELETE_STUDENT') {
     return lang === 'bn' ? 'স্টুডেন্ট ডিলিট অনুরোধ' : 'Delete Student Request';
+  }
+  if (actionType === 'DELETE_SCHOOL_EXPENSE') {
+    return lang === 'bn' ? 'স্কুল খরচ ডিলিট অনুরোধ' : 'Delete School Expense Request';
   }
   return lang === 'bn' ? 'টিচার ডিলিট অনুরোধ' : 'Delete Teacher Request';
 }

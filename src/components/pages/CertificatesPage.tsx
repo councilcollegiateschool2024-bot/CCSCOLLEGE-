@@ -7,6 +7,7 @@ import {
   Eye,
   FileText,
   Loader2,
+  Lock,
   Save,
   Search,
   ShieldCheck,
@@ -40,7 +41,7 @@ import {
 } from '../../lib/universalDownload';
 import { buildCertificatePrintUrl } from '../../lib/printDocRoute';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
-import { formatDisplayMobile } from '../../lib/utils';
+import { formatDisplayMobile, getLeftStudentUnpaidDueBlock } from '../../lib/utils';
 import { CLASS_LIST, type CertificateRecord, type StudentRecord } from '../../types';
 
 export const CertificatesPage: React.FC = () => {
@@ -53,6 +54,7 @@ export const CertificatesPage: React.FC = () => {
     settings,
     schoolLogoUrl,
     students,
+    fees,
     certificates,
     issueCertificate,
     pushToast,
@@ -351,9 +353,32 @@ export const CertificatesPage: React.FC = () => {
     );
   };
 
+  const getCertDueBlock = (cert?: Pick<CertificateRecord, 'studentId' | 'studentName'> | null) => {
+    if (!cert) return { blocked: false, dueAmount: 0, leftDate: '' };
+    const matchedStu = students.find((s) => s.id === cert.studentId) || null;
+    return getLeftStudentUnpaidDueBlock(matchedStu, fees, settings);
+  };
+
+  const selectedStudentDueBlock = useMemo(
+    () => getLeftStudentUnpaidDueBlock(selectedStudent, fees, settings),
+    [fees, selectedStudent, settings]
+  );
+
   const handleIssue = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent) return;
+    const dueBlock = getLeftStudentUnpaidDueBlock(selectedStudent, fees, settings);
+    if (dueBlock.blocked) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          `Certificate blocked: ${selectedStudent.fullName} left school with ৳${dueBlock.dueAmount.toLocaleString()} unpaid due. Clear dues in Economic Account -> Left / Due Archive first.`,
+          `সনদপত্র বন্ধ রয়েছে: ${selectedStudent.fullNameBn || selectedStudent.fullName}-এর ৳${fmtDigits(dueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া অপরিশোধিত রয়েছে। আগে Economic Account -> Left / Due Archive থেকে বকেয়া পরিশোধ করুন।`
+        )
+      );
+      return;
+    }
     setBusy(true);
     try {
       const normalizedGender: 'Male' | 'Female' =
@@ -492,6 +517,18 @@ export const CertificatesPage: React.FC = () => {
   };
 
   const openCertificatePreviewModal = async (cert: CertificateRecord) => {
+    const dueBlock = getCertDueBlock(cert);
+    if (dueBlock.blocked) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          `Certificate download blocked: ${cert.studentName} has ৳${dueBlock.dueAmount.toLocaleString()} unpaid due in Left / Due Archive.`,
+          `সনদপত্র ডাউনলোড বন্ধ: ${cert.studentName}-এর ৳${fmtDigits(dueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া অপরিশোধিত রয়েছে।`
+        )
+      );
+      return;
+    }
     const enriched = enrichCertificateForExport(cert);
     const heading = getCertificateHeading(enriched.certType);
     const { pdfFilename, pngFilename } = buildCertFilenames(enriched);
@@ -530,6 +567,18 @@ export const CertificatesPage: React.FC = () => {
   };
 
   const handleDirectDownloadPdf = async (cert: CertificateRecord) => {
+    const dueBlock = getCertDueBlock(cert);
+    if (dueBlock.blocked) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          `Certificate download blocked: ${cert.studentName} left school with ৳${dueBlock.dueAmount.toLocaleString()} unpaid due. Clear due to ৳0 first.`,
+          `সনদপত্র ডাউনলোড বন্ধ: ${cert.studentName}-এর ৳${fmtDigits(dueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া পরিশোধ না হওয়া পর্যন্ত ডাউনলোড বন্ধ থাকবে।`
+        )
+      );
+      return;
+    }
     const enriched = enrichCertificateForExport(cert);
     const { pdfFilename } = buildCertFilenames(enriched);
     const externalPrintUrl = buildCertificatePrintUrl(enriched, settings);
@@ -586,10 +635,39 @@ export const CertificatesPage: React.FC = () => {
     [displayCert, settings]
   );
 
+  const displayCertDueBlock = useMemo(() => {
+    if (!displayCert) return { blocked: false, dueAmount: 0, leftDate: '' };
+    const matchedStu = students.find((s) => s.id === displayCert.studentId) || null;
+    return getLeftStudentUnpaidDueBlock(matchedStu, fees, settings);
+  }, [displayCert, fees, settings, students]);
+
   const hasBanglaRemarksWarning = /[\u0980-\u09FF]/.test(remarks);
 
   return (
     <div className="space-y-4 pb-6">
+      {/* Unpaid Due Lock Banner for Left School Students */}
+      {(displayCertDueBlock.blocked || selectedStudentDueBlock.blocked) && (
+        <div className="no-print rounded-2xl bg-rose-50 border-2 border-rose-300 p-4 flex items-start gap-3">
+          <Lock className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="text-sm font-extrabold text-rose-900">
+              {tx(
+                language,
+                'Certificate Download Locked — Unpaid Left School Due',
+                'সনদপত্র ডাউনলোড বন্ধ — স্কুল ত্যাগের অপরিশোধিত বকেয়া রয়েছে'
+              )}
+            </p>
+            <p className="text-xs text-rose-800">
+              {tx(
+                language,
+                `This student has status "Left School" with an unpaid due balance of ৳${(displayCertDueBlock.blocked ? displayCertDueBlock.dueAmount : selectedStudentDueBlock.dueAmount).toLocaleString()}. Certificate generation and PDF download are blocked until the due reaches ৳0 in Economic Account -> Left / Due Archive.`,
+                `এই শিক্ষার্থী "স্কুল ত্যাগ (Left)" তালিকায় আছেন এবং ৳${fmtDigits((displayCertDueBlock.blocked ? displayCertDueBlock.dueAmount : selectedStudentDueBlock.dueAmount).toLocaleString(), 'bn')} বকেয়া অপরিশোধিত রয়েছে। Economic Account -> Left / Due Archive থেকে বকেয়া ৳০ পরিশোধ না হওয়া পর্যন্ত সনদপত্র তৈরি ও ডাউনলোড বন্ধ থাকবে।`
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Student Read-Only Banner */}
       {!canIssue && (
         <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 flex items-center justify-between gap-3 flex-wrap">
@@ -610,22 +688,31 @@ export const CertificatesPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
+                disabled={displayCertDueBlock.blocked}
                 onClick={() => void openCertificatePreviewModal(displayCert)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] disabled:opacity-50 disabled:cursor-not-allowed text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
               >
-                <Eye className="w-4 h-4" />
+                {displayCertDueBlock.blocked ? <Lock className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
               </button>
               <button
                 type="button"
-                disabled={exportBusy}
+                disabled={exportBusy || displayCertDueBlock.blocked}
                 onClick={() => void handleDirectDownloadPdf(displayCert)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
-                {exportBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                {exportBusy
-                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
-                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+                {displayCertDueBlock.blocked ? (
+                  <Lock className="w-4 h-4" />
+                ) : exportBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                {displayCertDueBlock.blocked
+                  ? tx(language, 'Locked (Due)', 'বকেয়ায় বন্ধ')
+                  : exportBusy
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
               </button>
             </div>
           )}
@@ -661,22 +748,31 @@ export const CertificatesPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
+                disabled={displayCertDueBlock.blocked}
                 onClick={() => void openCertificatePreviewModal(displayCert)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D5E9FF] disabled:opacity-50 disabled:cursor-not-allowed text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5"
               >
-                <Eye className="w-4 h-4" />
+                {displayCertDueBlock.blocked ? <Lock className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
               </button>
               <button
                 type="button"
-                disabled={exportBusy}
+                disabled={exportBusy || displayCertDueBlock.blocked}
                 onClick={() => void handleDirectDownloadPdf(displayCert)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
-                {exportBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                {exportBusy
-                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
-                  : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+                {displayCertDueBlock.blocked ? (
+                  <Lock className="w-4 h-4" />
+                ) : exportBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                {displayCertDueBlock.blocked
+                  ? tx(language, 'Locked (Unpaid Due)', 'বকেয়ায় বন্ধ')
+                  : exportBusy
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
               </button>
             </div>
           )}
@@ -828,6 +924,15 @@ export const CertificatesPage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {(() => {
+                          const rowDue = getLeftStudentUnpaidDueBlock(s, fees, settings);
+                          return rowDue.blocked ? (
+                            <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[10px] font-extrabold text-rose-700 inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3" />
+                              {tx(language, `Left · Due ৳${rowDue.dueAmount.toLocaleString()}`, `বকেয়া ৳${fmtDigits(rowDue.dueAmount.toLocaleString(), 'bn')}`)}
+                            </span>
+                          ) : null;
+                        })()}
                         {existingMatch && (
                           <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] font-mono-num font-bold text-emerald-700">
                             {existingMatch.certificateNo}
@@ -922,12 +1027,18 @@ export const CertificatesPage: React.FC = () => {
             </div>
             <button
               type="button"
-              disabled={exportBusy}
+              disabled={exportBusy || selectedStudentDueBlock.blocked}
               onClick={() => void handleDirectDownloadPdf(existingCertForSelection)}
-              className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+              className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
             >
-              <FileText className="w-3.5 h-3.5" />
-              {tx(language, 'Re-download PDF', 'পুনরায় PDF ডাউনলোড')}
+              {selectedStudentDueBlock.blocked ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              {selectedStudentDueBlock.blocked
+                ? tx(language, 'Locked (Unpaid Due)', 'বকেয়ায় বন্ধ')
+                : tx(language, 'Re-download PDF', 'পুনরায় PDF ডাউনলোড')}
             </button>
           </div>
         )}
@@ -1078,23 +1189,29 @@ export const CertificatesPage: React.FC = () => {
 
         <button
           type="submit"
-          disabled={busy || !studentId}
+          disabled={busy || !studentId || selectedStudentDueBlock.blocked}
           className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
         >
-          <Check className="w-4 h-4" />
-          {busy
-            ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
-            : existingCertForSelection
-              ? tx(
-                  language,
-                  `Retrieve Existing Certificate (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`,
-                  `বিদ্যমান সনদপত্র লোড করুন (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`
-                )
-              : tx(
-                  language,
-                  'Generate & Save Official Landscape Certificate',
-                  'অফিসিয়াল ল্যান্ডস্কেপ সনদপত্র তৈরি ও সংরক্ষণ করুন'
-                )}
+          {selectedStudentDueBlock.blocked ? <Lock className="w-4 h-4" /> : <Check className="w-4 h-4" />}
+          {selectedStudentDueBlock.blocked
+            ? tx(
+                language,
+                `Blocked — Clear ৳${selectedStudentDueBlock.dueAmount.toLocaleString()} Due in Left / Due Archive`,
+                `বন্ধ — আগে ৳${fmtDigits(selectedStudentDueBlock.dueAmount.toLocaleString(), 'bn')} বকেয়া পরিশোধ করুন`
+              )
+            : busy
+              ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ হচ্ছে...')
+              : existingCertForSelection
+                ? tx(
+                    language,
+                    `Retrieve Existing Certificate (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`,
+                    `বিদ্যমান সনদপত্র লোড করুন (${formatCertificateRefDisplay(existingCertForSelection.certificateNo)})`
+                  )
+                : tx(
+                    language,
+                    'Generate & Save Official Landscape Certificate',
+                    'অফিসিয়াল ল্যান্ডস্কেপ সনদপত্র তৈরি ও সংরক্ষণ করুন'
+                  )}
         </button>
       </form>
       )}
@@ -1278,26 +1395,45 @@ export const CertificatesPage: React.FC = () => {
                   </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedIssuedCert(c);
-                        void openCertificatePreviewModal(c);
-                      }}
-                      className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={exportBusy}
-                      onClick={() => void handleDirectDownloadPdf(c)}
-                      className="min-h-[34px] px-3 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      {tx(language, 'PDF', 'PDF')}
-                    </button>
+                    {(() => {
+                      const certDue = getCertDueBlock(c);
+                      if (certDue.blocked) {
+                        return (
+                          <span className="min-h-[34px] px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1">
+                            <Lock className="w-3.5 h-3.5" />
+                            {tx(
+                              language,
+                              `Locked (Due ৳${certDue.dueAmount.toLocaleString()})`,
+                              `বন্ধ (বকেয়া ৳${fmtDigits(certDue.dueAmount.toLocaleString(), 'bn')})`
+                            )}
+                          </span>
+                        );
+                      }
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedIssuedCert(c);
+                              void openCertificatePreviewModal(c);
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D5E9FF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            {tx(language, 'Preview', 'প্রিভিউ দেখুন')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exportBusy}
+                            onClick={() => void handleDirectDownloadPdf(c)}
+                            className="min-h-[34px] px-3 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {tx(language, 'PDF', 'PDF')}
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               );

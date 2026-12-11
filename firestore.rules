@@ -376,7 +376,8 @@ service cloud.firestore {
           'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
           'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
           'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
-          'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate', 'monthlySalary',
+          'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
+          'monthlySalary', 'salaryStartMonth', 'resignationDate', 'resignationReason',
           'status', 'qrCodeValue', 'schoolId', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
@@ -415,6 +416,9 @@ service cloud.firestore {
         && isValidOptionalString(data, 'email', 160)
         && isValidOptionalString(data, 'joiningDate', 24)
         && (!('monthlySalary' in data) || (data.monthlySalary is number && data.monthlySalary >= 0 && data.monthlySalary <= 10000000))
+        && (!('salaryStartMonth' in data) || data.salaryStartMonth == '' || (data.salaryStartMonth is string && data.salaryStartMonth.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')))
+        && isValidOptionalString(data, 'resignationDate', 16)
+        && isValidOptionalString(data, 'resignationReason', 240)
         && isValidOptionalString(data, 'qrCodeValue', 120);
     }
 
@@ -1148,7 +1152,7 @@ service cloud.firestore {
               'avatarUrl', 'updatedAt'
             ]))
         );
-      allow delete: if isVerified() && isValidId(studentId) && isAdmin();
+      allow delete: if isVerified() && isValidId(studentId) && isStrictAdmin();
     }
 
     // 4. Teachers, Staff & Accountants Directory (Red Delete Button -> Permanent Delete)
@@ -1161,7 +1165,14 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isHeadteacher() ||
+          (isStrictAdmin()
+            && (!('monthlySalary' in incoming()) || incoming().monthlySalary == 0)
+            && (!('salaryStartMonth' in incoming()) || incoming().salaryStartMonth == '')
+            && (!('resignationDate' in incoming()) || incoming().resignationDate == '')
+            && (!('resignationReason' in incoming()) || incoming().resignationReason == ''))
+        );
       allow update: if isVerified()
         && isValidId(staffId)
         && isValidStaffMember(incoming())
@@ -1169,13 +1180,23 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isHeadteacher() && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
             'roleType', 'designation', 'qualification', 'subjects',
             'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
             'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
             'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
-            'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate', 'monthlySalary',
+            'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
+            'monthlySalary', 'salaryStartMonth', 'resignationDate', 'resignationReason',
+            'status', 'qrCodeValue', 'updatedAt'
+          ])) ||
+          (isStrictAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
+            'roleType', 'designation', 'qualification', 'subjects',
+            'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
+            'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
+            'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
+            'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
             'status', 'qrCodeValue', 'updatedAt'
           ])) ||
           (isStaffOrAbove()
@@ -1192,7 +1213,7 @@ service cloud.firestore {
               'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'updatedAt'
             ]))
         );
-      allow delete: if isVerified() && isValidId(staffId) && isAdmin();
+      allow delete: if isVerified() && isValidId(staffId) && isStrictAdmin();
     }
 
     // 5. Attendance (Student Daily & GPS-Verified Teacher/Staff In-Time, Out-Time, Overtime)
@@ -1702,7 +1723,7 @@ service cloud.firestore {
         && incoming().recordedBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isHeadteacher();
       allow update: if isVerified()
         && isValidId(salaryId)
         && isValidTeacherSalary(incoming())
@@ -1710,8 +1731,8 @@ service cloud.firestore {
         && incoming().recordedBy == existing().recordedBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isAdmin();
-      allow delete: if isVerified() && isValidId(salaryId) && isAdmin();
+        && isHeadteacher();
+      allow delete: if isVerified() && isValidId(salaryId) && isStrictAdmin();
     }
 
     // 19. Economic Account School Expenses (Teacher Salary, Voucher, School Rent)
@@ -1728,7 +1749,10 @@ service cloud.firestore {
         && incoming().recordedBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || isAccountant());
+        && (
+          (incoming().category == 'teacher_salary' && isHeadteacher()) ||
+          (incoming().category != 'teacher_salary' && (isAdmin() || isAccountant()))
+        );
       allow update: if isVerified()
         && isValidId(expenseId)
         && isValidSchoolExpense(incoming())
@@ -1739,8 +1763,11 @@ service cloud.firestore {
           'category', 'title', 'recipientName', 'staffId', 'periodMonth',
           'expenseDate', 'amount', 'paymentMethod', 'notes', 'updatedAt'
         ])
-        && (isAdmin() || isAccountant());
-      allow delete: if isVerified() && isValidId(expenseId) && isAdmin();
+        && (
+          (incoming().category == 'teacher_salary' && isHeadteacher()) ||
+          (incoming().category != 'teacher_salary' && existing().category != 'teacher_salary' && (isAdmin() || isAccountant()))
+        );
+      allow delete: if isVerified() && isValidId(expenseId) && isStrictAdmin();
     }
   }
 }

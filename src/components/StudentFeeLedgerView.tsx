@@ -444,7 +444,13 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             </div>
             <div className="text-[11.5px] text-white/80 mt-1">
               {(() => {
-                const examsTotal = summary.examFees.reduce((s, e) => s + e.payable, 0);
+                const examsTotal = summary.examFeeRows.reduce((acc, row) => acc + row.payable, 0);
+                const sessionFeeVal =
+                  summary.otherFeeRows.find((r) => r.id === 'session')?.payable ??
+                  summary.classFeeStructure.sessionFee;
+                const othersFeeVal =
+                  summary.otherFeeRows.find((r) => r.id === 'others')?.payable ??
+                  summary.classFeeStructure.othersFee;
                 const billableM = summary.billableMonthsInYear;
                 const extraDueSuffix =
                   summary.extraDuesTotal > 0
@@ -465,8 +471,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   return (
                     tx(
                       language,
-                      `Admission (${formatTk(summary.admissionFeeApplied)}) + ${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.sessionFee)}) + Others (${formatTk(summary.othersFee)})`,
-                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.sessionFee)}) + অন্যান্য (${formatTk(summary.othersFee)})`
+                      `Admission (${formatTk(summary.admissionFeeApplied)}) + ${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)})`,
+                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)})`
                     ) +
                     extraDueSuffix +
                     frozenSuffix
@@ -475,8 +481,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 return (
                   tx(
                     language,
-                    `${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(summary.sessionFee)}) + Others (${formatTk(summary.othersFee)}) · Admission Fee: ৳0 (Regular Student)`,
-                    `${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(summary.sessionFee)}) + অন্যান্য (${formatTk(summary.othersFee)}) · ভর্তি ফি: ৳০ (নিয়মিত শিক্ষার্থী)`
+                    `${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)}) · Admission Fee: ৳0 (Regular Student)`,
+                    `${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)}) · ভর্তি ফি: ৳০ (নিয়মিত শিক্ষার্থী)`
                   ) +
                   extraDueSuffix +
                   frozenSuffix

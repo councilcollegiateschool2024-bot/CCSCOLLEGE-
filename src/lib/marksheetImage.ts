@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
 import {
+  compareMeritRanking,
   extractEducationYear,
   extractResultYear,
   formatDateDMY,
@@ -263,12 +264,7 @@ export function buildMarksheetRecordFromLocal(
     matchingPeers.length > 0 ? matchingPeers : [result],
     settings.markSystem?.gradeScale
   );
-  const peers = [...mergedPeers].sort(
-    (a, b) =>
-      b.obtainedTotal - a.obtainedTotal ||
-      b.gpa - a.gpa ||
-      Number(a.rollNumber || 0) - Number(b.rollNumber || 0)
-  );
+  const peers = [...mergedPeers].sort(compareMeritRanking);
   const rankIdx = peers.findIndex(
     (p) => p.id === result.id || (p.studentId && p.studentId === result.studentId)
   );

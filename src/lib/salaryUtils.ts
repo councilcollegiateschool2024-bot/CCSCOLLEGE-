@@ -91,16 +91,35 @@ export function formatYYYYMM(ym?: string, lang: AppLang = 'en'): string {
   return lang === 'bn' ? `${monthLabel} ${fmtDigits(yyyy, 'bn')}` : `${monthLabel} ${yyyy}`;
 }
 
-function getYearMonthRange(year: number, startMonth: number, endMonth: number): string[] {
+function buildMonthSequence(startYM: string, endYM: string): string[] {
+  if (!isValidYYYYMM(startYM) || !isValidYYYYMM(endYM)) return [];
+  const [sy, sm] = startYM.split('-').map(Number);
+  const [ey, em] = endYM.split('-').map(Number);
+  const startAbs = sy * 12 + (sm - 1);
+  const endAbs = ey * 12 + (em - 1);
+  if (endAbs < startAbs) return [];
   const out: string[] = [];
-  for (let m = Math.max(1, startMonth); m <= Math.min(12, endMonth); m += 1) {
-    out.push(`${year}-${String(m).padStart(2, '0')}`);
+  for (let abs = startAbs; abs <= endAbs; abs += 1) {
+    const y = Math.floor(abs / 12);
+    const m = (abs % 12) + 1;
+    out.push(`${y}-${String(m).padStart(2, '0')}`);
   }
   return out;
 }
 
+export function isValidISODate(val?: string): boolean {
+  return Boolean(val && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(val.trim()));
+}
+
+function getDaysInYearMonth(year: number, month1Based: number): number {
+  return new Date(year, month1Based, 0).getDate();
+}
+
 export function calculateTeacherSalaryLedger(
-  member: Pick<StaffMember, 'id' | 'monthlySalary' | 'joiningDate'>,
+  member: Pick<
+    StaffMember,
+    'id' | 'monthlySalary' | 'joiningDate' | 'salaryStartMonth' | 'resignationDate'
+  >,
   allTransactions: TeacherSalaryTransaction[],
   targetMonthInput?: string
 ): TeacherSalaryLedgerSummary {
@@ -154,24 +173,24 @@ export function calculateTeacherSalaryLedger(
     totalAdvancesTaken - totalAdvancesAdjusted - totalAdvancesRefunded
   );
 
-  // Determine months in the target year up through the targetMonth (starting from joining month if joined in same year)
-  const targetYear = Number(targetMonth.slice(0, 4)) || new Date().getFullYear();
-  const targetMonthNum = Number(targetMonth.slice(5, 7)) || new Date().getMonth() + 1;
+  // Strict start month: ONLY from salaryStartMonth (or earliest recorded salary month / targetMonth if legacy); NEVER backfill whole year
+  const cleanResignDate = isValidISODate(member.resignationDate)
+    ? member.resignationDate!.trim()
+    : '';
+  const resignYM = cleanResignDate ? cleanResignDate.slice(0, 7) : '';
+  const effectiveEndMonth = resignYM && resignYM < targetMonth ? resignYM : targetMonth;
 
-  let startMonthNum = 1;
-  if (member.joiningDate && /^\d{4}-\d{2}-\d{2}/.test(member.joiningDate)) {
-    const joinYear = Number(member.joiningDate.slice(0, 4));
-    const joinMonth = Number(member.joiningDate.slice(5, 7));
-    if (joinYear === targetYear && joinMonth >= 1 && joinMonth <= 12) {
-      startMonthNum = Math.min(joinMonth, targetMonthNum);
-    } else if (joinYear > targetYear) {
-      startMonthNum = targetMonthNum;
-    }
+  let startYM = isValidYYYYMM(member.salaryStartMonth) ? member.salaryStartMonth!.trim() : '';
+  if (!startYM && monthlySalary > 0) {
+    const txMonths = Array.from(byMonth.keys()).sort();
+    startYM = txMonths[0] && txMonths[0] <= effectiveEndMonth ? txMonths[0] : effectiveEndMonth;
   }
 
-  const monthsSet = new Set<string>(getYearMonthRange(targetYear, startMonthNum, targetMonthNum));
+  const monthsSet = new Set<string>(
+    startYM && monthlySalary > 0 ? buildMonthSequence(startYM, effectiveEndMonth) : []
+  );
   for (const ym of byMonth.keys()) {
-    if (ym.startsWith(`${targetYear}-`)) {
+    if (!startYM || ym >= startYM) {
       monthsSet.add(ym);
     }
   }
@@ -180,10 +199,20 @@ export function calculateTeacherSalaryLedger(
   const monthlyRows: MonthlySalaryBreakdownRow[] = sortedMonths.map((ym) => {
     const stats = byMonth.get(ym) || { cashPaid: 0, advanceAdjusted: 0 };
     const totalSettled = stats.cashPaid + stats.advanceAdjusted;
-    const due = monthlySalary > 0 ? Math.max(0, monthlySalary - totalSettled) : 0;
+    let expectedForMonth = monthlySalary;
+    if (cleanResignDate && ym === resignYM && monthlySalary > 0) {
+      const [ry, rm] = resignYM.split('-').map(Number);
+      const totalDays = getDaysInYearMonth(ry, rm);
+      const workedDays = Math.min(totalDays, Math.max(1, Number(cleanResignDate.slice(8, 10)) || totalDays));
+      expectedForMonth =
+        workedDays >= totalDays ? monthlySalary : Math.round((monthlySalary * workedDays) / totalDays);
+    } else if (cleanResignDate && ym > resignYM) {
+      expectedForMonth = 0;
+    }
+    const due = expectedForMonth > 0 ? Math.max(0, expectedForMonth - totalSettled) : 0;
     let status: MonthlySalaryBreakdownRow['status'] = 'not_configured';
-    if (monthlySalary > 0) {
-      if (due === 0 && totalSettled >= monthlySalary) status = 'paid';
+    if (expectedForMonth > 0) {
+      if (due === 0 && totalSettled >= expectedForMonth) status = 'paid';
       else if (totalSettled > 0) status = 'partial';
       else status = 'unpaid';
     } else if (totalSettled > 0) {
@@ -191,7 +220,7 @@ export function calculateTeacherSalaryLedger(
     }
     return {
       month: ym,
-      monthlySalary,
+      monthlySalary: expectedForMonth,
       cashPaid: stats.cashPaid,
       advanceAdjusted: stats.advanceAdjusted,
       totalSettled,
@@ -200,22 +229,22 @@ export function calculateTeacherSalaryLedger(
     };
   });
 
-  const targetRow = monthlyRows.find((r) => r.month === targetMonth) || {
-    month: targetMonth,
-    monthlySalary,
+  const targetRow = monthlyRows.find((r) => r.month === effectiveEndMonth) || {
+    month: effectiveEndMonth,
+    monthlySalary: startYM ? monthlySalary : 0,
     cashPaid: 0,
     advanceAdjusted: 0,
     totalSettled: 0,
-    due: monthlySalary,
-    status: monthlySalary > 0 ? 'unpaid' : 'not_configured',
+    due: startYM ? monthlySalary : 0,
+    status: startYM && monthlySalary > 0 ? 'unpaid' : 'not_configured',
   };
 
   const autoAdvanceDeductible = Math.min(outstandingAdvance, targetRow.due);
   const netCashPayableAfterAdvance = Math.max(0, targetRow.due - autoAdvanceDeductible);
 
-  // Unpaid/partial monthly due across months in target year up to targetMonth
+  // Unpaid/partial monthly due strictly from salaryStartMonth up to effectiveEndMonth
   const monthlyUnpaidDue = monthlyRows
-    .filter((r) => r.month <= targetMonth)
+    .filter((r) => r.month <= effectiveEndMonth)
     .reduce((sum, r) => sum + r.due, 0);
 
   // Total Due Salary = unpaid/partial monthly balances + manually added due entries - due payments
@@ -224,7 +253,7 @@ export function calculateTeacherSalaryLedger(
   return {
     staffId: member.id,
     monthlySalary,
-    targetMonth,
+    targetMonth: effectiveEndMonth,
     monthCashPaid: targetRow.cashPaid,
     monthAdvanceAdjusted: targetRow.advanceAdjusted,
     monthTotalSettled: targetRow.totalSettled,
@@ -254,32 +283,56 @@ export function localizeSalaryTxType(type: TeacherSalaryTransaction['type'], lan
   return tx(lang, 'Monthly Salary Payment', 'মাসিক বেতন পরিশোধ');
 }
 
+export interface MonthlyAccrualEntry {
+  yearMonth: string; // YYYY-MM
+  earned: number;
+  isResignationMonth: boolean;
+  isProrated: boolean;
+  workedDays?: number;
+  totalDays?: number;
+}
+
 export interface TeacherAccountSalarySummary {
   staffId: string;
   monthlyRate: number;
-  startYearMonth: string; // YYYY-MM
-  currentYearMonth: string; // YYYY-MM
+  currentMonthSalary: number;
+  hasConfiguredSalary: boolean;
+  startYearMonth: string; // Exact YYYY-MM when salary was first added ('' if not yet configured)
+  currentYearMonth: string; // Current active YYYY-MM
+  effectiveEndYearMonth: string; // Frozen at resignation YYYY-MM if resigned, else currentYearMonth
+  isResigned: boolean;
+  resignationDate?: string; // YYYY-MM-DD
+  resignationMonthProrated: boolean;
+  resignationWorkedDays?: number;
+  resignationMonthTotalDays?: number;
   elapsedMonths: number;
-  totalPayable: number;
+  monthlyBreakdown: MonthlyAccrualEntry[];
+  monthlyAccruedPayable: number; // Total Earned from startYearMonth through effectiveEndYearMonth (frozen at resignationDate)
+  manualDueTotal: number; // Previous / manually added due salary entries
+  manualDueCount: number;
+  totalPayable: number; // monthlyAccruedPayable + manualDueTotal
   totalPaid: number;
-  dueAmount: number;
-  advanceAmount: number;
+  dueAmount: number; // Final Payable Due (or current due)
+  advanceAmount: number; // Settled advance / overpayment
   status: 'due' | 'paid' | 'advance' | 'not_configured';
   paymentCount: number;
 }
 
 /**
- * Automatic Monthly Teacher Salary Due / Paid (Clear) / Advance Engine.
- * Recalculates live against the current calendar Year-Month (YYYY-MM):
- * - Total Payable = elapsedMonths (from joining/session start through current month) × monthlyRate
- * - Total Paid = all teacher_salary school expenses for this teacher + unlinked salary ledger payouts
- * - If Total Paid < Total Payable => Due: ৳ (Total Payable - Total Paid)
- * - If Total Paid === Total Payable => Paid (Clear)
- * - If Total Paid > Total Payable => Advance: ৳ (Total Paid - Total Payable)
- * Rolls over automatically whenever a new calendar month begins without manual reset.
+ * Automatic Monthly Teacher Salary Due / Paid (Clear) / Advance & Resignation Settlement Engine.
+ * - Starts STRICTLY from the exact Month & Year (`salaryStartMonth`, YYYY-MM) when the Headteacher
+ *   first configured the teacher's monthly salary (NEVER backfills earlier months or full year).
+ * - Automatically adds each calendar month from `salaryStartMonth` up through the current active month.
+ * - If the teacher is marked as Resigned with a `resignationDate` (YYYY-MM-DD):
+ *     * Freezes monthly salary accrual strictly at `resignationDate` (no future months accrue).
+ *     * Calculates exact pro-rata for the resignation month if mid-month, or full month on month-end.
+ *     * Computes Final Salary Settlement = Total Earned up to Resignation Date + Previous Due - Total Paid.
  */
 export function calculateTeacherAccountSummary(
-  member: Pick<StaffMember, 'id' | 'fullName' | 'monthlySalary' | 'joiningDate'>,
+  member: Pick<
+    StaffMember,
+    'id' | 'fullName' | 'monthlySalary' | 'joiningDate' | 'salaryStartMonth' | 'resignationDate'
+  >,
   schoolExpenses: Array<{
     id: string;
     category: string;
@@ -287,9 +340,11 @@ export function calculateTeacherAccountSummary(
     recipientName?: string;
     amount: number;
     linkedSalaryId?: string;
+    periodMonth?: string;
+    expenseDate?: string;
   }>,
   teacherSalaries: TeacherSalaryTransaction[],
-  academicSession?: string,
+  _academicSession?: string,
   referenceDate: Date = new Date()
 ): TeacherAccountSalarySummary {
   const monthlyRate = Math.max(0, Math.round(Number(member.monthlySalary || 0)));
@@ -297,37 +352,28 @@ export function calculateTeacherAccountSummary(
   const curMonth = referenceDate.getMonth() + 1;
   const currentYearMonth = `${curYear}-${String(curMonth).padStart(2, '0')}`;
 
-  const sessionMatch = String(academicSession || '').match(/\d{4}/);
-  const sessionYear = sessionMatch ? Number(sessionMatch[0]) : curYear;
-  let startYear = sessionYear;
-  let startMonth = 1;
+  const cleanResignDate = isValidISODate(member.resignationDate)
+    ? member.resignationDate!.trim()
+    : '';
+  const isResigned = Boolean(cleanResignDate);
+  const resignationYearMonth = isResigned ? cleanResignDate.slice(0, 7) : '';
 
-  if (member.joiningDate && /^\d{4}-\d{2}/.test(member.joiningDate.trim())) {
-    const jYear = Number(member.joiningDate.slice(0, 4));
-    const jMonth = Number(member.joiningDate.slice(5, 7));
-    if (jYear >= 2000 && jYear <= 2100 && jMonth >= 1 && jMonth <= 12) {
-      // Start from joining date if it falls within or after the session start
-      const joinIndex = jYear * 12 + (jMonth - 1);
-      const sessionStartIndex = sessionYear * 12;
-      if (joinIndex >= sessionStartIndex) {
-        startYear = jYear;
-        startMonth = jMonth;
-      }
-    }
-  }
-
-  const startYearMonth = `${startYear}-${String(startMonth).padStart(2, '0')}`;
-  const startAbs = startYear * 12 + (startMonth - 1);
-  const curAbs = curYear * 12 + (curMonth - 1);
-  const elapsedMonths = curAbs >= startAbs ? curAbs - startAbs + 1 : 0;
-
-  const totalPayable = elapsedMonths * monthlyRate;
-
-  // Gather all paid amounts for this teacher without double-counting linked entries
+  // Gather all paid amounts & manually added due entries for this teacher without double-counting linked entries
   const linkedSalaryIds = new Set<string>();
   const normalizedMemberName = (member.fullName || '').trim().toLowerCase();
   let totalPaid = 0;
   let paymentCount = 0;
+  let manualDueTotal = 0;
+  let manualDueCount = 0;
+  let earliestRecordedMonth = '';
+
+  const trackEarliestYM = (candidate?: string) => {
+    const ym = (candidate || '').trim().slice(0, 7);
+    if (!isValidYYYYMM(ym)) return;
+    if (!earliestRecordedMonth || ym < earliestRecordedMonth) {
+      earliestRecordedMonth = ym;
+    }
+  };
 
   for (const exp of schoolExpenses) {
     if (exp.category !== 'teacher_salary') continue;
@@ -338,6 +384,7 @@ export function calculateTeacherAccountSummary(
         (exp.recipientName || '').trim().toLowerCase() === normalizedMemberName);
     if (!matchesStaff) continue;
     if (exp.linkedSalaryId) linkedSalaryIds.add(exp.linkedSalaryId);
+    trackEarliestYM(exp.periodMonth || exp.expenseDate);
     const amt = Math.max(0, Math.round(Number(exp.amount) || 0));
     if (amt > 0) {
       totalPaid += amt;
@@ -347,9 +394,15 @@ export function calculateTeacherAccountSummary(
 
   for (const sal of teacherSalaries) {
     if (sal.staffId !== member.id) continue;
-    if (linkedSalaryIds.has(sal.id)) continue;
     const amt = Math.max(0, Math.round(Number(sal.amount) || 0));
     if (amt <= 0) continue;
+    if (sal.type === 'due_entry') {
+      manualDueTotal += amt;
+      manualDueCount += 1;
+      continue;
+    }
+    if (linkedSalaryIds.has(sal.id)) continue;
+    trackEarliestYM(sal.salaryMonth !== 'previous' ? sal.salaryMonth : sal.paymentDate);
     if (sal.type === 'salary_payment' || sal.type === 'advance' || sal.type === 'due_payment') {
       totalPaid += amt;
       paymentCount += 1;
@@ -358,11 +411,79 @@ export function calculateTeacherAccountSummary(
     }
   }
 
+  // Determine exact start month (NO whole-year or pre-configuration backfill!)
+  let startYearMonth = '';
+  if (isValidYYYYMM(member.salaryStartMonth)) {
+    startYearMonth = member.salaryStartMonth!.trim();
+  } else if (monthlyRate > 0) {
+    // Legacy fallback: start from earliest recorded payment month or current active month (never January backfill)
+    startYearMonth =
+      earliestRecordedMonth && earliestRecordedMonth <= currentYearMonth
+        ? earliestRecordedMonth
+        : currentYearMonth;
+  }
+
+  const hasConfiguredSalary = monthlyRate > 0 && isValidYYYYMM(startYearMonth);
+
+  // Freeze effective end month strictly at resignation month when resigned
+  const effectiveEndYearMonth =
+    isResigned && resignationYearMonth
+      ? resignationYearMonth <= currentYearMonth
+        ? resignationYearMonth
+        : currentYearMonth
+      : currentYearMonth;
+
+  const monthlyBreakdown: MonthlyAccrualEntry[] = [];
+  let monthlyAccruedPayable = 0;
+  let resignationMonthProrated = false;
+  let resignationWorkedDays: number | undefined;
+  let resignationMonthTotalDays: number | undefined;
+
+  if (hasConfiguredSalary && startYearMonth <= effectiveEndYearMonth) {
+    const seq = buildMonthSequence(startYearMonth, effectiveEndYearMonth);
+    for (const ym of seq) {
+      if (isResigned && ym === resignationYearMonth) {
+        const [ry, rm] = ym.split('-').map(Number);
+        const totalDays = getDaysInYearMonth(ry, rm);
+        const workedDays = Math.min(
+          totalDays,
+          Math.max(1, Number(cleanResignDate.slice(8, 10)) || totalDays)
+        );
+        const isProrated = workedDays < totalDays;
+        const earned = isProrated
+          ? Math.round((monthlyRate * workedDays) / totalDays)
+          : monthlyRate;
+        resignationMonthProrated = isProrated;
+        resignationWorkedDays = workedDays;
+        resignationMonthTotalDays = totalDays;
+        monthlyBreakdown.push({
+          yearMonth: ym,
+          earned,
+          isResignationMonth: true,
+          isProrated,
+          workedDays,
+          totalDays,
+        });
+        monthlyAccruedPayable += earned;
+      } else {
+        monthlyBreakdown.push({
+          yearMonth: ym,
+          earned: monthlyRate,
+          isResignationMonth: false,
+          isProrated: false,
+        });
+        monthlyAccruedPayable += monthlyRate;
+      }
+    }
+  }
+
+  const elapsedMonths = monthlyBreakdown.length;
+  const totalPayable = monthlyAccruedPayable + manualDueTotal;
   const dueAmount = Math.max(0, totalPayable - totalPaid);
   const advanceAmount = Math.max(0, totalPaid - totalPayable);
 
   let status: TeacherAccountSalarySummary['status'] = 'not_configured';
-  if (monthlyRate === 0 && totalPaid === 0) {
+  if (!hasConfiguredSalary && manualDueTotal === 0 && totalPaid === 0) {
     status = 'not_configured';
   } else if (totalPaid < totalPayable) {
     status = 'due';
@@ -375,9 +496,21 @@ export function calculateTeacherAccountSummary(
   return {
     staffId: member.id,
     monthlyRate,
+    currentMonthSalary: isResigned ? 0 : monthlyRate,
+    hasConfiguredSalary,
     startYearMonth,
     currentYearMonth,
+    effectiveEndYearMonth,
+    isResigned,
+    resignationDate: cleanResignDate || undefined,
+    resignationMonthProrated,
+    resignationWorkedDays,
+    resignationMonthTotalDays,
     elapsedMonths,
+    monthlyBreakdown,
+    monthlyAccruedPayable,
+    manualDueTotal,
+    manualDueCount,
     totalPayable,
     totalPaid,
     dueAmount,

@@ -669,14 +669,80 @@ export function isCapacitorNative(): boolean {
 
 const UNSUPPORTED_CSS_COLOR_RE = /(oklch|oklab|lab|lch|color-mix)\(/i;
 
+let cachedColorProbeCtx: CanvasRenderingContext2D | null | undefined;
+
+function getColorProbeContext(): CanvasRenderingContext2D | null {
+  if (cachedColorProbeCtx !== undefined) return cachedColorProbeCtx;
+  if (typeof document === 'undefined') {
+    cachedColorProbeCtx = null;
+    return null;
+  }
+  try {
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    cachedColorProbeCtx = c.getContext('2d', { willReadFrequently: true });
+  } catch {
+    cachedColorProbeCtx = null;
+  }
+  return cachedColorProbeCtx;
+}
+
+const cssColorCache = new Map<string, string>();
+
+function convertUnsupportedCssColorToRgba(rawColor: string, fallback = '#0f172a'): string {
+  const key = rawColor.trim();
+  if (!key) return fallback;
+  const cached = cssColorCache.get(key);
+  if (cached) return cached;
+
+  const ctx = getColorProbeContext();
+  if (!ctx) return fallback;
+  try {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#000000';
+    ctx.fillStyle = key;
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    const r = data[0];
+    const g = data[1];
+    const b = data[2];
+    const a = data[3];
+    const resolved =
+      a >= 255
+        ? `rgb(${r}, ${g}, ${b})`
+        : a <= 0
+          ? 'rgba(0, 0, 0, 0)'
+          : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
+    if (cssColorCache.size < 2000) {
+      cssColorCache.set(key, resolved);
+    }
+    return resolved;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function waitForDomPaint(delayMs = 600): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => undefined);
+  }
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        window.setTimeout(resolve, Math.max(0, delayMs));
+      });
+    });
+  });
+}
+
 function scrubUnsupportedColorFunctionsInCssText(cssText: string): string {
-  if (!UNSUPPORTED_CSS_COLOR_RE.test(cssText)) return cssText;
-  // Replace balanced nested parentheses for color-mix(...) / oklch(...) / oklab(...) / lab(...) / lch(...)
   let out = cssText;
   let guard = 0;
-  while (UNSUPPORTED_CSS_COLOR_RE.test(out) && guard < 200) {
+  while (UNSUPPORTED_CSS_COLOR_RE.test(out) && guard < 4000) {
     guard += 1;
-    const match = UNSUPPORTED_CSS_COLOR_RE.exec(out);
+    const match = /(?:oklch|oklab|color-mix|lch|lab)\(/i.exec(out);
     if (!match || match.index === undefined) break;
     const start = match.index;
     let depth = 0;
@@ -691,17 +757,48 @@ function scrubUnsupportedColorFunctionsInCssText(cssText: string): string {
         }
       }
     }
-    out = `${out.slice(0, start)}#0f172a${out.slice(end + 1)}`;
+    const fnExpr = out.slice(start, end + 1);
+    const replacement = convertUnsupportedCssColorToRgba(fnExpr, '#0f172a');
+    out = `${out.slice(0, start)}${replacement}${out.slice(end + 1)}`;
   }
   return out;
 }
 
 function sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc: Document): void {
+  // 1. Scrub inline <style> blocks
   const styleNodes = Array.from(clonedDoc.querySelectorAll('style'));
   for (const styleEl of styleNodes) {
     const raw = styleEl.textContent || '';
     if (UNSUPPORTED_CSS_COLOR_RE.test(raw)) {
       styleEl.textContent = scrubUnsupportedColorFunctionsInCssText(raw);
+    }
+  }
+
+  // 2. Scrub external <link rel="stylesheet"> (critical for Vite production builds using Tailwind v4 oklch colors!)
+  const linkNodes = Array.from(
+    clonedDoc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')
+  );
+  if (linkNodes.length > 0 && typeof document !== 'undefined') {
+    const liveSheets = Array.from(document.styleSheets || []);
+    for (const linkEl of linkNodes) {
+      const href = linkEl.href || linkEl.getAttribute('href') || '';
+      if (!href) continue;
+      const matchedSheet = liveSheets.find((s) => s.href === href || (s.href && href.endsWith(s.href)));
+      if (!matchedSheet) continue;
+      try {
+        const rules = Array.from(matchedSheet.cssRules || []);
+        const rawCss = rules.map((r) => r.cssText).join('\n');
+        if (UNSUPPORTED_CSS_COLOR_RE.test(rawCss)) {
+          const scrubbed = scrubUnsupportedColorFunctionsInCssText(rawCss);
+          const replacementStyle = clonedDoc.createElement('style');
+          replacementStyle.setAttribute('data-html2canvas-scrubbed-sheet', 'true');
+          replacementStyle.textContent = scrubbed;
+          linkEl.parentNode?.insertBefore(replacementStyle, linkEl);
+          linkEl.parentNode?.removeChild(linkEl);
+        }
+      } catch {
+        // Cross-origin stylesheet (e.g. Google Fonts) — safe to keep as-is
+      }
     }
   }
 }
@@ -727,13 +824,9 @@ function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: H
     for (const prop of colorProps) {
       const val = computed[prop];
       if (typeof val === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(val)) {
-        if (prop === 'backgroundColor') {
-          node.style.backgroundColor = '#ffffff';
-        } else if (prop === 'color') {
-          node.style.color = '#050505';
-        } else {
-          node.style[prop] = '#cbd5e1';
-        }
+        const fallback =
+          prop === 'backgroundColor' ? '#ffffff' : prop === 'color' ? '#050505' : '#cbd5e1';
+        node.style[prop] = convertUnsupportedCssColorToRgba(val, fallback);
       }
     }
     const shadow = computed.boxShadow;
@@ -746,11 +839,11 @@ function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: H
     }
     const fill = computed.fill;
     if (typeof fill === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(fill)) {
-      node.style.fill = '#0f172a';
+      node.style.fill = convertUnsupportedCssColorToRgba(fill, '#0f172a');
     }
     const stroke = computed.stroke;
     if (typeof stroke === 'string' && UNSUPPORTED_CSS_COLOR_RE.test(stroke)) {
-      node.style.stroke = '#0f172a';
+      node.style.stroke = convertUnsupportedCssColorToRgba(stroke, '#0f172a');
     }
   }
 }
@@ -959,6 +1052,9 @@ export interface DownloadPDFOptions {
   multiPage?: boolean;
   dialogTitle?: string;
   externalPrintUrl?: string;
+  directDownloadOnly?: boolean;
+  settleMs?: number;
+  onPageProgress?: (currentPage: number, totalPages: number) => void;
 }
 
 export type DownloadPDFSource =
@@ -983,23 +1079,30 @@ async function captureElementInOffscreenA4(
     scale?: number;
     targetWidth?: number;
     containerPaddingPx?: number;
+    settleMs?: number;
   } = {}
 ): Promise<HTMLCanvasElement> {
   const scale = options.scale ?? 2;
   const targetWidth = options.targetWidth ?? 794;
   const containerPaddingPx = options.containerPaddingPx ?? 0;
+  const settleMs = options.settleMs ?? 600;
 
-  // Create a clean off-screen fixed-width A4 print container so narrow mobile screens NEVER clip right-side text
+  // Render inside an explicit visible-to-renderer fixed container at (0,0) behind the UI (z-index: -1, opacity: 1)
+  // NEVER use display: none, visibility: hidden, or left: -10000px which cause blank white canvases in html2canvas!
   const offscreenHost = document.createElement('div');
   offscreenHost.setAttribute('data-pdf-offscreen-host', 'true');
   offscreenHost.style.position = 'fixed';
-  offscreenHost.style.left = '-10000px';
+  offscreenHost.style.left = '0';
   offscreenHost.style.top = '0';
   offscreenHost.style.width = `${targetWidth}px`;
   offscreenHost.style.minWidth = `${targetWidth}px`;
   offscreenHost.style.maxWidth = `${targetWidth}px`;
   offscreenHost.style.padding = `${containerPaddingPx}px`;
   offscreenHost.style.background = '#ffffff';
+  offscreenHost.style.color = '#000000';
+  offscreenHost.style.opacity = '1';
+  offscreenHost.style.visibility = 'visible';
+  offscreenHost.style.display = 'block';
   offscreenHost.style.boxSizing = 'border-box';
   offscreenHost.style.overflow = 'visible';
   offscreenHost.style.zIndex = '-1';
@@ -1013,6 +1116,9 @@ async function captureElementInOffscreenA4(
   clonedEl.style.margin = '0';
   clonedEl.style.boxSizing = 'border-box';
   clonedEl.style.overflow = 'visible';
+  clonedEl.style.opacity = '1';
+  clonedEl.style.visibility = 'visible';
+  clonedEl.style.backgroundColor = '#ffffff';
 
   // Copy canvas pixel contents if the source element contains any <canvas> (e.g., QR code canvases)
   const sourceCanvases = Array.from(el.querySelectorAll('canvas'));
@@ -1062,11 +1168,19 @@ async function captureElementInOffscreenA4(
     // 1. Sanitize all images (inline Base64 + replace broken/tainted images cleanly)
     await sanitizeImagesForPDF(offscreenHost);
 
-    // 2. Replace unsupported Tailwind v4 oklch/oklab/color-mix values with safe hex
+    // 2. Replace unsupported Tailwind v4 oklch/oklab/color-mix values with exact RGB/RGBA
     sanitizeUnsupportedCssColorsForHtml2Canvas(document, offscreenHost);
 
-    // 3. Render with strict CORS-safe html2canvas options + Tailwind v4 CSS sanitizer on clone
-    const renderHeight = Math.max(offscreenHost.scrollHeight, offscreenHost.offsetHeight, 400);
+    // 3. Wait for browser layout & DOM paint before capturing so canvases are NEVER blank white
+    await waitForDomPaint(settleMs);
+
+    // 4. Render with strict CORS-safe html2canvas options + Tailwind v4 CSS sanitizer on clone
+    const renderHeight = Math.max(
+      Math.ceil(offscreenHost.getBoundingClientRect().height),
+      offscreenHost.scrollHeight,
+      offscreenHost.offsetHeight,
+      400
+    );
     return await html2canvas(offscreenHost, {
       useCORS: true,
       allowTaint: false,
@@ -1077,6 +1191,10 @@ async function captureElementInOffscreenA4(
       height: renderHeight,
       windowWidth: targetWidth,
       windowHeight: renderHeight,
+      scrollX: 0,
+      scrollY: 0,
+      x: 0,
+      y: 0,
       onclone: (clonedDoc, clonedHost) => {
         sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
         sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
@@ -1159,6 +1277,7 @@ interface DeliverPdfPreviewMeta {
   pageImages: string[];
   title?: string;
   externalPrintUrl?: string;
+  directDownloadOnly?: boolean;
 }
 
 async function deliverPdfDocument(
@@ -1169,6 +1288,30 @@ async function deliverPdfDocument(
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const baseName = sanitizeDownloadFilename(filename || 'document.pdf', 'document.pdf');
   const safeName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
+
+  // Direct one-click browser download straight to Downloads folder (used by StandalonePrintDocView)
+  if (previewMeta?.directDownloadOnly) {
+    try {
+      pdf.save(safeName);
+      return 'downloaded';
+    } catch {
+      const pdfBlob = pdf.output('blob');
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(pdfBlob);
+        triggerAnchorClick(objectUrl, safeName);
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }, 60000);
+        return 'downloaded';
+      }
+      const pdfDataUri = pdf.output('datauristring');
+      return downloadUniversalDataUrl(pdfDataUri, safeName, 'application/pdf');
+    }
+  }
 
   // 1. Optional Capacitor Native plugins (ONLY when actually installed in the APK; silently skipped in older APKs)
   if (hasNativeCapacitorFilePlugins()) {
@@ -1330,6 +1473,7 @@ export async function exportDocumentToPDF(
     scale,
     targetWidth,
     containerPaddingPx,
+    settleMs: options.settleMs ?? 600,
   });
 
   const pdf = new jsPDF(orient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
@@ -1347,6 +1491,7 @@ export async function exportDocumentToPDF(
     pageImages: previewImage ? [previewImage] : [],
     title: options.dialogTitle || 'Document Preview',
     externalPrintUrl: options.externalPrintUrl,
+    directDownloadOnly: options.directDownloadOnly,
   });
 }
 
@@ -1429,10 +1574,12 @@ export async function downloadPDF(
     const elMargin = elementOrDoc.marginMm ?? marginMm;
     pdf = new jsPDF(resolvedOrient === 'landscape' ? 'l' : 'p', 'mm', 'a4');
     for (let i = 0; i < elements.length; i += 1) {
+      options.onPageProgress?.(i + 1, elements.length);
       const canvas = await captureElementInOffscreenA4(elements[i], {
         scale,
         targetWidth: options.minCaptureWidth ?? (resolvedOrient === 'landscape' ? 1122 : 794),
         containerPaddingPx: options.containerPaddingPx ?? 16,
+        settleMs: i === 0 ? (options.settleMs ?? 600) : 140,
       });
       addCanvasToA4Pdf(pdf, canvas, elMargin, false, i === 0);
       try {
@@ -1450,6 +1597,7 @@ export async function downloadPDF(
     pageImages,
     title: dialogTitle,
     externalPrintUrl: options.externalPrintUrl,
+    directDownloadOnly: options.directDownloadOnly,
   });
 }
 

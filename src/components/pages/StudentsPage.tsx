@@ -142,7 +142,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   });
 
   const canEdit = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
-  const canDelete = ['headteacher', 'admin'].includes(effectiveRole);
+  const canDelete = effectiveRole === 'headteacher';
   const canManageCustomFee = ['headteacher', 'admin'].includes(effectiveRole);
 
   const filteredStudents = useMemo(() => {
