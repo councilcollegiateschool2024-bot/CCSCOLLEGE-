@@ -1,9 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Banknote,
   CalendarCheck,
-  CheckCircle2,
   Clock,
   FileSpreadsheet,
   GraduationCap,
@@ -11,16 +8,14 @@ import {
   Paperclip,
   Pin,
   RefreshCw,
-  Tag,
   User,
   Users,
-  Wallet,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { getPublishedSheetSortKey } from '../../lib/examRoutineUtils';
 import { fmtDigits, localizeClassName, localizeStatus, tx } from '../../lib/i18n';
+import { isExamResultPublishedForStudent } from '../../lib/resultPublication';
 import {
-  calculateStudentFeeSummary,
   formatDisplayMobile,
   formatTimestamp,
   getOfficialPrintableMeta,
@@ -31,6 +26,7 @@ import {
 import { HomeExamScheduleSection } from '../HomeExamScheduleSection';
 import { PublishedExamRoutinePostCard } from '../HomeExamRoutineSection';
 import { NoticePostLikeBar } from '../NoticePostLikeBar';
+import { TodayHolidayBanner } from '../TodayHolidayBanner';
 import type { MasterExamRoutineRecord, NoticeRecord, SubPageId, TabId } from '../../types';
 
 interface HomeTabProps {
@@ -55,7 +51,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     examSchedules,
     leaves,
     results,
-    fees,
     isRefreshingAppData,
     refreshAppData,
   } = useSchool();
@@ -269,10 +264,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     ).length;
     const attendanceRate =
       ownAttendance.length > 0 ? Math.round((presentOrLate / ownAttendance.length) * 100) : 0;
-    const ownResults = results.filter((r) => r.studentId === linkedStudent.id);
+    const ownResults = results.filter(
+      (r) => r.studentId === linkedStudent.id && isExamResultPublishedForStudent(r, settings)
+    );
     const latestResult = ownResults[0] || null;
-    const ownReceipts = fees.filter((f) => f.studentId === linkedStudent.id);
-    const feeSummary = calculateStudentFeeSummary(linkedStudent, ownReceipts, settings);
 
     return {
       student: linkedStudent,
@@ -281,9 +276,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       attendanceRate,
       ownResults,
       latestResult,
-      feeSummary,
     };
-  }, [attendance, effectiveRole, fees, linkedStudent, results, settings]);
+  }, [attendance, effectiveRole, linkedStudent, results, settings]);
 
   const localizeNoticeCategory = (cat: string) => {
     const map: Record<string, string> = {
@@ -452,6 +446,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       >
         {renderPullRefreshIndicator()}
         <div className="space-y-4">
+        <TodayHolidayBanner onOpenHolidayList={() => onOpenSubPage('govt_holidays')} />
         {/* Personal Student Profile & ID Card (Summary Section Always First) */}
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-3.5">
           <div className="flex items-start justify-between gap-3">
@@ -572,237 +567,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                   : tx(language, 'My Results', 'আমার ফলাফল')}
               </p>
             </button>
-
-            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left">
-              <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                  <CheckCircle2 className="w-5 h-5" />
-                </span>
-                <span className="text-xs text-[#65676B]">
-                  {fmtDigits(studentSelfService.feeSummary.receiptCount, language)}{' '}
-                  {tx(
-                    language,
-                    studentSelfService.feeSummary.receiptCount === 1 ? 'receipt' : 'receipts',
-                    'রসিদ'
-                  )}
-                </span>
-              </div>
-              <p className="text-2xl sm:text-3xl font-extrabold text-emerald-700 font-mono-num mt-3">
-                ৳{fmtDigits(studentSelfService.feeSummary.totalPaid.toLocaleString(), language)}
-              </p>
-              <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
-                {tx(language, 'Paid Fees', 'পরিশোধিত ফি')}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 text-left">
-              <div className="flex items-center justify-between">
-                <span
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    studentSelfService.feeSummary.remainingYearlyBalance > 0
-                      ? 'bg-rose-50 text-[#E41E3F]'
-                      : 'bg-emerald-50 text-emerald-600'
-                  }`}
-                >
-                  <AlertCircle className="w-5 h-5" />
-                </span>
-                <span className="text-xs text-[#65676B] font-mono-num">
-                  {tx(language, 'of', 'মোট')} ৳
-                  {fmtDigits(studentSelfService.feeSummary.yearlyTotal.toLocaleString(), language)}
-                </span>
-              </div>
-              <p
-                className={`text-2xl sm:text-3xl font-extrabold font-mono-num mt-3 ${
-                  studentSelfService.feeSummary.remainingYearlyBalance > 0
-                    ? 'text-[#E41E3F]'
-                    : 'text-emerald-700'
-                }`}
-              >
-                ৳{fmtDigits(studentSelfService.feeSummary.remainingYearlyBalance.toLocaleString(), language)}
-              </p>
-              <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5">
-                {tx(language, 'Annual Due (বকেয়া)', 'বার্ষিক বকেয়া')}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Live Annual Fee Summary Card (Auto-recalculated from Base Monthly Fee - Approved Monthly Discount) */}
-        {studentSelfService && (
-          <div className="rounded-2xl bg-gradient-to-br from-[#1877F2] via-[#1565C0] to-[#0D47A1] text-white p-4 sm:p-5 shadow-sm space-y-3.5">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5 text-white/85 text-[11px] font-bold uppercase tracking-wide">
-                  <Wallet className="w-3.5 h-3.5" />
-                  <span>
-                    {tx(
-                      language,
-                      `Annual Fee Summary (${studentSelfService.feeSummary.educationYear})`,
-                      `বার্ষিক ফি সারসংক্ষেপ (${fmtDigits(studentSelfService.feeSummary.educationYear, 'bn')})`
-                    )}
-                  </span>
-                </div>
-                <p className="text-[11.5px] text-white/85 mt-1 font-mono-num">
-                  {studentSelfService.feeSummary.monthlyDiscountAmount > 0
-                    ? tx(
-                        language,
-                        `Net Monthly: ৳${studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString()}/mo (Base ৳${studentSelfService.feeSummary.classDefaultMonthlyFee.toLocaleString()} − ৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()} discount)`,
-                        `নিট মাসিক: ৳${fmtDigits(studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString(), 'bn')}/মাস (মূল ৳${fmtDigits(studentSelfService.feeSummary.classDefaultMonthlyFee.toLocaleString(), 'bn')} − ৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')} ছাড়)`
-                      )
-                    : tx(
-                        language,
-                        `Monthly Tuition: ৳${studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString()}/mo × 12 months`,
-                        `মাসিক বেতন: ৳${fmtDigits(studentSelfService.feeSummary.applicableMonthlyFee.toLocaleString(), 'bn')}/মাস × ১২ মাস`
-                      )}
-                </p>
-              </div>
-            </div>
-
-            {studentSelfService.feeSummary.monthlyDiscountAmount > 0 && (
-              <div className="rounded-xl bg-white/15 border border-white/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-bold text-[#FFE082]">
-                  <Tag className="w-3.5 h-3.5 shrink-0" />
-                  {studentSelfService.feeSummary.monthlyDiscountType === 'percent'
-                    ? tx(
-                        language,
-                        `Headteacher Monthly Discount: ${studentSelfService.feeSummary.monthlyDiscountValue}% (−৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()}/mo)`,
-                        `প্রধান শিক্ষক অনুমোদিত ডিসকাউন্ট: ${fmtDigits(studentSelfService.feeSummary.monthlyDiscountValue, 'bn')}% (−৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')}/মাস)`
-                      )
-                    : tx(
-                        language,
-                        `Headteacher Monthly Discount: −৳${studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString()}/mo (Saves ৳${studentSelfService.feeSummary.annualDiscountTotal.toLocaleString()}/yr)`,
-                        `প্রধান শিক্ষক অনুমোদিত ডিসকাউন্ট: −৳${fmtDigits(studentSelfService.feeSummary.monthlyDiscountAmount.toLocaleString(), 'bn')}/মাস (বার্ষিক সাশ্রয় ৳${fmtDigits(studentSelfService.feeSummary.annualDiscountTotal.toLocaleString(), 'bn')})`
-                      )}
-                </span>
-                {studentSelfService.feeSummary.monthlyDiscountNote && (
-                  <span className="text-[11px] text-white/90">
-                    {studentSelfService.feeSummary.monthlyDiscountNote}
-                  </span>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
-                <p className="text-[10.5px] font-semibold text-white/80">
-                  {tx(language, 'Total Payable (Annual)', 'মোট প্রদেয় (বার্ষিক)')}
-                </p>
-                <p className="text-base sm:text-xl font-extrabold font-mono-num text-white mt-0.5">
-                  ৳{fmtDigits(studentSelfService.feeSummary.yearlyTotal.toLocaleString(), language)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
-                <p className="text-[10.5px] font-semibold text-white/80">
-                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
-                </p>
-                <p className="text-base sm:text-xl font-extrabold font-mono-num text-[#B9F6CA] mt-0.5">
-                  ৳{fmtDigits(studentSelfService.feeSummary.totalPaid.toLocaleString(), language)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-white/15 backdrop-blur-sm p-2.5 sm:p-3">
-                <p className="text-[10.5px] font-semibold text-white/80">
-                  {tx(language, 'Total Due (বকেয়া)', 'মোট বকেয়া')}
-                </p>
-                <p className="text-base sm:text-xl font-extrabold font-mono-num text-[#FFE082] mt-0.5">
-                  ৳{fmtDigits(studentSelfService.feeSummary.remainingYearlyBalance.toLocaleString(), language)}
-                </p>
-              </div>
-            </div>
-
-            {/* Automatic Monthly Accrued Balance Status (Due / Paid Clear / Advance) */}
-            <div
-              className={`rounded-xl px-3 py-2.5 border flex flex-wrap items-center justify-between gap-2 ${
-                studentSelfService.feeSummary.balanceStatus === 'due'
-                  ? 'bg-rose-500/25 border-rose-300/50'
-                  : studentSelfService.feeSummary.balanceStatus === 'advance'
-                    ? 'bg-sky-400/25 border-sky-200/50'
-                    : 'bg-emerald-500/25 border-emerald-300/50'
-              }`}
-            >
-              <div className="text-[11.5px] text-white/95">
-                <span className="font-bold">
-                  {tx(
-                    language,
-                    `Accrued Payable (${fmtDigits(studentSelfService.feeSummary.elapsedMonths, language)} mo):`,
-                    `চলতি মাস পর্যন্ত প্রদেয় (${fmtDigits(studentSelfService.feeSummary.elapsedMonths, 'bn')} মাস):`
-                  )}
-                </span>{' '}
-                <span className="font-extrabold font-mono-num">
-                  ৳{fmtDigits(Math.round(studentSelfService.feeSummary.accruedPayable).toLocaleString(), language)}
-                </span>
-                {studentSelfService.feeSummary.balanceStatus === 'advance' && (
-                  <span className="block text-[10.5px] text-sky-100 mt-0.5">
-                    {tx(
-                      language,
-                      'Advance automatically carries forward to cover upcoming months.',
-                      'অগ্রিম জমা টাকা পরবর্তী মাসগুলোর ফি হিসেবে স্বয়ংক্রিয়ভাবে সমন্বয় হবে।'
-                    )}
-                  </span>
-                )}
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-lg text-xs font-extrabold shadow-sm ${
-                  studentSelfService.feeSummary.balanceStatus === 'due'
-                    ? 'bg-rose-600 text-white'
-                    : studentSelfService.feeSummary.balanceStatus === 'advance'
-                      ? 'bg-sky-500 text-white'
-                      : 'bg-emerald-500 text-white'
-                }`}
-              >
-                {studentSelfService.feeSummary.balanceStatus === 'due'
-                  ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
-                      Math.round(studentSelfService.feeSummary.accruedDueAmount).toLocaleString(),
-                      language
-                    )}`
-                  : studentSelfService.feeSummary.balanceStatus === 'advance'
-                    ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                        Math.round(studentSelfService.feeSummary.advanceAmount).toLocaleString(),
-                        language
-                      )}`
-                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* Dedicated "My Fee" Quick Breakdown Card */}
-        {studentSelfService && (
-          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2">
-                <Banknote className="w-4 h-4 text-emerald-600" />
-                {tx(language, 'My Fee Breakdown', 'আমার ফি বিবরণী')}
-              </h3>
-            </div>
-            <div className="divide-y divide-[#E4E6EB]">
-              {studentSelfService.feeSummary.items.map((item) => (
-                <div
-                  key={item.id}
-                  className="px-4 py-3 flex items-center justify-between gap-3 text-xs"
-                >
-                  <div>
-                    <p className="font-bold text-[#050505]">{item.label}</p>
-                    <p className="text-[#65676B]">{item.detail}</p>
-                  </div>
-                  <div className="text-right font-mono-num">
-                    <p className="text-emerald-700 font-semibold">
-                      {tx(language, 'Paid:', 'পরিশোধ:')} ৳
-                      {fmtDigits(item.paid.toLocaleString(), language)}
-                    </p>
-                    <p
-                      className={
-                        item.due > 0
-                          ? 'text-[#E41E3F] font-bold'
-                          : 'text-emerald-700 font-semibold'
-                      }
-                    >
-                      {tx(language, 'Due:', 'বকেয়া:')} ৳
-                      {fmtDigits(item.due.toLocaleString(), language)}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
         )}
 
@@ -850,6 +614,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     >
       {renderPullRefreshIndicator()}
       <div className="space-y-4">
+      <TodayHolidayBanner onOpenHolidayList={() => onOpenSubPage('govt_holidays')} />
       {/* Clean 2x2 KPI Summary Grid (Always First on Home Dashboard) */}
       <div className="grid grid-cols-2 gap-3">
         <button

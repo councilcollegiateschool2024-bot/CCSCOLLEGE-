@@ -24,6 +24,7 @@ import {
 import { useSchool } from '../context/SchoolContext';
 import {
   createEmptyAddress,
+  formatStructuredAddress,
   hasAddressData,
   normalizeStructuredAddress,
 } from '../lib/bdLocations';
@@ -39,9 +40,17 @@ import {
 import {
   COUNTRY_CODES,
   type StructuredAddress,
+  type TeacherClassSubjectAssignment,
 } from '../types';
 import { AddressFieldsGroup } from './AddressFieldsGroup';
+import {
+  AssignedClassSubjectsEditor,
+  deriveClassesAndSubjects,
+  hydrateClassSubjectRows,
+  sanitizeClassSubjectAssignments,
+} from './AssignedClassSubjectsEditor';
 import { ChangePasswordSection } from './ChangePasswordSection';
+import { detectHasOtherGuardian, OtherGuardianFields } from './OtherGuardianFields';
 import { SignaturePad } from './SignaturePad';
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
@@ -71,6 +80,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     linkedStudent,
     staff,
     settings,
+    markSystem,
     updateOwnProfile,
     pushToast,
   } = useSchool();
@@ -104,10 +114,19 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
 
   // Shared fields
   const [fullName, setFullName] = useState('');
+  const [fullNameBn, setFullNameBn] = useState('');
+  const [fatherName, setFatherName] = useState('');
+  const [fatherNameBn, setFatherNameBn] = useState('');
+  const [motherName, setMotherName] = useState('');
+  const [motherNameBn, setMotherNameBn] = useState('');
+  const [hasOtherGuardian, setHasOtherGuardian] = useState(false);
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianNameBn, setGuardianNameBn] = useState('');
+  const [guardianRelation, setGuardianRelation] = useState('');
+  const [guardianError, setGuardianError] = useState('');
   const [phoneCode, setPhoneCode] = useState('+880');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [bloodGroup, setBloodGroup] = useState('');
-  const [addressText, setAddressText] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [presentAddress, setPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
@@ -115,15 +134,15 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
   const [sameAsPresentAddress, setSameAsPresentAddress] = useState(false);
 
   // Student-only fields
-  const [fatherName, setFatherName] = useState('');
-  const [motherName, setMotherName] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [gender, setGender] = useState('');
 
   // Teacher / Headteacher / Admin fields (NO Designation!)
   const [email, setEmail] = useState('');
   const [qualification, setQualification] = useState('');
-  const [subjectsText, setSubjectsText] = useState('');
+  const [assignedClassSubjects, setAssignedClassSubjects] = useState<TeacherClassSubjectAssignment[]>([
+    { className: '', subjectName: '' },
+  ]);
   const [nidNumber, setNidNumber] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
@@ -142,28 +161,53 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
           : '';
 
     setFullName(currentProfile.fullName || linkedStudent?.fullName || authUser?.displayName || '');
+    setFullNameBn(currentProfile.fullNameBn || linkedStudent?.fullNameBn || linkedStaff?.fullNameBn || '');
+    const initFather = currentProfile.fatherName || linkedStudent?.fatherName || linkedStaff?.fatherName || '';
+    const initFatherBn = currentProfile.fatherNameBn || linkedStudent?.fatherNameBn || linkedStaff?.fatherNameBn || '';
+    const initMother = currentProfile.motherName || linkedStudent?.motherName || linkedStaff?.motherName || '';
+    const initMotherBn = currentProfile.motherNameBn || linkedStudent?.motherNameBn || linkedStaff?.motherNameBn || '';
+    const initGuardianName =
+      currentProfile.guardianName || linkedStudent?.guardianName || linkedStaff?.guardianName || '';
+    const initGuardianNameBn =
+      currentProfile.guardianNameBn || linkedStudent?.guardianNameBn || linkedStaff?.guardianNameBn || '';
+    const initGuardianType =
+      currentProfile.guardianType || linkedStudent?.guardianType || linkedStaff?.guardianType || '';
+    const initGuardianRelation =
+      currentProfile.guardianRelation || linkedStudent?.guardianRelation || linkedStaff?.guardianRelation || '';
+    const initialHasOther = detectHasOtherGuardian({
+      guardianType: initGuardianType,
+      guardianName: initGuardianName,
+      guardianNameBn: initGuardianNameBn,
+      fatherName: initFather,
+    });
+
+    setFatherName(initFather);
+    setFatherNameBn(initFatherBn);
+    setMotherName(initMother);
+    setMotherNameBn(initMotherBn);
+    setHasOtherGuardian(initialHasOther);
+    setGuardianName(initialHasOther ? initGuardianName : '');
+    setGuardianNameBn(initialHasOther ? initGuardianNameBn : '');
+    setGuardianRelation(initialHasOther ? initGuardianRelation : '');
+    setGuardianError('');
+
     setPhoneCode(currentProfile.phoneCode || linkedStudent?.phoneCode || linkedStaff?.phoneCode || '+880');
     setPhoneNumber(currentProfile.phoneNumber || linkedStudent?.phoneNumber || linkedStaff?.phoneNumber || '');
     setBloodGroup(currentProfile.bloodGroup || linkedStudent?.bloodGroup || linkedStaff?.bloodGroup || '');
-    setAddressText(
-      currentProfile.address || linkedStudent?.address || linkedStaff?.address || DEFAULT_SCHOOL_ADDRESS
-    );
     setAvatarUrl(currentProfile.avatarUrl || linkedStudent?.avatarUrl || linkedStaff?.avatarUrl || '');
 
     // Student fields
-    setFatherName(currentProfile.fatherName || linkedStudent?.fatherName || '');
-    setMotherName(currentProfile.motherName || linkedStudent?.motherName || '');
     setDateOfBirth(currentProfile.dateOfBirth || linkedStudent?.dateOfBirth || '');
     setGender(currentProfile.gender || linkedStudent?.gender || '');
 
     // Teacher / Headteacher / Admin fields
     setEmail(rawEmail);
     setQualification(currentProfile.qualification || linkedStaff?.qualification || '');
-    setSubjectsText(
-      (currentProfile.subjects?.length
-        ? currentProfile.subjects
-        : linkedStaff?.subjects || []
-      ).join(', ')
+    setAssignedClassSubjects(
+      hydrateClassSubjectRows(
+        currentProfile.assignedClassSubjects,
+        linkedStaff?.assignedClassSubjects
+      )
     );
     setNidNumber(currentProfile.nidNumber || linkedStaff?.nidNumber || '');
     setJoiningDate(currentProfile.joiningDate || linkedStaff?.joiningDate || '');
@@ -237,6 +281,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     e.preventDefault();
     setSaveErrorMsg('');
     setSaveSuccessMsg('');
+    setGuardianError('');
 
     const trimmedName = formatTitleCaseName(fullName);
     if (!isValidEnglishName(trimmedName)) {
@@ -249,6 +294,20 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       return;
     }
 
+    const normalizedFather = formatTitleCaseName(fatherName);
+    const normalizedMother = formatTitleCaseName(motherName);
+    const normalizedGuardian = hasOtherGuardian ? formatTitleCaseName(guardianName) : '';
+    const cleanedGuardianBn = hasOtherGuardian ? guardianNameBn.trim() : '';
+    const cleanedGuardianRelation = hasOtherGuardian ? guardianRelation.trim() : '';
+
+    if (hasOtherGuardian && !normalizedGuardian) {
+      const msg = "Please enter the Other Guardian's name";
+      setGuardianError(msg);
+      setSaveErrorMsg(msg);
+      pushToast('error', msg);
+      return;
+    }
+
     const trimmedEmail = email.trim();
     if (!isStudentAccount && trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       const msg = tx(language, 'Please enter a valid email address.', 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।');
@@ -257,23 +316,45 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     }
 
     setSaving(true);
-    const subjects = subjectsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 10);
+    const cleanedAssignments = sanitizeClassSubjectAssignments(assignedClassSubjects);
+    const { assignedClasses: derivedClasses, subjects: derivedSubjects } =
+      deriveClassesAndSubjects(cleanedAssignments);
     const resolvedPermanent = sameAsPresentAddress ? presentAddress : permanentAddress;
+    const resolvedAddressString =
+      formatStructuredAddress(presentAddress) ||
+      currentProfile?.address ||
+      linkedStudent?.address ||
+      linkedStaff?.address ||
+      DEFAULT_SCHOOL_ADDRESS;
+
+    const resolvedGuardianPayload = hasOtherGuardian
+      ? {
+          guardianType: 'other' as const,
+          guardianName: normalizedGuardian,
+          guardianNameBn: cleanedGuardianBn,
+          guardianRelation: cleanedGuardianRelation,
+        }
+      : {
+          guardianType: '' as const,
+          guardianName: isStudentAccount ? normalizedFather || trimmedName : '',
+          guardianNameBn: '',
+          guardianRelation: '',
+        };
 
     try {
       if (isStudentAccount) {
         await updateOwnProfile({
           fullName: trimmedName,
-          fatherName: formatTitleCaseName(fatherName),
-          motherName: formatTitleCaseName(motherName),
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
           dateOfBirth: dateOfBirth.trim(),
           gender: gender.trim(),
           bloodGroup: bloodGroup.trim(),
-          address: addressText.trim() || DEFAULT_SCHOOL_ADDRESS,
+          address: resolvedAddressString,
           avatarUrl,
           phoneCode,
           phoneNumber,
@@ -284,13 +365,21 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       } else {
         await updateOwnProfile({
           fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
           ...(trimmedEmail ? { email: trimmedEmail } : {}),
           qualification: qualification.trim(),
-          subjects,
+          assignedClassSubjects: cleanedAssignments,
+          assignedClasses: derivedClasses,
+          subjects: derivedSubjects,
           nidNumber: nidNumber.trim(),
           joiningDate: joiningDate.trim(),
           bloodGroup: bloodGroup.trim(),
-          address: addressText.trim() || DEFAULT_SCHOOL_ADDRESS,
+          address: resolvedAddressString,
           avatarUrl,
           phoneCode,
           phoneNumber,
@@ -517,9 +606,9 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
               </h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+                <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                    Name (English) <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
@@ -530,7 +619,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder={tx(language, 'e.g., Md. Tanvir Ahmed', 'যেমন: Md. Tanvir Ahmed')}
+                    placeholder="e.g., Md. Rahim Uddin"
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -546,7 +635,21 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
 
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Father's Name", 'পিতার নাম')}
+                    নাম (বাংলায় / Bangla Name)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fullNameBn}
+                    onChange={(e) => setFullNameBn(e.target.value)}
+                    placeholder="যেমন: মোঃ রহিম উদ্দিন"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Father&apos;s Name (English)
                   </label>
                   <input
                     type="text"
@@ -556,14 +659,47 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
-                    placeholder={tx(language, "Enter father's name", 'পিতার নাম লিখুন')}
+                    placeholder="e.g., Md. Abdul Karim"
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
 
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Mother's Name", 'মাতার নাম')}
+                    পিতার নাম (বাংলায় / Father&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fatherNameBn}
+                    onChange={(e) => setFatherNameBn(e.target.value)}
+                    placeholder="যেমন: মোঃ আব্দুল করিম"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <OtherGuardianFields
+                  idPrefix="settings-student-guardian"
+                  checked={hasOtherGuardian}
+                  onCheckedChange={(next) => {
+                    setHasOtherGuardian(next);
+                    if (!next) setGuardianError('');
+                  }}
+                  guardianName={guardianName}
+                  onGuardianNameChange={(val) => {
+                    setGuardianName(val);
+                    if (guardianError) setGuardianError('');
+                  }}
+                  guardianNameBn={guardianNameBn}
+                  onGuardianNameBnChange={setGuardianNameBn}
+                  guardianRelation={guardianRelation}
+                  onGuardianRelationChange={setGuardianRelation}
+                  error={guardianError}
+                />
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Mother&apos;s Name (English)
                   </label>
                   <input
                     type="text"
@@ -573,7 +709,21 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
-                    placeholder={tx(language, "Enter mother's name", 'মাতার নাম লিখুন')}
+                    placeholder="e.g., Mst. Fatema Begum"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    মাতার নাম (বাংলায় / Mother&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={motherNameBn}
+                    onChange={(e) => setMotherNameBn(e.target.value)}
+                    placeholder="যেমন: মোছাঃ ফাতেমা বেগম"
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -637,9 +787,9 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
               </h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+                <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                    Name (English) <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
@@ -650,7 +800,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder={tx(language, 'e.g., Md. Sohel Rana', 'যেমন: Md. Sohel Rana')}
+                    placeholder="e.g., Md. Sohel Rana"
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -662,6 +812,101 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       {tx(language, 'Use English letters (A-Z) only.', 'শুধুমাত্র ইংরেজি অক্ষর (A-Z) ব্যবহার করুন।')}
                     </p>
                   )}
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    নাম (বাংলায় / Bangla Name)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fullNameBn}
+                    onChange={(e) => setFullNameBn(e.target.value)}
+                    placeholder="যেমন: মোঃ সোহেল রানা"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Father&apos;s Name (English)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={fatherName}
+                    onChange={(e) =>
+                      setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
+                    placeholder="e.g., Md. Abdul Karim"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    পিতার নাম (বাংলায় / Father&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fatherNameBn}
+                    onChange={(e) => setFatherNameBn(e.target.value)}
+                    placeholder="যেমন: মোঃ আব্দুল করিম"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <OtherGuardianFields
+                  idPrefix="settings-faculty-guardian"
+                  checked={hasOtherGuardian}
+                  onCheckedChange={(next) => {
+                    setHasOtherGuardian(next);
+                    if (!next) setGuardianError('');
+                  }}
+                  guardianName={guardianName}
+                  onGuardianNameChange={(val) => {
+                    setGuardianName(val);
+                    if (guardianError) setGuardianError('');
+                  }}
+                  guardianNameBn={guardianNameBn}
+                  onGuardianNameBnChange={setGuardianNameBn}
+                  guardianRelation={guardianRelation}
+                  onGuardianRelationChange={setGuardianRelation}
+                  error={guardianError}
+                />
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Mother&apos;s Name (English)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={motherName}
+                    onChange={(e) =>
+                      setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
+                    placeholder="e.g., Mst. Fatema Begum"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    মাতার নাম (বাংলায় / Mother&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={motherNameBn}
+                    onChange={(e) => setMotherNameBn(e.target.value)}
+                    placeholder="যেমন: মোছাঃ ফাতেমা বেগম"
+                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
                 </div>
 
                 <div>
@@ -713,21 +958,12 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                   />
                 </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
-                    <BookOpen className="w-3.5 h-3.5 text-[#1877F2]" />
-                    {tx(language, 'Subject Specialty (optional)', 'বিষয় দক্ষতা (ঐচ্ছিক)')}
-                  </label>
-                  <input
-                    type="text"
-                    value={subjectsText}
-                    onChange={(e) => setSubjectsText(e.target.value)}
-                    placeholder={tx(
-                      language,
-                      'e.g., English, Mathematics, Science',
-                      'যেমন: ইংরেজি, গণিত, বিজ্ঞান'
-                    )}
-                    className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                <div className="sm:col-span-2">
+                  <AssignedClassSubjectsEditor
+                    rows={assignedClassSubjects}
+                    onChange={setAssignedClassSubjects}
+                    markSystem={markSystem}
+                    language={language}
                   />
                 </div>
 
@@ -802,23 +1038,8 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-4 space-y-3">
             <h4 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-[#1877F2]" />
-              {isStudentAccount
-                ? tx(language, 'Present / Permanent Address', 'বর্তমান / স্থায়ী ঠিকানা')
-                : tx(language, 'Address', 'ঠিকানা')}
+              {tx(language, 'Present & Permanent Address', 'বর্তমান ও স্থায়ী ঠিকানা')}
             </h4>
-            <div>
-              <label className="text-xs font-semibold text-[#65676B]">
-                {tx(language, 'Street / Village Address', 'গ্রাম / মহল্লা / ঠিকানা')}
-              </label>
-              <input
-                type="text"
-                maxLength={320}
-                value={addressText}
-                onChange={(e) => setAddressText(e.target.value)}
-                placeholder={DEFAULT_SCHOOL_ADDRESS}
-                className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-              />
-            </div>
             <AddressFieldsGroup
               presentAddress={presentAddress}
               permanentAddress={permanentAddress}

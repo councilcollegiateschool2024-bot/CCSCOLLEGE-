@@ -469,16 +469,20 @@ export async function renderAdmissionFormA4(
   ctx.fillText(schoolNameBn, centerX, y + 42, centerMaxW);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '500 14px "DM Sans", "Noto Sans Bengali", sans-serif';
-  ctx.fillText(schoolAddress, centerX, y + 76, centerMaxW);
+  ctx.font = '600 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
+  ctx.fillText(
+    `${schoolAddress}  |  ESTD-${establishedYear}`,
+    centerX,
+    y + 76,
+    centerMaxW
+  );
 
   const codeParts: string[] = [];
-  if (establishedYear) codeParts.push(`ESTD-${establishedYear}`);
   if (schoolCode) codeParts.push(`School Code: ${schoolCode}`);
-  if (emisCode) codeParts.push(`EMIS: ${emisCode}`);
+  if (emisCode) codeParts.push(`EMIS Code: ${emisCode}`);
   if (codeParts.length > 0) {
     ctx.fillStyle = '#0B3B8C';
-    ctx.font = '600 13px "DM Sans", sans-serif';
+    ctx.font = '700 13px "DM Sans", sans-serif';
     ctx.fillText(codeParts.join('  •  '), centerX, y + 99, centerMaxW);
   }
 
@@ -517,7 +521,11 @@ export async function renderAdmissionFormA4(
   ctx.textBaseline = 'middle';
   ctx.fillText(`Form / Ref ID: ${appIdText}`, contentX + 14, y + 17);
   ctx.textAlign = 'center';
-  ctx.fillText(`Applying Class: ${safeVal(data.appliedClass)}   |   Session: ${sessionText}`, contentX + contentW / 2, y + 17);
+  ctx.fillText(
+    `Class: ${safeVal(data.appliedClass)}   |   Education Year / Session: ${sessionText}`,
+    contentX + contentW / 2,
+    y + 17
+  );
   ctx.textAlign = 'right';
   ctx.fillText(`Date: ${appDateText}`, contentX + contentW - 14, y + 17);
 
@@ -536,7 +544,10 @@ export async function renderAdmissionFormA4(
     ],
     [
       { label: 'Applying Class / ভর্তির শ্রেণি', value: safeVal(data.appliedClass), boldValue: true, valueColor: '#0B3B8C' },
-      { label: 'Birth Certificate Number / জন্ম নিবন্ধন নম্বর', value: safeVal(data.birthCertificateNo) },
+      { label: 'Education Year / Session (শিক্ষাবর্ষ / সেশন)', value: sessionText, boldValue: true, valueColor: '#0B3B8C' },
+    ],
+    [
+      { label: 'Birth Certificate Number / জন্ম নিবন্ধন নম্বর', value: safeVal(data.birthCertificateNo), colSpan: 2 },
     ],
   ]);
 

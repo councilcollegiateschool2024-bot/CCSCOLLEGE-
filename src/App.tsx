@@ -85,6 +85,7 @@ import {
   COUNTRY_CODES,
   type SubPageId,
   type TabId,
+  type TeacherClassSubjectAssignment,
 } from './types';
 import { EntityProfileModal } from './components/EntityProfileModal';
 import { MarksheetVerifyView } from './components/MarksheetVerifyView';
@@ -98,6 +99,12 @@ import {
   type ParsedPrintDocRoute,
 } from './lib/printDocRoute';
 import { OfficialSchoolProfileCard } from './components/OfficialSchoolProfileCard';
+import { GovernmentLeaveListSection } from './components/GovernmentLeaveListSection';
+import {
+  AssignedClassSubjectsEditor,
+  deriveClassesAndSubjects,
+  sanitizeClassSubjectAssignments,
+} from './components/AssignedClassSubjectsEditor';
 
 const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
   profile: 'My Profile',
@@ -112,6 +119,7 @@ const SUBPAGE_TITLES_EN: Record<SubPageId, string> = {
   qr_scanner: 'QR Scanner & ID',
   certificates: 'Certificates',
   leaves: 'Leave Management',
+  govt_holidays: 'Government Holiday List',
 };
 
 const SUBPAGE_TITLES_BN: Record<SubPageId, string> = {
@@ -127,6 +135,7 @@ const SUBPAGE_TITLES_BN: Record<SubPageId, string> = {
   qr_scanner: 'QR স্ক্যানার ও আইডি',
   certificates: 'সনদপত্র',
   leaves: 'ছুটি ব্যবস্থাপনা',
+  govt_holidays: 'সরকারি ছুটির তালিকা',
 };
 
 const PortalShell: React.FC = () => {
@@ -143,6 +152,7 @@ const PortalShell: React.FC = () => {
     language,
     setLanguage,
     settings,
+    markSystem,
     schoolLogoUrl,
     staff,
     notifications,
@@ -170,6 +180,7 @@ const PortalShell: React.FC = () => {
   const [studentsClassNonce, setStudentsClassNonce] = useState(0);
   const [openPasswordSettingsNonce, setOpenPasswordSettingsNonce] = useState(0);
   const [openPersonalInfoNonce, setOpenPersonalInfoNonce] = useState(0);
+  const [menuSettingsOpen, setMenuSettingsOpen] = useState(false);
   const [showCloudRestoreBox, setShowCloudRestoreBox] = useState(false);
   const [cloudRestoreUrlInput, setCloudRestoreUrlInput] = useState<string>(
     () => resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl)
@@ -186,6 +197,9 @@ const PortalShell: React.FC = () => {
   const [registerAccountType, setRegisterAccountType] = useState<
     'student' | 'teacher' | 'headteacher' | 'admin'
   >('student');
+  const [registerClassSubjects, setRegisterClassSubjects] = useState<
+    TeacherClassSubjectAssignment[]
+  >([{ className: '', subjectName: '' }]);
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
@@ -426,16 +440,30 @@ const PortalShell: React.FC = () => {
       return;
     }
     try {
+      const isTeachingRegisterRole =
+        registerAccountType === 'teacher' || registerAccountType === 'headteacher';
+      const cleanedClassSubjects = isTeachingRegisterRole
+        ? sanitizeClassSubjectAssignments(registerClassSubjects)
+        : [];
+      const derivedTeaching = deriveClassesAndSubjects(cleanedClassSubjects);
       const result = await registerWithMobile({
         fullName: toTitleCase(fullName),
         phoneCode,
         phoneNumber,
         password,
         role: registerAccountType,
+        ...(isTeachingRegisterRole && cleanedClassSubjects.length > 0
+          ? {
+              assignedClassSubjects: cleanedClassSubjects,
+              assignedClasses: derivedTeaching.assignedClasses,
+              subjects: derivedTeaching.subjects,
+            }
+          : {}),
       });
       setPassword('');
       setConfirmPassword('');
       setFullName('');
+      setRegisterClassSubjects([{ className: '', subjectName: '' }]);
       if (result.pendingApproval) {
         setAuthSuccess(result.message);
         setAuthMode('login');
@@ -990,6 +1018,17 @@ const PortalShell: React.FC = () => {
                       </p>
                     )}
                   </div>
+
+                  {(registerAccountType === 'teacher' ||
+                    registerAccountType === 'headteacher') && (
+                    <AssignedClassSubjectsEditor
+                      rows={registerClassSubjects}
+                      onChange={setRegisterClassSubjects}
+                      markSystem={markSystem}
+                      language={language}
+                      compact
+                    />
+                  )}
                 </>
               )}
 
@@ -1378,6 +1417,8 @@ const PortalShell: React.FC = () => {
         return <CertificatesPage />;
       case 'leaves':
         return <LeavesPage />;
+      case 'govt_holidays':
+        return <GovernmentLeaveListSection />;
     }
   };
 
@@ -1410,6 +1451,7 @@ const PortalShell: React.FC = () => {
     },
     { id: 'certificates', label: tx(language, 'Certificates', 'সনদপত্র'), icon: <Award className="w-5 h-5 text-orange-600" /> },
     { id: 'leaves', label: tx(language, 'Leave Management', 'ছুটি ব্যবস্থাপনা'), icon: <CalendarClock className="w-5 h-5 text-pink-600" /> },
+    { id: 'govt_holidays', label: tx(language, 'Gov. Holidays', 'সরকারি ছুটি'), icon: <CalendarDays className="w-5 h-5 text-emerald-600" /> },
     {
       id: 'economic_account',
       label: tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব'),
@@ -1429,9 +1471,11 @@ const PortalShell: React.FC = () => {
     return language === 'bn' ? SUBPAGE_TITLES_BN[page] : SUBPAGE_TITLES_EN[page];
   };
 
+  const isFullPageSettings = !activeSubPage && activeTab === 'menu' && menuSettingsOpen;
+
   return (
     <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col">
-      {activeSubPage ? (
+      {isFullPageSettings ? null : activeSubPage ? (
         <header className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)] px-3 sm:px-5">
           <div className="max-w-7xl w-full mx-auto h-14 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1670,16 +1714,24 @@ const PortalShell: React.FC = () => {
       {/* ====================================================================
           MAIN CONTENT WORKSPACE (Mobile-first + Full 1440px Desktop Presence)
          ==================================================================== */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-[120px]">
+      <main
+        className={
+          isFullPageSettings
+            ? 'flex-1 w-full min-w-0'
+            : 'flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-[120px]'
+        }
+      >
         <div
           className={
-            activeSubPage
-              ? 'max-w-4xl mx-auto w-full min-w-0'
-              : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start w-full min-w-0'
+            isFullPageSettings
+              ? 'w-full min-w-0'
+              : activeSubPage
+                ? 'max-w-4xl mx-auto w-full min-w-0'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start w-full min-w-0'
           }
         >
           {/* Left Desktop Rail (Facebook-style left sidebar on >= 1024px for primary tabs) */}
-          {!activeSubPage && (
+          {!activeSubPage && !isFullPageSettings && (
             <aside className="no-print hidden lg:block lg:col-span-3 sticky top-[72px] space-y-1">
               <button
                 type="button"
@@ -1727,7 +1779,13 @@ const PortalShell: React.FC = () => {
           )}
 
           {/* Primary Center Column */}
-          <div className={activeSubPage ? 'w-full min-w-0' : 'lg:col-span-6 w-full min-w-0'}>
+          <div
+            className={
+              activeSubPage || isFullPageSettings
+                ? 'w-full min-w-0'
+                : 'lg:col-span-6 w-full min-w-0'
+            }
+          >
             {activeSubPage ? (
               renderSubPage(activeSubPage)
             ) : activeTab === 'home' ? (
@@ -1755,12 +1813,17 @@ const PortalShell: React.FC = () => {
                 onOpenSubPage={handleOpenSubPage}
                 openChangePasswordNonce={openPasswordSettingsNonce}
                 openPersonalInfoNonce={openPersonalInfoNonce}
+                onConsumeSettingsJump={() => {
+                  setOpenPasswordSettingsNonce(0);
+                  setOpenPersonalInfoNonce(0);
+                }}
+                onSettingsActiveChange={setMenuSettingsOpen}
               />
             )}
           </div>
 
           {/* Right Desktop Rail (Institutional Quick Glance on >= 1024px) */}
-          {!activeSubPage && (
+          {!activeSubPage && !isFullPageSettings && (
             <aside className="no-print hidden lg:block lg:col-span-3 sticky top-[72px] space-y-3">
               <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-3">
                 <div className="flex items-center gap-2.5">

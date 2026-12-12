@@ -55,11 +55,20 @@ import {
   type IdentityDocType,
   type StaffMember,
   type StructuredAddress,
+  type TeacherClassSubjectAssignment,
   type UploadedDocumentFile,
 } from '../../types';
 import { AddressFieldsGroup } from '../AddressFieldsGroup';
+import {
+  AssignedClassSubjectsDisplay,
+  AssignedClassSubjectsEditor,
+  deriveClassesAndSubjects,
+  hydrateClassSubjectRows,
+  sanitizeClassSubjectAssignments,
+} from '../AssignedClassSubjectsEditor';
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
+import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 import { SignaturePad } from '../SignaturePad';
 
 export const StaffPage: React.FC = () => {
@@ -67,6 +76,7 @@ export const StaffPage: React.FC = () => {
     effectiveRole,
     language,
     settings,
+    markSystem,
     staff,
     users,
     attendance,
@@ -108,11 +118,14 @@ export const StaffPage: React.FC = () => {
     fatherNameBn: '',
     motherName: '',
     motherNameBn: '',
+    hasOtherGuardian: false,
+    guardianName: '',
+    guardianNameBn: '',
+    guardianRelation: '',
     roleType: 'teacher' as StaffMember['roleType'],
     nidNumber: '',
     qualification: '',
-    assignedClassesText: '',
-    subjectsText: '',
+    assignedClassSubjects: [{ className: '', subjectName: '' }] as TeacherClassSubjectAssignment[],
     bio: '',
     avatarUrl: '',
     signatureDataUrl: '',
@@ -130,6 +143,7 @@ export const StaffPage: React.FC = () => {
     academicCertificates: [] as UploadedDocumentFile[],
     trainingCertificates: [] as UploadedDocumentFile[],
   });
+  const [guardianError, setGuardianError] = useState('');
 
   const canManage = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const canRequestDelete = effectiveRole === 'headteacher';
@@ -161,6 +175,10 @@ export const StaffPage: React.FC = () => {
         fatherNameBn: m.fatherNameBn || linked?.fatherNameBn || '',
         motherName: m.motherName || linked?.motherName || '',
         motherNameBn: m.motherNameBn || linked?.motherNameBn || '',
+        guardianName: m.guardianName || linked?.guardianName || '',
+        guardianNameBn: m.guardianNameBn || linked?.guardianNameBn || '',
+        guardianType: m.guardianType || linked?.guardianType || '',
+        guardianRelation: m.guardianRelation || linked?.guardianRelation || '',
         avatarUrl: m.avatarUrl || linked?.avatarUrl || '',
         signatureDataUrl: m.signatureDataUrl || linked?.signatureDataUrl || '',
         presentAddress: m.presentAddress || linked?.presentAddress,
@@ -188,6 +206,10 @@ export const StaffPage: React.FC = () => {
             : linked?.assignedClasses || [],
         subjects:
           m.subjects && m.subjects.length > 0 ? m.subjects : linked?.subjects || [],
+        assignedClassSubjects:
+          m.assignedClassSubjects && m.assignedClassSubjects.length > 0
+            ? m.assignedClassSubjects
+            : linked?.assignedClassSubjects || [],
       };
     });
 
@@ -214,6 +236,7 @@ export const StaffPage: React.FC = () => {
           qualification: u.qualification || '',
           subjects: u.subjects || [],
           assignedClasses: u.assignedClasses || [],
+          assignedClassSubjects: u.assignedClassSubjects || [],
           bio: u.bio || '',
           avatarUrl: u.avatarUrl || '',
           signatureDataUrl: u.signatureDataUrl || '',
@@ -287,11 +310,14 @@ export const StaffPage: React.FC = () => {
       fatherNameBn: '',
       motherName: '',
       motherNameBn: '',
+      hasOtherGuardian: false,
+      guardianName: '',
+      guardianNameBn: '',
+      guardianRelation: '',
       roleType: 'teacher',
       nidNumber: '',
       qualification: '',
-      assignedClassesText: '',
-      subjectsText: '',
+      assignedClassSubjects: [{ className: '', subjectName: '' }],
       bio: '',
       avatarUrl: '',
       signatureDataUrl: '',
@@ -309,6 +335,7 @@ export const StaffPage: React.FC = () => {
       academicCertificates: [],
       trainingCertificates: [],
     });
+    setGuardianError('');
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -360,35 +387,40 @@ export const StaffPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setGuardianError('');
+    const normalizedGuardian = form.hasOtherGuardian ? formatTitleCaseName(form.guardianName) : '';
+    if (form.hasOtherGuardian && !normalizedGuardian) {
+      const msg = "Please enter the Other Guardian's name";
+      setGuardianError(msg);
+      pushToast('error', msg);
+      return;
+    }
     setBusy(true);
-    const subjects = form.subjectsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 10);
-    const assignedClasses = form.assignedClassesText
-      .split(',')
-      .map((c) => c.trim())
-      .filter(Boolean)
-      .slice(0, 15);
+    const cleanedAssignments = sanitizeClassSubjectAssignments(form.assignedClassSubjects);
+    const { assignedClasses, subjects } = deriveClassesAndSubjects(cleanedAssignments);
     const resolvedPermanent = form.sameAsPresentAddress
       ? form.presentAddress
       : form.permanentAddress;
     const formattedAddress = formatStructuredAddress(form.presentAddress);
 
     const payloadBase = {
-      fullName: form.fullName,
+      fullName: formatTitleCaseName(form.fullName),
       fullNameBn: form.fullNameBn.trim(),
-      fatherName: form.fatherName.trim(),
+      fatherName: formatTitleCaseName(form.fatherName),
       fatherNameBn: form.fatherNameBn.trim(),
-      motherName: form.motherName.trim(),
+      motherName: formatTitleCaseName(form.motherName),
       motherNameBn: form.motherNameBn.trim(),
+      guardianName: form.hasOtherGuardian ? normalizedGuardian : '',
+      guardianNameBn: form.hasOtherGuardian ? form.guardianNameBn.trim() : '',
+      guardianType: (form.hasOtherGuardian ? 'other' : '') as '' | 'other',
+      guardianRelation: form.hasOtherGuardian ? form.guardianRelation.trim() : '',
       roleType: form.roleType,
       designation: '',
       nidNumber: form.nidNumber.trim().slice(0, 40),
       qualification: form.qualification,
       subjects,
       assignedClasses,
+      assignedClassSubjects: cleanedAssignments,
       bio: form.bio.trim().slice(0, 500),
       avatarUrl: form.avatarUrl,
       signatureDataUrl: form.signatureDataUrl,
@@ -436,7 +468,9 @@ export const StaffPage: React.FC = () => {
   const handleEdit = (m: StaffMember) => {
     const nextPresent = normalizeStructuredAddress(m.presentAddress);
     const nextSame = Boolean(m.sameAsPresentAddress);
+    const initHasOther = detectHasOtherGuardian(m);
     setEditingId(m.id);
+    setGuardianError('');
     setForm({
       fullName: m.fullName,
       fullNameBn: m.fullNameBn || '',
@@ -444,11 +478,14 @@ export const StaffPage: React.FC = () => {
       fatherNameBn: m.fatherNameBn || '',
       motherName: m.motherName || '',
       motherNameBn: m.motherNameBn || '',
+      hasOtherGuardian: initHasOther,
+      guardianName: initHasOther ? m.guardianName || '' : '',
+      guardianNameBn: initHasOther ? m.guardianNameBn || '' : '',
+      guardianRelation: initHasOther ? m.guardianRelation || '' : '',
       roleType: m.roleType,
       nidNumber: m.nidNumber || '',
       qualification: m.qualification || '',
-      assignedClassesText: (m.assignedClasses || []).join(', '),
-      subjectsText: (m.subjects || []).join(', '),
+      assignedClassSubjects: hydrateClassSubjectRows(m.assignedClassSubjects),
       bio: m.bio || '',
       avatarUrl: m.avatarUrl || '',
       signatureDataUrl: m.signatureDataUrl || '',
@@ -675,6 +712,29 @@ export const StaffPage: React.FC = () => {
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
               />
             </div>
+            <OtherGuardianFields
+              idPrefix="staff-page-guardian"
+              compact
+              checked={form.hasOtherGuardian}
+              onCheckedChange={(checked) => {
+                setForm((p) => ({
+                  ...p,
+                  hasOtherGuardian: checked,
+                  ...(!checked ? { guardianName: '', guardianNameBn: '', guardianRelation: '' } : {}),
+                }));
+                if (!checked) setGuardianError('');
+              }}
+              guardianName={form.guardianName}
+              onGuardianNameChange={(val) => {
+                setForm((p) => ({ ...p, guardianName: val }));
+                if (guardianError) setGuardianError('');
+              }}
+              guardianNameBn={form.guardianNameBn}
+              onGuardianNameBnChange={(val) => setForm((p) => ({ ...p, guardianNameBn: val }))}
+              guardianRelation={form.guardianRelation}
+              onGuardianRelationChange={(val) => setForm((p) => ({ ...p, guardianRelation: val }))}
+              error={guardianError}
+            />
             <div>
               <label className="block text-xs font-semibold text-[#65676B] mb-1">
                 {tx(language, "Mother's Name (in Bangla)", 'মাতার নাম (বাংলায়)')}
@@ -755,36 +815,13 @@ export const StaffPage: React.FC = () => {
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণিসমূহ')}
-              </label>
-              <input
-                type="text"
-                placeholder={tx(
-                  language,
-                  'Optional, e.g. Play, Nursery, One, Five',
-                  'ঐচ্ছিক, যেমন: প্লে, নার্সারি, প্রথম, পঞ্চম'
-                )}
-                value={form.assignedClassesText}
-                onChange={(e) => setForm((p) => ({ ...p, assignedClassesText: e.target.value }))}
-                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
-              />
-            </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                {tx(language, 'Subjects', 'পাঠদানের বিষয়সমূহ')}
-              </label>
-              <input
-                type="text"
-                placeholder={tx(
-                  language,
-                  'Optional, e.g. Bangla, English, Mathematics',
-                  'ঐচ্ছিক, যেমন: বাংলা, ইংরেজি, গণিত'
-                )}
-                value={form.subjectsText}
-                onChange={(e) => setForm((p) => ({ ...p, subjectsText: e.target.value }))}
-                className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
+              <AssignedClassSubjectsEditor
+                rows={form.assignedClassSubjects}
+                onChange={(next) => setForm((p) => ({ ...p, assignedClassSubjects: next }))}
+                markSystem={markSystem}
+                language={language}
+                compact
               />
             </div>
             <div className="sm:col-span-2">
@@ -1201,25 +1238,21 @@ export const StaffPage: React.FC = () => {
                       {m.qualification?.trim() || '—'}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2">
-                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1">
-                      <GraduationCap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
-                    </span>
-                    <p className="font-bold text-[#050505] mt-0.5">
-                      {combinedClasses.length > 0
-                        ? combinedClasses.map((c) => localizeClassName(c, language)).join(', ')
-                        : '—'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2">
-                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1">
+                  <div className="rounded-xl bg-[#F7F8FA] px-3 py-2 sm:col-span-2">
+                    <span className="text-[11px] font-semibold text-[#65676B] flex items-center gap-1 mb-1">
                       <BookOpen className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
-                      {tx(language, 'Subjects Taught', 'পাঠদানের বিষয়সমূহ')}
+                      {tx(language, 'Assigned Classes & Subjects', 'দায়িত্বপ্রাপ্ত শ্রেণি ও বিষয়সমূহ')}
                     </span>
-                    <p className="font-bold text-[#050505] mt-0.5">
-                      {subjectsList.length > 0 ? subjectsList.join(', ') : '—'}
-                    </p>
+                    <AssignedClassSubjectsDisplay
+                      assignments={
+                        m.assignedClassSubjects?.length
+                          ? m.assignedClassSubjects
+                          : linkedUser?.assignedClassSubjects
+                      }
+                      fallbackClasses={combinedClasses}
+                      fallbackSubjects={subjectsList}
+                      language={language}
+                    />
                   </div>
                 </div>
 

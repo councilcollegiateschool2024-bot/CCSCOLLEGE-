@@ -2046,6 +2046,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'qr_scanner',
       'certificates',
       'leaves',
+      'govt_holidays',
     ],
     assistant_headteacher: [
       'notices',
@@ -2058,6 +2059,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'qr_scanner',
       'certificates',
       'leaves',
+      'govt_holidays',
     ],
     admin: [
       'notices',
@@ -2071,6 +2073,7 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'qr_scanner',
       'certificates',
       'leaves',
+      'govt_holidays',
     ],
     teacher: [
       'notices',
@@ -2081,11 +2084,13 @@ export function canAccessShortcut(role: UserRole, shortcutId: string): boolean {
       'exam_routine',
       'results',
       'qr_scanner',
+      'certificates',
       'leaves',
+      'govt_holidays',
     ],
-    staff: ['notices', 'students', 'admit_card', 'exam_routine', 'qr_scanner', 'leaves'],
-    accountant: ['notices', 'students', 'economic_account', 'qr_scanner', 'leaves'],
-    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'certificates'],
+    staff: ['notices', 'students', 'admit_card', 'exam_routine', 'qr_scanner', 'leaves', 'govt_holidays'],
+    accountant: ['notices', 'students', 'qr_scanner', 'leaves', 'govt_holidays'],
+    student: ['notices', 'admission', 'admit_card', 'exam_routine', 'results', 'certificates', 'govt_holidays'],
   };
   return (matrix[role] || []).includes(shortcutId);
 }
@@ -2343,10 +2348,15 @@ export function resolveClassFeeStructure(
 
 export function getEducationYearOptions(
   activeSession?: string,
-  feeStructure?: FeeStructureByYear
+  feeStructure?: FeeStructureByYear,
+  extraYears?: Array<string | undefined | null>
 ): string[] {
   const active = Number(extractEducationYear(activeSession)) || new Date().getFullYear();
   const years = new Set<string>([
+    '2025',
+    '2026',
+    '2027',
+    '2028',
     String(active - 1),
     String(active),
     String(active + 1),
@@ -2358,7 +2368,32 @@ export function getEducationYearOptions(
       if (y) years.add(y);
     }
   }
+  if (Array.isArray(extraYears)) {
+    for (const raw of extraYears) {
+      if (!raw) continue;
+      const y = extractEducationYear(raw);
+      if (y) years.add(y);
+    }
+  }
   return Array.from(years).sort((a, b) => Number(a) - Number(b));
+}
+
+export function getStudentSessionYear(
+  student: Pick<StudentRecord, 'session' | 'admissionYear'>,
+  fallbackSession?: string
+): string {
+  return extractEducationYear(student.session || student.admissionYear || fallbackSession || '2026');
+}
+
+export function isStudentEnrolledInYear(
+  student: Pick<StudentRecord, 'session' | 'admissionYear'>,
+  selectedEducationYear: string,
+  fallbackSession?: string
+): boolean {
+  const target = extractEducationYear(selectedEducationYear);
+  if (!target) return true;
+  const stuYear = getStudentSessionYear(student, fallbackSession);
+  return stuYear === target;
 }
 
 export function getApplicableMonthlyFee(
@@ -2639,19 +2674,36 @@ export function calculateStudentFeeSummary(
     }
   }
 
+  // Never backfill tuition or fees into academic years earlier than the student's enrolled Education Year
+  const studentStartYearRaw = student.admissionYear || student.session;
+  const studentStartYearNum = studentStartYearRaw
+    ? Number(extractEducationYear(studentStartYearRaw)) || 0
+    : 0;
+  const isBeforeEnrollmentYear = studentStartYearNum > 0 && eduYearNum < studentStartYearNum;
+
   const isPastYear = eduYearNum < currentCalYear;
   const isCurrentYear = eduYearNum === currentCalYear;
-  const rawElapsedMonths = isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0;
-  const billableMonthsInYear = isFrozenByLeft
-    ? eduYearNum < frozenLeftYear
+  const rawElapsedMonths = isBeforeEnrollmentYear
+    ? 0
+    : isPastYear
       ? 12
-      : eduYearNum === frozenLeftYear
-        ? frozenLeftMonth
-        : 0
-    : 12;
-  const elapsedMonths = isFrozenByLeft
-    ? Math.min(rawElapsedMonths, billableMonthsInYear)
-    : rawElapsedMonths;
+      : isCurrentYear
+        ? currentCalMonth
+        : 0;
+  const billableMonthsInYear = isBeforeEnrollmentYear
+    ? 0
+    : isFrozenByLeft
+      ? eduYearNum < frozenLeftYear
+        ? 12
+        : eduYearNum === frozenLeftYear
+          ? frozenLeftMonth
+          : 0
+      : 12;
+  const elapsedMonths = isBeforeEnrollmentYear
+    ? 0
+    : isFrozenByLeft
+      ? Math.min(rawElapsedMonths, billableMonthsInYear)
+      : rawElapsedMonths;
   const presentMonthIndex = isFrozenByLeft
     ? Math.max(1, Math.min(12, billableMonthsInYear || 1))
     : isCurrentYear
@@ -2660,6 +2712,7 @@ export function calculateStudentFeeSummary(
         ? 12
         : 1;
   const isAfterLeftYear = isFrozenByLeft && eduYearNum > frozenLeftYear;
+  const isNonBillableYear = isAfterLeftYear || isBeforeEnrollmentYear;
 
   const classFeeStructure = resolveClassFeeStructure(settings, educationYear, student.className);
   const {
@@ -2786,13 +2839,13 @@ export function calculateStudentFeeSummary(
     applicable: applicableAdmissionFee,
     hasCustom: hasCustomAdmissionFee,
   } = getApplicableAdmissionFee(student, settings, educationYear);
-  const isNewAdmission = !isAfterLeftYear && isNewAdmissionForEducationYear(student, educationYear);
+  const isNewAdmission = !isNonBillableYear && isNewAdmissionForEducationYear(student, educationYear);
   const includeAdmissionFee = isNewAdmission;
   const admissionFeeApplied = isNewAdmission ? applicableAdmissionFee : 0;
 
-  // Build 12-month ledger (months strictly after a Left student's leaving month have payable = 0)
+  // Build 12-month ledger (months before enrollment year or after a Left student's leaving month have payable = 0)
   const monthlyLedger: MonthFeeRow[] = CALENDAR_MONTHS.map((m) => {
-    const isMonthFrozen = isFrozenByLeft && m.index > billableMonthsInYear;
+    const isMonthFrozen = isBeforeEnrollmentYear || (isFrozenByLeft && m.index > billableMonthsInYear);
     const payable = isMonthFrozen ? 0 : applicableMonthlyFee;
     const paid = Math.min(payable > 0 ? payable : monthPaidMap[m.index], monthPaidMap[m.index]);
     const due = Math.max(0, payable - paid);
@@ -2838,7 +2891,7 @@ export function calculateStudentFeeSummary(
 
   // Exam fee rows
   const examFeeRows = EXAM_FEE_OPTIONS.map((ex) => {
-    const configured = classFeeStructure.examFees[ex.key];
+    const configured = isNonBillableYear ? 0 : classFeeStructure.examFees[ex.key];
     const paid = examPaidMap[ex.key];
     const payable = Math.max(configured, paid);
     const due = Math.max(0, configured - paid);
@@ -2858,10 +2911,12 @@ export function calculateStudentFeeSummary(
   // Other fee rows (Admission ONLY for New Admission, Session, Others)
   const admissionPayable = isNewAdmission ? Math.max(admissionFeeApplied, paidAdmission) : 0;
   const admissionDue = isNewAdmission ? Math.max(0, admissionFeeApplied - paidAdmission) : 0;
-  const sessionPayable = Math.max(classFeeStructure.sessionFee, paidSession);
-  const sessionDue = Math.max(0, classFeeStructure.sessionFee - paidSession);
-  const othersPayable = Math.max(classFeeStructure.othersFee, paidOthers);
-  const othersDue = Math.max(0, classFeeStructure.othersFee - paidOthers);
+  const configuredSessionFee = isNonBillableYear ? 0 : classFeeStructure.sessionFee;
+  const configuredOthersFee = isNonBillableYear ? 0 : classFeeStructure.othersFee;
+  const sessionPayable = Math.max(configuredSessionFee, paidSession);
+  const sessionDue = Math.max(0, configuredSessionFee - paidSession);
+  const othersPayable = Math.max(configuredOthersFee, paidOthers);
+  const othersDue = Math.max(0, configuredOthersFee - paidOthers);
 
   const otherFeeRows: StudentFeeSummary['otherFeeRows'] = [
     ...(isNewAdmission
@@ -3020,13 +3075,16 @@ export function calculateStudentFeeSummary(
 
   const previousDuesTotal = previousDueItems.reduce((sum, item) => sum + item.due, 0);
 
-  // Full Education Year Total (for Left students, freezes monthly tuition and future exams/fees after Leaving Date)
-  const effectiveExamTotal = EXAM_FEE_OPTIONS.reduce((sum, ex) => {
-    if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
-    return sum + classFeeStructure.examFees[ex.key];
-  }, 0);
-  const effectiveSessionFee = isAfterLeftYear ? 0 : classFeeStructure.sessionFee;
-  const effectiveOthersFee = isAfterLeftYear ? 0 : classFeeStructure.othersFee;
+  // Full Education Year Total (for Left students, freezes monthly tuition and future exams/fees after Leaving Date;
+  // for years earlier than student's enrolled Education Year, billable fees are strictly 0)
+  const effectiveExamTotal = isNonBillableYear
+    ? 0
+    : EXAM_FEE_OPTIONS.reduce((sum, ex) => {
+        if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
+        return sum + classFeeStructure.examFees[ex.key];
+      }, 0);
+  const effectiveSessionFee = isNonBillableYear ? 0 : classFeeStructure.sessionFee;
+  const effectiveOthersFee = isNonBillableYear ? 0 : classFeeStructure.othersFee;
 
   const yearlyTotal =
     admissionFeeApplied +
@@ -3041,20 +3099,22 @@ export function calculateStudentFeeSummary(
   // Automatic Monthly Accrued Payable Engine (Monthly Tuition × elapsed months + arrived one-time/exam/previous dues)
   // For Left students, elapsedMonths and exam schedule are capped at the Leaving Date month so no new dues accrue
   const accruedMonthlyPayable = elapsedMonths * applicableMonthlyFee;
-  const accruedExamPayable = EXAM_FEE_OPTIONS.reduce((sum, ex) => {
-    if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
-    const effectiveMaxMonth = isFrozenByLeft
-      ? Math.min(isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0, billableMonthsInYear)
-      : isPastYear
-        ? 12
-        : isCurrentYear
-          ? currentCalMonth
-          : 0;
-    const isDueBySchedule = effectiveMaxMonth >= ex.dueMonth;
-    return sum + (isDueBySchedule ? classFeeStructure.examFees[ex.key] : 0);
-  }, 0);
+  const accruedExamPayable = isNonBillableYear
+    ? 0
+    : EXAM_FEE_OPTIONS.reduce((sum, ex) => {
+        if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
+        const effectiveMaxMonth = isFrozenByLeft
+          ? Math.min(isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0, billableMonthsInYear)
+          : isPastYear
+            ? 12
+            : isCurrentYear
+              ? currentCalMonth
+              : 0;
+        const isDueBySchedule = effectiveMaxMonth >= ex.dueMonth;
+        return sum + (isDueBySchedule ? classFeeStructure.examFees[ex.key] : 0);
+      }, 0);
   const accruedOneTimePayable =
-    (!isAfterLeftYear && (isPastYear || isCurrentYear)
+    (!isNonBillableYear && (isPastYear || isCurrentYear)
       ? (includeAdmissionFee ? admissionFeeApplied : 0) +
         effectiveSessionFee +
         effectiveOthersFee

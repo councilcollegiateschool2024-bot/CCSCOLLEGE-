@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, Lock, QrCode, UserCheck } from 'lucide-react';
+import { CalendarDays, CalendarRange, Lock, QrCode, UserCheck } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
+import { getSchoolHolidayInfoForDate } from '../../lib/governmentHolidays';
 import { fmtDigits, localizeClassName, localizeStatus, tx } from '../../lib/i18n';
 import {
   evaluateAttendanceCutoffState,
@@ -11,13 +12,15 @@ import {
   getTodayISO,
 } from '../../lib/utils';
 import { BypassPresentModal, type BypassTargetPreset } from '../BypassPresentModal';
+import { GovernmentLeaveListSection } from '../GovernmentLeaveListSection';
 import {
   classifyAttendanceByTime,
   HomeAttendanceReportSection,
 } from '../HomeAttendanceReportSection';
 import { QrScannerPage } from '../pages/QrScannerPage';
+import { TodayHolidayBanner } from '../TodayHolidayBanner';
 
-export type AttendanceSubView = 'qr' | 'report';
+export type AttendanceSubView = 'qr' | 'report' | 'holidays';
 
 interface AttendanceTabProps {
   initialView?: AttendanceSubView;
@@ -59,6 +62,10 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   const cutoffTimeStr = cutoffState.cutoffTimeStr;
   const isTimeUpNow = cutoffState.isPastCutoff;
   const today = getTodayISO();
+  const todayHolidayInfo = useMemo(
+    () => getSchoolHolidayInfoForDate(today, settings),
+    [today, settings]
+  );
 
   const openBypassModal = (preset: BypassTargetPreset | null = null) => {
     setBypassPreset(preset);
@@ -107,8 +114,45 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
           'শিক্ষার্থী'
         : linkedStudent?.fullName || currentProfile?.fullName || 'Student';
 
+    const studentView = mode === 'holidays' ? 'holidays' : 'report';
+
     return (
       <div className="space-y-4">
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMode('report')}
+            className={`min-h-[44px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
+              studentView === 'report'
+                ? 'bg-[#1877F2] text-white shadow-xs'
+                : 'text-[#65676B] hover:bg-[#F0F2F5]'
+            }`}
+          >
+            <CalendarRange className="w-4 h-4 shrink-0" />
+            <span className="truncate">{tx(language, 'My Attendance', 'আমার হাজিরা')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('holidays')}
+            className={`min-h-[44px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
+              studentView === 'holidays'
+                ? 'bg-[#1877F2] text-white shadow-xs'
+                : 'text-[#65676B] hover:bg-[#F0F2F5]'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4 shrink-0" />
+            <span className="truncate">{tx(language, 'Gov. Holidays', 'সরকারি ছুটি')}</span>
+          </button>
+        </div>
+
+        <TodayHolidayBanner
+          onOpenHolidayList={studentView !== 'holidays' ? () => setMode('holidays') : undefined}
+        />
+
+        {studentView === 'holidays' ? (
+          <GovernmentLeaveListSection />
+        ) : (
+          <>
         <HomeAttendanceReportSection />
 
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -235,18 +279,20 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      {/* Clean 2-Option Attendance Switcher: 1. QR Scanner (Left) | 2. Report & Calendar (Right) */}
-      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 grid grid-cols-2 gap-1.5">
+      {/* 3-Option Attendance Switcher: 1. QR Scanner | 2. Report & Calendar | 3. Gov. Holidays */}
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={() => setMode('qr')}
-          className={`min-h-[44px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors ${
             mode === 'qr'
               ? 'bg-[#1877F2] text-white shadow-xs'
               : 'text-[#65676B] hover:bg-[#F0F2F5]'
@@ -258,7 +304,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
         <button
           type="button"
           onClick={() => setMode('report')}
-          className={`min-h-[44px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors ${
             mode === 'report'
               ? 'bg-[#1877F2] text-white shadow-xs'
               : 'text-[#65676B] hover:bg-[#F0F2F5]'
@@ -267,10 +313,27 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
           <CalendarRange className="w-4 h-4 shrink-0" />
           <span className="truncate">{tx(language, 'Report & Calendar', 'রিপোর্ট ও ক্যালেন্ডার')}</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setMode('holidays')}
+          className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors ${
+            mode === 'holidays'
+              ? 'bg-[#1877F2] text-white shadow-xs'
+              : 'text-[#65676B] hover:bg-[#F0F2F5]'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4 shrink-0" />
+          <span className="truncate">{tx(language, 'Gov. Holidays', 'সরকারি ছুটি')}</span>
+        </button>
       </div>
 
-      {/* Cutoff Status Banner when Time Up on Report & Calendar view */}
-      {isTimeUpNow && mode === 'report' && (
+      {/* Holiday Status Banner on Official Holiday Dates */}
+      <TodayHolidayBanner
+        onOpenHolidayList={mode !== 'holidays' ? () => setMode('holidays') : undefined}
+      />
+
+      {/* Cutoff Status Banner when Time Up on Report & Calendar view (Suppressed on Holidays) */}
+      {isTimeUpNow && !todayHolidayInfo.isHoliday && mode === 'report' && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
@@ -304,6 +367,8 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
 
       {mode === 'qr' ? (
         <QrScannerPage defaultMode="scanner" />
+      ) : mode === 'holidays' ? (
+        <GovernmentLeaveListSection />
       ) : (
         <HomeAttendanceReportSection />
       )}

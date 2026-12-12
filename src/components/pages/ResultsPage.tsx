@@ -9,16 +9,21 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Lock,
+  Megaphone,
+  Pencil,
   QrCode,
   Save,
   Search,
   ShieldCheck,
   Sliders,
+  Timer,
   User,
   Users,
   X,
@@ -34,7 +39,11 @@ import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
+  isAndroidWebView,
+  isCapacitorNative,
+  sanitizeDownloadFilename,
 } from '../../lib/universalDownload';
+import { generateBulkMarksheetsSequentialPdf } from '../../lib/bulkMarksheetPdf';
 import {
   buildBulkClassMarksheetsPrintUrl,
   buildMarksheetPrintUrl,
@@ -57,9 +66,11 @@ import {
   formatOrdinalRank,
   formatSubjectLabel,
   formatTutorialExamName,
+  getEducationYearOptions,
   getLeftStudentUnpaidDueBlock,
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
+  isStudentEnrolledInYear,
   localizeExamName,
   matchesExamFilter,
   mergeAndRecalculateTabulationResults,
@@ -78,8 +89,16 @@ import {
   type ClassSubjectMarkRule,
   type ExamResultRecord,
 } from '../../types';
+import { MarkEditPanel } from '../MarkEditPanel';
 import { MarkSystemEditor } from '../MarkSystemEditor';
 import { PromotionDemotionPanel } from '../PromotionDemotionPanel';
+import { ResultPublicationControlPanel } from '../ResultPublicationControlPanel';
+import {
+  formatCountdown,
+  getScheduledPublicationsForStudent,
+  isExamResultPublishedForStudent,
+  resolveResultPublicationStatus,
+} from '../../lib/resultPublication';
 
 interface StudentSubjectDraft {
   written: string;
@@ -112,15 +131,22 @@ export const ResultsPage: React.FC = () => {
     saveExamSubjectMarkRule,
     saveSubjectMarksBatch,
     syncMarksheetSnapshot,
+    refreshAppData,
     openEntityProfile,
     pushToast,
   } = useSchool();
 
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState(false);
-  const [msBulkOrder, setMsBulkOrder] = useState<'roll' | 'merit'>('roll');
+  const [msBulkOrder, setMsBulkOrder] = useState<'roll' | 'merit'>('merit');
+  const [bulkPdfProgress, setBulkPdfProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const isStudent = effectiveRole === 'student';
+  const isStrictHeadteacher = effectiveRole === 'headteacher';
   const canEnterMarks = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(
     effectiveRole
   );
@@ -140,16 +166,15 @@ export const ResultsPage: React.FC = () => {
     [settings.academicSession]
   );
 
-  const yearOptions = useMemo(() => {
-    const base = Number(defaultEducationYear) || 2026;
-    const set = new Set<string>([
-      String(base - 1),
-      String(base),
-      String(base + 1),
-      String(base + 2),
-    ]);
-    return Array.from(set).sort();
-  }, [defaultEducationYear]);
+  const yearOptions = useMemo(
+    () =>
+      getEducationYearOptions(
+        defaultEducationYear,
+        settings.feeStructure,
+        students.map((s) => s.session || s.admissionYear)
+      ),
+    [defaultEducationYear, settings.feeStructure, students]
+  );
 
   // Resolve Teacher's assigned classes & official subjects from user profile + staff directory
   const teacherAssignments = useMemo(() => {
@@ -190,9 +215,10 @@ export const ResultsPage: React.FC = () => {
     return { classSet, subjectSet };
   }, [currentProfile, staff]);
 
-  const [mode, setMode] = useState<'entry' | 'tabulation' | 'marksheet' | 'promotion' | 'mark_system'>(() =>
-    canEnterMarks ? 'entry' : 'tabulation'
-  );
+  const [mode, setMode] = useState<
+    'entry' | 'tabulation' | 'marksheet' | 'promotion' | 'mark_system' | 'publication'
+  >(() => (canEnterMarks ? 'entry' : 'tabulation'));
+  const [entrySubMode, setEntrySubMode] = useState<'bulk' | 'edit'>('bulk');
 
   // Dynamic Education Year & Exact 5 Official Examinations
   const [educationYear, setEducationYear] = useState<string>(defaultEducationYear);
@@ -233,6 +259,58 @@ export const ResultsPage: React.FC = () => {
     setEducationYear(defaultEducationYear);
     setMsYear((prev) => prev || defaultEducationYear);
   }, [defaultEducationYear]);
+
+  // Live 1-second clock for scheduled Result Publication countdowns & exact-second unlock
+  const hasPublishedOrScheduledRules = Boolean(
+    settings.resultPublications && settings.resultPublications.length > 0
+  );
+  useEffect(() => {
+    if (!isStudent && !hasPublishedOrScheduledRules) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasPublishedOrScheduledRules, isStudent]);
+
+  // Auto-refresh app data at the exact second a future-scheduled publication unlocks for a Student/Guardian
+  const pendingUnlockIdsRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const upcoming = getScheduledPublicationsForStudent(
+      linkedStudent?.className,
+      settings,
+      nowMs
+    );
+    const currentPendingIds = new Set(upcoming.map((u) => u.rule.id));
+    let newlyUnlocked = false;
+    for (const prevId of pendingUnlockIdsRef.current) {
+      if (!currentPendingIds.has(prevId)) {
+        const rule = (settings.resultPublications || []).find((r) => r.id === prevId);
+        if (rule && rule.status === 'published' && Date.parse(rule.publishAtIso) <= nowMs) {
+          newlyUnlocked = true;
+        }
+      }
+    }
+    pendingUnlockIdsRef.current = currentPendingIds;
+    if (newlyUnlocked && isStudent) {
+      void refreshAppData();
+    }
+  }, [isStudent, linkedStudent?.className, nowMs, refreshAppData, settings]);
+
+  // Ensure an opened MarkSheet immediately closes if the Headteacher holds/unpublishes it while a Student is viewing
+  useEffect(() => {
+    if (
+      isStudent &&
+      activeMarksheet &&
+      !isExamResultPublishedForStudent(activeMarksheet, settings, nowMs)
+    ) {
+      setActiveMarksheet(null);
+    }
+  }, [activeMarksheet, isStudent, nowMs, settings]);
+
+  // If role switches away from Headteacher while on Result Publication tab, redirect safely
+  useEffect(() => {
+    if (mode === 'publication' && !isStrictHeadteacher) {
+      setMode(canEnterMarks ? 'entry' : 'tabulation');
+    }
+  }, [canEnterMarks, isStrictHeadteacher, mode]);
 
   // Generate verifiable MarkSheet QR code and sync public snapshot whenever activeMarksheet changes
   useEffect(() => {
@@ -441,7 +519,7 @@ export const ResultsPage: React.FC = () => {
   const isSingleMarkColumn =
     (showWritten ? 1 : 0) + (showOral ? 1 : 0) + (showPractical ? 1 : 0) === 1;
 
-  // Strictly sort students numerically by Roll Number ascending (1, 2, 3, 4...)
+  // Strictly sort students enrolled in the selected Education Year & Class numerically by Roll Number ascending (1, 2, 3, 4...)
   const classStudents = useMemo(
     () =>
       selectedClass
@@ -450,11 +528,12 @@ export const ResultsPage: React.FC = () => {
               (s) =>
                 normalizeClassNameKey(s.className) === normalizeClassNameKey(selectedClass) &&
                 s.status !== 'alumni' &&
-                s.status !== 'left'
+                s.status !== 'left' &&
+                isStudentEnrolledInYear(s, educationYear, settings.academicSession)
             )
             .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber))
         : [],
-    [selectedClass, students]
+    [educationYear, selectedClass, settings.academicSession, students]
   );
 
   // Per-student draft state for the selected (Exam, Class, Subject)
@@ -846,7 +925,10 @@ export const ResultsPage: React.FC = () => {
   const { classResults, meritRankById, tabulationSubjects, tabulationStats } = useMemo(() => {
     const linkedIdSet = new Set(linkedStudents.map((s) => s.id));
     const filteredRaw = isStudent
-      ? results.filter((r) => linkedIdSet.has(r.studentId))
+      ? results.filter(
+          (r) =>
+            linkedIdSet.has(r.studentId) && isExamResultPublishedForStudent(r, settings, nowMs)
+        )
       : results.filter((r) =>
           matchesExamFilter(r, {
             className: tabClass,
@@ -925,7 +1007,9 @@ export const ResultsPage: React.FC = () => {
     isStudent,
     linkedStudents,
     markSystem.gradeScale,
+    nowMs,
     results,
+    settings,
     students,
     tabClass,
     tabExamKey,
@@ -953,7 +1037,10 @@ export const ResultsPage: React.FC = () => {
     const officialForYear = buildExaminationOptions(msYear, language);
 
     const matchingClassYearResults = results.filter((r) => {
-      if (isStudent && !linkedIdSet.has(r.studentId)) return false;
+      if (isStudent) {
+        if (!linkedIdSet.has(r.studentId)) return false;
+        if (!isExamResultPublishedForStudent(r, settings, nowMs)) return false;
+      }
       if (
         targetClass &&
         normalizeClassNameKey(r.className) !== normalizeClassNameKey(targetClass)
@@ -1035,7 +1122,9 @@ export const ResultsPage: React.FC = () => {
     markSystem.gradeScale,
     msClass,
     msYear,
+    nowMs,
     results,
+    settings,
     students,
   ]);
 
@@ -1054,7 +1143,10 @@ export const ResultsPage: React.FC = () => {
     const targetClass = isStudent ? linkedStudent?.className || msClass : msClass;
 
     const filteredRaw = results.filter((r) => {
-      if (isStudent && !linkedIdSet.has(r.studentId)) return false;
+      if (isStudent) {
+        if (!linkedIdSet.has(r.studentId)) return false;
+        if (!isExamResultPublishedForStudent(r, settings, nowMs)) return false;
+      }
       if (
         targetClass &&
         normalizeClassNameKey(r.className) !== normalizeClassNameKey(targetClass)
@@ -1108,8 +1200,61 @@ export const ResultsPage: React.FC = () => {
     msExamKey,
     msExamOptions,
     msYear,
+    nowMs,
     results,
+    settings,
     students,
+  ]);
+
+  // Upcoming scheduled publications for the logged-in Student/Guardian (for live countdown banners)
+  const studentUpcomingSchedules = useMemo(
+    () =>
+      isStudent
+        ? getScheduledPublicationsForStudent(linkedStudent?.className, settings, nowMs)
+        : [],
+    [isStudent, linkedStudent?.className, nowMs, settings]
+  );
+
+  // Resolved publication status for currently filtered Tabulation exam (Staff/Teacher/Admin/Headteacher)
+  const tabPublicationStatus = useMemo(
+    () =>
+      resolveResultPublicationStatus(
+        {
+          session: educationYear,
+          examKey: tabExamKey,
+          examName: tabExamName,
+          className: tabClass,
+        },
+        settings.resultPublications,
+        nowMs
+      ),
+    [educationYear, nowMs, settings.resultPublications, tabClass, tabExamKey, tabExamName]
+  );
+
+  // Resolved publication status for currently filtered MarkSheet exam
+  const msPublicationStatus = useMemo(() => {
+    const selectedOpt = msExamOptions.find((o) => o.key === msExamKey) || null;
+    const targetClass = isStudent ? linkedStudent?.className || msClass : msClass;
+    if (!msYear || !msExamKey) return null;
+    return resolveResultPublicationStatus(
+      {
+        session: msYear,
+        examKey: msExamKey,
+        examName: selectedOpt?.value || msExamKey,
+        className: targetClass,
+      },
+      settings.resultPublications,
+      nowMs
+    );
+  }, [
+    isStudent,
+    linkedStudent?.className,
+    msClass,
+    msExamKey,
+    msExamOptions,
+    msYear,
+    nowMs,
+    settings.resultPublications,
   ]);
 
   // Real-time search filter over matching student file cards (name or roll)
@@ -1218,12 +1363,76 @@ export const ResultsPage: React.FC = () => {
     });
   }, [activeMarksheet, results, settings, staff, students, users]);
 
-  // Keep Firestore marksheetSnapshots synced in background when viewing a class list so external Chrome always gets photos & signatures
+  // Proactively sync ALL active class marksheet snapshots to Firestore whenever viewing a class list
+  // so Android APK external Chrome handoffs always hydrate every single student without race conditions.
+  useEffect(() => {
+    if (mode !== 'marksheet' || !canDownloadBulkMarksheets || msClassResults.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      msClassResults.forEach((rec) => {
+        void syncMarksheetSnapshot(rec);
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [canDownloadBulkMarksheets, mode, msClassResults, syncMarksheetSnapshot]);
+
   const handleSyncClassSnapshotsBeforeBulk = () => {
     if (!canDownloadBulkMarksheets || msClassResults.length === 0) return;
-    msClassResults.slice(0, 80).forEach((rec) => {
+    msClassResults.forEach((rec) => {
       void syncMarksheetSnapshot(rec);
     });
+  };
+
+  const useExternalBulkPrintLink = isCapacitorNative() || isAndroidWebView();
+
+  const handleDownloadAllClassMarksheetsPdf = async () => {
+    if (!canDownloadBulkMarksheets || msActiveBulkRecords.length === 0 || bulkPdfProgress) {
+      return;
+    }
+    const resolvedExam =
+      msSelectedExamLabel || msActiveBulkRecords[0]?.examName || msExamKey || 'Examination';
+    const safeSlug = sanitizeDownloadFilename(
+      `All_Marksheets_Class_${msClass || 'Class'}_${resolvedExam}`,
+      'All_Class_Marksheets'
+    );
+    const totalCount = msActiveBulkRecords.length;
+    setBulkPdfProgress({ current: 1, total: totalCount });
+
+    try {
+      const result = await generateBulkMarksheetsSequentialPdf({
+        records: msActiveBulkRecords,
+        filename: `${safeSlug}.pdf`,
+        schoolLogoFallback: schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
+        onProgress: (current, total) => {
+          setBulkPdfProgress({ current, total });
+        },
+      });
+      pushToast(
+        'success',
+        tx(
+          language,
+          `Downloaded all ${result.totalPages} MarkSheets (${result.filename})`,
+          `সকল ${fmtDigits(result.totalPages, 'bn')}টি মার্কশিট ডাউনলোড হয়েছে (${result.filename})`
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(
+              language,
+              'Could not generate All-Class MarkSheets PDF. Please try again.',
+              'সম্পূর্ণ শ্রেণির মার্কশিট PDF তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+            )
+      );
+    } finally {
+      setBulkPdfProgress(null);
+    }
   };
 
   const tabulationClassTeacher = useMemo(
@@ -1431,7 +1640,26 @@ export const ResultsPage: React.FC = () => {
             {tx(language, 'Mark System', 'নম্বর পদ্ধতি')}
           </button>
         )}
+        {isStrictHeadteacher && (
+          <button
+            type="button"
+            onClick={() => setMode('publication')}
+            className={`flex-1 min-h-[40px] px-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+              mode === 'publication'
+                ? 'bg-[#0B3B8C] text-white shadow-xs'
+                : 'text-[#0B3B8C] bg-[#E7F3FF]/70 hover:bg-[#E7F3FF]'
+            }`}
+          >
+            <Megaphone className="w-3.5 h-3.5 shrink-0" />
+            {tx(language, 'Result Publication', 'ফলাফল প্রকাশ')}
+          </button>
+        )}
       </div>
+
+      {/* Headteacher-Only Result Publication & Schedule Control Panel */}
+      {mode === 'publication' && isStrictHeadteacher && (
+        <ResultPublicationControlPanel initialYear={educationYear} />
+      )}
 
       {/* Merit-Based Promotion & Demotion System (Inside Results & Marksheet) */}
       {mode === 'promotion' && canEnterMarks && (
@@ -1451,6 +1679,57 @@ export const ResultsPage: React.FC = () => {
          ======================================================================== */}
       {mode === 'entry' && canEnterMarks && (
         <div className="space-y-4">
+          {/* Sub-mode Toggle: Class Bulk Marks Entry vs Step-by-Step Edit Entered Marks */}
+          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEntrySubMode('bulk')}
+              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
+                entrySubMode === 'bulk'
+                  ? 'bg-[#1877F2] text-white shadow-sm'
+                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4 shrink-0" />
+              {tx(language, 'Class Marks Entry', 'শ্রেণিভিত্তিক নম্বর এন্ট্রি')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntrySubMode('edit')}
+              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
+                entrySubMode === 'edit'
+                  ? 'bg-[#1877F2] text-white shadow-sm'
+                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+              }`}
+            >
+              <Pencil className="w-4 h-4 shrink-0" />
+              {tx(language, 'Edit Entered Marks', 'এন্ট্রিকৃত নম্বর সংশোধন')}
+            </button>
+          </div>
+
+          {entrySubMode === 'edit' && (
+            <MarkEditPanel
+              effectiveRole={effectiveRole}
+              teacherAssignments={teacherAssignments}
+              yearOptions={yearOptions}
+              initialYear={educationYear}
+              initialExamKey={selectedExamKey}
+              initialTutorialDate={tutorialExamDate}
+              initialClass={selectedClass}
+              onMarksUpdated={({ examKey, className, tutorialDate, year }) => {
+                setEducationYear(year);
+                setTabExamKey(examKey);
+                setTabClass(className);
+                setTabTutorialDate(tutorialDate);
+                setMsYear(year);
+                setMsClass(className);
+                setMsExamKey(examKey);
+              }}
+            />
+          )}
+
+          {entrySubMode === 'bulk' && (
+            <>
           {/* Cascading Selection Card: Step 1 (Examination + Education Year) -> Step 2 (Class) -> Step 3 (Subject) */}
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-3 flex-wrap border-b border-[#E4E6EB] pb-3">
@@ -2277,6 +2556,8 @@ export const ResultsPage: React.FC = () => {
               </button>
             </form>
           )}
+            </>
+          )}
         </div>
       )}
 
@@ -2365,13 +2646,44 @@ export const ResultsPage: React.FC = () => {
                   : 'Tabulation Sheet (Descending Merit Order)'}
               </h3>
               {!isStudent && (
-                <p className="text-[11px] font-semibold text-[#65676B] mt-0.5">
-                  Class {tabClass} · {tabExamName}
-                  {tabExamKey === 'tutorial' && tabTutorialDate
-                    ? ` · ${formatDateDMY(tabTutorialDate, 'en')}`
-                    : ''}{' '}
-                  · Session {educationYear}
-                </p>
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                  <p className="text-[11px] font-semibold text-[#65676B]">
+                    Class {tabClass} · {tabExamName}
+                    {tabExamKey === 'tutorial' && tabTutorialDate
+                      ? ` · ${formatDateDMY(tabTutorialDate, 'en')}`
+                      : ''}{' '}
+                    · Session {educationYear}
+                  </p>
+                  {tabPublicationStatus.state === 'published_live' ? (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-extrabold inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3" />
+                      {tx(language, 'Published Live', 'প্রকাশিত')}
+                    </span>
+                  ) : tabPublicationStatus.state === 'scheduled' ? (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-extrabold font-mono-num inline-flex items-center gap-1">
+                      <Timer className="w-3 h-3" />
+                      {tx(
+                        language,
+                        `Scheduled: ${tabPublicationStatus.formattedDateEn} at ${tabPublicationStatus.formattedTimeEn}`,
+                        `নির্ধারিত: ${tabPublicationStatus.formattedDateBn} ${tabPublicationStatus.formattedTimeBn}`
+                      )}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10.5px] font-extrabold inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      {tx(language, 'Unpublished — Internal Review Only', 'অপ্রকাশিত — অভ্যন্তরীণ পর্যালোচনা')}
+                    </span>
+                  )}
+                  {isStrictHeadteacher && (
+                    <button
+                      type="button"
+                      onClick={() => setMode('publication')}
+                      className="text-[11px] font-extrabold text-[#1877F2] hover:underline cursor-pointer"
+                    >
+                      {tx(language, 'Manage Publication →', 'প্রকাশ নিয়ন্ত্রণ →')}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -2410,15 +2722,79 @@ export const ResultsPage: React.FC = () => {
             )}
           </div>
 
+          {/* Upcoming Scheduled Result Countdown Banner for Students & Guardians */}
+          {isStudent && studentUpcomingSchedules.length > 0 && (
+            <div className="p-4 border-b border-amber-200 bg-amber-50/80 space-y-2.5">
+              {studentUpcomingSchedules.map(({ rule, resolved }) => (
+                <div
+                  key={rule.id}
+                  className="rounded-xl bg-white border border-amber-200 px-3.5 py-3 flex items-center justify-between gap-3 flex-wrap shadow-2xs"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </div>
+                    <div className="text-xs space-y-0.5">
+                      <p className="font-extrabold text-[#050505]">
+                        {localizeExamName(rule.examName, language)}
+                      </p>
+                      <p className="font-bold text-amber-900">
+                        {tx(
+                          language,
+                          `Result Will Be Published On: ${resolved.formattedDateEn} at ${resolved.formattedTimeEn}`,
+                          `ফলাফল প্রকাশিত হবে: ${resolved.formattedDateBn} তারিখ, ${resolved.formattedTimeBn}`
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-extrabold font-mono-num shrink-0 inline-flex items-center gap-1.5">
+                    <Timer className="w-3.5 h-3.5" />
+                    {formatCountdown(resolved.remainingMs, language)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {classResults.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#65676B]">
-              {isStudent
-                ? tx(
-                    language,
-                    'No published exam results recorded for your account yet.',
-                    'আপনার অ্যাকাউন্টের জন্য এখনো কোনো প্রকাশিত ফলাফল সংরক্ষিত নেই।'
-                  )
-                : `No marks entered for Class ${tabClass} (${tabExamName}) yet.`}
+            <div className="p-8 text-center space-y-2">
+              {isStudent ? (
+                <>
+                  <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <p className="text-sm font-extrabold text-[#050505]">
+                    {studentUpcomingSchedules.length > 0
+                      ? tx(
+                          language,
+                          `Result Will Be Published On: ${studentUpcomingSchedules[0].resolved.formattedDateEn} at ${studentUpcomingSchedules[0].resolved.formattedTimeEn}`,
+                          `ফলাফল প্রকাশিত হবে: ${studentUpcomingSchedules[0].resolved.formattedDateBn} তারিখ, ${studentUpcomingSchedules[0].resolved.formattedTimeBn}`
+                        )
+                      : tx(
+                          language,
+                          'Result Not Published Yet.',
+                          'ফলাফল এখনো প্রকাশিত হয়নি।'
+                        )}
+                  </p>
+                  <p className="text-xs text-[#65676B] max-w-md mx-auto">
+                    {studentUpcomingSchedules.length > 0
+                      ? tx(
+                          language,
+                          `Your result and downloadable MarkSheet will unlock automatically when the countdown completes (${formatCountdown(studentUpcomingSchedules[0].resolved.remainingMs, 'en')}).`,
+                          `কাউন্টডাউন শেষ হওয়ার সাথে সাথেই আপনার ফলাফল ও মার্কশিট স্বয়ংক্রিয়ভাবে উন্মুক্ত হবে (${formatCountdown(studentUpcomingSchedules[0].resolved.remainingMs, 'bn')})।`
+                        )
+                      : tx(
+                          language,
+                          'Please wait for the Headteacher\'s official announcement.',
+                          'অনুগ্রহ করে প্রধান শিক্ষকের আনুষ্ঠানিক ঘোষণার জন্য অপেক্ষা করুন।'
+                        )}
+                  </p>
+                </>
+              ) : (
+                <p className="text-sm text-[#65676B]">
+                  {`No marks entered for Class ${tabClass} (${tabExamName}) yet.`}
+                </p>
+              )}
             </div>
           ) : !isStudent ? (
             <div className="overflow-x-auto bg-slate-50/70 p-3 sm:p-4">
@@ -2539,6 +2915,39 @@ export const ResultsPage: React.FC = () => {
       {/* Marksheet Step-by-Step Search, Student File List & Dedicated Opened Marksheet */}
       {mode === 'marksheet' && !activeMarksheet && (
         <div className="space-y-4">
+          {isStudent && studentUpcomingSchedules.length > 0 && (
+            <div className="no-print rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 sm:p-4 space-y-2.5">
+              {studentUpcomingSchedules.map(({ rule, resolved }) => (
+                <div
+                  key={rule.id}
+                  className="rounded-xl bg-white border border-amber-200 px-3.5 py-3 flex items-center justify-between gap-3 flex-wrap shadow-2xs"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </div>
+                    <div className="text-xs space-y-0.5">
+                      <p className="font-extrabold text-[#050505]">
+                        {localizeExamName(rule.examName, language)}
+                      </p>
+                      <p className="font-bold text-amber-900">
+                        {tx(
+                          language,
+                          `Result Will Be Published On: ${resolved.formattedDateEn} at ${resolved.formattedTimeEn}`,
+                          `ফলাফল প্রকাশিত হবে: ${resolved.formattedDateBn} তারিখ, ${resolved.formattedTimeBn}`
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-extrabold font-mono-num shrink-0 inline-flex items-center gap-1.5">
+                    <Timer className="w-3.5 h-3.5" />
+                    {formatCountdown(resolved.remainingMs, language)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Top Section: Step-by-Step Filter Controls */}
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2746,34 +3155,93 @@ export const ResultsPage: React.FC = () => {
                     · {msSelectedExamLabel}
                   </span>
                 )}
+                {!isStudent && msPublicationStatus && (
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold inline-flex items-center gap-1 ${
+                      msPublicationStatus.state === 'published_live'
+                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                        : msPublicationStatus.state === 'scheduled'
+                          ? 'bg-amber-50 border border-amber-200 text-amber-800 font-mono-num'
+                          : 'bg-slate-100 border border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {msPublicationStatus.state === 'published_live' ? (
+                      <>
+                        <CheckCircle2 className="w-3 h-3" />
+                        {tx(language, 'Published Live', 'প্রকাশিত')}
+                      </>
+                    ) : msPublicationStatus.state === 'scheduled' ? (
+                      <>
+                        <Timer className="w-3 h-3" />
+                        {tx(
+                          language,
+                          `Scheduled: ${msPublicationStatus.formattedDateEn} ${msPublicationStatus.formattedTimeEn}`,
+                          `নির্ধারিত: ${msPublicationStatus.formattedDateBn} ${msPublicationStatus.formattedTimeBn}`
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3 h-3" />
+                        {tx(language, 'Unpublished', 'অপ্রকাশিত')}
+                      </>
+                    )}
+                  </span>
+                )}
               </div>
 
-              {canDownloadBulkMarksheets && bulkClassMarksheetUrl && (
+              {canDownloadBulkMarksheets && msActiveBulkRecords.length > 0 && (
                 <div className="flex items-center gap-2 flex-wrap">
                   <select
                     aria-label={tx(language, 'All-Class PDF order', 'সকল মার্কশিটের ক্রম')}
                     value={msBulkOrder}
-                    onChange={(e) => setMsBulkOrder(e.target.value === 'merit' ? 'merit' : 'roll')}
+                    disabled={Boolean(bulkPdfProgress)}
+                    onChange={(e) => setMsBulkOrder(e.target.value === 'roll' ? 'roll' : 'merit')}
                     className="h-9 px-2.5 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs font-bold text-[#050505]"
                   >
-                    <option value="roll">{tx(language, 'Order: Roll No.', 'ক্রম: রোল নম্বর')}</option>
                     <option value="merit">{tx(language, 'Order: Merit Position', 'ক্রম: মেধাক্রম')}</option>
+                    <option value="roll">{tx(language, 'Order: Roll No.', 'ক্রম: রোল নম্বর')}</option>
                   </select>
 
-                  <a
-                    href={bulkClassMarksheetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={handleSyncClassSnapshotsBeforeBulk}
-                    className="min-h-[38px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    {tx(
-                      language,
-                      `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
-                      `সম্পূর্ণ শ্রেণির মার্কশিট ডাউনলোড (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
-                    )}
-                  </a>
+                  {useExternalBulkPrintLink && bulkClassMarksheetUrl ? (
+                    <a
+                      href={bulkClassMarksheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleSyncClassSnapshotsBeforeBulk}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      {tx(
+                        language,
+                        `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
+                        `সম্পূর্ণ শ্রেণির মার্কশিট ডাউনলোড (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
+                      )}
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(bulkPdfProgress)}
+                      onClick={() => void handleDownloadAllClassMarksheetsPdf()}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] disabled:opacity-75 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {bulkPdfProgress ? (
+                        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      {bulkPdfProgress
+                        ? tx(
+                            language,
+                            `Generating ${bulkPdfProgress.current} of ${bulkPdfProgress.total}...`,
+                            `তৈরি হচ্ছে ${fmtDigits(bulkPdfProgress.current, 'bn')} / ${fmtDigits(bulkPdfProgress.total, 'bn')}...`
+                          )
+                        : tx(
+                            language,
+                            `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
+                            `সম্পূর্ণ শ্রেণির মার্কশিট ডাউনলোড (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
+                          )}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -2803,33 +3271,87 @@ export const ResultsPage: React.FC = () => {
                 </p>
               </div>
             ) : msFilteredResults.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <p className="text-sm font-bold text-[#050505]">
-                  {msSearchQuery.trim()
-                    ? tx(
+              <div className="p-8 text-center space-y-2">
+                {isStudent && !msSearchQuery.trim() && msPublicationStatus?.state === 'scheduled' ? (
+                  <>
+                    <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 mx-auto flex items-center justify-center">
+                      <Clock className="w-6 h-6" />
+                    </div>
+                    <p className="text-sm font-extrabold text-[#050505]">
+                      {tx(
                         language,
-                        `No student matched "${msSearchQuery.trim()}"`,
-                        `"${msSearchQuery.trim()}" এর সাথে কোনো শিক্ষার্থী মেলেনি`
-                      )
-                    : tx(
-                        language,
-                        'No marksheets recorded for this Year, Class, and Examination yet.',
-                        'এই শিক্ষাবর্ষ, শ্রেণি ও পরীক্ষার জন্য এখনো কোনো নম্বরপত্র পাওয়া যায়নি।'
+                        `Result Will Be Published On: ${msPublicationStatus.formattedDateEn} at ${msPublicationStatus.formattedTimeEn}`,
+                        `ফলাফল প্রকাশিত হবে: ${msPublicationStatus.formattedDateBn} তারিখ, ${msPublicationStatus.formattedTimeBn}`
                       )}
-                </p>
-                <p className="text-xs text-[#65676B]">
-                  {msSearchQuery.trim()
-                    ? tx(
+                    </p>
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-extrabold font-mono-num">
+                      <Timer className="w-3.5 h-3.5" />
+                      {formatCountdown(msPublicationStatus.remainingMs, language)}
+                    </div>
+                    <p className="text-xs text-[#65676B] max-w-md mx-auto">
+                      {tx(
                         language,
-                        'Try searching with a different student name or roll number.',
-                        'অন্য নাম বা রোল নম্বর দিয়ে চেষ্টা করুন।'
-                      )
-                    : tx(
-                        language,
-                        'Enter marks in the Marks Entry tab first, or choose another examination.',
-                        'আগে নম্বর এন্ট্রি ট্যাব থেকে নম্বর যুক্ত করুন অথবা অন্য পরীক্ষা নির্বাচন করুন।'
+                        'Your MarkSheet and PDF download will unlock automatically at the scheduled publication time.',
+                        'নির্ধারিত প্রকাশের সময় হওয়ার সাথে সাথেই আপনার মার্কশিট ও PDF ডাউনলোড স্বয়ংক্রিয়ভাবে উন্মুক্ত হবে।'
                       )}
-                </p>
+                    </p>
+                  </>
+                ) : isStudent && !msSearchQuery.trim() && msPublicationStatus?.state !== 'published_live' ? (
+                  <>
+                    <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-600 mx-auto flex items-center justify-center">
+                      <Lock className="w-6 h-6" />
+                    </div>
+                    <p className="text-sm font-extrabold text-[#050505]">
+                      {tx(
+                        language,
+                        'Result Not Published Yet.',
+                        'ফলাফল এখনো প্রকাশিত হয়নি।'
+                      )}
+                    </p>
+                    <p className="text-xs text-[#65676B] max-w-md mx-auto">
+                      {tx(
+                        language,
+                        'Please wait for the Headteacher\'s official announcement.',
+                        'অনুগ্রহ করে প্রধান শিক্ষকের আনুষ্ঠানিক ঘোষণার জন্য অপেক্ষা করুন।'
+                      )}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-bold text-[#050505]">
+                      {msSearchQuery.trim()
+                        ? tx(
+                            language,
+                            `No student matched "${msSearchQuery.trim()}"`,
+                            `"${msSearchQuery.trim()}" এর সাথে কোনো শিক্ষার্থী মেলেনি`
+                          )
+                        : tx(
+                            language,
+                            'No marksheets recorded for this Year, Class, and Examination yet.',
+                            'এই শিক্ষাবর্ষ, শ্রেণি ও পরীক্ষার জন্য এখনো কোনো নম্বরপত্র পাওয়া যায়নি।'
+                          )}
+                    </p>
+                    <p className="text-xs text-[#65676B]">
+                      {msSearchQuery.trim()
+                        ? tx(
+                            language,
+                            'Try searching with a different student name or roll number.',
+                            'অন্য নাম বা রোল নম্বর দিয়ে চেষ্টা করুন।'
+                          )
+                        : isStudent
+                          ? tx(
+                              language,
+                              'No published marksheet was found for your account in this examination.',
+                              'এই পরীক্ষায় আপনার অ্যাকাউন্টের কোনো প্রকাশিত নম্বরপত্র পাওয়া যায়নি।'
+                            )
+                          : tx(
+                              language,
+                              'Enter marks in the Marks Entry tab first, or choose another examination.',
+                              'আগে নম্বর এন্ট্রি ট্যাব থেকে নম্বর যুক্ত করুন অথবা অন্য পরীক্ষা নির্বাচন করুন।'
+                            )}
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2986,21 +3508,47 @@ export const ResultsPage: React.FC = () => {
                 </button>
               )}
 
-              {canDownloadBulkMarksheets && bulkClassMarksheetUrl && (
-                <a
-                  href={bulkClassMarksheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={handleSyncClassSnapshotsBeforeBulk}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
-                >
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                  {tx(
-                    language,
-                    'Download All Class Marksheets (PDF)',
-                    'সম্পূর্ণ শ্রেণির মার্কশিট (PDF)'
-                  )}
-                </a>
+              {canDownloadBulkMarksheets && msActiveBulkRecords.length > 0 && (
+                useExternalBulkPrintLink && bulkClassMarksheetUrl ? (
+                  <a
+                    href={bulkClassMarksheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleSyncClassSnapshotsBeforeBulk}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                    {tx(
+                      language,
+                      `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
+                      `সম্পূর্ণ শ্রেণির মার্কশিট (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
+                    )}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={Boolean(bulkPdfProgress)}
+                    onClick={() => void handleDownloadAllClassMarksheetsPdf()}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] disabled:opacity-75 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {bulkPdfProgress ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4 shrink-0" />
+                    )}
+                    {bulkPdfProgress
+                      ? tx(
+                          language,
+                          `Generating ${bulkPdfProgress.current} of ${bulkPdfProgress.total}...`,
+                          `তৈরি হচ্ছে ${fmtDigits(bulkPdfProgress.current, 'bn')} / ${fmtDigits(bulkPdfProgress.total, 'bn')}...`
+                        )
+                      : tx(
+                          language,
+                          `Download All Class Marksheets (PDF) (${msActiveBulkRecords.length})`,
+                          `সম্পূর্ণ শ্রেণির মার্কশিট (PDF) (${fmtDigits(msActiveBulkRecords.length, language)})`
+                        )}
+                  </button>
+                )
               )}
             </div>
           </div>

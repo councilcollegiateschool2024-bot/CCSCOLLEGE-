@@ -21,6 +21,8 @@ import {
   extractEducationYear,
   extractResultYear,
   formatOrdinalRank,
+  getEducationYearOptions,
+  isStudentEnrolledInYear,
   matchesExamFilter,
   mergeAndRecalculateTabulationResults,
   normalizeClassNameKey,
@@ -122,19 +124,19 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   const yearOptions = useMemo(() => {
-    const base = Number(defaultYear) || 2026;
-    const set = new Set<string>([
-      String(base - 1),
-      String(base),
-      String(base + 1),
-      String(base + 2),
-    ]);
+    const set = new Set<string>(
+      getEducationYearOptions(
+        defaultYear,
+        settings.feeStructure,
+        students.map((s) => s.session || s.admissionYear)
+      )
+    );
     for (const r of results) {
       const yr = extractResultYear(r, defaultYear);
       if (/^\d{4}$/.test(yr)) set.add(yr);
     }
     return Array.from(set).sort((a, b) => Number(b) - Number(a));
-  }, [defaultYear, results]);
+  }, [defaultYear, results, settings.feeStructure, students]);
 
   const examOptions = useMemo(
     () => buildExaminationOptions(sourceYear, language),
@@ -232,7 +234,7 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
     students,
   ]);
 
-  // Build Merit-Ranked student list for the selected Source Class
+  // Build Merit-Ranked student list for the selected Source Class & Education Year
   const rankedRows = useMemo<RankedStudentRow[]>(() => {
     const classStudents = students.filter((s) => {
       if (sourceClass === GRADUATED_CLASS_LABEL) {
@@ -241,7 +243,8 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       return (
         normalizeClassNameKey(s.className) === normalizeClassNameKey(sourceClass) &&
         s.status !== 'alumni' &&
-        s.status !== 'left'
+        s.status !== 'left' &&
+        isStudentEnrolledInYear(s, sourceYear, settings.academicSession)
       );
     });
 
@@ -275,7 +278,7 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       ...row,
       meritPosition: index + 1,
     }));
-  }, [mergedExamResultsByStudent, sourceClass, students]);
+  }, [mergedExamResultsByStudent, settings.academicSession, sourceClass, sourceYear, students]);
 
   // Existing active students already sitting in the target class (used in Demote / Revert to prevent duplicate rolls)
   const existingTargetStudents = useMemo(() => {

@@ -25,7 +25,8 @@ export type SubPageId =
   | 'economic_account'
   | 'qr_scanner'
   | 'certificates'
-  | 'leaves';
+  | 'leaves'
+  | 'govt_holidays';
 
 export type IdentityDocType = 'nid' | 'birth_certificate';
 
@@ -121,6 +122,11 @@ export type EntityProfileTarget =
   | { kind: 'staff'; staffId?: string; userId?: string }
   | { kind: 'student'; studentId: string };
 
+export interface TeacherClassSubjectAssignment {
+  className: string;
+  subjectName: string;
+}
+
 export interface UserProfile {
   id: string;
   uid: string;
@@ -140,6 +146,7 @@ export interface UserProfile {
   qualification?: string;
   subjects?: string[];
   assignedClasses?: string[];
+  assignedClassSubjects?: TeacherClassSubjectAssignment[];
   bio?: string;
   bloodGroup?: string;
   dateOfBirth?: string;
@@ -148,6 +155,9 @@ export interface UserProfile {
   joiningDate?: string;
   address?: string;
   guardianName?: string;
+  guardianNameBn?: string;
+  guardianType?: GuardianType;
+  guardianRelation?: string;
   studentClass?: string;
   studentRoll?: string;
   presentAddress?: StructuredAddress;
@@ -243,6 +253,9 @@ export interface SchoolSettings {
   attendanceCutoffTime?: string;
   attendanceCutoffEnabled?: boolean;
   schoolHolidays?: string[];
+  governmentHolidays?: GovernmentHolidayEntry[];
+  governmentHolidaysCustomizedYears?: string[];
+  resultPublications?: ResultPublicationRule[];
   overtimeEnabled: boolean;
   headteacherName: string;
   headteacherNameBn?: string;
@@ -263,7 +276,41 @@ export interface SchoolSettings {
   updatedAt?: Timestamp | string;
 }
 
+export type ResultPublicationStatus = 'published' | 'unpublished';
+
+export interface ResultPublicationRule {
+  id: string;
+  session: string;
+  examKey: string;
+  examName: string;
+  /** 'ALL' for All Classes, or specific class name ('Play' | 'Nursery' | 'One' | 'Two' | 'Three' | 'Four' | 'Five') */
+  className: string;
+  status: ResultPublicationStatus;
+  /** YYYY-MM-DD in Bangladesh Standard Time (Asia/Dhaka, UTC+06:00) */
+  publishDate: string;
+  /** HH:MM (24-hour) in Bangladesh Standard Time (Asia/Dhaka, UTC+06:00) */
+  publishTime: string;
+  /** Exact UTC ISO timestamp derived from publishDate + publishTime (+06:00) */
+  publishAtIso: string;
+  updatedAt: string;
+  updatedBy?: string;
+  updatedByName?: string;
+}
+
 export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+
+export type GovernmentHolidayType = 'National' | 'Religious' | 'Institutional';
+
+export interface GovernmentHolidayEntry {
+  id: string;
+  title: string;
+  titleBn?: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  holidayType: GovernmentHolidayType;
+  academicYear: string; // YYYY
+  note?: string;
+}
 
 export interface ClassTeacherAssignment {
   staffId: string;
@@ -304,6 +351,7 @@ export interface StudentRecord {
   rollNumber: string;
   session?: string;
   guardianName: string;
+  guardianNameBn?: string;
   guardianType?: GuardianType;
   guardianRelation?: string;
   guardianPhoneCode?: string;
@@ -365,11 +413,16 @@ export interface StaffMember {
   fatherNameBn?: string;
   motherName?: string;
   motherNameBn?: string;
+  guardianName?: string;
+  guardianNameBn?: string;
+  guardianType?: GuardianType;
+  guardianRelation?: string;
   roleType: 'headteacher' | 'assistant_headteacher' | 'admin' | 'teacher' | 'staff' | 'accountant';
   designation?: string;
   qualification?: string;
   subjects?: string[];
   assignedClasses?: string[];
+  assignedClassSubjects?: TeacherClassSubjectAssignment[];
   bio?: string;
   bloodGroup?: string;
   nidNumber?: string;
@@ -504,6 +557,7 @@ export interface AdmissionRecord {
   studentPhotoUrl?: string;
   appliedClass: string;
   guardianName: string;
+  guardianNameBn?: string;
   guardianType?: GuardianType;
   guardianRelation?: string;
   guardianPhoneCode?: string;

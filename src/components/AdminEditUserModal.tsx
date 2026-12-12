@@ -24,7 +24,14 @@ import {
   X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
+import {
+  createEmptyAddress,
+  formatStructuredAddress,
+  hasAddressData,
+  normalizeStructuredAddress,
+} from '../lib/bdLocations';
 import { localizeClassName, localizeRole, tx } from '../lib/i18n';
+import { buildStudentProfileEditDiff, canClassTeacherEditClass } from '../lib/adminApproval';
 import { findLinkedStaffForUser } from '../lib/performance';
 import {
   extractEducationYear,
@@ -41,10 +48,20 @@ import {
   CLASS_LIST,
   COUNTRY_CODES,
   type StaffMember,
+  type StructuredAddress,
   type StudentRecord,
+  type TeacherClassSubjectAssignment,
   type UserProfile,
   type UserRole,
 } from '../types';
+import { AddressFieldsGroup } from './AddressFieldsGroup';
+import {
+  AssignedClassSubjectsEditor,
+  deriveClassesAndSubjects,
+  hydrateClassSubjectRows,
+  sanitizeClassSubjectAssignments,
+} from './AssignedClassSubjectsEditor';
+import { detectHasOtherGuardian, OtherGuardianFields } from './OtherGuardianFields';
 import { SignaturePad } from './SignaturePad';
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
@@ -66,14 +83,16 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 }) => {
   const {
     effectiveRole,
+    currentProfile,
     settings,
+    markSystem,
     language,
-    users,
     students,
     staff,
     updateUserAccount,
     updateStudent,
     updateStaff,
+    submitAdminApprovalRequest,
     pushToast,
   } = useSchool();
 
@@ -95,27 +114,43 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     return null;
   }, [staff, staffMember, user]);
 
-  const approvedHeadteacherCount = useMemo(
-    () => users.filter((u) => u.role === 'headteacher' && u.status === 'approved').length,
-    [users]
-  );
+  const isTeacherStudentApprovalMode =
+    effectiveRole === 'teacher' && Boolean(resolvedLinkedStudent) && !resolvedLinkedStaff;
 
   const isProtectedAdmin = Boolean(
-    user && (user.isProtected || user.id === 'core_admin_main' || user.uid === 'core_admin_main')
-  );
-  const isSoleHeadteacher = Boolean(
     user &&
-      user.role === 'headteacher' &&
-      user.status === 'approved' &&
-      approvedHeadteacherCount <= 1
+      (user.role === 'admin' ||
+        user.isProtected ||
+        user.id === 'core_admin_main' ||
+        user.uid === 'core_admin_main')
   );
+  const isResignedHeadteacher = Boolean(
+    resolvedLinkedStaff &&
+      (Boolean(resolvedLinkedStaff.resignationDate) || resolvedLinkedStaff.status === 'inactive')
+  );
+  const isProtectedHeadteacher = Boolean(
+    user && user.role === 'headteacher' && user.status === 'approved' && !isResignedHeadteacher
+  );
+  const isRoleLocked = isProtectedAdmin || isProtectedHeadteacher;
 
   // Shared fields
   const [fullName, setFullName] = useState('');
+  const [fullNameBn, setFullNameBn] = useState('');
+  const [fatherName, setFatherName] = useState('');
+  const [fatherNameBn, setFatherNameBn] = useState('');
+  const [motherName, setMotherName] = useState('');
+  const [motherNameBn, setMotherNameBn] = useState('');
+  const [hasOtherGuardian, setHasOtherGuardian] = useState(false);
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianNameBn, setGuardianNameBn] = useState('');
+  const [guardianRelation, setGuardianRelation] = useState('');
+  const [guardianError, setGuardianError] = useState('');
   const [phoneCode, setPhoneCode] = useState('+880');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [bloodGroup, setBloodGroup] = useState('');
-  const [address, setAddress] = useState('');
+  const [presentAddress, setPresentAddress] = useState<StructuredAddress>(createEmptyAddress());
+  const [permanentAddress, setPermanentAddress] = useState<StructuredAddress>(createEmptyAddress());
+  const [sameAsPresentAddress, setSameAsPresentAddress] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState('');
   const [role, setRole] = useState<UserRole>('student');
   const [status, setStatus] = useState<'approved' | 'pending'>('approved');
@@ -123,8 +158,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
 
   // Student-only fields
-  const [fatherName, setFatherName] = useState('');
-  const [motherName, setMotherName] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [gender, setGender] = useState('');
   const [studentClass, setStudentClass] = useState<string>(CLASS_LIST[0]);
@@ -138,7 +171,9 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   // Teacher / Headteacher / Admin fields (NO Designation!)
   const [email, setEmail] = useState('');
   const [qualification, setQualification] = useState('');
-  const [subjectsText, setSubjectsText] = useState('');
+  const [assignedClassSubjects, setAssignedClassSubjects] = useState<TeacherClassSubjectAssignment[]>([
+    { className: '', subjectName: '' },
+  ]);
   const [nidNumber, setNidNumber] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
@@ -169,6 +204,60 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setFullName(
       user?.fullName || resolvedLinkedStudent?.fullName || resolvedLinkedStaff?.fullName || ''
     );
+    setFullNameBn(
+      user?.fullNameBn || resolvedLinkedStudent?.fullNameBn || resolvedLinkedStaff?.fullNameBn || ''
+    );
+    const initFather =
+      user?.fatherName || resolvedLinkedStudent?.fatherName || resolvedLinkedStaff?.fatherName || '';
+    const initFatherBn =
+      user?.fatherNameBn ||
+      resolvedLinkedStudent?.fatherNameBn ||
+      resolvedLinkedStaff?.fatherNameBn ||
+      '';
+    const initMother =
+      user?.motherName || resolvedLinkedStudent?.motherName || resolvedLinkedStaff?.motherName || '';
+    const initMotherBn =
+      user?.motherNameBn ||
+      resolvedLinkedStudent?.motherNameBn ||
+      resolvedLinkedStaff?.motherNameBn ||
+      '';
+    const initGuardianName =
+      user?.guardianName ||
+      resolvedLinkedStudent?.guardianName ||
+      resolvedLinkedStaff?.guardianName ||
+      '';
+    const initGuardianNameBn =
+      user?.guardianNameBn ||
+      resolvedLinkedStudent?.guardianNameBn ||
+      resolvedLinkedStaff?.guardianNameBn ||
+      '';
+    const initGuardianType =
+      user?.guardianType ||
+      resolvedLinkedStudent?.guardianType ||
+      resolvedLinkedStaff?.guardianType ||
+      '';
+    const initGuardianRelation =
+      user?.guardianRelation ||
+      resolvedLinkedStudent?.guardianRelation ||
+      resolvedLinkedStaff?.guardianRelation ||
+      '';
+    const initialHasOther = detectHasOtherGuardian({
+      guardianType: initGuardianType,
+      guardianName: initGuardianName,
+      guardianNameBn: initGuardianNameBn,
+      fatherName: initFather,
+    });
+
+    setFatherName(initFather);
+    setFatherNameBn(initFatherBn);
+    setMotherName(initMother);
+    setMotherNameBn(initMotherBn);
+    setHasOtherGuardian(initialHasOther);
+    setGuardianName(initialHasOther ? initGuardianName : '');
+    setGuardianNameBn(initialHasOther ? initGuardianNameBn : '');
+    setGuardianRelation(initialHasOther ? initGuardianRelation : '');
+    setGuardianError('');
+
     setPhoneCode(
       user?.phoneCode || resolvedLinkedStudent?.phoneCode || resolvedLinkedStaff?.phoneCode || '+880'
     );
@@ -181,12 +270,24 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setBloodGroup(
       user?.bloodGroup || resolvedLinkedStudent?.bloodGroup || resolvedLinkedStaff?.bloodGroup || ''
     );
-    setAddress(
-      user?.address ||
-        resolvedLinkedStudent?.address ||
-        resolvedLinkedStaff?.address ||
-        DEFAULT_SCHOOL_ADDRESS
+    const sourcePresent =
+      user?.presentAddress ||
+      resolvedLinkedStudent?.presentAddress ||
+      resolvedLinkedStaff?.presentAddress;
+    const sourcePermanent =
+      user?.permanentAddress ||
+      resolvedLinkedStudent?.permanentAddress ||
+      resolvedLinkedStaff?.permanentAddress;
+    const nextPresent = normalizeStructuredAddress(sourcePresent);
+    const nextSame = Boolean(
+      user?.sameAsPresentAddress ??
+        resolvedLinkedStudent?.sameAsPresentAddress ??
+        resolvedLinkedStaff?.sameAsPresentAddress ??
+        false
     );
+    setPresentAddress(nextPresent);
+    setSameAsPresentAddress(nextSame);
+    setPermanentAddress(nextSame ? nextPresent : normalizeStructuredAddress(sourcePermanent));
     setAvatarUrl(
       user?.avatarUrl || resolvedLinkedStudent?.avatarUrl || resolvedLinkedStaff?.avatarUrl || ''
     );
@@ -194,8 +295,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setStatus(user?.status || 'approved');
 
     // Student fields
-    setFatherName(user?.fatherName || resolvedLinkedStudent?.fatherName || '');
-    setMotherName(user?.motherName || resolvedLinkedStudent?.motherName || '');
     setDateOfBirth(user?.dateOfBirth || resolvedLinkedStudent?.dateOfBirth || '');
     setGender(user?.gender || resolvedLinkedStudent?.gender || '');
     setStudentClass(user?.studentClass || resolvedLinkedStudent?.className || CLASS_LIST[0]);
@@ -226,8 +325,11 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     // Teacher / Headteacher / Admin fields
     setEmail(rawEmail);
     setQualification(user?.qualification || resolvedLinkedStaff?.qualification || '');
-    setSubjectsText(
-      (user?.subjects?.length ? user.subjects : resolvedLinkedStaff?.subjects || []).join(', ')
+    setAssignedClassSubjects(
+      hydrateClassSubjectRows(
+        user?.assignedClassSubjects,
+        resolvedLinkedStaff?.assignedClassSubjects
+      )
     );
     setNidNumber(user?.nidNumber || resolvedLinkedStaff?.nidNumber || '');
     setJoiningDate(user?.joiningDate || resolvedLinkedStaff?.joiningDate || '');
@@ -293,6 +395,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     e.preventDefault();
     setSaveError('');
     setSaveSuccess('');
+    setGuardianError('');
 
     const trimmedName = toTitleCase(fullName);
     if (!isValidEnglishName(trimmedName)) {
@@ -303,6 +406,20 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           'পূর্ণ নাম শুধুমাত্র ইংরেজি অক্ষরে (A-Z) লিখতে হবে।'
         )
       );
+      return;
+    }
+
+    const normalizedFather = toTitleCase(fatherName);
+    const normalizedMother = toTitleCase(motherName);
+    const normalizedGuardian = hasOtherGuardian ? formatTitleCaseName(guardianName) : '';
+    const cleanedGuardianBn = hasOtherGuardian ? guardianNameBn.trim() : '';
+    const cleanedGuardianRelation = hasOtherGuardian ? guardianRelation.trim() : '';
+
+    if (hasOtherGuardian && !normalizedGuardian) {
+      const msg = "Please enter the Other Guardian's name";
+      setGuardianError(msg);
+      setSaveError(msg);
+      pushToast('error', msg);
       return;
     }
 
@@ -326,14 +443,22 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       return;
     }
 
-    const subjects = subjectsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 10);
-
-    const normalizedFather = toTitleCase(fatherName);
-    const normalizedMother = toTitleCase(motherName);
+    const cleanedAssignments = sanitizeClassSubjectAssignments(assignedClassSubjects);
+    const { assignedClasses: derivedClasses, subjects: derivedSubjects } =
+      deriveClassesAndSubjects(cleanedAssignments);
+    const resolvedPermanent = sameAsPresentAddress ? presentAddress : permanentAddress;
+    const resolvedAddressString =
+      formatStructuredAddress(presentAddress) ||
+      user?.address ||
+      resolvedLinkedStudent?.address ||
+      resolvedLinkedStaff?.address ||
+      DEFAULT_SCHOOL_ADDRESS;
+    const structuredAddressPayload = {
+      address: resolvedAddressString,
+      presentAddress: hasAddressData(presentAddress) ? presentAddress : undefined,
+      permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
+      sameAsPresentAddress,
+    };
 
     const parsedCustomDue = Math.max(
       0,
@@ -375,24 +500,117 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       ];
     };
 
+    const resolvedGuardianPayload = hasOtherGuardian
+      ? {
+          guardianType: 'other' as const,
+          guardianName: normalizedGuardian,
+          guardianNameBn: cleanedGuardianBn,
+          guardianRelation: cleanedGuardianRelation,
+        }
+      : {
+          guardianType: '' as const,
+          guardianName: isStudentMode ? normalizedFather || trimmedName : '',
+          guardianNameBn: '',
+          guardianRelation: '',
+        };
+
     setSaving(true);
     try {
+      if (isTeacherStudentApprovalMode && resolvedLinkedStudent) {
+        if (!canClassTeacherEditClass(resolvedLinkedStudent.className, currentProfile, staff, settings)) {
+          throw new Error(
+            tx(
+              language,
+              'Only the assigned Class Teacher can request edits for students in this class.',
+              'শুধুমাত্র নির্ধারিত শ্রেণি শিক্ষক তাঁর শ্রেণির শিক্ষার্থীদের প্রোফাইল পরিবর্তনের অনুরোধ পাঠাতে পারবেন।'
+            )
+          );
+        }
+        const proposedPatch: Partial<StudentRecord> = {
+          fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
+          dateOfBirth: dateOfBirth.trim(),
+          gender: gender.trim(),
+          className: resolvedLinkedStudent.className,
+          section: studentSection.trim() || resolvedLinkedStudent.section || 'A',
+          rollNumber: studentRoll.trim() || resolvedLinkedStudent.rollNumber,
+          phoneCode,
+          phoneNumber: phoneNumber.trim(),
+          bloodGroup: bloodGroup.trim(),
+          ...structuredAddressPayload,
+          avatarUrl,
+        };
+        const { changedFields, previousSnapshot, proposedPatch: cleanPatch } =
+          buildStudentProfileEditDiff(resolvedLinkedStudent, proposedPatch);
+        if (changedFields.length === 0) {
+          setSaveError(
+            tx(language, 'No changes detected on this student profile.', 'প্রোফাইলে কোনো পরিবর্তন পাওয়া যায়নি।')
+          );
+          setSaving(false);
+          return;
+        }
+        const fieldSummary = changedFields
+          .slice(0, 4)
+          .map((c) => (language === 'bn' ? c.labelBn : c.label))
+          .join(', ');
+        const details =
+          language === 'bn'
+            ? `শিক্ষার্থী: ${resolvedLinkedStudent.fullNameBn || resolvedLinkedStudent.fullName} · ${localizeClassName(resolvedLinkedStudent.className, 'bn')} · রোল ${resolvedLinkedStudent.rollNumber} — পরিবর্তিত তথ্য (${changedFields.length}টি): ${fieldSummary}${changedFields.length > 4 ? '...' : ''}`
+            : `Student: ${resolvedLinkedStudent.fullName} · ${resolvedLinkedStudent.className} · Roll ${resolvedLinkedStudent.rollNumber} — ${changedFields.length} field(s) requested: ${fieldSummary}${changedFields.length > 4 ? '...' : ''}`;
+        await submitAdminApprovalRequest({
+          actionType: 'EDIT_STUDENT_PROFILE',
+          targetId: resolvedLinkedStudent.id,
+          details,
+          payload: {
+            kind: 'EDIT_STUDENT_PROFILE',
+            studentId: resolvedLinkedStudent.id,
+            studentName: resolvedLinkedStudent.fullName,
+            studentNameBn: resolvedLinkedStudent.fullNameBn,
+            className: resolvedLinkedStudent.className,
+            rollNumber: resolvedLinkedStudent.rollNumber,
+            previousSnapshot,
+            proposedPatch: cleanPatch,
+            changedFields,
+          },
+        });
+        setSaveSuccess(
+          tx(
+            language,
+            'Edit request sent to Headteacher for approval. Student profile will update once approved.',
+            'পরিবর্তনের অনুরোধ প্রধান শিক্ষকের অনুমোদনের জন্য পাঠানো হয়েছে। অনুমোদনের পর তথ্য আপডেট হবে।'
+          )
+        );
+        setTimeout(() => {
+          onClose();
+        }, 900);
+        return;
+      }
+
       if (user) {
         if (isStudentMode) {
           await updateUserAccount(user.uid || user.id, {
             fullName: trimmedName,
+            fullNameBn: fullNameBn.trim(),
             fatherName: normalizedFather,
+            fatherNameBn: fatherNameBn.trim(),
             motherName: normalizedMother,
+            motherNameBn: motherNameBn.trim(),
+            ...resolvedGuardianPayload,
             dateOfBirth: dateOfBirth.trim(),
             gender: gender.trim(),
             phoneCode,
             phoneNumber: phoneNumber.trim(),
             bloodGroup: bloodGroup.trim(),
-            role: isProtectedAdmin || isSoleHeadteacher ? user.role : role,
-            status: isProtectedAdmin || isSoleHeadteacher ? 'approved' : status,
+            role: isRoleLocked ? user.role : role,
+            status: isRoleLocked ? 'approved' : status,
             studentClass: studentClass.trim(),
             studentRoll: studentRoll.trim(),
-            address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
+            ...structuredAddressPayload,
             avatarUrl,
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
@@ -409,18 +627,26 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         } else {
           await updateUserAccount(user.uid || user.id, {
             fullName: trimmedName,
+            fullNameBn: fullNameBn.trim(),
+            fatherName: normalizedFather,
+            fatherNameBn: fatherNameBn.trim(),
+            motherName: normalizedMother,
+            motherNameBn: motherNameBn.trim(),
+            ...resolvedGuardianPayload,
             phoneCode,
             phoneNumber: phoneNumber.trim(),
             ...(trimmedEmail ? { email: trimmedEmail } : {}),
             bloodGroup: bloodGroup.trim(),
-            role: isProtectedAdmin || isSoleHeadteacher ? user.role : role,
-            status: isProtectedAdmin || isSoleHeadteacher ? 'approved' : status,
+            role: isRoleLocked ? user.role : role,
+            status: isRoleLocked ? 'approved' : status,
             designation: '',
             qualification: qualification.trim(),
-            subjects,
+            assignedClassSubjects: cleanedAssignments,
+            assignedClasses: derivedClasses,
+            subjects: derivedSubjects,
             nidNumber: nidNumber.trim(),
             joiningDate: joiningDate.trim(),
-            address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
+            ...structuredAddressPayload,
             avatarUrl,
             signatureDataUrl,
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
@@ -429,8 +655,12 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       } else if (resolvedLinkedStudent) {
         await updateStudent(resolvedLinkedStudent.id, {
           fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
           fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
           motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
           dateOfBirth: dateOfBirth.trim(),
           gender: gender.trim(),
           className: studentClass.trim() || resolvedLinkedStudent.className,
@@ -439,23 +669,31 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           phoneCode,
           phoneNumber: phoneNumber.trim(),
           bloodGroup: bloodGroup.trim(),
-          address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
+          ...structuredAddressPayload,
           avatarUrl,
           ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
         });
       } else if (resolvedLinkedStaff) {
         await updateStaff(resolvedLinkedStaff.id, {
           fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
           designation: '',
           qualification: qualification.trim(),
-          subjects,
+          assignedClassSubjects: cleanedAssignments,
+          assignedClasses: derivedClasses,
+          subjects: derivedSubjects,
           nidNumber: nidNumber.trim(),
           joiningDate: joiningDate.trim(),
           phoneCode,
           phoneNumber: phoneNumber.trim(),
           email: trimmedEmail,
           bloodGroup: bloodGroup.trim(),
-          address: address.trim() || DEFAULT_SCHOOL_ADDRESS,
+          ...structuredAddressPayload,
           avatarUrl,
           signatureDataUrl,
         });
@@ -622,8 +860,22 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             )}
           </div>
 
-          {/* Role & Account Status (when editing a User Account) */}
-          {user && (
+          {/* Class Teacher Approval Notice Banner */}
+          {isTeacherStudentApprovalMode && (
+            <div className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-950">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p className="font-semibold leading-relaxed">
+                {tx(
+                  language,
+                  `Class Teacher Edit Mode: Any additions, updates, or removals you submit will be sent to Headteacher (${settings.headteacherName || 'Md. Sohel Rana'}) for approval and will not apply until approved.`,
+                  `শ্রেণি শিক্ষক সম্পাদনা মোড: আপনার করা কোনো পরিবর্তন, সংযোজন বা মুছে ফেলা সরাসরি কার্যকর হবে না। এটি প্রধান শিক্ষক (${settings.headteacherNameBn || settings.headteacherName || 'মোঃ সোহেল রানা'})-এর অনুমোদনের জন্য পাঠানো হবে।`
+                )}
+              </p>
+            </div>
+          )}
+
+          {/* Role & Account Status (when editing a User Account by Admin/Headteacher) */}
+          {user && !isTeacherStudentApprovalMode && (
             <div className="bg-white rounded-xl border border-[#E4E6EB] p-3.5 space-y-3">
               <h3 className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
                 <GraduationCap className="w-4 h-4 text-[#1877F2]" />
@@ -635,15 +887,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     {tx(language, 'Account Role', 'অ্যাকাউন্ট ভূমিকা')}
                   </label>
                   <select
-                    disabled={isProtectedAdmin || isSoleHeadteacher}
+                    disabled={isRoleLocked}
                     value={role}
                     onChange={(e) => setRole(e.target.value as UserRole)}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     <option value="student">{localizeRole('student', language)}</option>
                     <option value="teacher">{localizeRole('teacher', language)}</option>
-                    <option value="headteacher">{localizeRole('headteacher', language)}</option>
-                    <option value="admin">{localizeRole('admin', language)}</option>
+                    {(isProtectedHeadteacher || user.role === 'headteacher') && (
+                      <option value="headteacher">{localizeRole('headteacher', language)}</option>
+                    )}
+                    {(isProtectedAdmin || user.role === 'admin') && (
+                      <option value="admin">{localizeRole('admin', language)}</option>
+                    )}
                     <option value="assistant_headteacher">
                       {localizeRole('assistant_headteacher', language)}
                     </option>
@@ -657,7 +913,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     {tx(language, 'Account Status', 'অ্যাকাউন্ট স্ট্যাটাস')}
                   </label>
                   <select
-                    disabled={isProtectedAdmin || isSoleHeadteacher}
+                    disabled={isRoleLocked}
                     value={status}
                     onChange={(e) => setStatus(e.target.value as 'approved' | 'pending')}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
@@ -667,6 +923,13 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                   </select>
                 </div>
               </div>
+              {isRoleLocked && (
+                <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  {isProtectedAdmin
+                    ? tx(language, 'Admin role is permanent and locked against modification.', 'অ্যাডমিন ভূমিকা স্থায়ী এবং পরিবর্তন থেকে সুরক্ষিত।')
+                    : tx(language, 'Active Headteacher role is protected. Use Settings -> Roles & Account Approvals if a Headteacher resigns.', 'সক্রিয় প্রধান শিক্ষকের ভূমিকা সুরক্ষিত। পদত্যাগের ক্ষেত্রে Settings -> Roles & Account Approvals ব্যবহার করুন।')}
+                </p>
+              )}
             </div>
           )}
 
@@ -679,9 +942,9 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+                <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                    Name (English) <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
@@ -692,7 +955,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Tanvir Ahmed"
                     className={`mt-1 w-full h-10 px-3 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -708,7 +970,20 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Father's Name", 'পিতার নাম')}
+                    নাম (বাংলায় / Bangla Name)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fullNameBn}
+                    onChange={(e) => setFullNameBn(e.target.value)}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Father&apos;s Name (English)
                   </label>
                   <input
                     type="text"
@@ -724,7 +999,40 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, "Mother's Name", 'মাতার নাম')}
+                    পিতার নাম (বাংলায় / Father&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fatherNameBn}
+                    onChange={(e) => setFatherNameBn(e.target.value)}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <OtherGuardianFields
+                  idPrefix="admin-student-guardian"
+                  compact
+                  checked={hasOtherGuardian}
+                  onCheckedChange={(next) => {
+                    setHasOtherGuardian(next);
+                    if (!next) setGuardianError('');
+                  }}
+                  guardianName={guardianName}
+                  onGuardianNameChange={(val) => {
+                    setGuardianName(val);
+                    if (guardianError) setGuardianError('');
+                  }}
+                  guardianNameBn={guardianNameBn}
+                  onGuardianNameBnChange={setGuardianNameBn}
+                  guardianRelation={guardianRelation}
+                  onGuardianRelationChange={setGuardianRelation}
+                  error={guardianError}
+                />
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Mother&apos;s Name (English)
                   </label>
                   <input
                     type="text"
@@ -734,6 +1042,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                       setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    মাতার নাম (বাংলায় / Mother&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={motherNameBn}
+                    onChange={(e) => setMotherNameBn(e.target.value)}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -796,9 +1117,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     {tx(language, 'Class (Play–Five)', 'শ্রেণি (প্লে–পঞ্চম)')}
                   </label>
                   <select
+                    disabled={isTeacherStudentApprovalMode}
                     value={studentClass}
                     onChange={(e) => setStudentClass(e.target.value)}
-                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     {CLASS_LIST.map((cls) => (
                       <option key={cls} value={cls}>
@@ -816,7 +1138,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={20}
                     value={studentSection}
                     onChange={(e) => setStudentSection(e.target.value)}
-                    placeholder="A"
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -829,14 +1150,13 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={30}
                     value={studentRoll}
                     onChange={(e) => setStudentRoll(e.target.value)}
-                    placeholder="01"
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
               </div>
 
               {/* Previous / Custom Due Fee (৳) Input for Authorized Roles */}
-              {canManageDueFee && resolvedLinkedStudent && (
+              {canManageDueFee && !isTeacherStudentApprovalMode && resolvedLinkedStudent && (
                 <div className="mt-2 rounded-xl bg-amber-50/80 border border-amber-200 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
@@ -857,27 +1177,27 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">
+                        {tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
+                      </label>
                       <input
                         type="number"
                         min={0}
                         max={1000000}
                         value={previousDueAmount}
                         onChange={(e) => setPreviousDueAmount(e.target.value)}
-                        placeholder={tx(language, '0 (No custom due)', '0 (কোনো বকেয়া নেই)')}
                         className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm font-bold font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
                     <div>
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">
+                        {tx(language, 'Reason / Note', 'কারণ / বিবরণ')}
+                      </label>
                       <input
                         type="text"
                         maxLength={160}
                         value={previousDueNote}
                         onChange={(e) => setPreviousDueNote(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'Reason / Note (e.g. Previous Year Due)',
-                          'কারণ / বিবরণ (যেমন: পূর্ববর্তী বছরের বকেয়া)'
-                        )}
                         className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
@@ -893,9 +1213,9 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+                <div>
                   <label className="text-xs font-semibold text-[#65676B]">
-                    {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                    Name (English) <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
@@ -906,7 +1226,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Sohel Rana"
                     className={`mt-1 w-full h-10 px-3 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -921,6 +1240,97 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                 </div>
 
                 <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    নাম (বাংলায় / Bangla Name)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fullNameBn}
+                    onChange={(e) => setFullNameBn(e.target.value)}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Father&apos;s Name (English)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={fatherName}
+                    onChange={(e) =>
+                      setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    পিতার নাম (বাংলায় / Father&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={fatherNameBn}
+                    onChange={(e) => setFatherNameBn(e.target.value)}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <OtherGuardianFields
+                  idPrefix="admin-faculty-guardian"
+                  compact
+                  checked={hasOtherGuardian}
+                  onCheckedChange={(next) => {
+                    setHasOtherGuardian(next);
+                    if (!next) setGuardianError('');
+                  }}
+                  guardianName={guardianName}
+                  onGuardianNameChange={(val) => {
+                    setGuardianName(val);
+                    if (guardianError) setGuardianError('');
+                  }}
+                  guardianNameBn={guardianNameBn}
+                  onGuardianNameBnChange={setGuardianNameBn}
+                  guardianRelation={guardianRelation}
+                  onGuardianRelationChange={setGuardianRelation}
+                  error={guardianError}
+                />
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    Mother&apos;s Name (English)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={motherName}
+                    onChange={(e) =>
+                      setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
+                    }
+                    onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#65676B]">
+                    মাতার নাম (বাংলায় / Mother&apos;s Name in Bangla)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={motherNameBn}
+                    onChange={(e) => setMotherNameBn(e.target.value)}
+                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  />
+                </div>
+
+                <div>
                   <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
                     <Mail className="w-3.5 h-3.5 text-[#1877F2]" />
                     {tx(language, 'Email Address', 'ইমেইল ঠিকানা')}
@@ -930,7 +1340,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={160}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -964,22 +1373,17 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={160}
                     value={qualification}
                     onChange={(e) => setQualification(e.target.value)}
-                    placeholder={tx(language, 'e.g., M.A., B.Ed.', 'যেমন: এম.এ., বি.এড.')}
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
-                    <BookOpen className="w-3.5 h-3.5 text-[#1877F2]" />
-                    {tx(language, 'Subject Specialty (optional)', 'বিষয় দক্ষতা (ঐচ্ছিক)')}
-                  </label>
-                  <input
-                    type="text"
-                    value={subjectsText}
-                    onChange={(e) => setSubjectsText(e.target.value)}
-                    placeholder={tx(language, 'e.g., English, Mathematics', 'যেমন: ইংরেজি, গণিত')}
-                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                <div className="sm:col-span-2">
+                  <AssignedClassSubjectsEditor
+                    rows={assignedClassSubjects}
+                    onChange={setAssignedClassSubjects}
+                    markSystem={markSystem}
+                    language={language}
+                    compact
                   />
                 </div>
 
@@ -993,7 +1397,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={40}
                     value={nidNumber}
                     onChange={(e) => setNidNumber(e.target.value)}
-                    placeholder="19901234567890123"
                     className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -1049,30 +1452,28 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                   maxLength={24}
                   value={phoneNumber}
                   onChange={(e) => handlePhoneChange(e.target.value)}
-                  placeholder="01712345678"
                   className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-[#1877F2]" />
-                {isStudentMode
-                  ? tx(language, 'Present / Permanent Address', 'বর্তমান / স্থায়ী ঠিকানা')
-                  : tx(language, 'Address', 'ঠিকানা')}
+                {tx(language, 'Present & Permanent Address', 'বর্তমান ও স্থায়ী ঠিকানা')}
               </label>
-              <input
-                type="text"
-                maxLength={320}
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder={DEFAULT_SCHOOL_ADDRESS}
-                className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              <AddressFieldsGroup
+                presentAddress={presentAddress}
+                permanentAddress={permanentAddress}
+                sameAsPresent={sameAsPresentAddress}
+                onChangePresent={setPresentAddress}
+                onChangePermanent={setPermanentAddress}
+                onToggleSameAsPresent={setSameAsPresentAddress}
+                compact
               />
             </div>
 
-            {user && (
+            {user && !isTeacherStudentApprovalMode && (
               <div>
                 <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
                   <KeyRound className="w-3.5 h-3.5 text-amber-600" />
@@ -1089,7 +1490,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     maxLength={72}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder={tx(language, 'Min. 6 characters', 'কমপক্ষে ৬ অক্ষর')}
                     className="w-full h-10 pl-3 pr-10 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                   <button
@@ -1135,8 +1535,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               {saving
-                ? tx(language, 'Saving Changes...', 'সংরক্ষণ হচ্ছে...')
-                : tx(language, 'Save Changes', 'পরিবর্তন সংরক্ষণ করুন')}
+                ? tx(language, 'Submitting...', 'জমা হচ্ছে...')
+                : isTeacherStudentApprovalMode
+                  ? tx(language, 'Submit for Headteacher Approval', 'প্রধান শিক্ষকের অনুমোদনে পাঠান')
+                  : tx(language, 'Save Changes', 'পরিবর্তন সংরক্ষণ করুন')}
             </button>
           </div>
         </form>

@@ -764,7 +764,7 @@ function scrubUnsupportedColorFunctionsInCssText(cssText: string): string {
   return out;
 }
 
-function sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc: Document): void {
+export function sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc: Document): void {
   // 1. Scrub inline <style> blocks
   const styleNodes = Array.from(clonedDoc.querySelectorAll('style'));
   for (const styleEl of styleNodes) {
@@ -803,7 +803,10 @@ function sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc: Document): void {
   }
 }
 
-function sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc: Document, root: HTMLElement): void {
+export function sanitizeUnsupportedCssColorsForHtml2Canvas(
+  clonedDoc: Document,
+  root: HTMLElement
+): void {
   const view = clonedDoc.defaultView;
   if (!view) return;
   const colorProps = [

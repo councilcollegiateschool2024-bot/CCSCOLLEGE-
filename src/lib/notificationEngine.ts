@@ -348,6 +348,18 @@ export function isNotificationVisibleToUser(
     return false;
   }
 
+  // Strict Economic Account & Financial Privacy: ONLY Admin & Headteacher can view fee/expense/salary notifications
+  const isFinancialNotification =
+    n.category === 'fee' ||
+    n.type === 'fee' ||
+    n.actionTab === 'economic_account' ||
+    n.actionTab === 'fees' ||
+    n.actionTab === 'teacher_salary' ||
+    n.relatedEntityType === 'fee';
+  if (isFinancialNotification) {
+    return ctx.canSeeFees && (ctx.role === 'admin' || ctx.role === 'headteacher');
+  }
+
   const uid = String(ctx.userId || '').trim();
   const phone = String(ctx.normalizedPhone || '').trim();
 
@@ -361,14 +373,35 @@ export function isNotificationVisibleToUser(
     ((Array.isArray(n.targetPhones) && n.targetPhones.includes(phone)) ||
       (n.alarmType === 'consecutive_late_person' && n.lateTargetPhone === phone));
 
-  // Direct targeted recipient (e.g., student/guardian receiving their own fee receipt or discount)
+  // Direct targeted recipient (non-financial updates)
   if (matchesDirectUid || matchesDirectPhone) {
     return true;
   }
 
-  // Strict school-wide fee privacy for non-direct targets: Teachers/Staff never see school-wide fee alerts
-  if (!ctx.canSeeFees && (n.category === 'fee' || n.type === 'fee')) {
-    return false;
+  // Real-time read visibility for Admin, Headteacher & Teacher across all general school updates
+  // (Notices, Attendance Reports, Marks/Results, Admissions, Leaves, Routines, Holidays, Academic Updates)
+  const isGeneralAcademicOrAdminCategory = [
+    'notice',
+    'attendance',
+    'result',
+    'admission',
+    'leave',
+    'routine',
+    'exam',
+    'holiday',
+    'general',
+  ].includes(String(n.category || n.type || '').toLowerCase());
+  if (
+    isGeneralAcademicOrAdminCategory &&
+    (ctx.role === 'admin' ||
+      ctx.role === 'headteacher' ||
+      ctx.role === 'assistant_headteacher' ||
+      ctx.role === 'teacher')
+  ) {
+    // Exclude private single-user security or admin-only approval requests unless targeted
+    if (n.targetUid !== 'admin_only' && String(n.relatedEntityType || '') !== 'admin_approval') {
+      return true;
+    }
   }
 
   // Modern role-based targeting (`targetRoles`)

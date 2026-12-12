@@ -1,5 +1,14 @@
-import type { FeeReceiptRecord, UserRole } from '../types';
+import type {
+  FeeReceiptRecord,
+  SchoolSettings,
+  StaffMember,
+  StudentRecord,
+  UserProfile,
+  UserRole,
+} from '../types';
 import type { AppLang } from './i18n';
+import { formatStructuredAddress } from './bdLocations';
+import { isSamePhoneNumber } from './utils';
 
 export const ADMIN_APPROVAL_STORAGE_KEY = 'admin_approval_requests';
 export const ADMIN_APPROVAL_EVENT_NAME = 'ccs:admin-approval-updated';
@@ -10,7 +19,8 @@ export type AdminApprovalActionType =
   | 'DELETE_FEE_RECEIPT'
   | 'DELETE_STUDENT'
   | 'DELETE_TEACHER'
-  | 'DELETE_SCHOOL_EXPENSE';
+  | 'DELETE_SCHOOL_EXPENSE'
+  | 'EDIT_STUDENT_PROFILE';
 
 export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boolean {
   return (
@@ -21,7 +31,63 @@ export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boo
   );
 }
 
+export function isHeadteacherOnlyApprovalAction(actionType: AdminApprovalActionType): boolean {
+  return actionType === 'EDIT_STUDENT_PROFILE';
+}
+
+export function canClassTeacherEditClass(
+  className: string,
+  currentProfile: UserProfile | null,
+  staffList: StaffMember[],
+  settings: SchoolSettings
+): boolean {
+  if (!currentProfile || currentProfile.role !== 'teacher') return false;
+  const targetClass = String(className || '').trim();
+  if (!targetClass) return false;
+  const uid = String(currentProfile.uid || currentProfile.id || '');
+  const phone = String(currentProfile.normalizedPhone || '');
+  const linkedStaff = staffList.find(
+    (st) =>
+      (uid && st.id === uid) ||
+      (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone))
+  );
+  const ct = settings.classTeachers?.[targetClass];
+  if (ct && (ct.userId || ct.staffId || ct.phone)) {
+    if (uid && ct.userId && ct.userId === uid) return true;
+    if (linkedStaff && ct.staffId && ct.staffId === linkedStaff.id) return true;
+    if (phone && ct.phone && isSamePhoneNumber(ct.phone, phone)) return true;
+    return false;
+  }
+  const assigned = new Set<string>([
+    ...(currentProfile.assignedClasses || []),
+    ...(currentProfile.assignedClassSubjects || []).map((a) => a.className),
+    ...(linkedStaff?.assignedClasses || []),
+    ...(linkedStaff?.assignedClassSubjects || []).map((a) => a.className),
+  ]);
+  return assigned.has(targetClass);
+}
+
 export type AdminApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface StudentEditFieldChange {
+  field: string;
+  label: string;
+  labelBn: string;
+  before: string;
+  after: string;
+}
+
+export interface AdminApprovalEditStudentProfilePayload {
+  kind: 'EDIT_STUDENT_PROFILE';
+  studentId: string;
+  studentName: string;
+  studentNameBn?: string;
+  className: string;
+  rollNumber?: string;
+  previousSnapshot: Partial<StudentRecord>;
+  proposedPatch: Partial<StudentRecord>;
+  changedFields: StudentEditFieldChange[];
+}
 
 export interface AdminApprovalFeePayload {
   kind: 'FEE_COLLECTION';
@@ -100,7 +166,8 @@ export type AdminApprovalPayload =
   | AdminApprovalDeleteFeeReceiptPayload
   | AdminApprovalDeleteStudentPayload
   | AdminApprovalDeleteTeacherPayload
-  | AdminApprovalDeleteSchoolExpensePayload;
+  | AdminApprovalDeleteSchoolExpensePayload
+  | AdminApprovalEditStudentProfilePayload;
 
 export interface AdminApprovalRequest {
   id: string;
@@ -170,6 +237,14 @@ export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
     confirmBn: 'ডিলিট অনুরোধ পাঠান',
     confirmEn: 'Send Delete Request to Admin',
   },
+  EDIT_STUDENT_PROFILE: {
+    bn: 'শিক্ষার্থীর তথ্যের এই পরিবর্তনটি সরাসরি কার্যকর হবে না। প্রধান শিক্ষকের অনুমোদনের পরই প্রোফাইল আপডেট হবে।',
+    en: 'This student profile edit will not apply immediately. It will be sent to the Headteacher for approval first.',
+    titleBn: 'শিক্ষার্থীর তথ্য পরিবর্তন অনুমোদন',
+    titleEn: 'Student Profile Edit Approval',
+    confirmBn: 'প্রধান শিক্ষকের অনুমোদনে পাঠান',
+    confirmEn: 'Send to Headteacher for Approval',
+  },
 };
 
 export function getAdminApprovalAlertMessage(
@@ -184,6 +259,9 @@ export function getAdminApprovalActionLabel(
   actionType: AdminApprovalActionType,
   lang: AppLang
 ): string {
+  if (actionType === 'EDIT_STUDENT_PROFILE') {
+    return lang === 'bn' ? 'শিক্ষার্থীর প্রোফাইল এডিট অনুরোধ' : 'Student Profile Edit Request';
+  }
   if (actionType === 'FEE_COLLECTION') {
     return lang === 'bn' ? 'ফি কালেকশন অনুমোদন' : 'Fee Collection Approval';
   }
@@ -200,6 +278,107 @@ export function getAdminApprovalActionLabel(
     return lang === 'bn' ? 'স্কুল খরচ ডিলিট অনুরোধ' : 'Delete School Expense Request';
   }
   return lang === 'bn' ? 'টিচার ডিলিট অনুরোধ' : 'Delete Teacher Request';
+}
+
+const STUDENT_EDIT_FIELD_META: Array<{
+  field: keyof StudentRecord;
+  label: string;
+  labelBn: string;
+}> = [
+  { field: 'fullName', label: 'Student Name (English)', labelBn: 'শিক্ষার্থীর নাম (ইংরেজি)' },
+  { field: 'fullNameBn', label: 'Student Name (Bangla)', labelBn: 'শিক্ষার্থীর নাম (বাংলা)' },
+  { field: 'fatherName', label: "Father's Name (English)", labelBn: 'পিতার নাম (ইংরেজি)' },
+  { field: 'fatherNameBn', label: "Father's Name (Bangla)", labelBn: 'পিতার নাম (বাংলা)' },
+  { field: 'motherName', label: "Mother's Name (English)", labelBn: 'মাতার নাম (ইংরেজি)' },
+  { field: 'motherNameBn', label: "Mother's Name (Bangla)", labelBn: 'মাতার নাম (বাংলা)' },
+  { field: 'guardianName', label: 'Guardian Name', labelBn: 'অভিভাবকের নাম' },
+  { field: 'guardianNameBn', label: 'Guardian Name (Bangla)', labelBn: 'অভিভাবকের নাম (বাংলা)' },
+  { field: 'guardianRelation', label: 'Guardian Relation', labelBn: 'অভিভাবকের সম্পর্ক' },
+  { field: 'className', label: 'Class', labelBn: 'শ্রেণি' },
+  { field: 'section', label: 'Section', labelBn: 'শাখা' },
+  { field: 'rollNumber', label: 'Roll Number', labelBn: 'রোল নম্বর' },
+  { field: 'session', label: 'Academic Session', labelBn: 'শিক্ষাবর্ষ' },
+  { field: 'phoneNumber', label: 'Mobile Number', labelBn: 'মোবাইল নম্বর' },
+  { field: 'bloodGroup', label: 'Blood Group', labelBn: 'রক্তের গ্রুপ' },
+  { field: 'dateOfBirth', label: 'Date of Birth', labelBn: 'জন্ম তারিখ' },
+  { field: 'gender', label: 'Gender', labelBn: 'লিঙ্গ' },
+  { field: 'presentAddress', label: 'Present Address', labelBn: 'বর্তমান ঠিকানা' },
+  { field: 'permanentAddress', label: 'Permanent Address', labelBn: 'স্থায়ী ঠিকানা' },
+  { field: 'avatarUrl', label: 'Profile Photo', labelBn: 'প্রোফাইল ছবি' },
+  { field: 'identityDoc', label: 'Identity Document', labelBn: 'পরিচয়পত্র ডকুমেন্ট' },
+  { field: 'fatherNidDoc', label: "Father's NID Document", labelBn: 'পিতার এনআইডি ডকুমেন্ট' },
+  { field: 'motherNidDoc', label: "Mother's NID Document", labelBn: 'মাতার এনআইডি ডকুমেন্ট' },
+  { field: 'nidDocuments', label: 'Documents', labelBn: 'ডকুমেন্টসমূহ' },
+  { field: 'admissionType', label: 'Enrollment Type', labelBn: 'ভর্তির ধরন' },
+  { field: 'admissionYear', label: 'Admission Year', labelBn: 'ভর্তির বছর' },
+];
+
+function stringifyStudentFieldForDiff(field: keyof StudentRecord, val: unknown): string {
+  if (val === undefined || val === null || val === '') return '(Empty)';
+  if (field === 'presentAddress' || field === 'permanentAddress') {
+    const formatted = formatStructuredAddress(val as StudentRecord['presentAddress']);
+    return formatted || '(Empty)';
+  }
+  if (field === 'avatarUrl') {
+    return typeof val === 'string' && val.trim() ? 'Uploaded photo' : '(Removed / Empty)';
+  }
+  if (field === 'identityDoc' || field === 'fatherNidDoc' || field === 'motherNidDoc') {
+    if (val && typeof val === 'object' && 'name' in (val as Record<string, unknown>)) {
+      return String((val as Record<string, unknown>).name || 'Uploaded file');
+    }
+    return '(Removed / Empty)';
+  }
+  if (field === 'nidDocuments') {
+    return Array.isArray(val) && val.length > 0 ? `${val.length} file(s)` : '(Empty)';
+  }
+  return String(val).trim() || '(Empty)';
+}
+
+export function buildStudentProfileEditDiff(
+  existing: StudentRecord,
+  proposed: Partial<StudentRecord>
+): {
+  changedFields: StudentEditFieldChange[];
+  previousSnapshot: Partial<StudentRecord>;
+  proposedPatch: Partial<StudentRecord>;
+} {
+  const changedFields: StudentEditFieldChange[] = [];
+  const previousSnapshot: Record<string, unknown> = {};
+  const proposedPatch: Record<string, unknown> = { ...proposed };
+
+  for (const meta of STUDENT_EDIT_FIELD_META) {
+    if (!(meta.field in proposed)) continue;
+    const oldVal = existing[meta.field];
+    const newVal = proposed[meta.field];
+    const beforeStr = stringifyStudentFieldForDiff(meta.field, oldVal);
+    const afterStr = stringifyStudentFieldForDiff(meta.field, newVal);
+    const sameRaw =
+      meta.field === 'avatarUrl'
+        ? String(oldVal || '') === String(newVal || '')
+        : meta.field === 'nidDocuments'
+          ? JSON.stringify(oldVal || []) === JSON.stringify(newVal || [])
+          : meta.field === 'identityDoc' ||
+              meta.field === 'fatherNidDoc' ||
+              meta.field === 'motherNidDoc'
+            ? JSON.stringify(oldVal || null) === JSON.stringify(newVal || null)
+            : beforeStr === afterStr;
+    if (!sameRaw) {
+      changedFields.push({
+        field: String(meta.field),
+        label: meta.label,
+        labelBn: meta.labelBn,
+        before: beforeStr,
+        after: afterStr,
+      });
+      previousSnapshot[meta.field] = oldVal;
+    }
+  }
+
+  return {
+    changedFields,
+    previousSnapshot: previousSnapshot as Partial<StudentRecord>,
+    proposedPatch: proposedPatch as Partial<StudentRecord>,
+  };
 }
 
 export function loadAdminApprovalRequests(): AdminApprovalRequest[] {

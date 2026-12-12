@@ -260,6 +260,7 @@ const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 const DATA_DIR = path.resolve(__dirname, '.data');
 const DB_FILE = path.join(DATA_DIR, 'ccs-school-db.json');
 const DB_BACKUP_FILE = path.join(DATA_DIR, 'ccs-school-db.backup.json');
+const MARKS_WIPE_VERSION = 'marks_wipe_2026_v1';
 
 type UserRole = 'headteacher' | 'assistant_headteacher' | 'admin' | 'teacher' | 'staff' | 'accountant' | 'student';
 
@@ -282,6 +283,55 @@ interface UploadedDocumentServer {
   uploadedAt: string;
 }
 
+interface TeacherClassSubjectAssignmentServer {
+  className: string;
+  subjectName: string;
+}
+
+function sanitizeClassSubjectAssignmentsServer(raw: unknown): TeacherClassSubjectAssignmentServer[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: TeacherClassSubjectAssignmentServer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const className = String(obj.className || '').trim().slice(0, 40);
+    const subjectName = String(obj.subjectName || '').trim().slice(0, 80);
+    if (!className || !subjectName) continue;
+    const key = `${className.toLowerCase()}::${subjectName.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ className, subjectName });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function deriveClassesAndSubjectsServer(assignments: TeacherClassSubjectAssignmentServer[]): {
+  assignedClasses: string[];
+  subjects: string[];
+} {
+  const classOrder = ['Play', 'Nursery', 'One', 'Two', 'Three', 'Four', 'Five'];
+  const classSet = new Set<string>();
+  const subjectSet = new Set<string>();
+  for (const item of assignments) {
+    classSet.add(item.className);
+    subjectSet.add(item.subjectName);
+  }
+  const assignedClasses = Array.from(classSet)
+    .sort((a, b) => {
+      const ia = classOrder.indexOf(a);
+      const ib = classOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    })
+    .slice(0, 15);
+  const subjects = Array.from(subjectSet).slice(0, 20);
+  return { assignedClasses, subjects };
+}
+
 interface StoredUser {
   id: string;
   uid: string;
@@ -301,6 +351,7 @@ interface StoredUser {
   qualification: string;
   subjects?: string[];
   assignedClasses?: string[];
+  assignedClassSubjects?: TeacherClassSubjectAssignmentServer[];
   bio?: string;
   bloodGroup?: string;
   dateOfBirth?: string;
@@ -309,6 +360,9 @@ interface StoredUser {
   joiningDate?: string;
   address?: string;
   guardianName?: string;
+  guardianNameBn?: string;
+  guardianType?: '' | 'father' | 'mother' | 'other';
+  guardianRelation?: string;
   studentClass?: string;
   studentRoll?: string;
   presentAddress?: StructuredAddressServer;
@@ -766,10 +820,45 @@ function findCoreAccountSpec(user: Pick<StoredUser, 'uid' | 'normalizedPhone'>):
   );
 }
 
-function isProtectedAdminAccount(user: Pick<StoredUser, 'uid' | 'normalizedPhone' | 'isProtected'>): boolean {
+function isProtectedAdminAccount(
+  user: Pick<StoredUser, 'uid' | 'normalizedPhone' | 'isProtected' | 'role'>
+): boolean {
+  if (user.role === 'admin') return true;
   const spec = findCoreAccountSpec(user);
   if (spec) return spec.lockRole;
   return Boolean(user.isProtected);
+}
+
+function isHeadteacherResignedInState(
+  user: Pick<StoredUser, 'uid' | 'normalizedPhone' | 'role'>,
+  staffList: Array<Record<string, unknown>>
+): boolean {
+  if (user.role !== 'headteacher') return false;
+  const linkedStaff = staffList.find((s) => {
+    const sid = String(s.id || '');
+    const sPhone = String(s.normalizedPhone || '');
+    if (user.uid === 'core_headteacher_sohel' && sid === 'stf_headteacher_sohel') return true;
+    if (sid === `stf_usr_${user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`) return true;
+    if (String(s.ownerId || '') === user.uid && String(s.roleType || '') === 'headteacher') return true;
+    if (user.normalizedPhone && sPhone && sPhone === user.normalizedPhone) return true;
+    return false;
+  });
+  if (!linkedStaff) return false;
+  return Boolean(
+    String(linkedStaff.resignationDate || '').trim() ||
+      String(linkedStaff.status || 'active') === 'inactive'
+  );
+}
+
+function isProtectedActiveHeadteacher(
+  user: Pick<StoredUser, 'uid' | 'normalizedPhone' | 'role' | 'status'>,
+  staffList: Array<Record<string, unknown>>
+): boolean {
+  return (
+    user.role === 'headteacher' &&
+    user.status === 'approved' &&
+    !isHeadteacherResignedInState(user, staffList)
+  );
 }
 
 function countApprovedHeadteachers(users: StoredUser[]): number {
@@ -814,7 +903,9 @@ interface SchoolDbState {
   certificates: Array<Record<string, unknown>>;
   notifications: Array<Record<string, unknown>>;
   phoneRegistry: Array<Record<string, unknown>>;
+  adminApprovalRequests?: Array<Record<string, unknown>>;
   deletedIds?: string[];
+  marksWipeVersion?: string;
 }
 
 function recordServerDeletion(entityId: string): void {
@@ -1068,21 +1159,193 @@ function buildAttendanceDocIdServer(dateISO: string, memberId: string): string {
   return `${safeDate}_${safeMember}`;
 }
 
-function isHolidayOrFridayServer(dateISO: string, schoolHolidays?: unknown): boolean {
-  const m = String(dateISO || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (m) {
-    const day = new Date(
-      Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-    ).getUTCDay();
-    if (day === 5) return true; // Friday weekly off
+interface GovernmentHolidayServerEntry {
+  id: string;
+  title: string;
+  titleBn?: string;
+  startDate: string;
+  endDate: string;
+  holidayType: 'National' | 'Religious' | 'Institutional';
+  academicYear: string;
+  note?: string;
+}
+
+function getDefaultBdHolidayRangesServer(year: string): Array<{ startDate: string; endDate: string; title: string }> {
+  if (year === '2025') {
+    return [
+      { startDate: '2025-02-15', endDate: '2025-02-15', title: 'Shab-e-Barat' },
+      { startDate: '2025-02-21', endDate: '2025-02-21', title: 'Shaheed Day & International Mother Language Day' },
+      { startDate: '2025-03-26', endDate: '2025-03-26', title: 'Independence & National Day' },
+      { startDate: '2025-03-28', endDate: '2025-04-04', title: 'Shab-e-Qadr, Jumatul Wida & Eid-ul-Fitr' },
+      { startDate: '2025-04-14', endDate: '2025-04-14', title: 'Bengali New Year (Pohela Boishakh)' },
+      { startDate: '2025-05-01', endDate: '2025-05-01', title: 'May Day' },
+      { startDate: '2025-05-11', endDate: '2025-05-11', title: 'Buddha Purnima' },
+      { startDate: '2025-06-05', endDate: '2025-06-10', title: 'Eid-ul-Adha' },
+      { startDate: '2025-07-06', endDate: '2025-07-06', title: 'Ashura' },
+      { startDate: '2025-08-16', endDate: '2025-08-16', title: 'Janmashtami' },
+      { startDate: '2025-09-06', endDate: '2025-09-06', title: 'Eid-e-Milad-un-Nabi' },
+      { startDate: '2025-09-30', endDate: '2025-10-02', title: 'Durga Puja' },
+      { startDate: '2025-12-16', endDate: '2025-12-16', title: 'Victory Day' },
+      { startDate: '2025-12-25', endDate: '2025-12-25', title: 'Christmas Day' },
+    ];
   }
-  if (Array.isArray(schoolHolidays)) {
-    const clean = String(dateISO || '').trim().slice(0, 10);
-    if (schoolHolidays.some((d) => String(d || '').trim().slice(0, 10) === clean)) {
-      return true;
-    }
+  if (year === '2026') {
+    return [
+      { startDate: '2026-02-04', endDate: '2026-02-04', title: 'Shab-e-Barat' },
+      { startDate: '2026-02-21', endDate: '2026-02-21', title: 'Shaheed Day & International Mother Language Day' },
+      { startDate: '2026-03-17', endDate: '2026-03-24', title: 'Shab-e-Qadr, Jumatul Wida & Eid-ul-Fitr' },
+      { startDate: '2026-03-26', endDate: '2026-03-26', title: 'Independence & National Day' },
+      { startDate: '2026-04-14', endDate: '2026-04-14', title: 'Bengali New Year (Pohela Boishakh)' },
+      { startDate: '2026-05-01', endDate: '2026-05-01', title: 'May Day' },
+      { startDate: '2026-05-26', endDate: '2026-05-30', title: 'Eid-ul-Adha' },
+      { startDate: '2026-05-31', endDate: '2026-05-31', title: 'Buddha Purnima' },
+      { startDate: '2026-06-26', endDate: '2026-06-26', title: 'Ashura' },
+      { startDate: '2026-08-26', endDate: '2026-08-26', title: 'Eid-e-Milad-un-Nabi' },
+      { startDate: '2026-09-04', endDate: '2026-09-04', title: 'Janmashtami' },
+      { startDate: '2026-10-19', endDate: '2026-10-21', title: 'Durga Puja' },
+      { startDate: '2026-12-16', endDate: '2026-12-16', title: 'Victory Day' },
+      { startDate: '2026-12-25', endDate: '2026-12-25', title: 'Christmas Day' },
+    ];
   }
-  return false;
+  if (year === '2027') {
+    return [
+      { startDate: '2027-01-24', endDate: '2027-01-24', title: 'Shab-e-Barat' },
+      { startDate: '2027-02-21', endDate: '2027-02-21', title: 'Shaheed Day & International Mother Language Day' },
+      { startDate: '2027-03-07', endDate: '2027-03-14', title: 'Shab-e-Qadr, Jumatul Wida & Eid-ul-Fitr' },
+      { startDate: '2027-03-26', endDate: '2027-03-26', title: 'Independence & National Day' },
+      { startDate: '2027-04-14', endDate: '2027-04-14', title: 'Bengali New Year (Pohela Boishakh)' },
+      { startDate: '2027-05-01', endDate: '2027-05-01', title: 'May Day' },
+      { startDate: '2027-05-16', endDate: '2027-05-20', title: 'Eid-ul-Adha' },
+      { startDate: '2027-05-20', endDate: '2027-05-20', title: 'Buddha Purnima' },
+      { startDate: '2027-06-15', endDate: '2027-06-15', title: 'Ashura' },
+      { startDate: '2027-08-15', endDate: '2027-08-15', title: 'Eid-e-Milad-un-Nabi' },
+      { startDate: '2027-08-25', endDate: '2027-08-25', title: 'Janmashtami' },
+      { startDate: '2027-10-08', endDate: '2027-10-10', title: 'Durga Puja' },
+      { startDate: '2027-12-16', endDate: '2027-12-16', title: 'Victory Day' },
+      { startDate: '2027-12-25', endDate: '2027-12-25', title: 'Christmas Day' },
+    ];
+  }
+  if (year === '2028') {
+    return [
+      { startDate: '2028-01-13', endDate: '2028-01-13', title: 'Shab-e-Barat' },
+      { startDate: '2028-02-21', endDate: '2028-02-21', title: 'Shaheed Day & International Mother Language Day' },
+      { startDate: '2028-02-25', endDate: '2028-03-03', title: 'Shab-e-Qadr, Jumatul Wida & Eid-ul-Fitr' },
+      { startDate: '2028-03-26', endDate: '2028-03-26', title: 'Independence & National Day' },
+      { startDate: '2028-04-14', endDate: '2028-04-14', title: 'Bengali New Year (Pohela Boishakh)' },
+      { startDate: '2028-05-01', endDate: '2028-05-01', title: 'May Day' },
+      { startDate: '2028-05-04', endDate: '2028-05-08', title: 'Eid-ul-Adha' },
+      { startDate: '2028-05-09', endDate: '2028-05-09', title: 'Buddha Purnima' },
+      { startDate: '2028-06-03', endDate: '2028-06-03', title: 'Ashura' },
+      { startDate: '2028-08-03', endDate: '2028-08-03', title: 'Eid-e-Milad-un-Nabi' },
+      { startDate: '2028-08-13', endDate: '2028-08-13', title: 'Janmashtami' },
+      { startDate: '2028-09-26', endDate: '2028-09-28', title: 'Durga Puja' },
+      { startDate: '2028-12-16', endDate: '2028-12-16', title: 'Victory Day' },
+      { startDate: '2028-12-25', endDate: '2028-12-25', title: 'Christmas Day' },
+    ];
+  }
+  return [
+    { startDate: `${year}-02-21`, endDate: `${year}-02-21`, title: 'Shaheed Day' },
+    { startDate: `${year}-03-26`, endDate: `${year}-03-26`, title: 'Independence Day' },
+    { startDate: `${year}-04-14`, endDate: `${year}-04-14`, title: 'Pohela Boishakh' },
+    { startDate: `${year}-05-01`, endDate: `${year}-05-01`, title: 'May Day' },
+    { startDate: `${year}-12-16`, endDate: `${year}-12-16`, title: 'Victory Day' },
+    { startDate: `${year}-12-25`, endDate: `${year}-12-25`, title: 'Christmas Day' },
+  ];
+}
+
+function sanitizeGovernmentHolidaysServer(raw: unknown): GovernmentHolidayServerEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: GovernmentHolidayServerEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const title = String(obj.title || '').trim().slice(0, 140);
+    const startRaw = String(obj.startDate || '').trim().slice(0, 10);
+    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(startRaw)) continue;
+    const endRaw = String(obj.endDate || startRaw).trim().slice(0, 10);
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(endRaw) && endRaw >= startRaw ? endRaw : startRaw;
+    const yrMatch = String(obj.academicYear || startRaw.slice(0, 4)).match(/\b(20\d{2})\b/);
+    const academicYear = yrMatch ? yrMatch[1] : startRaw.slice(0, 4);
+    const typeLower = String(obj.holidayType || '').trim().toLowerCase();
+    const holidayType: GovernmentHolidayServerEntry['holidayType'] =
+      typeLower === 'religious'
+        ? 'Religious'
+        : typeLower === 'institutional'
+          ? 'Institutional'
+          : 'National';
+    const id =
+      String(obj.id || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 64) || `hol_${academicYear}_${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const titleBn = String(obj.titleBn || '').trim().slice(0, 160);
+    const note = String(obj.note || '').trim().slice(0, 240);
+    out.push({
+      id,
+      title,
+      ...(titleBn ? { titleBn } : {}),
+      startDate: startRaw,
+      endDate,
+      holidayType,
+      academicYear,
+      ...(note ? { note } : {}),
+    });
+    if (out.length >= 250) break;
+  }
+  return out.sort(
+    (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+  );
+}
+
+function isHolidayOrFridayServer(
+  dateISO: string,
+  settingsOrHolidays?: unknown
+): boolean {
+  const clean = String(dateISO || '').trim().slice(0, 10);
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const year = m[1];
+  const day = new Date(
+    Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  ).getUTCDay();
+  if (day === 5) return true; // Friday weekly off
+
+  // Backward-compatible: accept either legacy string[] or full settings object
+  if (Array.isArray(settingsOrHolidays)) {
+    return settingsOrHolidays.some((d) => String(d || '').trim().slice(0, 10) === clean);
+  }
+
+  const settingsObj =
+    settingsOrHolidays && typeof settingsOrHolidays === 'object'
+      ? (settingsOrHolidays as Record<string, unknown>)
+      : {};
+
+  const legacyList = Array.isArray(settingsObj.schoolHolidays) ? settingsObj.schoolHolidays : [];
+  if (legacyList.some((d) => String(d || '').trim().slice(0, 10) === clean)) {
+    return true;
+  }
+
+  const savedGovt = sanitizeGovernmentHolidaysServer(settingsObj.governmentHolidays);
+  const customizedYears = new Set(
+    Array.isArray(settingsObj.governmentHolidaysCustomizedYears)
+      ? settingsObj.governmentHolidaysCustomizedYears.map((y) => String(y || '').trim())
+      : []
+  );
+  const savedForYear = savedGovt.filter(
+    (h) =>
+      h.academicYear === year ||
+      h.startDate.startsWith(`${year}-`) ||
+      h.endDate.startsWith(`${year}-`)
+  );
+  const effectiveRanges =
+    customizedYears.has(year) || savedForYear.length > 0
+      ? savedForYear
+      : getDefaultBdHolidayRangesServer(year);
+
+  return effectiveRanges.some((h) => clean >= h.startDate && clean <= h.endDate);
 }
 
 function createInitialSeedState(): SchoolDbState {
@@ -1133,6 +1396,9 @@ function createInitialSeedState(): SchoolDbState {
       attendanceCutoffTime: '10:30',
       attendanceCutoffEnabled: true,
       schoolHolidays: [],
+      governmentHolidays: [],
+      governmentHolidaysCustomizedYears: [],
+      resultPublications: [],
       overtimeEnabled: false,
       headteacherName: 'Md. Sohel Rana',
       headteacherNameBn: 'মোঃ সোহেল রানা',
@@ -1165,6 +1431,7 @@ function createInitialSeedState(): SchoolDbState {
     certificates: [],
     notifications: [],
     phoneRegistry: [],
+    adminApprovalRequests: [],
     deletedIds: [],
   };
 }
@@ -1528,8 +1795,11 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
         roleType: u.role,
         designation,
         qualification: u.qualification || '',
-        subjects: Array.isArray(u.subjects) ? u.subjects.slice(0, 10) : [],
+        subjects: Array.isArray(u.subjects) ? u.subjects.slice(0, 20) : [],
         assignedClasses: Array.isArray(u.assignedClasses) ? u.assignedClasses.slice(0, 15) : [],
+        ...(Array.isArray(u.assignedClassSubjects) && u.assignedClassSubjects.length > 0
+          ? { assignedClassSubjects: sanitizeClassSubjectAssignmentsServer(u.assignedClassSubjects) }
+          : {}),
         bio: u.bio || '',
         avatarUrl: u.avatarUrl || '',
         signatureDataUrl: u.signatureDataUrl || '',
@@ -1651,10 +1921,25 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
         modified = true;
       }
       if (Array.isArray(u.subjects) && u.subjects.length > 0 && (!Array.isArray(existing.subjects) || existing.subjects.length === 0)) {
-        existing.subjects = u.subjects.slice(0, 10);
+        existing.subjects = u.subjects.slice(0, 20);
         modified = true;
       } else if (Array.isArray(existing.subjects) && existing.subjects.length > 0 && (!Array.isArray(u.subjects) || u.subjects.length === 0)) {
-        u.subjects = (existing.subjects as string[]).slice(0, 10);
+        u.subjects = (existing.subjects as string[]).slice(0, 20);
+        modified = true;
+      }
+      if (
+        Array.isArray(u.assignedClassSubjects) &&
+        u.assignedClassSubjects.length > 0 &&
+        (!Array.isArray(existing.assignedClassSubjects) || existing.assignedClassSubjects.length === 0)
+      ) {
+        existing.assignedClassSubjects = sanitizeClassSubjectAssignmentsServer(u.assignedClassSubjects);
+        modified = true;
+      } else if (
+        Array.isArray(existing.assignedClassSubjects) &&
+        existing.assignedClassSubjects.length > 0 &&
+        (!Array.isArray(u.assignedClassSubjects) || u.assignedClassSubjects.length === 0)
+      ) {
+        u.assignedClassSubjects = sanitizeClassSubjectAssignmentsServer(existing.assignedClassSubjects);
         modified = true;
       }
     }
@@ -2094,15 +2379,39 @@ function loadDb(): SchoolDbState {
       certificates: Array.isArray(parsed.certificates) ? parsed.certificates : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : seed.notifications,
       phoneRegistry: Array.isArray(parsed.phoneRegistry) ? parsed.phoneRegistry : seed.phoneRegistry,
+      adminApprovalRequests: Array.isArray(parsed.adminApprovalRequests)
+        ? parsed.adminApprovalRequests
+        : [],
       deletedIds: Array.isArray(parsed.deletedIds)
         ? parsed.deletedIds.filter((x): x is string => typeof x === 'string')
         : [],
+      marksWipeVersion:
+        typeof parsed.marksWipeVersion === 'string' ? parsed.marksWipeVersion : undefined,
     };
+    let marksWipedNow = false;
+    if (loaded.marksWipeVersion !== MARKS_WIPE_VERSION) {
+      const existingResultIds = loaded.results
+        .map((r) => String((r as { id?: unknown })?.id || '').trim())
+        .filter(Boolean);
+      const delSet = new Set<string>(loaded.deletedIds || []);
+      for (const rid of existingResultIds) delSet.add(rid);
+      loaded.deletedIds = Array.from(delSet).slice(-2000);
+      loaded.results = [];
+      loaded.marksWipeVersion = MARKS_WIPE_VERSION;
+      marksWipedNow = true;
+    }
     const classesChanged = migrateLegacyClasses(loaded);
     const coreChanged = ensurePermanentCoreAccounts(loaded);
     const dirChanged = ensureDirectoryLoginAccounts(loaded);
     const personnelChanged = syncPersonnelDirectoryFromUsers(loaded);
-    if (classesChanged || coreChanged || dirChanged || personnelChanged || !parsedPrimary) {
+    if (
+      marksWipedNow ||
+      classesChanged ||
+      coreChanged ||
+      dirChanged ||
+      personnelChanged ||
+      !parsedPrimary
+    ) {
       saveDb(loaded);
     }
     return loaded;
@@ -2118,6 +2427,7 @@ function loadDb(): SchoolDbState {
   }
 
   const initial = createInitialSeedState();
+  initial.marksWipeVersion = MARKS_WIPE_VERSION;
   migrateLegacyClasses(initial);
   ensurePermanentCoreAccounts(initial);
   ensureDirectoryLoginAccounts(initial);
@@ -2515,6 +2825,46 @@ function isUserAssignedClassTeacherServer(u: StoredUser, className?: string): bo
   return false;
 }
 
+function isTeacherAllowedToRequestStudentEditServer(u: StoredUser, className?: string): boolean {
+  const cls = String(className || '').trim();
+  if (!cls) return false;
+  const ct = resolveAssignedClassTeacherServer(cls);
+  if (ct) {
+    return (
+      (Boolean(ct.userId) && ct.userId === u.uid) ||
+      (Boolean(ct.phone) && Boolean(u.normalizedPhone) && isSamePhoneServer(ct.phone, u.normalizedPhone))
+    );
+  }
+  // If no explicit Class Teacher is assigned for this class yet, check teacher's assigned classes
+  const directClasses = new Set<string>();
+  if (Array.isArray(u.assignedClasses)) {
+    for (const c of u.assignedClasses) directClasses.add(String(c || '').trim());
+  }
+  if (Array.isArray(u.assignedClassSubjects)) {
+    for (const pair of u.assignedClassSubjects) {
+      if (pair?.className) directClasses.add(String(pair.className).trim());
+    }
+  }
+  const linkedStaff = dbState.staff.find(
+    (s) =>
+      String(s.ownerId || '') === u.uid ||
+      (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
+  );
+  if (linkedStaff) {
+    if (Array.isArray(linkedStaff.assignedClasses)) {
+      for (const c of linkedStaff.assignedClasses as unknown[]) {
+        directClasses.add(String(c || '').trim());
+      }
+    }
+    if (Array.isArray(linkedStaff.assignedClassSubjects)) {
+      for (const pair of linkedStaff.assignedClassSubjects as Array<Record<string, unknown>>) {
+        if (pair?.className) directClasses.add(String(pair.className).trim());
+      }
+    }
+  }
+  return directClasses.has(cls);
+}
+
 function maybeTriggerThreeDayLateAlarmServer(
   targetType: 'student' | 'staff',
   targetId: string,
@@ -2879,8 +3229,15 @@ function buildApiRouter(): express.Router {
     const schedulesRestored = cleanArray(parsed.examSchedules, 'sched', 1000);
     if (schedulesRestored) dbState.examSchedules = schedulesRestored;
 
-    const resultsRestored = cleanArray(parsed.results, 'res', 10000);
-    if (resultsRestored) dbState.results = resultsRestored;
+    const backupHasCleanMarksWipe = parsed.marksWipeVersion === MARKS_WIPE_VERSION;
+    if (backupHasCleanMarksWipe) {
+      const resultsRestored = cleanArray(parsed.results, 'res', 10000);
+      if (resultsRestored) dbState.results = resultsRestored;
+    } else {
+      // Never re-inject pre-wipe demo/old marks from legacy backups
+      dbState.results = [];
+    }
+    dbState.marksWipeVersion = MARKS_WIPE_VERSION;
 
     const feesRestored = cleanArray(parsed.fees, 'fee', 15000);
     if (feesRestored) dbState.fees = feesRestored;
@@ -3239,30 +3596,22 @@ function buildApiRouter(): express.Router {
     const studentClass = String(body.studentClass || '').trim().slice(0, 40);
     const studentRoll = String(body.studentRoll || '').trim().slice(0, 30);
 
-    // Allow Student, Teacher, Headteacher, Admin (and legacy Staff) self-registration into approval queue
-    const allowedSelfRoles: Array<'student' | 'teacher' | 'headteacher' | 'admin' | 'staff'> = [
-      'student',
-      'teacher',
-      'headteacher',
-      'admin',
-      'staff',
-    ];
-    if (
-      !allowedSelfRoles.includes(
-        requestedRoleRaw as 'student' | 'teacher' | 'headteacher' | 'admin' | 'staff'
-      )
-    ) {
-      res.status(400).json({
-        error: 'Please select a valid Role (Student, Teacher, Headteacher, or Admin).',
+    // Strictly restrict account self-registration to Student and Teacher roles ONLY
+    // (Admin and Headteacher accounts cannot be self-registered)
+    if (requestedRoleRaw === 'admin' || requestedRoleRaw === 'headteacher') {
+      res.status(403).json({
+        error: 'Admin and Headteacher roles cannot be created during registration. Please select Student or Teacher.',
       });
       return;
     }
-    const assignedRole = requestedRoleRaw as
-      | 'student'
-      | 'teacher'
-      | 'headteacher'
-      | 'admin'
-      | 'staff';
+    const allowedSelfRoles: Array<'student' | 'teacher'> = ['student', 'teacher'];
+    if (!allowedSelfRoles.includes(requestedRoleRaw as 'student' | 'teacher')) {
+      res.status(400).json({
+        error: 'Please select a valid Role (Student or Teacher).',
+      });
+      return;
+    }
+    const assignedRole = requestedRoleRaw as 'student' | 'teacher';
 
     if (fullName.length < 2 || !/^[A-Za-z\s.-]+$/.test(fullName) || !/[A-Za-z]{2,}/.test(fullName)) {
       res.status(400).json({
@@ -3278,14 +3627,17 @@ function buildApiRouter(): express.Router {
         : normalizedPhone.length >= 10;
     if (!normalizedPhone || !isValidBdMobile) {
       res.status(400).json({
-        error: 'Please enter a valid 11-digit Bangladeshi mobile number (e.g. 01712345678).',
+        error: 'Please enter a valid 11-digit Bangladeshi mobile number.',
       });
       return;
     }
-    if (password.length < 6 || password.length > 128) {
+    const defaultStdPwd = getStandardDefaultPassword();
+    const effectivePassword = password.trim() ? password : defaultStdPwd;
+    if (effectivePassword.length < 6 || effectivePassword.length > 128) {
       res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
       return;
     }
+    const usingDefaultPassword = effectivePassword === defaultStdPwd;
 
     // Check if the mobile number already exists in the active Students Directory or Teachers & Staff Directory
     const inStudentDirectory = dbState.students.some(
@@ -3342,7 +3694,7 @@ function buildApiRouter(): express.Router {
 
     const uid = generateId('usr');
     const nowIso = new Date().toISOString();
-    const { salt, hash } = hashPassword(password);
+    const { salt, hash } = hashPassword(effectivePassword);
     const cleanSubscriber = normalizedPhone.startsWith(phoneCode)
       ? normalizedPhone.slice(phoneCode.length)
       : phoneNumber.replace(/\D/g, '').replace(/^0+/, '');
@@ -3369,6 +3721,15 @@ function buildApiRouter(): express.Router {
     const trainingCertificates =
       assignedRole !== 'student' ? sanitizeDocumentListServer(body.trainingCertificates, nowIso) : [];
 
+    const assignedClassSubjects =
+      assignedRole !== 'student'
+        ? sanitizeClassSubjectAssignmentsServer(body.assignedClassSubjects)
+        : [];
+    const derivedFromPairs =
+      assignedClassSubjects.length > 0
+        ? deriveClassesAndSubjectsServer(assignedClassSubjects)
+        : null;
+
     const newUser: StoredUser = {
       id: uid,
       uid,
@@ -3386,6 +3747,13 @@ function buildApiRouter(): express.Router {
       normalizedPhone,
       designation: '',
       qualification: '',
+      ...(assignedRole !== 'student' && assignedClassSubjects.length > 0
+        ? {
+            assignedClassSubjects,
+            assignedClasses: derivedFromPairs?.assignedClasses || [],
+            subjects: derivedFromPairs?.subjects || [],
+          }
+        : {}),
       ...(assignedRole === 'student'
         ? {
             ...(guardianName ? { guardianName } : {}),
@@ -3410,6 +3778,7 @@ function buildApiRouter(): express.Router {
           : '',
       passwordSalt: salt,
       passwordHash: hash,
+      usingDefaultPassword,
       schoolId: SCHOOL_ID,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3420,16 +3789,7 @@ function buildApiRouter(): express.Router {
       registerPhoneInDb(normalizedPhone, 'user', uid, uid);
     }
 
-    const roleDisplayName =
-      assignedRole === 'student'
-        ? 'Student'
-        : assignedRole === 'headteacher'
-          ? 'Headteacher'
-          : assignedRole === 'admin'
-            ? 'Admin'
-            : assignedRole === 'teacher'
-              ? 'Teacher'
-              : 'Staff';
+    const roleDisplayName = assignedRole === 'student' ? 'Student' : 'Teacher';
     const notifMessage = `${fullName} (${normalizedPhone}) registered as ${roleDisplayName} and awaits Headteacher/Admin approval.`;
 
     pushNotificationInDb(
@@ -4224,13 +4584,64 @@ function buildApiRouter(): express.Router {
       const ownAttendance = dbState.attendance.filter(
         (a) => a.targetType === 'student' && linkedStudentIds.has(String(a.targetId))
       );
-      const ownFees = dbState.fees.filter(
-        (f) =>
-          linkedStudentIds.has(String(f.studentId)) ||
-          (user.normalizedPhone && f.studentOwnerPhone === user.normalizedPhone)
-      );
+      // Strictly gate student results by Headteacher's Result Publication schedule (unpublished/future-scheduled results never leave the server)
+      const normClassPub = (v: unknown) =>
+        String(v || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+          .replace(/\s+/g, ' ');
+      const normExamPub = (v: unknown) => {
+        const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!raw) return '';
+        if (raw.startsWith('custom:')) return raw;
+        if (['tutorial', 'first_terminal', 'second_terminal', 'pre_test', 'annual'].includes(raw)) return raw;
+        if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+        if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+        if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+        if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+        if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+        return `custom:${raw}`;
+      };
+      const extractYearPub = (ex: unknown, sess: unknown) => {
+        const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+        if (m1) return m1[1];
+        const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+        if (m2) return m2[1];
+        const m3 = String(dbState.settings.academicSession || '2026').match(/\b(20\d{2})\b/);
+        return m3 ? m3[1] : '2026';
+      };
+      const pubRules = Array.isArray(dbState.settings.resultPublications)
+        ? (dbState.settings.resultPublications as Array<Record<string, unknown>>)
+        : [];
+      const nowEpochMs = Date.now();
+      const isResultPublishedForStudentNow = (r: Record<string, unknown>): boolean => {
+        const rYear = extractYearPub(r.examName, r.session);
+        const rExam = normExamPub(r.examName);
+        const rCls = normClassPub(r.className);
+        const exactRule = pubRules.find(
+          (rule) =>
+            extractYearPub(rule.session, rule.session) === rYear &&
+            normExamPub(rule.examKey || rule.examName) === rExam &&
+            String(rule.className || '').toUpperCase() !== 'ALL' &&
+            normClassPub(rule.className) === rCls
+        );
+        const allRule = pubRules.find(
+          (rule) =>
+            extractYearPub(rule.session, rule.session) === rYear &&
+            normExamPub(rule.examKey || rule.examName) === rExam &&
+            String(rule.className || '').toUpperCase() === 'ALL'
+        );
+        const matched = exactRule || allRule;
+        if (!matched || String(matched.status || '').toLowerCase() !== 'published') return false;
+        const iso = String(matched.publishAtIso || '').trim();
+        const ts = iso
+          ? Date.parse(iso)
+          : Date.parse(`${String(matched.publishDate || '')}T${String(matched.publishTime || '00:00')}:00+06:00`);
+        return !Number.isFinite(ts) || nowEpochMs >= ts;
+      };
       const ownResults = dbState.results.filter(
-        (r) => linkedStudentIds.has(String(r.studentId)) && r.published !== false
+        (r) => linkedStudentIds.has(String(r.studentId)) && isResultPublishedForStudentNow(r)
       );
       const ownRoutines = dbState.examRoutines.filter((r) =>
         linkedClasses.has(String(r.className || ''))
@@ -4245,6 +4656,17 @@ function buildApiRouter(): express.Router {
       );
       const publishedNotices = dbState.notices.filter((n) => n.status === 'published');
       const ownNotifications = dbState.notifications.filter((n) => {
+        // Strictly block all Economic Account / Fee / Salary notifications from Student & Guardian accounts
+        if (
+          String(n.category) === 'fee' ||
+          String(n.type) === 'fee' ||
+          String(n.actionTab) === 'economic_account' ||
+          String(n.actionTab) === 'fees' ||
+          String(n.actionTab) === 'teacher_salary' ||
+          String(n.relatedEntityType) === 'fee'
+        ) {
+          return false;
+        }
         const targetUserIds = Array.isArray(n.targetUserIds) ? (n.targetUserIds as string[]) : [];
         const targetPhones = Array.isArray(n.targetPhones) ? (n.targetPhones as string[]) : [];
         const targetRoles = Array.isArray(n.targetRoles) ? (n.targetRoles as string[]) : [];
@@ -4258,7 +4680,7 @@ function buildApiRouter(): express.Router {
           return true;
         }
         if (targetRoles.length > 0) {
-          return targetRoles.includes('student') && String(n.category) !== 'fee';
+          return targetRoles.includes('student');
         }
         return n.targetUid === 'all' && !['fee', 'leave', 'admission', 'account'].includes(String(n.category));
       });
@@ -4274,6 +4696,7 @@ function buildApiRouter(): express.Router {
           qualification: m.qualification || '',
           subjects: m.subjects || [],
           assignedClasses: m.assignedClasses || [],
+          assignedClassSubjects: Array.isArray(m.assignedClassSubjects) ? m.assignedClassSubjects : [],
           bio: m.bio || '',
           avatarUrl: m.avatarUrl || '',
           signatureDataUrl: m.signatureDataUrl || '',
@@ -4296,57 +4719,62 @@ function buildApiRouter(): express.Router {
         examSchedules: dbState.examSchedules.filter((s) => Boolean(s.publishedDates)),
         examRoutineSheets: dbState.examRoutineSheets.filter((s) => s.status === 'published'),
         results: ownResults,
-        fees: ownFees,
+        fees: [],
         teacherSalaries: [],
         schoolExpenses: [],
         leaves: [],
         certificates: ownCertificates,
         notifications: ownNotifications,
         phoneRegistry: [],
+        adminApprovalRequests: [],
         deletedIds: dbState.deletedIds || [],
       });
       return;
     }
 
     const canListAllUsers = isAdminOrAbove(user);
-    // Strict Fee Privacy: ONLY Headteacher, Admin (read-only), and Accountant receive school-wide fees.
-    // Teacher & Staff NEVER receive school-wide fee data or school-wide fee notifications.
-    const canViewSchoolFees =
-      user.role === 'headteacher' || user.role === 'admin' || user.role === 'accountant';
+    // Strict Economic Account Privacy: ONLY Headteacher and Admin can access fees, expenses, and teacher salaries.
+    // Teachers, Staff, Accountants, and Students NEVER receive Economic Account financial data.
+    const canViewSchoolFees = isAdminOrAbove(user);
     const scopedFees = canViewSchoolFees ? dbState.fees : [];
-
-    // Strict Salary Privacy: ONLY Admin & Headteacher receive all teachers' salaries;
-    // Teachers / Staff / Assistant Headteacher / Accountant receive ONLY their own salary transactions.
-    const ownStaffIds = new Set(
-      dbState.staff
-        .filter(
-          (m) =>
-            (user.normalizedPhone && String(m.normalizedPhone || '') === user.normalizedPhone) ||
-            String(m.ownerId || '') === user.uid
-        )
-        .map((m) => String(m.id))
-    );
-    const scopedTeacherSalaries = isAdminOrAbove(user)
-      ? dbState.teacherSalaries
-      : dbState.teacherSalaries.filter(
-          (s) =>
-            ownStaffIds.has(String(s.staffId || '')) ||
-            String(s.staffUserId || '') === user.uid ||
-            (user.normalizedPhone && String(s.staffNormalizedPhone || '') === user.normalizedPhone)
-        );
-    const scopedStaff = isAdminOrAbove(user)
+    const scopedTeacherSalaries = canViewSchoolFees ? dbState.teacherSalaries : [];
+    const scopedStaff = canViewSchoolFees
       ? dbState.staff
       : dbState.staff.map((m) => {
-          const isOwn =
-            ownStaffIds.has(String(m.id)) ||
-            (user.normalizedPhone && String(m.normalizedPhone || '') === user.normalizedPhone);
-          if (isOwn) return m;
           const rest = { ...m };
           delete rest.monthlySalary;
+          delete rest.salaryStartMonth;
           return rest;
         });
 
+    const isTeacherOrManagement =
+      user.role === 'admin' ||
+      user.role === 'headteacher' ||
+      user.role === 'assistant_headteacher' ||
+      user.role === 'teacher';
+    const generalAcademicCategories = new Set([
+      'notice',
+      'attendance',
+      'result',
+      'admission',
+      'leave',
+      'routine',
+      'exam',
+      'holiday',
+      'general',
+    ]);
+
     const scopedNotifications = dbState.notifications.filter((n) => {
+      const isFinancial =
+        String(n.category) === 'fee' ||
+        String(n.type) === 'fee' ||
+        String(n.actionTab) === 'economic_account' ||
+        String(n.actionTab) === 'fees' ||
+        String(n.actionTab) === 'teacher_salary' ||
+        String(n.relatedEntityType) === 'fee';
+      if (isFinancial) {
+        return canViewSchoolFees;
+      }
       const targetUserIds = Array.isArray(n.targetUserIds) ? (n.targetUserIds as string[]) : [];
       const targetPhones = Array.isArray(n.targetPhones) ? (n.targetPhones as string[]) : [];
       const targetRoles = Array.isArray(n.targetRoles) ? (n.targetRoles as string[]) : [];
@@ -4355,7 +4783,14 @@ function buildApiRouter(): express.Router {
         targetUserIds.includes(user.uid) ||
         (Boolean(user.normalizedPhone) && targetPhones.includes(user.normalizedPhone));
       if (isDirectTarget) return true;
-      if (!canViewSchoolFees && (n.category === 'fee' || n.type === 'fee')) return false;
+      if (
+        isTeacherOrManagement &&
+        generalAcademicCategories.has(String(n.category || n.type || '').toLowerCase()) &&
+        n.targetUid !== 'admin_only' &&
+        n.relatedEntityType !== 'admin_approval'
+      ) {
+        return true;
+      }
       if (targetRoles.length > 0 || targetUserIds.length > 0 || targetPhones.length > 0) {
         return targetRoles.includes(user.role);
       }
@@ -4393,6 +4828,11 @@ function buildApiRouter(): express.Router {
       certificates: dbState.certificates,
       notifications: scopedNotifications,
       phoneRegistry: dbState.phoneRegistry,
+      adminApprovalRequests: isAdminOrAbove(user)
+        ? dbState.adminApprovalRequests || []
+        : (dbState.adminApprovalRequests || []).filter(
+            (r) => String(r.requestedByUid || '') === user.uid
+          ),
       deletedIds: dbState.deletedIds || [],
     });
   });
@@ -5117,6 +5557,12 @@ function buildApiRouter(): express.Router {
               return;
             }
           }
+          if (payload.resultPublications !== undefined && !isHeadteacher(user)) {
+            res.status(403).json({
+              error: 'Only the Headteacher (Md. Sohel Rana) can schedule, publish, or unpublish exam results.',
+            });
+            return;
+          }
           const allowed = [
             'schoolName', 'schoolNameBn', 'eiin', 'schoolCode', 'emisCode',
             'isActiveStatus', 'teachingApproved', 'division', 'divisionBn',
@@ -5126,7 +5572,8 @@ function buildApiRouter(): express.Router {
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
             'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
+            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
+            'governmentHolidays', 'governmentHolidaysCustomizedYears', 'resultPublications', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',
             'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
             'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure', 'classTeachers',
@@ -5350,6 +5797,69 @@ function buildApiRouter(): express.Router {
                 )
                   .sort()
                   .slice(0, 120);
+              } else if (key === 'governmentHolidays') {
+                dbState.settings.governmentHolidays = sanitizeGovernmentHolidaysServer(
+                  payload.governmentHolidays
+                );
+              } else if (key === 'governmentHolidaysCustomizedYears') {
+                const rawYears = Array.isArray(payload.governmentHolidaysCustomizedYears)
+                  ? payload.governmentHolidaysCustomizedYears
+                  : [];
+                dbState.settings.governmentHolidaysCustomizedYears = Array.from(
+                  new Set(
+                    rawYears
+                      .map((y) => String(y || '').trim().match(/\b(20\d{2})\b/)?.[1] || '')
+                      .filter(Boolean)
+                  )
+                )
+                  .sort()
+                  .slice(0, 20);
+              } else if (key === 'resultPublications') {
+                const rawRules = Array.isArray(payload.resultPublications)
+                  ? payload.resultPublications
+                  : [];
+                const cleanRules: Array<Record<string, unknown>> = [];
+                const seenIds = new Set<string>();
+                for (const item of rawRules.slice(0, 200)) {
+                  if (!item || typeof item !== 'object') continue;
+                  const obj = item as Record<string, unknown>;
+                  const id = String(obj.id || '').trim().slice(0, 120);
+                  const session = String(obj.session || '2026').trim().match(/\b(20\d{2})\b/)?.[1] || '2026';
+                  const examKey = String(obj.examKey || '').trim().slice(0, 80);
+                  const examName = String(obj.examName || examKey).trim().slice(0, 120);
+                  const className = String(obj.className || 'ALL').trim().slice(0, 40) || 'ALL';
+                  const status = String(obj.status || '').toLowerCase() === 'published' ? 'published' : 'unpublished';
+                  const publishDate = /^\d{4}-\d{2}-\d{2}$/.test(String(obj.publishDate || '').trim())
+                    ? String(obj.publishDate).trim()
+                    : nowIso.slice(0, 10);
+                  const publishTime = /^\d{2}:\d{2}$/.test(String(obj.publishTime || '').trim())
+                    ? String(obj.publishTime).trim()
+                    : '10:00';
+                  const rawIso = String(obj.publishAtIso || '').trim();
+                  const parsedMs = rawIso
+                    ? Date.parse(rawIso)
+                    : Date.parse(`${publishDate}T${publishTime}:00+06:00`);
+                  const publishAtIso = Number.isFinite(parsedMs)
+                    ? new Date(parsedMs).toISOString()
+                    : nowIso;
+                  if (!id || !examKey || seenIds.has(id)) continue;
+                  seenIds.add(id);
+                  cleanRules.push({
+                    id,
+                    session,
+                    examKey,
+                    examName,
+                    className,
+                    status,
+                    publishDate,
+                    publishTime,
+                    publishAtIso,
+                    updatedAt: String(obj.updatedAt || nowIso).slice(0, 40),
+                    updatedBy: user.uid,
+                    updatedByName: String(obj.updatedByName || user.fullName || 'Md. Sohel Rana').slice(0, 120),
+                  });
+                }
+                dbState.settings.resultPublications = cleanRules;
               } else if (
                 key === 'attendanceStartTime' ||
                 key === 'lateThresholdTime' ||
@@ -5449,8 +5959,14 @@ function buildApiRouter(): express.Router {
           if (typeof payload.fatherName === 'string') user.fatherName = payload.fatherName.trim().slice(0, 120);
           if (typeof payload.fatherNameBn === 'string') user.fatherNameBn = payload.fatherNameBn.trim().slice(0, 120);
           if (typeof payload.motherName === 'string') user.motherName = payload.motherName.trim().slice(0, 120);
-          if (typeof payload.motherNameBn === 'string') user.motherNameBn = payload.motherNameBn.trim().slice(0, 120);
+          if (typeof payload.motherNameBn === 'string') user.motherNameBn = payload.motherNameBn.trim().slice(0, 160);
           if (typeof payload.guardianName === 'string') user.guardianName = payload.guardianName.trim().slice(0, 120);
+          if (typeof payload.guardianNameBn === 'string') user.guardianNameBn = payload.guardianNameBn.trim().slice(0, 160);
+          if (typeof payload.guardianType === 'string') {
+            const gt = payload.guardianType.trim().toLowerCase();
+            user.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+          }
+          if (typeof payload.guardianRelation === 'string') user.guardianRelation = payload.guardianRelation.trim().slice(0, 60);
           if (typeof payload.email === 'string') {
             const trimmedEmail = payload.email.trim().slice(0, 160);
             if (trimmedEmail && trimmedEmail.includes('@')) {
@@ -5518,17 +6034,25 @@ function buildApiRouter(): express.Router {
             if (typeof payload.qualification === 'string') user.qualification = payload.qualification.slice(0, 160);
             if (typeof payload.nidNumber === 'string') user.nidNumber = payload.nidNumber.trim().slice(0, 40);
             if (typeof payload.joiningDate === 'string') user.joiningDate = payload.joiningDate.trim().slice(0, 24);
-            if (Array.isArray(payload.subjects)) {
-              user.subjects = payload.subjects
-                .map((s) => String(s || '').trim().slice(0, 60))
-                .filter(Boolean)
-                .slice(0, 10);
-            }
-            if (Array.isArray(payload.assignedClasses)) {
-              user.assignedClasses = payload.assignedClasses
-                .map((c) => String(c || '').trim().slice(0, 40))
-                .filter(Boolean)
-                .slice(0, 15);
+            if (Array.isArray(payload.assignedClassSubjects)) {
+              const cleanPairs = sanitizeClassSubjectAssignmentsServer(payload.assignedClassSubjects);
+              const derived = deriveClassesAndSubjectsServer(cleanPairs);
+              user.assignedClassSubjects = cleanPairs;
+              user.assignedClasses = derived.assignedClasses;
+              user.subjects = derived.subjects;
+            } else {
+              if (Array.isArray(payload.subjects)) {
+                user.subjects = payload.subjects
+                  .map((s) => String(s || '').trim().slice(0, 60))
+                  .filter(Boolean)
+                  .slice(0, 20);
+              }
+              if (Array.isArray(payload.assignedClasses)) {
+                user.assignedClasses = payload.assignedClasses
+                  .map((c) => String(c || '').trim().slice(0, 40))
+                  .filter(Boolean)
+                  .slice(0, 15);
+              }
             }
             if (typeof payload.signatureDataUrl === 'string') {
               user.signatureDataUrl = payload.signatureDataUrl.slice(0, 180000);
@@ -5566,6 +6090,10 @@ function buildApiRouter(): express.Router {
               if (user.fatherNameBn !== undefined) linkedStaff.fatherNameBn = user.fatherNameBn;
               if (user.motherName !== undefined) linkedStaff.motherName = user.motherName;
               if (user.motherNameBn !== undefined) linkedStaff.motherNameBn = user.motherNameBn;
+              if (user.guardianName !== undefined) linkedStaff.guardianName = user.guardianName;
+              if (user.guardianNameBn !== undefined) linkedStaff.guardianNameBn = user.guardianNameBn;
+              if (user.guardianType !== undefined) linkedStaff.guardianType = user.guardianType;
+              if (user.guardianRelation !== undefined) linkedStaff.guardianRelation = user.guardianRelation;
               if (user.bloodGroup !== undefined) linkedStaff.bloodGroup = user.bloodGroup;
               if (user.email && !user.email.endsWith('@ccs.school')) linkedStaff.email = user.email;
               if (user.presentAddress !== undefined) {
@@ -5590,9 +6118,15 @@ function buildApiRouter(): express.Router {
               if (typeof payload.avatarUrl === 'string') linkedStaff.avatarUrl = user.avatarUrl;
               if (typeof payload.signatureDataUrl === 'string') linkedStaff.signatureDataUrl = user.signatureDataUrl;
               if (typeof payload.bio === 'string') linkedStaff.bio = user.bio || '';
-              if (Array.isArray(payload.subjects)) linkedStaff.subjects = user.subjects || [];
-              if (Array.isArray(payload.assignedClasses)) {
+              if (Array.isArray(payload.assignedClassSubjects)) {
+                linkedStaff.assignedClassSubjects = user.assignedClassSubjects || [];
                 linkedStaff.assignedClasses = user.assignedClasses || [];
+                linkedStaff.subjects = user.subjects || [];
+              } else {
+                if (Array.isArray(payload.subjects)) linkedStaff.subjects = user.subjects || [];
+                if (Array.isArray(payload.assignedClasses)) {
+                  linkedStaff.assignedClasses = user.assignedClasses || [];
+                }
               }
               linkedStaff.updatedAt = nowIso;
             }
@@ -5616,6 +6150,9 @@ function buildApiRouter(): express.Router {
               if (user.guardianName !== undefined && user.guardianName.trim()) {
                 stu.guardianName = user.guardianName.trim();
               }
+              if (user.guardianNameBn !== undefined) stu.guardianNameBn = user.guardianNameBn;
+              if (user.guardianType !== undefined) stu.guardianType = user.guardianType;
+              if (user.guardianRelation !== undefined) stu.guardianRelation = user.guardianRelation;
               if (user.bloodGroup !== undefined) stu.bloodGroup = user.bloodGroup;
               if (user.dateOfBirth !== undefined) stu.dateOfBirth = user.dateOfBirth;
               if (user.gender !== undefined) stu.gender = user.gender;
@@ -5653,6 +6190,7 @@ function buildApiRouter(): express.Router {
             return;
           }
           const targetIsProtectedAdmin = isProtectedAdminAccount(target);
+          const targetIsProtectedHeadteacher = isProtectedActiveHeadteacher(target, dbState.staff);
           const validRoles: UserRole[] = ['headteacher', 'assistant_headteacher', 'admin', 'teacher', 'staff', 'accountant', 'student'];
           const nextRole: UserRole =
             typeof payload.role === 'string' && validRoles.includes(payload.role as UserRole)
@@ -5664,11 +6202,33 @@ function buildApiRouter(): express.Router {
               : target.status;
 
           if (targetIsProtectedAdmin && nextRole !== target.role) {
-            res.status(403).json({ error: 'Core Admin account role cannot be downgraded.' });
+            res.status(403).json({ error: 'Permanent Admin role cannot be modified or downgraded.' });
             return;
           }
           if (targetIsProtectedAdmin && nextStatus !== 'approved') {
-            res.status(403).json({ error: 'Core Admin account must remain approved and active.' });
+            res.status(403).json({ error: 'Permanent Admin account must remain approved and active.' });
+            return;
+          }
+          if (targetIsProtectedHeadteacher && nextRole !== target.role) {
+            res.status(403).json({
+              error:
+                'The active Headteacher role is protected and cannot be changed directly. If the Headteacher resigns, Admin can appoint a new Headteacher from the Teacher list.',
+            });
+            return;
+          }
+          if (targetIsProtectedHeadteacher && nextStatus !== 'approved') {
+            res.status(403).json({ error: 'The active Headteacher account must remain approved and active.' });
+            return;
+          }
+          if (nextRole === 'admin' && target.role !== 'admin') {
+            res.status(403).json({ error: 'Additional Admin roles cannot be assigned.' });
+            return;
+          }
+          if (nextRole === 'headteacher' && target.role !== 'headteacher') {
+            res.status(403).json({
+              error:
+                'Headteacher appointment is restricted to the Admin Headteacher Appointment workflow after the current Headteacher resigns.',
+            });
             return;
           }
 
@@ -5689,7 +6249,7 @@ function buildApiRouter(): express.Router {
             if (otherApprovedHeadteachers.length === 0) {
               res.status(400).json({
                 error:
-                  'At least one active approved Headteacher must remain assigned. Transfer or assign the Headteacher role to another approved teacher first.',
+                  'At least one approved Headteacher must remain assigned. Use the Admin Headteacher Appointment workflow after resignation.',
               });
               return;
             }
@@ -5750,8 +6310,14 @@ function buildApiRouter(): express.Router {
           if (typeof payload.fatherName === 'string') target.fatherName = payload.fatherName.trim().slice(0, 120);
           if (typeof payload.fatherNameBn === 'string') target.fatherNameBn = payload.fatherNameBn.trim().slice(0, 120);
           if (typeof payload.motherName === 'string') target.motherName = payload.motherName.trim().slice(0, 120);
-          if (typeof payload.motherNameBn === 'string') target.motherNameBn = payload.motherNameBn.trim().slice(0, 120);
+          if (typeof payload.motherNameBn === 'string') target.motherNameBn = payload.motherNameBn.trim().slice(0, 160);
           if (typeof payload.guardianName === 'string') target.guardianName = payload.guardianName.trim().slice(0, 120);
+          if (typeof payload.guardianNameBn === 'string') target.guardianNameBn = payload.guardianNameBn.trim().slice(0, 160);
+          if (typeof payload.guardianType === 'string') {
+            const gt = payload.guardianType.trim().toLowerCase();
+            target.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+          }
+          if (typeof payload.guardianRelation === 'string') target.guardianRelation = payload.guardianRelation.trim().slice(0, 60);
           if (typeof payload.email === 'string') {
             const trimmedEmail = payload.email.trim().slice(0, 160);
             if (trimmedEmail && trimmedEmail.includes('@')) {
@@ -5759,11 +6325,25 @@ function buildApiRouter(): express.Router {
             }
           }
           if (typeof payload.qualification === 'string') target.qualification = payload.qualification.trim().slice(0, 160);
-          if (Array.isArray(payload.subjects)) {
-            target.subjects = payload.subjects
-              .map((s) => String(s || '').trim().slice(0, 60))
-              .filter(Boolean)
-              .slice(0, 10);
+          if (Array.isArray(payload.assignedClassSubjects)) {
+            const cleanPairs = sanitizeClassSubjectAssignmentsServer(payload.assignedClassSubjects);
+            const derived = deriveClassesAndSubjectsServer(cleanPairs);
+            target.assignedClassSubjects = cleanPairs;
+            target.assignedClasses = derived.assignedClasses;
+            target.subjects = derived.subjects;
+          } else {
+            if (Array.isArray(payload.subjects)) {
+              target.subjects = payload.subjects
+                .map((s) => String(s || '').trim().slice(0, 60))
+                .filter(Boolean)
+                .slice(0, 20);
+            }
+            if (Array.isArray(payload.assignedClasses)) {
+              target.assignedClasses = payload.assignedClasses
+                .map((c) => String(c || '').trim().slice(0, 40))
+                .filter(Boolean)
+                .slice(0, 15);
+            }
           }
           if (typeof payload.bloodGroup === 'string') target.bloodGroup = payload.bloodGroup.trim().slice(0, 10);
           if (typeof payload.dateOfBirth === 'string') target.dateOfBirth = payload.dateOfBirth.trim().slice(0, 24);
@@ -5858,6 +6438,9 @@ function buildApiRouter(): express.Router {
               if (target.motherName !== undefined) stu.motherName = target.motherName;
               if (target.motherNameBn !== undefined) stu.motherNameBn = target.motherNameBn;
               if (target.guardianName) stu.guardianName = target.guardianName;
+              if (target.guardianNameBn !== undefined) stu.guardianNameBn = target.guardianNameBn;
+              if (target.guardianType !== undefined) stu.guardianType = target.guardianType;
+              if (target.guardianRelation !== undefined) stu.guardianRelation = target.guardianRelation;
               if (target.studentClass && isValidClassName(target.studentClass)) {
                 stu.className = target.studentClass;
               }
@@ -5891,13 +6474,28 @@ function buildApiRouter(): express.Router {
               if (target.fatherNameBn !== undefined) linkedStaff.fatherNameBn = target.fatherNameBn;
               if (target.motherName !== undefined) linkedStaff.motherName = target.motherName;
               if (target.motherNameBn !== undefined) linkedStaff.motherNameBn = target.motherNameBn;
+              if (target.guardianName !== undefined) linkedStaff.guardianName = target.guardianName;
+              if (target.guardianNameBn !== undefined) linkedStaff.guardianNameBn = target.guardianNameBn;
+              if (target.guardianType !== undefined) linkedStaff.guardianType = target.guardianType;
+              if (target.guardianRelation !== undefined) linkedStaff.guardianRelation = target.guardianRelation;
               if (target.email && !target.email.endsWith('@ccs.school')) linkedStaff.email = target.email;
               if (target.qualification !== undefined) linkedStaff.qualification = target.qualification;
+              if (Array.isArray(target.assignedClassSubjects)) {
+                linkedStaff.assignedClassSubjects = target.assignedClassSubjects;
+              }
+              if (Array.isArray(target.assignedClasses)) {
+                linkedStaff.assignedClasses = target.assignedClasses;
+              }
               if (Array.isArray(target.subjects)) linkedStaff.subjects = target.subjects;
               if (target.bloodGroup !== undefined) linkedStaff.bloodGroup = target.bloodGroup;
               if (target.nidNumber !== undefined) linkedStaff.nidNumber = target.nidNumber;
               if (target.joiningDate !== undefined) linkedStaff.joiningDate = target.joiningDate;
               if (target.address !== undefined) linkedStaff.address = target.address;
+              if (target.presentAddress !== undefined) linkedStaff.presentAddress = target.presentAddress;
+              if (target.permanentAddress !== undefined) linkedStaff.permanentAddress = target.permanentAddress;
+              if (target.sameAsPresentAddress !== undefined) {
+                linkedStaff.sameAsPresentAddress = target.sameAsPresentAddress;
+              }
               if (target.bio !== undefined) linkedStaff.bio = target.bio;
               linkedStaff.roleType = target.role;
               linkedStaff.phoneCode = target.phoneCode;
@@ -5926,60 +6524,183 @@ function buildApiRouter(): express.Router {
           return;
         }
 
-        case 'transferHeadteacherRole': {
-          if (!isAdminOrAbove(user)) {
+        case 'markHeadteacherResigned': {
+          if (!isStrictAdmin(user)) {
             res.status(403).json({
-              error: 'Only an approved Headteacher or Admin can transfer the Headteacher role.',
+              error: 'Only Admin can record Headteacher resignation.',
             });
             return;
           }
-          const targetId = String(payload.targetUserId || '').trim();
-          const target = dbState.users.find((u) => u.uid === targetId || u.id === targetId);
-          if (!target) {
-            res.status(404).json({ error: 'Selected account not found.' });
+          const resignationDateRaw = String(payload.resignationDate || getTodayISO()).trim();
+          const resignationDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(resignationDateRaw)
+            ? resignationDateRaw
+            : getTodayISO();
+          const resignationReason = String(payload.resignationReason || '').trim().slice(0, 240);
+
+          const currentHt = dbState.users.find(
+            (u) => u.role === 'headteacher' && u.status === 'approved'
+          );
+          if (!currentHt) {
+            res.status(404).json({ error: 'No active Headteacher account found.' });
             return;
           }
-          if (target.status !== 'approved') {
-            res.status(400).json({
-              error: 'Headteacher role can only be transferred to an approved account.',
+
+          let htStaff = dbState.staff.find(
+            (s) =>
+              (currentHt.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel') ||
+              String(s.id) === `stf_usr_${currentHt.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+              (currentHt.normalizedPhone && isSamePhoneServer(s.normalizedPhone, currentHt.normalizedPhone))
+          );
+          if (!htStaff) {
+            htStaff = {
+              id:
+                currentHt.uid === 'core_headteacher_sohel'
+                  ? 'stf_headteacher_sohel'
+                  : `stf_usr_${currentHt.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`,
+              fullName: currentHt.fullName,
+              fullNameBn: currentHt.fullNameBn || '',
+              roleType: 'headteacher',
+              designation: 'Headteacher',
+              qualification: currentHt.qualification || '',
+              subjects: currentHt.subjects || [],
+              assignedClasses: currentHt.assignedClasses || [],
+              assignedClassSubjects: currentHt.assignedClassSubjects || [],
+              phoneCode: currentHt.phoneCode || '+880',
+              phoneNumber: currentHt.phoneNumber || '',
+              normalizedPhone: currentHt.normalizedPhone || '',
+              email: currentHt.email || '',
+              status: 'inactive',
+              resignationDate,
+              resignationReason,
+              schoolId: SCHOOL_ID,
+              ownerId: currentHt.uid,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            dbState.staff.push(htStaff);
+          } else {
+            htStaff.resignationDate = resignationDate;
+            htStaff.resignationReason = resignationReason;
+            htStaff.status = 'inactive';
+            htStaff.updatedAt = nowIso;
+          }
+
+          pushNotificationInDb(
+            'Headteacher Resignation Recorded',
+            `${currentHt.fullName} has been marked as resigned (${resignationDate}). Admin may now appoint an active Teacher as the new Headteacher.`,
+            'account',
+            user.uid
+          );
+
+          saveDb();
+          res.json({
+            ok: true,
+            message: `${currentHt.fullName} marked as resigned. You can now appoint a new Headteacher from the active Teacher list.`,
+          });
+          return;
+        }
+
+        case 'transferHeadteacherRole': {
+          if (!isStrictAdmin(user)) {
+            res.status(403).json({
+              error: 'Only Admin can appoint a new Headteacher.',
             });
             return;
           }
-          if (target.role === 'student') {
-            res.status(400).json({
-              error: 'Headteacher role cannot be assigned to a Student / Guardian account.',
+          // Verify any existing approved Headteacher has resigned before transferring
+          const activeNonResignedHts = dbState.users.filter(
+            (u) =>
+              u.role === 'headteacher' &&
+              u.status === 'approved' &&
+              !isHeadteacherResignedInState(u, dbState.staff)
+          );
+          if (activeNonResignedHts.length > 0) {
+            res.status(403).json({
+              error:
+                'The current Headteacher is active and protected. Mark the current Headteacher as resigned first before appointing a new Headteacher.',
             });
             return;
           }
 
-          // Reassign previous Headteachers to approved Teacher role (never touching their passwords)
+          const targetId = String(payload.targetUserId || '').trim();
+          const target = dbState.users.find((u) => u.uid === targetId || u.id === targetId);
+          if (!target) {
+            res.status(404).json({ error: 'Selected Teacher account not found.' });
+            return;
+          }
+          if (target.status !== 'approved') {
+            res.status(400).json({
+              error: 'Headteacher role can only be appointed to an approved Teacher account.',
+            });
+            return;
+          }
+          if (target.role !== 'teacher' && target.role !== 'assistant_headteacher') {
+            res.status(400).json({
+              error: 'Only an active Teacher from the school teacher list can be appointed as Headteacher.',
+            });
+            return;
+          }
+          const targetLinkedStaff = dbState.staff.find(
+            (s) =>
+              String(s.ownerId || '') === target.uid ||
+              (target.normalizedPhone && isSamePhoneServer(s.normalizedPhone, target.normalizedPhone))
+          );
+          if (
+            targetLinkedStaff &&
+            (String(targetLinkedStaff.resignationDate || '').trim() ||
+              String(targetLinkedStaff.status || 'active') === 'inactive')
+          ) {
+            res.status(400).json({
+              error: 'A resigned or inactive Teacher cannot be appointed as Headteacher.',
+            });
+            return;
+          }
+
+          // Cleanly transition resigned previous Headteacher(s) out of headteacher role
           for (const u of dbState.users) {
             if (u.uid !== target.uid && u.role === 'headteacher') {
               u.role = 'teacher';
               if (u.designation === 'Headteacher') {
-                u.designation = 'Senior Teacher';
+                u.designation = 'Former Headteacher';
               }
               u.updatedAt = nowIso;
+              const prevStaff = dbState.staff.find(
+                (s) =>
+                  (u.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel') ||
+                  String(s.ownerId || '') === u.uid ||
+                  (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
+              );
+              if (prevStaff) {
+                prevStaff.roleType = 'teacher';
+                prevStaff.updatedAt = nowIso;
+              }
             }
           }
 
           target.role = 'headteacher';
           target.status = 'approved';
-          if (!target.designation || target.designation.toLowerCase().includes('pending')) {
-            target.designation = 'Headteacher';
-          }
+          target.designation = 'Headteacher';
           target.updatedAt = nowIso;
+          if (targetLinkedStaff) {
+            targetLinkedStaff.roleType = 'headteacher';
+            targetLinkedStaff.designation = 'Headteacher';
+            targetLinkedStaff.status = 'active';
+            targetLinkedStaff.updatedAt = nowIso;
+          }
 
           if (!/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(target.fullName || '')) {
             dbState.settings.headteacherName = target.fullName;
+            if (target.fullNameBn && !/tabassum|তাবাসসুম|তাবাচ্ছুম/i.test(target.fullNameBn)) {
+              dbState.settings.headteacherNameBn = target.fullNameBn;
+            }
           }
           dbState.settings.headteacherSignature = target.signatureDataUrl || '';
           dbState.settings.updatedBy = user.uid;
           dbState.settings.updatedAt = nowIso;
 
           pushNotificationInDb(
-            'Headteacher Role Updated',
-            `${target.fullName} (${target.normalizedPhone}) is now the approved Headteacher of Council Collegiate School and College.`,
+            'New Headteacher Appointed',
+            `${target.fullName} (${target.normalizedPhone}) has been approved and appointed by Admin as the new Headteacher of Council Collegiate School and College.`,
             'account',
             user.uid
           );
@@ -5989,7 +6710,7 @@ function buildApiRouter(): express.Router {
           res.json({
             ok: true,
             user: sanitizeUser(target),
-            message: `Headteacher role transferred to ${target.fullName}.`,
+            message: `${target.fullName} has been appointed as the new Headteacher.`,
           });
           return;
         }
@@ -6007,7 +6728,14 @@ function buildApiRouter(): express.Router {
           const target = dbState.users.find((u) => u.uid === targetId || u.id === targetId);
           if (target) {
             if (isProtectedAdminAccount(target)) {
-              res.status(403).json({ error: 'Core Admin account cannot be deleted.' });
+              res.status(403).json({ error: 'Permanent Admin account cannot be deleted.' });
+              return;
+            }
+            if (isProtectedActiveHeadteacher(target, dbState.staff)) {
+              res.status(403).json({
+                error:
+                  'Active Headteacher account is protected and cannot be deleted.',
+              });
               return;
             }
             if (target.role === 'headteacher' && target.status === 'approved') {
@@ -6017,7 +6745,7 @@ function buildApiRouter(): express.Router {
               if (otherApprovedHeadteachers.length === 0) {
                 res.status(400).json({
                   error:
-                    'Cannot delete the sole active Headteacher. Transfer the Headteacher role to another approved teacher first.',
+                    'Cannot delete the sole Headteacher before appointing a replacement Headteacher.',
                 });
                 return;
               }
@@ -6117,7 +6845,14 @@ function buildApiRouter(): express.Router {
             session: String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32),
             guardianName:
               String(payload.guardianName || '').trim().slice(0, 120) ||
-              String(payload.fatherName || '').trim().slice(0, 120),
+              String(payload.fatherName || '').trim().slice(0, 120) ||
+              String(payload.fullName || '').trim().slice(0, 120),
+            guardianNameBn: String(payload.guardianNameBn || '').trim().slice(0, 160),
+            guardianType: (() => {
+              const gt = String(payload.guardianType || '').trim().toLowerCase();
+              return gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+            })(),
+            guardianRelation: String(payload.guardianRelation || '').trim().slice(0, 60),
             phoneCode: String(payload.phoneCode || '+880').slice(0, 10),
             phoneNumber: String(payload.phoneNumber || '').trim().slice(0, 24),
             normalizedPhone: norm,
@@ -6182,10 +6917,15 @@ function buildApiRouter(): express.Router {
           const patchKeys = Object.keys(patch);
           const isExtraDuesOnlyPatch =
             patchKeys.length > 0 && patchKeys.every((k) => k === 'extraDues');
-          const canEditStudent =
-            isTeacherOrAbove(user) || (user.role === 'accountant' && isExtraDuesOnlyPatch);
-          if (!canEditStudent) {
-            res.status(403).json({ error: 'Teachers or above required.' });
+          // Strictly gate direct live student updates to Admin & Headteacher (plus Accountant for extraDues only).
+          // Class Teachers MUST submit an EDIT_STUDENT_PROFILE Pending Approval Request for Headteacher approval.
+          const canEditStudentDirectly =
+            isAdminOrAbove(user) || (user.role === 'accountant' && isExtraDuesOnlyPatch);
+          if (!canEditStudentDirectly) {
+            res.status(403).json({
+              error:
+                'Class Teachers cannot apply live student profile edits directly. Please submit your edit for Headteacher approval.',
+            });
             return;
           }
           const studentId = String(payload.studentId || '');
@@ -6239,8 +6979,15 @@ function buildApiRouter(): express.Router {
           }
 
           const cleanStuPatch: Record<string, unknown> = { ...patch };
-          for (const f of ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn']) {
-            if (typeof patch[f] === 'string') cleanStuPatch[f] = (patch[f] as string).trim().slice(0, 120);
+          for (const f of ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn', 'guardianNameBn']) {
+            if (typeof patch[f] === 'string') cleanStuPatch[f] = (patch[f] as string).trim().slice(0, 160);
+          }
+          if (typeof patch.guardianType === 'string') {
+            const gt = patch.guardianType.trim().toLowerCase();
+            cleanStuPatch.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+          }
+          if (typeof patch.guardianRelation === 'string') {
+            cleanStuPatch.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
           }
           if (patch.presentAddress !== undefined) {
             const cleanPresent = sanitizeAddressServer(patch.presentAddress);
@@ -6460,6 +7207,12 @@ function buildApiRouter(): express.Router {
             if (typeof updatedStudent.motherName === 'string') linkedStuUser.motherName = updatedStudent.motherName;
             if (typeof updatedStudent.motherNameBn === 'string') linkedStuUser.motherNameBn = updatedStudent.motherNameBn;
             if (typeof updatedStudent.guardianName === 'string') linkedStuUser.guardianName = updatedStudent.guardianName;
+            if (typeof updatedStudent.guardianNameBn === 'string') linkedStuUser.guardianNameBn = updatedStudent.guardianNameBn;
+            if (typeof updatedStudent.guardianType === 'string') {
+              const gt = updatedStudent.guardianType.trim().toLowerCase();
+              linkedStuUser.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+            }
+            if (typeof updatedStudent.guardianRelation === 'string') linkedStuUser.guardianRelation = updatedStudent.guardianRelation;
             if (typeof updatedStudent.className === 'string') linkedStuUser.studentClass = updatedStudent.className;
             if (typeof updatedStudent.rollNumber === 'string') linkedStuUser.studentRoll = updatedStudent.rollNumber;
             if (typeof updatedStudent.bloodGroup === 'string') linkedStuUser.bloodGroup = updatedStudent.bloodGroup;
@@ -6735,6 +7488,18 @@ function buildApiRouter(): express.Router {
             res.status(409).json({ error: dup });
             return;
           }
+          const requestedStaffRole = String(payload.roleType || 'teacher').trim().toLowerCase();
+          if (requestedStaffRole === 'admin' || requestedStaffRole === 'headteacher') {
+            res.status(403).json({
+              error: 'Admin and Headteacher roles cannot be created directly via Add Staff.',
+            });
+            return;
+          }
+          const safeStaffRole = ['teacher', 'assistant_headteacher', 'staff', 'accountant'].includes(
+            requestedStaffRole
+          )
+            ? requestedStaffRole
+            : 'teacher';
           const id = generateId('stf');
           const stfPresent = sanitizeAddressServer(payload.presentAddress);
           const stfSameAddr = Boolean(payload.sameAsPresentAddress);
@@ -6746,16 +7511,39 @@ function buildApiRouter(): express.Router {
             fatherName: String(payload.fatherName || '').trim().slice(0, 120),
             fatherNameBn: String(payload.fatherNameBn || '').trim().slice(0, 120),
             motherName: String(payload.motherName || '').trim().slice(0, 120),
-            motherNameBn: String(payload.motherNameBn || '').trim().slice(0, 120),
-            roleType: String(payload.roleType || 'teacher'),
+            motherNameBn: String(payload.motherNameBn || '').trim().slice(0, 160),
+            guardianName: String(payload.guardianName || '').trim().slice(0, 120),
+            guardianNameBn: String(payload.guardianNameBn || '').trim().slice(0, 160),
+            guardianType: (() => {
+              const gt = String(payload.guardianType || '').trim().toLowerCase();
+              return gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+            })(),
+            guardianRelation: String(payload.guardianRelation || '').trim().slice(0, 60),
+            roleType: safeStaffRole,
             designation: String(payload.designation || '').trim().slice(0, 100),
             qualification: String(payload.qualification || '').trim().slice(0, 160),
-            subjects: Array.isArray(payload.subjects)
-              ? payload.subjects.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 10)
-              : [],
-            assignedClasses: Array.isArray(payload.assignedClasses)
-              ? payload.assignedClasses.map((c) => String(c || '').trim().slice(0, 40)).filter(Boolean).slice(0, 15)
-              : [],
+            ...(() => {
+              const cleanPairs = Array.isArray(payload.assignedClassSubjects)
+                ? sanitizeClassSubjectAssignmentsServer(payload.assignedClassSubjects)
+                : [];
+              if (cleanPairs.length > 0) {
+                const derived = deriveClassesAndSubjectsServer(cleanPairs);
+                return {
+                  assignedClassSubjects: cleanPairs,
+                  assignedClasses: derived.assignedClasses,
+                  subjects: derived.subjects,
+                };
+              }
+              return {
+                assignedClassSubjects: [],
+                subjects: Array.isArray(payload.subjects)
+                  ? payload.subjects.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 20)
+                  : [],
+                assignedClasses: Array.isArray(payload.assignedClasses)
+                  ? payload.assignedClasses.map((c) => String(c || '').trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+                  : [],
+              };
+            })(),
             bio: String(payload.bio || '').trim().slice(0, 500),
             bloodGroup: String(payload.bloodGroup || '').trim().slice(0, 10),
             nidNumber: String(payload.nidNumber || '').trim().slice(0, 40),
@@ -6840,18 +7628,36 @@ function buildApiRouter(): express.Router {
               (staffId === 'stf_headteacher_sohel' && u.uid === 'core_headteacher_sohel')
           );
 
-          // Guard sole active approved Headteacher from losing role through directory edit
+          // Guard Admin & active Headteacher from role change via directory edit, and disallow promoting to admin/headteacher here
           if (
             linkedUser &&
-            linkedUser.role === 'headteacher' &&
-            linkedUser.status === 'approved' &&
+            isProtectedAdminAccount(linkedUser) &&
             patch.roleType &&
-            String(patch.roleType) !== 'headteacher' &&
-            countApprovedHeadteachers(dbState.users) <= 1
+            String(patch.roleType) !== 'admin'
           ) {
-            res.status(400).json({
+            res.status(403).json({ error: 'Permanent Admin role cannot be modified.' });
+            return;
+          }
+          if (
+            (String(existing.roleType || '') === 'headteacher' ||
+              (linkedUser && isProtectedActiveHeadteacher(linkedUser, dbState.staff))) &&
+            patch.roleType &&
+            String(patch.roleType) !== 'headteacher'
+          ) {
+            res.status(403).json({
               error:
-                'At least one active approved Headteacher must remain assigned. Transfer the Headteacher role in Role & Account Control first.',
+                'Active Headteacher role is protected and cannot be changed here. Admin can appoint a new Headteacher only after resignation.',
+            });
+            return;
+          }
+          if (
+            patch.roleType &&
+            ['admin', 'headteacher'].includes(String(patch.roleType)) &&
+            String(patch.roleType) !== String(existing.roleType || '')
+          ) {
+            res.status(403).json({
+              error:
+                'Admin and Headteacher roles cannot be assigned via regular staff edits.',
             });
             return;
           }
@@ -6871,8 +7677,15 @@ function buildApiRouter(): express.Router {
           }
 
           const cleanPatch: Record<string, unknown> = { ...patch };
-          for (const f of ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn']) {
-            if (typeof patch[f] === 'string') cleanPatch[f] = (patch[f] as string).trim().slice(0, 120);
+          for (const f of ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn', 'guardianName', 'guardianNameBn']) {
+            if (typeof patch[f] === 'string') cleanPatch[f] = (patch[f] as string).trim().slice(0, 160);
+          }
+          if (typeof patch.guardianType === 'string') {
+            const gt = patch.guardianType.trim().toLowerCase();
+            cleanPatch.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+          }
+          if (typeof patch.guardianRelation === 'string') {
+            cleanPatch.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
           }
           if (patch.presentAddress !== undefined) {
             const cleanPresent = sanitizeAddressServer(patch.presentAddress);
@@ -6902,17 +7715,25 @@ function buildApiRouter(): express.Router {
           if (patch.trainingCertificates !== undefined) {
             cleanPatch.trainingCertificates = sanitizeDocumentListServer(patch.trainingCertificates, nowIso);
           }
-          if (Array.isArray(patch.subjects)) {
-            cleanPatch.subjects = patch.subjects
-              .map((s) => String(s || '').trim().slice(0, 60))
-              .filter(Boolean)
-              .slice(0, 10);
-          }
-          if (Array.isArray(patch.assignedClasses)) {
-            cleanPatch.assignedClasses = patch.assignedClasses
-              .map((c) => String(c || '').trim().slice(0, 40))
-              .filter(Boolean)
-              .slice(0, 15);
+          if (Array.isArray(patch.assignedClassSubjects)) {
+            const cleanPairs = sanitizeClassSubjectAssignmentsServer(patch.assignedClassSubjects);
+            const derived = deriveClassesAndSubjectsServer(cleanPairs);
+            cleanPatch.assignedClassSubjects = cleanPairs;
+            cleanPatch.assignedClasses = derived.assignedClasses;
+            cleanPatch.subjects = derived.subjects;
+          } else {
+            if (Array.isArray(patch.subjects)) {
+              cleanPatch.subjects = patch.subjects
+                .map((s) => String(s || '').trim().slice(0, 60))
+                .filter(Boolean)
+                .slice(0, 20);
+            }
+            if (Array.isArray(patch.assignedClasses)) {
+              cleanPatch.assignedClasses = patch.assignedClasses
+                .map((c) => String(c || '').trim().slice(0, 40))
+                .filter(Boolean)
+                .slice(0, 15);
+            }
           }
           if (typeof patch.bio === 'string') cleanPatch.bio = patch.bio.trim().slice(0, 500);
           if (typeof patch.bloodGroup === 'string') cleanPatch.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
@@ -6924,13 +7745,15 @@ function buildApiRouter(): express.Router {
           }
           if (
             user.role !== 'headteacher' &&
-            ('monthlySalary' in patch ||
-              'salaryStartMonth' in patch ||
-              'resignationDate' in patch ||
-              'resignationReason' in patch)
+            ('monthlySalary' in patch || 'salaryStartMonth' in patch)
           ) {
             delete cleanPatch.monthlySalary;
             delete cleanPatch.salaryStartMonth;
+          }
+          const canEditResignationFields =
+            user.role === 'headteacher' ||
+            (isStrictAdmin(user) && String(existing.roleType || '') === 'headteacher');
+          if (!canEditResignationFields) {
             delete cleanPatch.resignationDate;
             delete cleanPatch.resignationReason;
           }
@@ -6954,6 +7777,8 @@ function buildApiRouter(): express.Router {
                 ? patchStart
                 : '';
             }
+          }
+          if (canEditResignationFields) {
             if ('resignationDate' in patch) {
               const rawResignDate = String(patch.resignationDate || '').trim();
               cleanPatch.resignationDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(
@@ -6984,6 +7809,13 @@ function buildApiRouter(): express.Router {
             if (typeof cleanPatch.fatherNameBn === 'string') linkedUser.fatherNameBn = cleanPatch.fatherNameBn;
             if (typeof cleanPatch.motherName === 'string') linkedUser.motherName = cleanPatch.motherName;
             if (typeof cleanPatch.motherNameBn === 'string') linkedUser.motherNameBn = cleanPatch.motherNameBn;
+            if (typeof cleanPatch.guardianName === 'string') linkedUser.guardianName = cleanPatch.guardianName;
+            if (typeof cleanPatch.guardianNameBn === 'string') linkedUser.guardianNameBn = cleanPatch.guardianNameBn;
+            if (typeof cleanPatch.guardianType === 'string') {
+              const gt = cleanPatch.guardianType.trim().toLowerCase();
+              linkedUser.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
+            }
+            if (typeof cleanPatch.guardianRelation === 'string') linkedUser.guardianRelation = cleanPatch.guardianRelation;
             if (cleanPatch.presentAddress !== undefined) linkedUser.presentAddress = cleanPatch.presentAddress as StructuredAddressServer | undefined;
             if (cleanPatch.permanentAddress !== undefined) linkedUser.permanentAddress = cleanPatch.permanentAddress as StructuredAddressServer | undefined;
             if (cleanPatch.sameAsPresentAddress !== undefined) linkedUser.sameAsPresentAddress = Boolean(cleanPatch.sameAsPresentAddress);
@@ -6997,6 +7829,10 @@ function buildApiRouter(): express.Router {
             }
             if (typeof cleanPatch.qualification === 'string') {
               linkedUser.qualification = cleanPatch.qualification.trim().slice(0, 160);
+            }
+            if (Array.isArray(cleanPatch.assignedClassSubjects)) {
+              linkedUser.assignedClassSubjects =
+                cleanPatch.assignedClassSubjects as TeacherClassSubjectAssignmentServer[];
             }
             if (Array.isArray(cleanPatch.subjects)) linkedUser.subjects = cleanPatch.subjects as string[];
             if (Array.isArray(cleanPatch.assignedClasses)) {
@@ -7070,7 +7906,17 @@ function buildApiRouter(): express.Router {
             );
 
             if (linkedUsers.some((u) => isProtectedAdminAccount(u))) {
-              res.status(403).json({ error: 'Core Admin account cannot be deleted.' });
+              res.status(403).json({ error: 'Permanent Admin account cannot be deleted.' });
+              return;
+            }
+            if (
+              (existing.roleType === 'headteacher' && !String(existing.resignationDate || '').trim()) ||
+              linkedUsers.some((u) => isProtectedActiveHeadteacher(u, dbState.staff))
+            ) {
+              res.status(403).json({
+                error:
+                  'Cannot delete the active Headteacher profile. The Headteacher account is protected.',
+              });
               return;
             }
             if (
@@ -7080,7 +7926,7 @@ function buildApiRouter(): express.Router {
             ) {
               res.status(400).json({
                 error:
-                  'Cannot delete the active Headteacher profile. Transfer the Headteacher role to another approved teacher first.',
+                  'Cannot delete the sole Headteacher profile before appointing a new Headteacher.',
               });
               return;
             }
@@ -7356,7 +8202,7 @@ function buildApiRouter(): express.Router {
             return;
           }
           const today = getTodayISO();
-          if (isHolidayOrFridayServer(today, dbState.settings.schoolHolidays)) {
+          if (isHolidayOrFridayServer(today, dbState.settings)) {
             res.json({ ok: true, markedCount: 0, skipped: 'holiday_or_friday' });
             return;
           }
@@ -7679,7 +8525,9 @@ function buildApiRouter(): express.Router {
             appliedClass: requestedClass,
             guardianName:
               String(payload.guardianName || '').trim().slice(0, 120) ||
-              String(payload.fatherName || '').trim().slice(0, 120),
+              String(payload.fatherName || '').trim().slice(0, 120) ||
+              String(payload.applicantName || '').trim().slice(0, 120),
+            guardianNameBn: String(payload.guardianNameBn || '').trim().slice(0, 160),
             guardianType,
             guardianRelation: String(payload.guardianRelation || '').trim().slice(0, 60),
             guardianPhoneCode,
@@ -7703,11 +8551,13 @@ function buildApiRouter(): express.Router {
             motherNidDoc: sanitizeDocumentServer(payload.motherNidDoc, nowIso),
             nidDocuments: sanitizeDocumentListServer(payload.nidDocuments, nowIso),
             admissionType: 'new_admission',
-            admissionYear: String(
-              payload.admissionYear || dbState.settings.academicSession || '2026'
-            )
-              .trim()
-              .slice(0, 16),
+            admissionYear: (() => {
+              const rawYr = String(
+                payload.admissionYear || dbState.settings.academicSession || '2026'
+              ).trim();
+              const yrMatch = rawYr.match(/\b(20\d{2})\b/);
+              return (yrMatch ? yrMatch[1] : rawYr).slice(0, 16) || '2026';
+            })(),
             ...(rawFeeAmt !== undefined ? { admissionFeeAmount: rawFeeAmt } : {}),
             admissionFeeStatus,
             admissionFeePaidAmount,
@@ -7746,7 +8596,7 @@ function buildApiRouter(): express.Router {
               .join(', ');
             pushNotificationInDb(
               `⚠️ Admission Document Mismatch: ${rec.applicantName}`,
-              `${cleanMismatches.length} mismatch/typing issue(s) found (${fieldsList}) for Class ${rec.appliedClass}. Open to review red-marked fields and resolve before approval.`,
+              `${cleanMismatches.length} mismatch/typing issue(s) found (${fieldsList}) for Class ${rec.appliedClass} (Session ${rec.admissionYear}). Open to review red-marked fields and resolve before approval.`,
               'admission',
               user.uid,
               'admins',
@@ -7756,7 +8606,7 @@ function buildApiRouter(): express.Router {
           } else {
             pushNotificationInDb(
               'New Admission Application',
-              `${rec.applicantName} applied for ${rec.appliedClass}.`,
+              `${rec.applicantName} applied for ${rec.appliedClass} (Session ${rec.admissionYear}).`,
               'admission',
               user.uid,
               'admins',
@@ -7802,6 +8652,9 @@ function buildApiRouter(): express.Router {
             const v = String(patch.guardianName || '').trim().slice(0, 120);
             if (v) adm.guardianName = v;
           }
+          if (patch.guardianNameBn !== undefined) {
+            adm.guardianNameBn = String(patch.guardianNameBn || '').trim().slice(0, 160);
+          }
           if (patch.guardianType !== undefined) {
             const gt = String(patch.guardianType || '').trim().toLowerCase();
             adm.guardianType = gt === 'father' || gt === 'mother' || gt === 'other' ? gt : '';
@@ -7818,6 +8671,12 @@ function buildApiRouter(): express.Router {
           if (patch.appliedClass !== undefined) {
             const cls = String(patch.appliedClass || '').trim().slice(0, 40);
             if (isValidClassName(cls)) adm.appliedClass = cls;
+          }
+          if (patch.admissionYear !== undefined) {
+            const rawYr = String(patch.admissionYear || '').trim();
+            const yrMatch = rawYr.match(/\b(20\d{2})\b/);
+            const cleanYr = (yrMatch ? yrMatch[1] : rawYr).slice(0, 16);
+            if (cleanYr) adm.admissionYear = cleanYr;
           }
           if (patch.dateOfBirth !== undefined) adm.dateOfBirth = String(patch.dateOfBirth || '').trim().slice(0, 24);
           if (patch.gender !== undefined) adm.gender = String(patch.gender || '').trim().slice(0, 20);
@@ -7878,14 +8737,26 @@ function buildApiRouter(): express.Router {
             return;
           }
 
-          const classCount = dbState.students.filter(
-            (s) => s.status !== 'alumni' && s.status !== 'left' && s.className === adm.appliedClass
-          ).length;
+          const extractYearServer = (raw?: unknown, fallback = '2026'): string => {
+            const txt = String(raw || '').trim();
+            const m = txt.match(/\b(20\d{2})\b/);
+            if (m) return m[1];
+            const fbM = String(fallback || '').trim().match(/\b(20\d{2})\b/);
+            return txt || (fbM ? fbM[1] : '2026');
+          };
+          const defaultSessYear = extractYearServer(dbState.settings.academicSession, '2026');
           const assignedSection = String(payload.section || 'A').trim().slice(0, 20) || 'A';
-          const assignedSession =
-            String(payload.session || dbState.settings.academicSession || '2026')
-              .trim()
-              .slice(0, 32) || String(dbState.settings.academicSession || '2026');
+          const assignedSession = extractYearServer(
+            payload.session || adm.admissionYear || defaultSessYear,
+            defaultSessYear
+          ).slice(0, 32);
+          const classCount = dbState.students.filter(
+            (s) =>
+              s.status !== 'alumni' &&
+              s.status !== 'left' &&
+              s.className === adm.appliedClass &&
+              extractYearServer(s.session || s.admissionYear, defaultSessYear) === assignedSession
+          ).length;
           const assignedRoll =
             String(payload.rollNumber || '').trim().slice(0, 30) || String(classCount + 1);
 
@@ -7895,8 +8766,7 @@ function buildApiRouter(): express.Router {
               s.status !== 'left' &&
               s.className === adm.appliedClass &&
               String(s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
-              (!s.session ||
-                String(s.session).trim().toLowerCase() === assignedSession.toLowerCase()) &&
+              extractYearServer(s.session || s.admissionYear, defaultSessYear) === assignedSession &&
               String(s.rollNumber || '').trim().toLowerCase() === assignedRoll.toLowerCase()
           );
           if (duplicateRoll) {
@@ -7964,6 +8834,7 @@ function buildApiRouter(): express.Router {
 
           adm.status = 'approved';
           adm.reviewedBy = user.uid;
+          adm.admissionYear = assignedSession.slice(0, 16);
           if (finalFeeAmount !== undefined) adm.admissionFeeAmount = finalFeeAmount;
           if (finalDiscount > 0) adm.admissionFeeDiscount = finalDiscount;
           adm.admissionFeeStatus = finalFeeStatus;
@@ -7996,6 +8867,7 @@ function buildApiRouter(): express.Router {
             rollNumber: roll,
             session: assignedSession,
             guardianName: adm.guardianName,
+            ...(adm.guardianNameBn ? { guardianNameBn: adm.guardianNameBn } : {}),
             ...(adm.guardianType ? { guardianType: adm.guardianType } : {}),
             ...(adm.guardianRelation ? { guardianRelation: adm.guardianRelation } : {}),
             ...(adm.guardianPhoneCode ? { guardianPhoneCode: adm.guardianPhoneCode } : {}),
@@ -9129,7 +10001,7 @@ function buildApiRouter(): express.Router {
               obtainedTotal: summary.obtainedTotal,
               gpa: summary.gpa,
               letterGrade: summary.letterGrade,
-              published: true,
+              published: false,
               enteredBy: user.uid,
               schoolId: SCHOOL_ID,
               createdAt: existingIdx >= 0 ? dbState.results[existingIdx].createdAt : nowIso,
@@ -9940,6 +10812,183 @@ function buildApiRouter(): express.Router {
             saveDb();
           }
           res.json({ ok: true });
+          return;
+        }
+
+        case 'submitAdminApprovalRequest': {
+          const reqObj = (payload.request || {}) as Record<string, unknown>;
+          const reqType = String(reqObj.type || '').trim();
+          const targetId = String(reqObj.targetId || '').trim().slice(0, 128);
+          const details = String(reqObj.details || '').trim().slice(0, 500);
+          const allowedTypes = [
+            'FEE_COLLECTION',
+            'EDIT_FEE_RECEIPT',
+            'DELETE_FEE_RECEIPT',
+            'DELETE_STUDENT',
+            'DELETE_TEACHER',
+            'DELETE_SCHOOL_EXPENSE',
+            'EDIT_STUDENT_PROFILE',
+          ];
+          if (!allowedTypes.includes(reqType) || !targetId) {
+            res.status(400).json({ error: 'Invalid approval request payload.' });
+            return;
+          }
+
+          if (reqType === 'EDIT_STUDENT_PROFILE') {
+            if (!isTeacherOrAbove(user)) {
+              res.status(403).json({ error: 'Only Class Teachers can request student profile edits.' });
+              return;
+            }
+            const targetStu = dbState.students.find((s) => String(s.id) === targetId);
+            if (!targetStu) {
+              res.status(404).json({ error: 'Student not found.' });
+              return;
+            }
+            if (
+              user.role === 'teacher' &&
+              !isTeacherAllowedToRequestStudentEditServer(user, String(targetStu.className || ''))
+            ) {
+              res.status(403).json({
+                error: `You can only submit profile edit requests for students in your assigned class(es).`,
+              });
+              return;
+            }
+          } else if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Insufficient permissions for this approval request.' });
+            return;
+          }
+
+          const recordId =
+            String(reqObj.id || '').trim().slice(0, 80) || generateId('REQ');
+          const approvalRecord: Record<string, unknown> = {
+            id: recordId,
+            type: reqType,
+            targetId,
+            details,
+            requestedBy: String(reqObj.requestedBy || user.fullName || 'Teacher').slice(0, 120),
+            requestedByUid: user.uid,
+            requestedByRole: user.role,
+            status: 'PENDING',
+            createdAt: String(reqObj.createdAt || nowIso).slice(0, 40),
+            isRead: false,
+            payload: reqObj.payload && typeof reqObj.payload === 'object' ? reqObj.payload : undefined,
+          };
+
+          if (!Array.isArray(dbState.adminApprovalRequests)) {
+            dbState.adminApprovalRequests = [];
+          }
+          dbState.adminApprovalRequests = [
+            approvalRecord,
+            ...dbState.adminApprovalRequests.filter((r) => String(r.id) !== recordId),
+          ].slice(0, 250);
+
+          if (reqType === 'EDIT_STUDENT_PROFILE') {
+            dbState.notifications.unshift({
+              id: generateId('ntf'),
+              title: 'Student Profile Edit Pending Approval',
+              message: `${user.fullName} requested profile changes — ${details}`,
+              category: 'account',
+              type: 'account',
+              targetUid: 'headteacher',
+              targetRoles: ['headteacher'],
+              targetUserIds: [],
+              targetPhones: [],
+              seenByUserIds: [user.uid],
+              actionTab: 'notifications',
+              referenceId: recordId,
+              isRead: false,
+              relatedEntityType: 'admin_approval',
+              relatedEntityId: recordId,
+              createdBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+            });
+          }
+
+          saveDb();
+          res.json({ ok: true, record: approvalRecord });
+          return;
+        }
+
+        case 'resolveAdminApprovalRequest': {
+          const requestId = String(payload.requestId || '').trim();
+          const decision = String(payload.decision || '').trim().toUpperCase();
+          if (!requestId || (decision !== 'APPROVED' && decision !== 'REJECTED')) {
+            res.status(400).json({ error: 'Invalid approval decision.' });
+            return;
+          }
+          if (!Array.isArray(dbState.adminApprovalRequests)) {
+            dbState.adminApprovalRequests = [];
+          }
+          const idx = dbState.adminApprovalRequests.findIndex((r) => String(r.id) === requestId);
+          if (idx === -1) {
+            res.json({ ok: true, notFoundOnServer: true });
+            return;
+          }
+          const reqRec = dbState.adminApprovalRequests[idx];
+          const reqType = String(reqRec.type || '');
+          const isEditStudent = reqType === 'EDIT_STUDENT_PROFILE';
+          const isStrictAdminOnly =
+            reqType === 'EDIT_FEE_RECEIPT' ||
+            reqType === 'DELETE_FEE_RECEIPT' ||
+            reqType === 'DELETE_STUDENT' ||
+            reqType === 'DELETE_TEACHER' ||
+            reqType === 'DELETE_SCHOOL_EXPENSE';
+
+          if (isEditStudent && !isHeadteacher(user)) {
+            res.status(403).json({
+              error: 'Only the Headteacher can approve or reject student profile edit requests.',
+            });
+            return;
+          }
+          if (isStrictAdminOnly && !isStrictAdmin(user)) {
+            res.status(403).json({ error: 'Only Admin is authorized to resolve this request.' });
+            return;
+          }
+          if (!isEditStudent && !isStrictAdminOnly && !isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Only Admin or Headteacher can resolve this request.' });
+            return;
+          }
+
+          dbState.adminApprovalRequests[idx] = {
+            ...reqRec,
+            status: decision,
+            isRead: true,
+            reviewedBy: user.fullName || user.email || 'Reviewer',
+            reviewedAt: nowIso,
+          };
+
+          if (isEditStudent && reqRec.requestedByUid) {
+            dbState.notifications.unshift({
+              id: generateId('ntf'),
+              title:
+                decision === 'APPROVED'
+                  ? 'Student Profile Edit Approved'
+                  : 'Student Profile Edit Rejected',
+              message:
+                decision === 'APPROVED'
+                  ? `Headteacher ${user.fullName} approved your requested edits — ${String(reqRec.details || '')}`
+                  : `Headteacher ${user.fullName} rejected your requested edits — ${String(reqRec.details || '')}`,
+              category: 'account',
+              type: 'account',
+              targetUid: String(reqRec.requestedByUid),
+              targetRoles: [],
+              targetUserIds: [String(reqRec.requestedByUid)],
+              targetPhones: [],
+              seenByUserIds: [user.uid],
+              actionTab: 'students',
+              referenceId: requestId,
+              isRead: false,
+              relatedEntityType: 'user',
+              relatedEntityId: String(reqRec.targetId || ''),
+              createdBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+            });
+          }
+
+          saveDb();
+          res.json({ ok: true, record: dbState.adminApprovalRequests[idx] });
           return;
         }
 

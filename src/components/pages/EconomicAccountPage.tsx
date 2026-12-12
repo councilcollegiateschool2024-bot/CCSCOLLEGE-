@@ -13,7 +13,6 @@ import {
   Lock,
   Pencil,
   Phone,
-  PlusCircle,
   Printer,
   Receipt,
   RotateCcw,
@@ -34,8 +33,10 @@ import {
   extractEducationYear,
   formatDateDMY,
   formatDisplayMobile,
+  getEducationYearOptions,
   getLocalizedHeadteacherName,
   getTodayISO,
+  isStudentEnrolledInYear,
 } from '../../lib/utils';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import {
@@ -125,7 +126,6 @@ export const EconomicAccountPage: React.FC = () => {
     updateFee,
     submitAdminApprovalRequest,
     addSchoolExpense,
-    recordTeacherSalary,
     markStaffResigned,
     reactivateResignedStaff,
     updateStudent,
@@ -242,9 +242,6 @@ export const EconomicAccountPage: React.FC = () => {
   // --- Teacher Individual Salary Dashboard & Resignation state ---
   const [teacherSalarySearch, setTeacherSalarySearch] = useState<string>('');
   const [selectedSalaryStaffId, setSelectedSalaryStaffId] = useState<string>('');
-  const [teacherDueAmountInput, setTeacherDueAmountInput] = useState<string>('');
-  const [teacherDueNoteInput, setTeacherDueNoteInput] = useState<string>('');
-  const [savingTeacherDue, setSavingTeacherDue] = useState<boolean>(false);
   const [resignFormOpen, setResignFormOpen] = useState<boolean>(false);
   const [resignDateInput, setResignDateInput] = useState<string>(() => getTodayISO());
   const [resignReasonInput, setResignReasonInput] = useState<string>('');
@@ -326,17 +323,13 @@ export const EconomicAccountPage: React.FC = () => {
   // Student Fee Selection & Calculation
   // =========================================================================
   const educationYearOptions = useMemo(() => {
-    const set = new Set<string>([defaultEduYear, String(new Date().getFullYear())]);
-    students.forEach((s) => {
-      if (s.session) set.add(extractEducationYear(s.session));
-    });
-    fees.forEach((f) => {
-      if (f.session) set.add(extractEducationYear(f.session));
-    });
-    return Array.from(set)
-      .filter(Boolean)
-      .sort((a, b) => Number(b) - Number(a));
-  }, [defaultEduYear, fees, students]);
+    const merged = getEducationYearOptions(defaultEduYear, settings.feeStructure, [
+      String(new Date().getFullYear()),
+      ...students.map((s) => s.session || s.admissionYear),
+      ...fees.map((f) => f.session),
+    ]);
+    return merged.sort((a, b) => Number(b) - Number(a));
+  }, [defaultEduYear, fees, settings.feeStructure, students]);
 
   const activeStudents = useMemo(
     () =>
@@ -581,6 +574,7 @@ export const EconomicAccountPage: React.FC = () => {
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     return activeStudents.filter((s) => {
+      if (!isStudentEnrolledInYear(s, selectedEduYear, settings.academicSession)) return false;
       if (selectedClass !== 'All' && s.className !== selectedClass) return false;
       if (!q) return true;
       return (
@@ -590,7 +584,7 @@ export const EconomicAccountPage: React.FC = () => {
         String(s.phoneNumber || '').toLowerCase().includes(q)
       );
     });
-  }, [activeStudents, selectedClass, studentSearch]);
+  }, [activeStudents, selectedClass, selectedEduYear, settings.academicSession, studentSearch]);
 
   const selectedStudent: StudentRecord | null = useMemo(
     () => activeStudents.find((s) => s.id === selectedStudentId) || null,
@@ -1125,19 +1119,8 @@ export const EconomicAccountPage: React.FC = () => {
     return teacherAccountSummaryMap.get(selectedSalaryTeacher.id) || null;
   }, [selectedSalaryTeacher, teacherAccountSummaryMap]);
 
-  const selectedTeacherManualDueEntries = useMemo(() => {
-    if (!selectedSalaryTeacher) return [];
-    return teacherSalaries
-      .filter((s) => s.staffId === selectedSalaryTeacher.id && s.type === 'due_entry')
-      .slice()
-      .sort((a, b) => String(b.paymentDate || '').localeCompare(String(a.paymentDate || '')))
-      .slice(0, 8);
-  }, [selectedSalaryTeacher, teacherSalaries]);
-
   const handleSelectSalaryTeacherCard = (member: StaffMember) => {
     setSelectedSalaryStaffId(member.id);
-    setTeacherDueAmountInput('');
-    setTeacherDueNoteInput('');
     setResignFormOpen(false);
     setResignDateInput(getTodayISO());
     setResignReasonInput('');
@@ -1195,49 +1178,6 @@ export const EconomicAccountPage: React.FC = () => {
       );
     } finally {
       setReactivatingTeacherBusy(false);
-    }
-  };
-
-  const handleAddTeacherDueSalary = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedSalaryTeacher || !canManageTeacherSalary) return;
-    const cleanDue = Math.max(0, Math.round(Number(teacherDueAmountInput) || 0));
-    if (!Number.isFinite(cleanDue) || cleanDue <= 0 || cleanDue > 10000000) {
-      pushToast(
-        'error',
-        tx(
-          language,
-          'Please enter a valid Due Salary amount greater than ৳0.',
-          'অনুগ্রহ করে ৳০-এর বেশি সঠিক বকেয়া বেতনের পরিমাণ লিখুন।'
-        )
-      );
-      return;
-    }
-    setSavingTeacherDue(true);
-    try {
-      await recordTeacherSalary({
-        staffId: selectedSalaryTeacher.id,
-        type: 'due_entry',
-        salaryMonth: 'previous',
-        amount: cleanDue,
-        advanceAdjusted: 0,
-        paymentMethod: 'Cash',
-        paymentDate: getTodayISO(),
-        notes:
-          teacherDueNoteInput.trim() ||
-          tx(language, 'Manual / Previous Due Salary', 'পূর্ববর্তী / ম্যানুয়াল বকেয়া বেতন'),
-      });
-      setTeacherDueAmountInput('');
-      setTeacherDueNoteInput('');
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Could not add Due Salary.', 'বকেয়া বেতন যোগ করা যায়নি।')
-      );
-    } finally {
-      setSavingTeacherDue(false);
     }
   };
 
@@ -1451,6 +1391,26 @@ export const EconomicAccountPage: React.FC = () => {
   };
 
   const htDisplayName = getLocalizedHeadteacherName(settings) || 'Md Sohel Rana';
+
+  if (effectiveRole !== 'headteacher' && effectiveRole !== 'admin') {
+    return (
+      <div className="max-w-lg mx-auto my-8 bg-white rounded-2xl border border-rose-200 shadow-sm p-6 text-center space-y-3">
+        <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-base font-extrabold text-[#050505]">
+          {tx(language, 'Access Restricted — Economic Account', 'প্রবেশাধিকার সংরক্ষিত — অর্থনৈতিক হিসাব')}
+        </h2>
+        <p className="text-xs text-[#65676B] leading-relaxed">
+          {tx(
+            language,
+            'Economic Account, student fee ledgers, money receipts, teacher salaries, and school expenses are strictly restricted to Admin and Headteacher accounts.',
+            'অর্থনৈতিক হিসাব, শিক্ষার্থীদের ফি লেজার, মানি রসিদ, শিক্ষকদের বেতন এবং স্কুলের ব্যয়ের তথ্য শুধুমাত্র অ্যাডমিন এবং প্রধান শিক্ষকের জন্য সংরক্ষিত।'
+          )}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 pb-6">
@@ -1728,6 +1688,12 @@ export const EconomicAccountPage: React.FC = () => {
                     const yr = e.target.value;
                     setSelectedEduYear(yr);
                     setFeeMonthLabel(getCurrentMonthLabel(yr));
+                    if (
+                      selectedStudent &&
+                      !isStudentEnrolledInYear(selectedStudent, yr, settings.academicSession)
+                    ) {
+                      setSelectedStudentId('');
+                    }
                   }}
                   className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
                 >
@@ -1746,6 +1712,7 @@ export const EconomicAccountPage: React.FC = () => {
                 <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-[#0B3B8C]" />
                   {tx(language, 'Select a Student', 'শিক্ষার্থী নির্বাচন করুন')} (
+                  {tx(language, 'Session', 'সেশন')} {fmtDigits(selectedEduYear, language)} ·{' '}
                   {fmtDigits(filteredStudents.length, language)})
                 </span>
                 {selectedStudent && (
@@ -1763,8 +1730,8 @@ export const EconomicAccountPage: React.FC = () => {
                 <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
                   {tx(
                     language,
-                    'No students found matching this class/search.',
-                    'এই শ্রেণি বা অনুসন্ধানে কোনো শিক্ষার্থী পাওয়া যায়নি।'
+                    `No students found for Session ${selectedEduYear} in this class/search.`,
+                    `সেশন ${fmtDigits(selectedEduYear, language)}-এ এই শ্রেণি বা অনুসন্ধানে কোনো শিক্ষার্থী পাওয়া যায়নি।`
                   )}
                 </div>
               ) : (
@@ -3114,97 +3081,6 @@ export const EconomicAccountPage: React.FC = () => {
                         ))}
                       </div>
                     </div>
-                  )}
-
-                  {/* Manual "Add Due Salary (৳)" Input Panel (Headteacher Only) */}
-                  {canManageTeacherSalary && (
-                    <form
-                      onSubmit={handleAddTeacherDueSalary}
-                      className="rounded-xl bg-rose-50/60 border border-rose-200 p-3 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
-                          <PlusCircle className="w-3.5 h-3.5" />
-                          {tx(
-                            language,
-                            'Add Previous / Custom Due Salary (৳)',
-                            'পূর্ববর্তী / বকেয়া বেতন যোগ করুন (৳)'
-                          )}
-                        </p>
-                        <span className="text-[11px] text-rose-700/80">
-                          {tx(
-                            language,
-                            'Saved permanently & added to teacher Due balance',
-                            'স্থায়ীভাবে সংরক্ষিত হয়ে শিক্ষকের বকেয়ায় যুক্ত হবে'
-                          )}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                        <div className="sm:col-span-4">
-                          <input
-                            id="teacher-add-due-input"
-                            type="number"
-                            min={1}
-                            max={10000000}
-                            step="1"
-                            inputMode="numeric"
-                            value={teacherDueAmountInput}
-                            onChange={(e) => setTeacherDueAmountInput(e.target.value)}
-                            placeholder={tx(language, 'Add Due Salary (৳)', 'বকেয়া বেতন (৳)')}
-                            className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-white text-sm font-extrabold text-rose-700 focus:outline-none focus:border-rose-500"
-                          />
-                        </div>
-                        <div className="sm:col-span-5">
-                          <input
-                            type="text"
-                            maxLength={240}
-                            value={teacherDueNoteInput}
-                            onChange={(e) => setTeacherDueNoteInput(e.target.value)}
-                            placeholder={tx(
-                              language,
-                              'Note (e.g. Previous month unpaid salary)',
-                              'বিবরণ (যেমন: পূর্বের মাসের বকেয়া বেতন)'
-                            )}
-                            className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-rose-500"
-                          />
-                        </div>
-                        <div className="sm:col-span-3">
-                          <button
-                            type="submit"
-                            disabled={savingTeacherDue}
-                            className="w-full h-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-extrabold shadow-sm"
-                          >
-                            <PlusCircle className="w-3.5 h-3.5" />
-                            {savingTeacherDue
-                              ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                              : tx(language, 'Add Due Salary', 'বকেয়া যোগ করুন')}
-                          </button>
-                        </div>
-                      </div>
-
-                      {selectedTeacherManualDueEntries.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {selectedTeacherManualDueEntries.map((entry) => (
-                            <span
-                              key={entry.id}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-rose-200 text-[11px] font-semibold text-rose-800"
-                            >
-                              <span>
-                                +৳{fmtDigits(Math.round(entry.amount).toLocaleString(), language)}
-                              </span>
-                              {entry.notes && (
-                                <span className="text-slate-500 font-normal truncate max-w-[160px]">
-                                  · {entry.notes}
-                                </span>
-                              )}
-                              <span className="text-[10px] text-slate-400">
-                                ({formatDateDMY(entry.paymentDate, language)})
-                              </span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </form>
                   )}
 
                   {/* Quick Prefill Action Strip (Headteacher Only) */}

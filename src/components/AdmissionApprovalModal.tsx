@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { fmtDigits, localizeClassName, tx, type AppLang } from '../lib/i18n';
+import {
+  extractEducationYear,
+  getEducationYearOptions,
+  getStudentSessionYear,
+} from '../lib/utils';
 import type {
   AdmissionFeeStatus,
   AdmissionRecord,
@@ -62,17 +67,18 @@ function computeNextSuggestedRoll(
   students: StudentRecord[],
   className: string,
   section: string,
-  session: string
+  session: string,
+  fallbackSession: string
 ): string {
   const normSec = section.trim().toLowerCase() || 'a';
-  const normSess = session.trim().toLowerCase();
+  const normSess = extractEducationYear(session || fallbackSession);
   const matching = students.filter(
     (s) =>
       s.status !== 'alumni' &&
       s.status !== 'left' &&
       s.className === className &&
       (s.section || 'A').trim().toLowerCase() === normSec &&
-      (!normSess || !s.session || s.session.trim().toLowerCase() === normSess)
+      getStudentSessionYear(s, fallbackSession) === normSess
   );
   let maxNum = 0;
   for (const stu of matching) {
@@ -96,10 +102,28 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
   onFixFirst,
   onConfirmApprove,
 }) => {
-  const initialSession = (defaultSession || '2026').trim();
+  const requestedAdmissionYear = extractEducationYear(
+    admission.admissionYear || defaultSession || '2026'
+  );
+  const initialSession = requestedAdmissionYear;
   const initialSection = 'A';
+  const sessionYearOptions = useMemo(
+    () =>
+      getEducationYearOptions(defaultSession, undefined, [
+        admission.admissionYear,
+        ...students.map((s) => s.session || s.admissionYear),
+      ]),
+    [admission.admissionYear, defaultSession, students]
+  );
   const initialRoll = useMemo(
-    () => computeNextSuggestedRoll(students, admission.appliedClass, initialSection, initialSession),
+    () =>
+      computeNextSuggestedRoll(
+        students,
+        admission.appliedClass,
+        initialSection,
+        initialSession,
+        defaultSession
+      ),
     // Compute once per modal open
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [admission.id]
@@ -140,7 +164,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
   const duplicateStudent = useMemo(() => {
     const cleanRoll = rollNumber.trim().toLowerCase();
     const cleanSec = section.trim().toLowerCase() || 'a';
-    const cleanSess = session.trim().toLowerCase();
+    const cleanSess = extractEducationYear(session || defaultSession);
     if (!cleanRoll) return null;
     return (
       students.find(
@@ -149,24 +173,24 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
           s.status !== 'left' &&
           s.className === admission.appliedClass &&
           (s.section || 'A').trim().toLowerCase() === cleanSec &&
-          (!cleanSess || !s.session || s.session.trim().toLowerCase() === cleanSess) &&
+          getStudentSessionYear(s, defaultSession) === cleanSess &&
           String(s.rollNumber || '').trim().toLowerCase() === cleanRoll
       ) || null
     );
-  }, [admission.appliedClass, rollNumber, section, session, students]);
+  }, [admission.appliedClass, defaultSession, rollNumber, section, session, students]);
 
   const classSectionCount = useMemo(() => {
     const cleanSec = section.trim().toLowerCase() || 'a';
-    const cleanSess = session.trim().toLowerCase();
+    const cleanSess = extractEducationYear(session || defaultSession);
     return students.filter(
       (s) =>
         s.status !== 'alumni' &&
         s.status !== 'left' &&
         s.className === admission.appliedClass &&
         (s.section || 'A').trim().toLowerCase() === cleanSec &&
-        (!cleanSess || !s.session || s.session.trim().toLowerCase() === cleanSess)
+        getStudentSessionYear(s, defaultSession) === cleanSess
     ).length;
-  }, [admission.appliedClass, section, session, students]);
+  }, [admission.appliedClass, defaultSession, section, session, students]);
 
   const numericGrossFee = Math.max(0, Math.round(Number(admissionFeeAmount || 0)) || 0);
   const rawDiscount = Math.max(0, Math.round(Number(admissionFeeDiscount || 0)) || 0);
@@ -184,7 +208,26 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
   const handleSectionSelect = (nextSec: string) => {
     setSection(nextSec);
     setError('');
-    const suggested = computeNextSuggestedRoll(students, admission.appliedClass, nextSec, session);
+    const suggested = computeNextSuggestedRoll(
+      students,
+      admission.appliedClass,
+      nextSec,
+      session,
+      defaultSession
+    );
+    setRollNumber(suggested);
+  };
+
+  const handleSessionChange = (nextSession: string) => {
+    setSession(nextSession);
+    setError('');
+    const suggested = computeNextSuggestedRoll(
+      students,
+      admission.appliedClass,
+      section,
+      nextSession,
+      defaultSession
+    );
     setRollNumber(suggested);
   };
 
@@ -354,16 +397,22 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
           className="flex-1 min-h-0 p-4 sm:p-5 pb-[120px] overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain space-y-4"
         >
           {/* Student Summary Strip */}
-          <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3 text-xs space-y-1">
+          <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3 text-xs space-y-1.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-extrabold text-[#050505] text-sm">
                 {admission.applicantName}
                 {admission.applicantNameBn ? ` · ${admission.applicantNameBn}` : ''}
               </span>
-              <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] font-bold text-[11px]">
-                {tx(language, 'Class', 'শ্রেণি')}:{' '}
-                {localizeClassName(admission.appliedClass, language)}
-              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] font-bold text-[11px]">
+                  {tx(language, 'Class', 'শ্রেণি')}:{' '}
+                  {localizeClassName(admission.appliedClass, language)}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-bold text-[11px] font-mono-num">
+                  {tx(language, 'Education Year', 'শিক্ষাবর্ষ')}:{' '}
+                  {fmtDigits(requestedAdmissionYear, language)}
+                </span>
+              </div>
             </div>
             <p className="text-[#65676B]">
               {tx(language, 'Guardian:', 'অভিভাবক:')} {admission.guardianName} ·{' '}
@@ -464,19 +513,27 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
               <div>
                 <label className="text-xs font-bold text-[#65676B] mb-1 inline-flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5 text-[#1877F2]" />
-                  {tx(language, 'Academic Session *', 'শিক্ষাবর্ষ / সেশন *')}
+                  {tx(language, 'Education Year / Session *', 'শিক্ষাবর্ষ / সেশন *')}
                 </label>
-                <input
-                  type="text"
+                <select
                   required
                   value={session}
-                  onChange={(e) => {
-                    setSession(e.target.value);
-                    if (error) setError('');
-                  }}
-                  placeholder={tx(language, 'e.g. 2026', 'যেমন: 2026')}
+                  onChange={(e) => handleSessionChange(e.target.value)}
                   className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-sm font-bold font-mono-num text-[#050505] focus:outline-none"
-                />
+                >
+                  {sessionYearOptions.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {fmtDigits(yr, language)}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10.5px] text-[#65676B] mt-1">
+                  {tx(
+                    language,
+                    `Enrolls into Class ${admission.appliedClass} strictly for Session ${session}.`,
+                    `শুধুমাত্র ${fmtDigits(session, 'bn')} শিক্ষাবর্ষের ${localizeClassName(admission.appliedClass, 'bn')} শ্রেণিতে ভর্তি হবে।`
+                  )}
+                </p>
               </div>
             </div>
 

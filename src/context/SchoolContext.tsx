@@ -11,6 +11,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -33,6 +34,7 @@ import {
   calculateOverallResult,
   calculateWorkAndOvertime,
   evaluateAttendanceCutoffState,
+  extractEducationYear,
   findLinkedStudentsForProfile,
   formatDateDMY,
   formatTime12h,
@@ -41,6 +43,7 @@ import {
   getApplicableMonthlyFee,
   getCachedSchoolLogo,
   getCurrentHHMM,
+  getStudentSessionYear,
   getTodayISO,
   compareMeritRanking,
   isSameExamBucket,
@@ -68,6 +71,11 @@ import {
   validateAttendanceScheduleTimes,
 } from '../lib/utils';
 import {
+  getSchoolHolidayInfoForDate,
+  sanitizeGovernmentHolidayList,
+} from '../lib/governmentHolidays';
+import { sanitizeResultPublicationRules } from '../lib/resultPublication';
+import {
   buildConsecutiveLateManagementNotice,
   buildConsecutiveLatePersonNotice,
   detectThreeDayConsecutiveLate,
@@ -89,6 +97,7 @@ import {
   ADMIN_APPROVAL_STORAGE_KEY,
   getAdminApprovalActionLabel,
   isDeleteApprovalAction,
+  isHeadteacherOnlyApprovalAction,
   loadAdminApprovalRequests,
   mergeAdminApprovalRequests,
   requestAdminApproval,
@@ -109,6 +118,8 @@ import {
   isValidYYYYMM,
 } from '../lib/salaryUtils';
 import {
+  ensureInitialMarksWipedAsync,
+  ensureInitialMarksWipedSync,
   getExplicitDeletedIdsSync,
   getIndexedDbExplicitDeletedIds,
   getIndexedDbMarkSystem,
@@ -121,6 +132,7 @@ import {
   getLocalResultsSync,
   getLocalSchoolSettingsSync,
   getLocalSchoolSnapshotSync,
+  MARKS_WIPE_VERSION,
   persistMarkSystemLocally,
   persistProfileMediaLocally,
   persistResultsLocally,
@@ -258,6 +270,9 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   attendanceCutoffTime: '10:30',
   attendanceCutoffEnabled: true,
   schoolHolidays: [],
+  governmentHolidays: [],
+  governmentHolidaysCustomizedYears: [],
+  resultPublications: [],
   overtimeEnabled: false,
   headteacherName: 'Md. Sohel Rana',
   headteacherNameBn: 'মোঃ সোহেল রানা',
@@ -324,11 +339,14 @@ interface SchoolContextValue {
     phoneCode: string;
     phoneNumber: string;
     password: string;
-    role: 'student' | 'teacher' | 'headteacher' | 'admin' | 'staff';
+    role: 'student' | 'teacher';
     designation?: string;
     guardianName?: string;
     studentClass?: string;
     studentRoll?: string;
+    assignedClassSubjects?: UserProfile['assignedClassSubjects'];
+    assignedClasses?: string[];
+    subjects?: string[];
     presentAddress?: UserProfile['presentAddress'];
     permanentAddress?: UserProfile['permanentAddress'];
     sameAsPresentAddress?: boolean;
@@ -369,6 +387,7 @@ interface SchoolContextValue {
     userId: string,
     patch: Partial<UserProfile> & { newPassword?: string }
   ) => Promise<void>;
+  markHeadteacherResigned: (resignationDate: string, resignationReason?: string) => Promise<void>;
   transferHeadteacherRole: (targetUserId: string) => Promise<void>;
   rejectAndDeleteUser: (user: UserProfile) => Promise<void>;
   addStudent: (input: Omit<StudentRecord, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
@@ -434,6 +453,7 @@ interface SchoolContextValue {
     studentPhotoUrl?: string;
     appliedClass: string;
     guardianName: string;
+    guardianNameBn?: string;
     guardianType?: AdmissionRecord['guardianType'];
     guardianRelation?: string;
     guardianPhoneCode?: string;
@@ -483,7 +503,9 @@ interface SchoolContextValue {
         | 'fatherNidNo'
         | 'motherNidNo'
         | 'appliedClass'
+        | 'admissionYear'
         | 'guardianName'
+        | 'guardianNameBn'
         | 'guardianType'
         | 'guardianRelation'
         | 'guardianPhoneCode'
@@ -771,7 +793,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [examRoutines, setExamRoutines] = useState<ExamRoutineRecord[]>([]);
   const [examRoutineSheets, setExamRoutineSheets] = useState<MasterExamRoutineRecord[]>([]);
   const [examSchedules, setExamSchedules] = useState<ExamScheduleRecord[]>([]);
-  const [results, setResults] = useState<ExamResultRecord[]>(() => getLocalResultsSync());
+  const [results, setResults] = useState<ExamResultRecord[]>(() => {
+    ensureInitialMarksWipedSync();
+    return getLocalResultsSync();
+  });
   const [fees, setFees] = useState<FeeReceiptRecord[]>([]);
   const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryTransaction[]>([]);
   const [schoolExpenses, setSchoolExpenses] = useState<SchoolExpenseRecord[]>([]);
@@ -1210,6 +1235,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setTeacherSalaries(hydratedTeacherSalaries);
     setSchoolExpenses(hydratedSchoolExpenses);
     setLeaves(hydratedLeaves);
+    if (Array.isArray(data.adminApprovalRequests)) {
+      setAdminApprovalRequests((prev) => {
+        const merged = mergeAdminApprovalRequests(prev, data.adminApprovalRequests || []);
+        saveAdminApprovalRequests(merged);
+        return merged;
+      });
+    }
     setCertificates(hydratedCertificates);
     setNotifications(mergeIncomingNotifications(hydratedNotifications));
     setPhoneRegistry(data.phoneRegistry || []);
@@ -1389,6 +1421,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let active = true;
     (async () => {
       try {
+        await ensureInitialMarksWipedAsync();
         const localSnap = getLocalSchoolSnapshotSync();
         const idbSnap = await getIndexedDbSchoolSnapshot();
         const bestSnap = idbSnap || localSnap;
@@ -1482,7 +1515,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   examSchedules: Array.isArray(parsed.examSchedules)
                     ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
                     : undefined,
-                  results: Array.isArray(parsed.results) ? (parsed.results as unknown as ExamResultRecord[]) : undefined,
+                  results:
+                    parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
+                      ? (parsed.results as unknown as ExamResultRecord[])
+                      : [],
                   fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
                   leaves: Array.isArray(parsed.leaves) ? (parsed.leaves as unknown as LeaveRecord[]) : undefined,
                   certificates: Array.isArray(parsed.certificates)
@@ -1818,64 +1854,52 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bindSchoolCollection<MasterExamRoutineRecord>('examRoutineSheets', setExamRoutineSheets);
     bindSchoolCollection<ExamScheduleRecord>('examSchedules', setExamSchedules);
     bindSchoolCollection<ExamResultRecord>('results', setResults);
-    if (actualRole === 'headteacher' || actualRole === 'admin' || actualRole === 'accountant') {
-      bindSchoolCollection<FeeReceiptRecord>('fees', setFees);
-    } else if (actualRole === 'student' && currentProfile?.normalizedPhone) {
-      const ownFeeQ = query(
-        collection(db, 'fees'),
-        where('schoolId', '==', SCHOOL_ID),
-        where('studentOwnerPhone', '==', currentProfile.normalizedPhone)
-      );
-      unsubs.push(
-        onSnapshot(
-          ownFeeQ,
-          (snap) => {
-            const list = snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Record<string, unknown>),
-            })) as FeeReceiptRecord[];
-            setFees(list);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'fees')
-        )
-      );
-    } else {
-      // Strictly hide school-wide fees from Teacher & Staff accounts
-      setFees([]);
-    }
-    if (actualRole === 'headteacher' || actualRole === 'admin') {
-      bindSchoolCollection<TeacherSalaryTransaction>('teacherSalaries', setTeacherSalaries);
-    } else if (actualRole !== 'student') {
-      const ownSalQ = currentProfile?.normalizedPhone
-        ? query(
-            collection(db, 'teacherSalaries'),
-            where('schoolId', '==', SCHOOL_ID),
-            where('staffNormalizedPhone', '==', currentProfile.normalizedPhone)
-          )
-        : query(
-            collection(db, 'teacherSalaries'),
-            where('schoolId', '==', SCHOOL_ID),
-            where('staffUserId', '==', firebaseUser.uid)
+
+    // One-time Firestore wipe of pre-existing student marks (Admin / Headteacher only; never wipes newly entered marks)
+    if (
+      (actualRole === 'headteacher' || actualRole === 'admin') &&
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem('ccs_firestore_marks_wipe_v1') !== MARKS_WIPE_VERSION
+    ) {
+      void (async () => {
+        try {
+          const resultsSnap = await getDocs(
+            query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID))
           );
-      unsubs.push(
-        onSnapshot(
-          ownSalQ,
-          (snap) => {
-            const list = snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Record<string, unknown>),
-            })) as TeacherSalaryTransaction[];
-            setTeacherSalaries(list);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'teacherSalaries')
-        )
-      );
-    } else {
-      setTeacherSalaries([]);
+          const wipedIds: string[] = [];
+          for (const d of resultsSnap.docs) {
+            wipedIds.push(d.id);
+            try {
+              await deleteDoc(doc(db, 'results', d.id));
+            } catch {
+              // Non-blocking individual delete retry on next load if offline
+            }
+            try {
+              await deleteDoc(doc(db, 'marksheetSnapshots', d.id));
+            } catch {
+              // Snapshot may not exist for every result doc
+            }
+          }
+          if (wipedIds.length > 0) {
+            await recordExplicitDeletionLocally(wipedIds);
+          }
+          setResults([]);
+          await persistResultsLocally([]);
+          window.localStorage.setItem('ccs_firestore_marks_wipe_v1', MARKS_WIPE_VERSION);
+        } catch {
+          // Non-blocking if offline; will complete once online
+        }
+      })();
     }
-    if (actualRole === 'headteacher' || actualRole === 'admin' || actualRole === 'accountant') {
+    // Strictly restrict Economic Account collections (fees, teacherSalaries, schoolExpenses)
+    // to Admin and Headteacher accounts only.
+    if (actualRole === 'headteacher' || actualRole === 'admin') {
+      bindSchoolCollection<FeeReceiptRecord>('fees', setFees);
+      bindSchoolCollection<TeacherSalaryTransaction>('teacherSalaries', setTeacherSalaries);
       bindSchoolCollection<SchoolExpenseRecord>('schoolExpenses', setSchoolExpenses);
     } else {
+      setFees([]);
+      setTeacherSalaries([]);
       setSchoolExpenses([]);
     }
     bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
@@ -2389,8 +2413,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const runDailyAutoAbsenceCheck = async () => {
       if (autoAbsenceInFlightRef.current) return;
       const today = getTodayISO();
-      const holidayInfo = isSchoolHolidayDate(today, settings.schoolHolidays);
-      if (holidayInfo.isHoliday) return; // Never run on Fridays or configured school holidays
+      const holidayInfo = getSchoolHolidayInfoForDate(today, settings);
+      if (holidayInfo.isHoliday) return; // Never run on Fridays, pre-loaded BD holidays, or configured Government Leave dates
 
       const nowHHMM = getCurrentHHMM();
       const cutoffState = evaluateAttendanceCutoffState(settings, nowHHMM);
@@ -2728,6 +2752,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         sanitizedPatch.schoolHolidays = cleanHolidays;
       }
 
+      if (patch.governmentHolidays !== undefined) {
+        sanitizedPatch.governmentHolidays = sanitizeGovernmentHolidayList(
+          patch.governmentHolidays,
+          settings.academicSession || '2026'
+        );
+      }
+
+      if (patch.governmentHolidaysCustomizedYears !== undefined) {
+        sanitizedPatch.governmentHolidaysCustomizedYears = Array.from(
+          new Set(
+            (Array.isArray(patch.governmentHolidaysCustomizedYears)
+              ? patch.governmentHolidaysCustomizedYears
+              : []
+            )
+              .map((y) => String(y || '').trim().match(/\b(20\d{2})\b/)?.[1] || '')
+              .filter(Boolean)
+          )
+        )
+          .sort()
+          .slice(0, 20);
+      }
+
+      if (patch.resultPublications !== undefined) {
+        if (actualRole !== 'headteacher' || effectiveRole !== 'headteacher') {
+          throw new Error('Only the Headteacher can publish, schedule, or hold exam results.');
+        }
+        sanitizedPatch.resultPublications = sanitizeResultPublicationRules(
+          patch.resultPublications
+        );
+      }
+
       const nextLogo =
         typeof sanitizedPatch.schoolLogoUrl === 'string'
           ? sanitizedPatch.schoolLogoUrl.slice(0, 350000)
@@ -2807,7 +2862,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         handleFirestoreError(err, OperationType.WRITE, 'schoolSettings/main');
       }
     },
-    [authUser, isMobileMode, pushToast, refreshServerState, settings]
+    [actualRole, authUser, effectiveRole, isMobileMode, pushToast, refreshServerState, settings]
   );
 
   const markSystem = useMemo<MarkSystemConfig>(
@@ -3077,8 +3132,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(patch.fatherName !== undefined ? { fatherName: patch.fatherName.trim().slice(0, 120) } : {}),
           ...(patch.fatherNameBn !== undefined ? { fatherNameBn: patch.fatherNameBn.trim().slice(0, 120) } : {}),
           ...(patch.motherName !== undefined ? { motherName: patch.motherName.trim().slice(0, 120) } : {}),
-          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 160) } : {}),
           ...(patch.guardianName !== undefined ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+          ...(patch.guardianNameBn !== undefined ? { guardianNameBn: patch.guardianNameBn.trim().slice(0, 160) } : {}),
+          ...(patch.guardianType !== undefined ? { guardianType: patch.guardianType } : {}),
+          ...(patch.guardianRelation !== undefined ? { guardianRelation: patch.guardianRelation.trim().slice(0, 60) } : {}),
           ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
           ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
           email: nextEmail,
@@ -3100,8 +3158,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
                 ...(patch.nidNumber !== undefined ? { nidNumber: patch.nidNumber.trim().slice(0, 40) } : {}),
                 ...(patch.joiningDate !== undefined ? { joiningDate: patch.joiningDate.trim().slice(0, 24) } : {}),
-                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
+                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 20) } : {}),
                 ...(patch.assignedClasses !== undefined ? { assignedClasses: patch.assignedClasses.slice(0, 15) } : {}),
+                ...(patch.assignedClassSubjects !== undefined
+                  ? { assignedClassSubjects: patch.assignedClassSubjects.slice(0, 40) }
+                  : {}),
                 ...(patch.identityDocType !== undefined ? { identityDocType: patch.identityDocType } : {}),
                 ...(patch.identityDoc !== undefined ? { identityDoc: patch.identityDoc } : {}),
                 ...(patch.nidDocuments !== undefined ? { nidDocuments: patch.nidDocuments } : {}),
@@ -3140,6 +3201,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     ...(mergedProfile.motherName !== undefined ? { motherName: mergedProfile.motherName } : {}),
                     ...(mergedProfile.motherNameBn !== undefined ? { motherNameBn: mergedProfile.motherNameBn } : {}),
                     ...(mergedProfile.guardianName ? { guardianName: mergedProfile.guardianName } : {}),
+                    ...(mergedProfile.guardianNameBn !== undefined ? { guardianNameBn: mergedProfile.guardianNameBn } : {}),
+                    ...(mergedProfile.guardianType !== undefined ? { guardianType: mergedProfile.guardianType } : {}),
+                    ...(mergedProfile.guardianRelation !== undefined ? { guardianRelation: mergedProfile.guardianRelation } : {}),
                     ...(mergedProfile.dateOfBirth !== undefined ? { dateOfBirth: mergedProfile.dateOfBirth } : {}),
                     ...(mergedProfile.gender !== undefined ? { gender: mergedProfile.gender } : {}),
                     bloodGroup: nextBloodGroup,
@@ -3170,6 +3234,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     ...s,
                     fullName: mergedProfile.fullName,
                     ...(mergedProfile.fullNameBn !== undefined ? { fullNameBn: mergedProfile.fullNameBn } : {}),
+                    ...(mergedProfile.fatherName !== undefined ? { fatherName: mergedProfile.fatherName } : {}),
+                    ...(mergedProfile.fatherNameBn !== undefined ? { fatherNameBn: mergedProfile.fatherNameBn } : {}),
+                    ...(mergedProfile.motherName !== undefined ? { motherName: mergedProfile.motherName } : {}),
+                    ...(mergedProfile.motherNameBn !== undefined ? { motherNameBn: mergedProfile.motherNameBn } : {}),
+                    ...(mergedProfile.guardianName !== undefined ? { guardianName: mergedProfile.guardianName } : {}),
+                    ...(mergedProfile.guardianNameBn !== undefined ? { guardianNameBn: mergedProfile.guardianNameBn } : {}),
+                    ...(mergedProfile.guardianType !== undefined ? { guardianType: mergedProfile.guardianType } : {}),
+                    ...(mergedProfile.guardianRelation !== undefined ? { guardianRelation: mergedProfile.guardianRelation } : {}),
                     email:
                       mergedProfile.email && !mergedProfile.email.endsWith('@ccs.school')
                         ? mergedProfile.email
@@ -3184,6 +3256,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     ...(mergedProfile.subjects !== undefined ? { subjects: mergedProfile.subjects } : {}),
                     ...(mergedProfile.assignedClasses !== undefined
                       ? { assignedClasses: mergedProfile.assignedClasses }
+                      : {}),
+                    ...(mergedProfile.assignedClassSubjects !== undefined
+                      ? { assignedClassSubjects: mergedProfile.assignedClassSubjects }
+                      : {}),
+                    ...(mergedProfile.presentAddress !== undefined
+                      ? { presentAddress: mergedProfile.presentAddress }
+                      : {}),
+                    ...(mergedProfile.permanentAddress !== undefined
+                      ? { permanentAddress: mergedProfile.permanentAddress }
+                      : {}),
+                    ...(mergedProfile.sameAsPresentAddress !== undefined
+                      ? { sameAsPresentAddress: mergedProfile.sameAsPresentAddress }
                       : {}),
                     phoneCode: mergedProfile.phoneCode || s.phoneCode,
                     phoneNumber: mergedProfile.phoneNumber || s.phoneNumber,
@@ -3205,8 +3289,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(patch.fatherName !== undefined ? { fatherName: patch.fatherName.trim().slice(0, 120) } : {}),
           ...(patch.fatherNameBn !== undefined ? { fatherNameBn: patch.fatherNameBn.trim().slice(0, 120) } : {}),
           ...(patch.motherName !== undefined ? { motherName: patch.motherName.trim().slice(0, 120) } : {}),
-          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 120) } : {}),
+          ...(patch.motherNameBn !== undefined ? { motherNameBn: patch.motherNameBn.trim().slice(0, 160) } : {}),
           ...(patch.guardianName !== undefined ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+          ...(patch.guardianNameBn !== undefined ? { guardianNameBn: patch.guardianNameBn.trim().slice(0, 160) } : {}),
+          ...(patch.guardianType !== undefined ? { guardianType: patch.guardianType } : {}),
+          ...(patch.guardianRelation !== undefined ? { guardianRelation: patch.guardianRelation.trim().slice(0, 60) } : {}),
           ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
           ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
           ...(patch.email !== undefined ? { email: nextEmail } : {}),
@@ -3238,9 +3325,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
                 ...(patch.nidNumber !== undefined ? { nidNumber: patch.nidNumber.trim().slice(0, 40) } : {}),
                 ...(patch.joiningDate !== undefined ? { joiningDate: patch.joiningDate.trim().slice(0, 24) } : {}),
-                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 10) } : {}),
+                ...(patch.subjects !== undefined ? { subjects: patch.subjects.slice(0, 20) } : {}),
                 ...(patch.assignedClasses !== undefined
                   ? { assignedClasses: patch.assignedClasses.slice(0, 15) }
+                  : {}),
+                ...(patch.assignedClassSubjects !== undefined
+                  ? { assignedClassSubjects: patch.assignedClassSubjects.slice(0, 40) }
                   : {}),
                 signatureDataUrl: nextSignatureUrl,
               }
@@ -3311,8 +3401,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
             fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
             motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
-            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 160),
             guardianName: (patch.guardianName ?? currentProfile.guardianName ?? '').trim().slice(0, 120),
+            guardianNameBn: (patch.guardianNameBn ?? currentProfile.guardianNameBn ?? '').trim().slice(0, 160),
+            guardianType: patch.guardianType ?? currentProfile.guardianType ?? '',
+            guardianRelation: (patch.guardianRelation ?? currentProfile.guardianRelation ?? '').trim().slice(0, 60),
             dateOfBirth: (patch.dateOfBirth ?? currentProfile.dateOfBirth ?? '').trim().slice(0, 24),
             gender: (patch.gender ?? currentProfile.gender ?? '').trim().slice(0, 20),
             email: nextEmail,
@@ -3334,8 +3427,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
             fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
             motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
-            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 160),
             guardianName: (patch.guardianName ?? currentProfile.guardianName ?? '').trim().slice(0, 120),
+            guardianNameBn: (patch.guardianNameBn ?? currentProfile.guardianNameBn ?? '').trim().slice(0, 160),
+            guardianType: patch.guardianType ?? currentProfile.guardianType ?? '',
+            guardianRelation: (patch.guardianRelation ?? currentProfile.guardianRelation ?? '').trim().slice(0, 60),
             email: nextEmail,
             bloodGroup: nextBloodGroup,
             address: nextAddressText,
@@ -3360,8 +3456,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             qualification: (patch.qualification ?? currentProfile.qualification ?? '').slice(0, 160),
             nidNumber: (patch.nidNumber ?? currentProfile.nidNumber ?? '').trim().slice(0, 40),
             joiningDate: (patch.joiningDate ?? currentProfile.joiningDate ?? '').trim().slice(0, 24),
-            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
+            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 20),
             assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
+            assignedClassSubjects: (
+              patch.assignedClassSubjects ??
+              currentProfile.assignedClassSubjects ??
+              []
+            ).slice(0, 40),
             bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
             ...(canEditInstitutional && patch.studentClass !== undefined
               ? { studentClass: patch.studentClass.slice(0, 40) }
@@ -3386,8 +3487,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
             fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 120),
             motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
-            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 160),
             ...(patch.guardianName?.trim() ? { guardianName: patch.guardianName.trim().slice(0, 120) } : {}),
+            ...(patch.guardianNameBn !== undefined ? { guardianNameBn: patch.guardianNameBn.trim().slice(0, 160) } : {}),
+            ...(patch.guardianType !== undefined ? { guardianType: patch.guardianType } : {}),
+            ...(patch.guardianRelation !== undefined ? { guardianRelation: patch.guardianRelation.trim().slice(0, 60) } : {}),
             ...(patch.dateOfBirth !== undefined ? { dateOfBirth: patch.dateOfBirth.trim().slice(0, 24) } : {}),
             ...(patch.gender !== undefined ? { gender: patch.gender.trim().slice(0, 20) } : {}),
             bloodGroup: nextBloodGroup,
@@ -3411,7 +3515,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else if (!isStudentRole && linkedStaffRecord) {
           const staffMirrorPayload: Record<string, unknown> = {
             fullName: nextFullName,
-            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 120),
+            fullNameBn: (patch.fullNameBn ?? currentProfile.fullNameBn ?? '').trim().slice(0, 160),
+            fatherName: (patch.fatherName ?? currentProfile.fatherName ?? '').trim().slice(0, 120),
+            fatherNameBn: (patch.fatherNameBn ?? currentProfile.fatherNameBn ?? '').trim().slice(0, 160),
+            motherName: (patch.motherName ?? currentProfile.motherName ?? '').trim().slice(0, 120),
+            motherNameBn: (patch.motherNameBn ?? currentProfile.motherNameBn ?? '').trim().slice(0, 160),
+            guardianName: (patch.guardianName ?? currentProfile.guardianName ?? '').trim().slice(0, 120),
+            guardianNameBn: (patch.guardianNameBn ?? currentProfile.guardianNameBn ?? '').trim().slice(0, 160),
+            guardianType: patch.guardianType ?? currentProfile.guardianType ?? '',
+            guardianRelation: (patch.guardianRelation ?? currentProfile.guardianRelation ?? '').trim().slice(0, 60),
             ...(nextEmail && !nextEmail.endsWith('@ccs.school') ? { email: nextEmail } : {}),
             bloodGroup: nextBloodGroup,
             address: nextAddressText,
@@ -3426,8 +3538,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             joiningDate: (patch.joiningDate ?? currentProfile.joiningDate ?? linkedStaffRecord.joiningDate ?? '')
               .trim()
               .slice(0, 24),
-            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 10),
+            subjects: (patch.subjects ?? currentProfile.subjects ?? []).slice(0, 20),
             assignedClasses: (patch.assignedClasses ?? currentProfile.assignedClasses ?? []).slice(0, 15),
+            assignedClassSubjects: (
+              patch.assignedClassSubjects ??
+              currentProfile.assignedClassSubjects ??
+              []
+            ).slice(0, 40),
             bio: (patch.bio ?? currentProfile.bio ?? '').slice(0, 500),
             phoneCode: newCode.slice(0, 10),
             phoneNumber: newNum.slice(0, 24),
@@ -3607,12 +3724,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ...(patch.motherName !== undefined ? { motherName: updatedUser.motherName || '' } : {}),
                   ...(patch.motherNameBn !== undefined ? { motherNameBn: updatedUser.motherNameBn || '' } : {}),
                   ...(patch.guardianName !== undefined ? { guardianName: updatedUser.guardianName || '' } : {}),
+                  ...(patch.guardianNameBn !== undefined ? { guardianNameBn: updatedUser.guardianNameBn || '' } : {}),
+                  ...(patch.guardianType !== undefined ? { guardianType: updatedUser.guardianType || '' } : {}),
+                  ...(patch.guardianRelation !== undefined ? { guardianRelation: updatedUser.guardianRelation || '' } : {}),
                   ...(patch.dateOfBirth !== undefined ? { dateOfBirth: updatedUser.dateOfBirth || '' } : {}),
                   ...(patch.gender !== undefined ? { gender: updatedUser.gender || '' } : {}),
                   ...(patch.studentClass ? { className: updatedUser.studentClass || s.className } : {}),
                   ...(patch.studentRoll ? { rollNumber: updatedUser.studentRoll || s.rollNumber } : {}),
                   ...(patch.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup || '' } : {}),
                   ...(patch.address !== undefined ? { address: updatedUser.address || '' } : {}),
+                  ...(patch.presentAddress !== undefined ? { presentAddress: updatedUser.presentAddress } : {}),
+                  ...(patch.permanentAddress !== undefined ? { permanentAddress: updatedUser.permanentAddress } : {}),
+                  ...(patch.sameAsPresentAddress !== undefined
+                    ? { sameAsPresentAddress: updatedUser.sameAsPresentAddress }
+                    : {}),
                   ...(patch.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl || '' } : {}),
                   ...(patch.phoneNumber !== undefined
                     ? {
@@ -3641,13 +3766,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ...(patch.fatherNameBn !== undefined ? { fatherNameBn: updatedUser.fatherNameBn || '' } : {}),
                   ...(patch.motherName !== undefined ? { motherName: updatedUser.motherName || '' } : {}),
                   ...(patch.motherNameBn !== undefined ? { motherNameBn: updatedUser.motherNameBn || '' } : {}),
+                  ...(patch.guardianName !== undefined ? { guardianName: updatedUser.guardianName || '' } : {}),
+                  ...(patch.guardianNameBn !== undefined ? { guardianNameBn: updatedUser.guardianNameBn || '' } : {}),
+                  ...(patch.guardianType !== undefined ? { guardianType: updatedUser.guardianType || '' } : {}),
+                  ...(patch.guardianRelation !== undefined ? { guardianRelation: updatedUser.guardianRelation || '' } : {}),
                   designation: '',
                   ...(patch.qualification !== undefined ? { qualification: updatedUser.qualification || '' } : {}),
                   ...(patch.subjects !== undefined ? { subjects: updatedUser.subjects || [] } : {}),
+                  ...(patch.assignedClasses !== undefined
+                    ? { assignedClasses: updatedUser.assignedClasses || [] }
+                    : {}),
+                  ...(patch.assignedClassSubjects !== undefined
+                    ? { assignedClassSubjects: updatedUser.assignedClassSubjects || [] }
+                    : {}),
                   ...(patch.nidNumber !== undefined ? { nidNumber: updatedUser.nidNumber || '' } : {}),
                   ...(patch.joiningDate !== undefined ? { joiningDate: updatedUser.joiningDate || '' } : {}),
                   ...(patch.bloodGroup !== undefined ? { bloodGroup: updatedUser.bloodGroup || '' } : {}),
                   ...(patch.address !== undefined ? { address: updatedUser.address || '' } : {}),
+                  ...(patch.presentAddress !== undefined ? { presentAddress: updatedUser.presentAddress } : {}),
+                  ...(patch.permanentAddress !== undefined ? { permanentAddress: updatedUser.permanentAddress } : {}),
+                  ...(patch.sameAsPresentAddress !== undefined
+                    ? { sameAsPresentAddress: updatedUser.sameAsPresentAddress }
+                    : {}),
                   ...(patch.bio !== undefined ? { bio: updatedUser.bio || '' } : {}),
                   ...(patch.email !== undefined ? { email: updatedUser.email || '' } : {}),
                   ...(patch.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl || '' } : {}),
@@ -3740,6 +3880,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (patch.motherName !== undefined) firestorePatch.motherName = patch.motherName.trim().slice(0, 120);
         if (patch.motherNameBn !== undefined) firestorePatch.motherNameBn = patch.motherNameBn.trim().slice(0, 160);
         if (patch.guardianName !== undefined) firestorePatch.guardianName = patch.guardianName.trim().slice(0, 120);
+        if (patch.guardianNameBn !== undefined) firestorePatch.guardianNameBn = patch.guardianNameBn.trim().slice(0, 160);
+        if (patch.guardianType !== undefined) firestorePatch.guardianType = patch.guardianType;
+        if (patch.guardianRelation !== undefined) firestorePatch.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
         if (patch.email !== undefined && patch.email.trim()) {
           firestorePatch.email = patch.email.trim().slice(0, 160);
         }
@@ -3750,7 +3893,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         if (patch.designation !== undefined) firestorePatch.designation = '';
         if (patch.qualification !== undefined) firestorePatch.qualification = patch.qualification.trim().slice(0, 160);
-        if (patch.subjects !== undefined) firestorePatch.subjects = patch.subjects.slice(0, 10);
+        if (patch.subjects !== undefined) firestorePatch.subjects = patch.subjects.slice(0, 20);
+        if (patch.assignedClasses !== undefined) firestorePatch.assignedClasses = patch.assignedClasses.slice(0, 15);
+        if (patch.assignedClassSubjects !== undefined) {
+          firestorePatch.assignedClassSubjects = patch.assignedClassSubjects.slice(0, 40);
+        }
         if (patch.dateOfBirth !== undefined) firestorePatch.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
         if (patch.gender !== undefined) firestorePatch.gender = patch.gender.trim().slice(0, 20);
         if (patch.nidNumber !== undefined) firestorePatch.nidNumber = patch.nidNumber.trim().slice(0, 40);
@@ -3794,6 +3941,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (patch.guardianName !== undefined && patch.guardianName.trim()) {
                 stuSync.guardianName = patch.guardianName.trim().slice(0, 120);
               }
+              if (patch.guardianNameBn !== undefined) stuSync.guardianNameBn = patch.guardianNameBn.trim().slice(0, 160);
+              if (patch.guardianType !== undefined) stuSync.guardianType = patch.guardianType;
+              if (patch.guardianRelation !== undefined) stuSync.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
               if (patch.dateOfBirth !== undefined) stuSync.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
               if (patch.gender !== undefined) stuSync.gender = patch.gender.trim().slice(0, 20);
               if (patch.studentClass !== undefined && patch.studentClass.trim()) {
@@ -3839,10 +3989,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (patch.fatherName !== undefined) stfSync.fatherName = patch.fatherName.trim().slice(0, 120);
               if (patch.fatherNameBn !== undefined) stfSync.fatherNameBn = patch.fatherNameBn.trim().slice(0, 120);
               if (patch.motherName !== undefined) stfSync.motherName = patch.motherName.trim().slice(0, 120);
-              if (patch.motherNameBn !== undefined) stfSync.motherNameBn = patch.motherNameBn.trim().slice(0, 120);
+              if (patch.motherNameBn !== undefined) stfSync.motherNameBn = patch.motherNameBn.trim().slice(0, 160);
+              if (patch.guardianName !== undefined) stfSync.guardianName = patch.guardianName.trim().slice(0, 120);
+              if (patch.guardianNameBn !== undefined) stfSync.guardianNameBn = patch.guardianNameBn.trim().slice(0, 160);
+              if (patch.guardianType !== undefined) stfSync.guardianType = patch.guardianType;
+              if (patch.guardianRelation !== undefined) stfSync.guardianRelation = patch.guardianRelation.trim().slice(0, 60);
               if (patch.designation !== undefined) stfSync.designation = '';
               if (patch.qualification !== undefined) stfSync.qualification = patch.qualification.trim().slice(0, 160);
-              if (patch.subjects !== undefined) stfSync.subjects = patch.subjects.slice(0, 10);
+              if (patch.subjects !== undefined) stfSync.subjects = patch.subjects.slice(0, 20);
+              if (patch.assignedClasses !== undefined) stfSync.assignedClasses = patch.assignedClasses.slice(0, 15);
+              if (patch.assignedClassSubjects !== undefined) {
+                stfSync.assignedClassSubjects = patch.assignedClassSubjects.slice(0, 40);
+              }
               if (patch.nidNumber !== undefined) stfSync.nidNumber = patch.nidNumber.trim().slice(0, 40);
               if (patch.joiningDate !== undefined) stfSync.joiningDate = patch.joiningDate.trim().slice(0, 24);
               if (patch.bloodGroup !== undefined) stfSync.bloodGroup = patch.bloodGroup.trim().slice(0, 10);
@@ -3917,12 +4075,66 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
+  const markHeadteacherResigned = useCallback(
+    async (resignationDate: string, resignationReason = '') => {
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin can record Headteacher resignation.');
+      }
+      if (isMobileMode) {
+        await runSchoolActionApi('markHeadteacherResigned', {
+          resignationDate,
+          resignationReason,
+        });
+        await refreshServerState();
+        pushToast(
+          'success',
+          uiLanguage === 'bn'
+            ? 'প্রধান শিক্ষকের পদত্যাগ রেকর্ড হয়েছে। এখন সক্রিয় শিক্ষক তালিকা থেকে নতুন প্রধান শিক্ষক নিয়োগ দিন।'
+            : 'Headteacher resignation recorded. You can now appoint an active Teacher as the new Headteacher.'
+        );
+        return;
+      }
+      const currentHt = users.find((u) => u.role === 'headteacher' && u.status === 'approved');
+      if (!currentHt) {
+        throw new Error('No active Headteacher found.');
+      }
+      const htStaff = staff.find(
+        (s) =>
+          s.roleType === 'headteacher' ||
+          (currentHt.normalizedPhone && s.normalizedPhone === currentHt.normalizedPhone)
+      );
+      if (htStaff) {
+        await updateDoc(doc(db, 'staff', htStaff.id), {
+          resignationDate,
+          resignationReason: resignationReason.trim().slice(0, 240),
+          status: 'inactive',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      pushToast(
+        'success',
+        uiLanguage === 'bn'
+          ? 'প্রধান শিক্ষকের পদত্যাগ রেকর্ড হয়েছে।'
+          : 'Headteacher resignation recorded.'
+      );
+    },
+    [actualRole, isMobileMode, pushToast, refreshServerState, staff, uiLanguage, users]
+  );
+
   const transferHeadteacherRole = useCallback(
     async (targetUserId: string) => {
+      if (actualRole !== 'admin') {
+        throw new Error('Only Admin can appoint a new Headteacher.');
+      }
       if (isMobileMode) {
         await runSchoolActionApi('transferHeadteacherRole', { targetUserId });
         await refreshServerState();
-        pushToast('success', 'Headteacher leadership transferred successfully');
+        pushToast(
+          'success',
+          uiLanguage === 'bn'
+            ? 'নতুন প্রধান শিক্ষক সফলভাবে নিয়োগ ও অনুমোদিত হয়েছেন।'
+            : 'New Headteacher appointed and approved successfully.'
+        );
         return;
       }
       try {
@@ -3936,7 +4148,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         await updateDoc(doc(db, 'users', target.id), {
           role: 'headteacher',
           status: 'approved',
-          designation: target.designation || 'Headteacher',
+          designation: 'Headteacher',
           updatedAt: serverTimestamp(),
         });
         for (const prev of currentHeadteachers) {
@@ -3958,19 +4170,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (targetStaff) {
           await updateDoc(doc(db, 'staff', targetStaff.id), {
             roleType: 'headteacher',
+            status: 'active',
             updatedAt: serverTimestamp(),
           });
         }
         await saveSettings({
           headteacherName: target.fullName,
+          headteacherNameBn: target.fullNameBn || '',
           headteacherSignature: target.signatureDataUrl || '',
         });
-        pushToast('success', `Headteacher role transferred to ${target.fullName}`);
+        pushToast('success', `${target.fullName} appointed as the new Headteacher.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, saveSettings, staff, users]
+    [actualRole, isMobileMode, pushToast, refreshServerState, saveSettings, staff, uiLanguage, users]
   );
 
   const rejectAndDeleteUser = useCallback(
@@ -4078,7 +4292,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         section: (input.section || 'A').slice(0, 20),
         rollNumber: input.rollNumber.trim().slice(0, 30),
         session: (input.session || settings.academicSession).slice(0, 32),
-        guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
+        guardianName: (input.guardianName || input.fatherName || input.fullName || '').trim().slice(0, 120),
+        guardianNameBn: (input.guardianNameBn || '').trim().slice(0, 160),
+        guardianType: input.guardianType || '',
+        guardianRelation: (input.guardianRelation || '').trim().slice(0, 60),
         phoneCode: (input.phoneCode || '+880').slice(0, 10),
         phoneNumber: (input.phoneNumber || '').slice(0, 24),
         normalizedPhone: norm,
@@ -4227,6 +4444,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         rollNumber: (patch.rollNumber ?? existing.rollNumber).slice(0, 30),
         session: (patch.session ?? existing.session ?? settings.academicSession).slice(0, 32),
         guardianName: (patch.guardianName ?? existing.guardianName).slice(0, 120),
+        guardianNameBn: (patch.guardianNameBn ?? existing.guardianNameBn ?? '').slice(0, 160),
+        guardianType: patch.guardianType ?? existing.guardianType ?? '',
+        guardianRelation: (patch.guardianRelation ?? existing.guardianRelation ?? '').slice(0, 60),
         phoneCode: code.slice(0, 10),
         phoneNumber: num.slice(0, 24),
         normalizedPhone: norm,
@@ -4626,18 +4846,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       await checkDuplicatePhone(norm);
       const id = generateSafeId('stf');
-      const subjects = (input.subjects || []).map((s) => s.trim()).filter(Boolean).slice(0, 10);
+      const subjects = (input.subjects || []).map((s) => s.trim()).filter(Boolean).slice(0, 20);
       const assignedClasses = (input.assignedClasses || [])
         .map((c) => c.trim())
         .filter(Boolean)
         .slice(0, 15);
+      const assignedClassSubjects = (input.assignedClassSubjects || []).slice(0, 40);
       const payload = {
         fullName: input.fullName.trim().slice(0, 120),
         fullNameBn: (input.fullNameBn || '').trim().slice(0, 120),
         fatherName: (input.fatherName || '').trim().slice(0, 120),
         fatherNameBn: (input.fatherNameBn || '').trim().slice(0, 120),
         motherName: (input.motherName || '').trim().slice(0, 120),
-        motherNameBn: (input.motherNameBn || '').trim().slice(0, 120),
+        motherNameBn: (input.motherNameBn || '').trim().slice(0, 160),
+        guardianName: (input.guardianName || '').trim().slice(0, 120),
+        guardianNameBn: (input.guardianNameBn || '').trim().slice(0, 160),
+        guardianType: input.guardianType || '',
+        guardianRelation: (input.guardianRelation || '').trim().slice(0, 60),
         roleType: input.roleType,
         designation: '',
         qualification: (input.qualification || '').trim().slice(0, 160),
@@ -4645,6 +4870,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         bloodGroup: (input.bloodGroup || '').trim().slice(0, 10),
         subjects,
         assignedClasses,
+        assignedClassSubjects,
         bio: (input.bio || '').trim().slice(0, 500),
         avatarUrl: (input.avatarUrl || '').slice(0, 160000),
         signatureDataUrl: (input.signatureDataUrl || '').slice(0, 120000),
@@ -4761,8 +4987,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         await releasePhoneLock(existing.normalizedPhone, staffExcludeIds);
         await registerPhoneLock(norm, 'staff', staffId);
       }
-      const subjects = (safePatch.subjects ?? existing.subjects ?? []).slice(0, 10);
+      const subjects = (safePatch.subjects ?? existing.subjects ?? []).slice(0, 20);
       const assignedClasses = (safePatch.assignedClasses ?? existing.assignedClasses ?? []).slice(0, 15);
+      const assignedClassSubjects = (
+        safePatch.assignedClassSubjects ??
+        existing.assignedClassSubjects ??
+        []
+      ).slice(0, 40);
       const nextAvatarUrl = (safePatch.avatarUrl ?? existing.avatarUrl ?? '').slice(0, 350000);
       const nextSignatureUrl = (safePatch.signatureDataUrl ?? existing.signatureDataUrl ?? '').slice(0, 180000);
       const htSalaryFields: Record<string, unknown> = {};
@@ -4794,7 +5025,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fatherName: (safePatch.fatherName ?? existing.fatherName ?? '').slice(0, 120),
           fatherNameBn: (safePatch.fatherNameBn ?? existing.fatherNameBn ?? '').slice(0, 120),
           motherName: (safePatch.motherName ?? existing.motherName ?? '').slice(0, 120),
-          motherNameBn: (safePatch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 120),
+          motherNameBn: (safePatch.motherNameBn ?? existing.motherNameBn ?? '').slice(0, 160),
+          guardianName: (safePatch.guardianName ?? existing.guardianName ?? '').slice(0, 120),
+          guardianNameBn: (safePatch.guardianNameBn ?? existing.guardianNameBn ?? '').slice(0, 160),
+          guardianType: safePatch.guardianType ?? existing.guardianType ?? '',
+          guardianRelation: (safePatch.guardianRelation ?? existing.guardianRelation ?? '').slice(0, 60),
           roleType: safePatch.roleType ?? existing.roleType,
           designation: '',
           qualification: (safePatch.qualification ?? existing.qualification ?? '').slice(0, 160),
@@ -4802,6 +5037,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           bloodGroup: (safePatch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
           subjects,
           assignedClasses,
+          assignedClassSubjects,
           bio: (safePatch.bio ?? existing.bio ?? '').slice(0, 500),
           avatarUrl: nextAvatarUrl,
           signatureDataUrl: nextSignatureUrl,
@@ -4847,10 +5083,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               joiningDate: (patch.joiningDate ?? existing.joiningDate ?? '').trim().slice(0, 24),
               bloodGroup: (patch.bloodGroup ?? existing.bloodGroup ?? '').trim().slice(0, 10),
               subjects,
+              assignedClasses,
+              assignedClassSubjects,
               bio: (patch.bio ?? existing.bio ?? '').slice(0, 500),
               avatarUrl: nextAvatarUrl,
               signatureDataUrl: nextSignatureUrl,
               address: (patch.address ?? existing.address ?? '').slice(0, 320),
+              ...(safePatch.presentAddress !== undefined ? { presentAddress: safePatch.presentAddress } : {}),
+              ...(safePatch.permanentAddress !== undefined ? { permanentAddress: safePatch.permanentAddress } : {}),
+              sameAsPresentAddress: Boolean(safePatch.sameAsPresentAddress ?? existing.sameAsPresentAddress ?? false),
               phoneCode: code.slice(0, 10),
               phoneNumber: num.slice(0, 24),
               normalizedPhone: norm,
@@ -5689,9 +5930,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const verificationStatus =
         input.verificationStatus || (mismatches.length > 0 ? 'mismatch' : 'unverified');
       const checkedAt = input.verificationCheckedAt || new Date().toISOString();
+      const cleanAdmissionYear = extractEducationYear(
+        input.admissionYear || settings.academicSession
+      );
       if (isMobileMode) {
         const res = await runSchoolActionApi('submitAdmission', {
           ...input,
+          admissionYear: cleanAdmissionYear,
           guardianNormalizedPhone: guardianNorm,
           previousSchool: isPlayClass ? '' : (input.previousSchool || '').trim(),
           previousClass: isPlayClass ? '' : (input.previousClass || '').trim(),
@@ -5722,7 +5967,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             .join(', ');
           triggerNotification({
             title: `⚠️ Admission Document Mismatch: ${input.applicantName}`,
-            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (${mismatches.length} document mismatch issue(s): ${fieldSummary}).`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (Session ${cleanAdmissionYear}, ${mismatches.length} document mismatch issue(s): ${fieldSummary}).`,
             type: 'admission',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'admission',
@@ -5732,7 +5977,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else {
           triggerNotification({
             title: `New Admission Application: ${input.applicantName}`,
-            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass}.`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (Session ${cleanAdmissionYear}).`,
             type: 'admission',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'admission',
@@ -5764,7 +6009,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         motherNidNo: (input.motherNidNo || '').trim().slice(0, 40),
         ...(input.studentPhotoUrl ? { studentPhotoUrl: input.studentPhotoUrl } : {}),
         appliedClass: input.appliedClass.slice(0, 40),
-        guardianName: (input.guardianName || input.fatherName || '').trim().slice(0, 120),
+        guardianName: (input.guardianName || input.fatherName || input.applicantName || '').trim().slice(0, 120),
+        guardianNameBn: (input.guardianNameBn || '').trim().slice(0, 160),
         guardianType: input.guardianType || '',
         guardianRelation: (input.guardianRelation || '').trim().slice(0, 60),
         guardianPhoneCode: (input.guardianPhoneCode || '+880').slice(0, 10),
@@ -5788,7 +6034,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...(input.motherNidDoc !== undefined ? { motherNidDoc: input.motherNidDoc } : {}),
         ...(input.nidDocuments !== undefined ? { nidDocuments: input.nidDocuments } : {}),
         admissionType: 'new_admission',
-        admissionYear: (input.admissionYear || settings.academicSession).slice(0, 16),
+        admissionYear: cleanAdmissionYear.slice(0, 16),
         ...(cleanFeeAmount !== undefined ? { admissionFeeAmount: cleanFeeAmount } : {}),
         admissionFeeStatus: cleanFeeStatus,
         admissionFeePaidAmount: cleanFeePaid,
@@ -5830,7 +6076,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             .join(', ');
           triggerNotification({
             title: `⚠️ Admission Document Mismatch: ${input.applicantName}`,
-            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (${mismatches.length} mismatch/typing issue(s): ${fieldSummary}).`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (Session ${cleanAdmissionYear}, ${mismatches.length} mismatch/typing issue(s): ${fieldSummary}).`,
             type: 'admission',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'admission',
@@ -5840,7 +6086,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else {
           triggerNotification({
             title: `New Admission Application: ${input.applicantName}`,
-            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass}.`,
+            message: `New Admission Application: ${input.applicantName} applied for Class ${input.appliedClass} (Session ${cleanAdmissionYear}).`,
             type: 'admission',
             targetRoles: ['headteacher', 'admin'],
             actionTab: 'admission',
@@ -5906,6 +6152,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.guardianName !== undefined && patch.guardianName.trim()) {
         updatePayload.guardianName = patch.guardianName.trim().slice(0, 120);
       }
+      if (patch.guardianNameBn !== undefined) {
+        updatePayload.guardianNameBn = patch.guardianNameBn.trim().slice(0, 160);
+      }
       if (patch.guardianType !== undefined) {
         updatePayload.guardianType = patch.guardianType;
       }
@@ -5924,6 +6173,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (patch.appliedClass !== undefined) {
         updatePayload.appliedClass = patch.appliedClass.trim().slice(0, 40);
+      }
+      if (patch.admissionYear !== undefined) {
+        const cleanYr = extractEducationYear(patch.admissionYear);
+        if (cleanYr) {
+          updatePayload.admissionYear = cleanYr.slice(0, 16);
+        }
       }
       if (patch.dateOfBirth !== undefined) {
         updatePayload.dateOfBirth = patch.dateOfBirth.trim().slice(0, 24);
@@ -5990,13 +6245,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
-      const classStudents = students.filter(
-        (s) => s.status !== 'alumni' && s.status !== 'left' && s.className === admission.appliedClass
-      );
       const assignedSection = (options?.section || 'A').trim().slice(0, 20) || 'A';
-      const assignedSession =
-        (options?.session || settings.academicSession || '2026').trim().slice(0, 32) ||
-        settings.academicSession;
+      const assignedSession = extractEducationYear(
+        options?.session || admission.admissionYear || settings.academicSession || '2026'
+      ).slice(0, 32);
+      const classStudents = students.filter(
+        (s) =>
+          s.status !== 'alumni' &&
+          s.status !== 'left' &&
+          s.className === admission.appliedClass &&
+          getStudentSessionYear(s, settings.academicSession) === assignedSession
+      );
       const assignedRoll =
         (options?.rollNumber || '').trim().slice(0, 30) || String(classStudents.length + 1);
 
@@ -6101,7 +6360,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           s.status !== 'left' &&
           s.className === admission.appliedClass &&
           (s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
-          (!s.session || s.session.trim().toLowerCase() === assignedSession.toLowerCase()) &&
+          getStudentSessionYear(s, settings.academicSession) === assignedSession &&
           String(s.rollNumber || '').trim().toLowerCase() === assignedRoll.toLowerCase()
       );
       if (duplicate) {
@@ -6119,6 +6378,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         await updateDoc(doc(db, 'admissions', admission.id), {
           status: 'approved',
           reviewedBy: authUser.uid,
+          admissionYear: assignedSession.slice(0, 16),
           ...(finalFeeAmount !== undefined ? { admissionFeeAmount: finalFeeAmount } : {}),
           ...(finalDiscount > 0 ? { admissionFeeDiscount: finalDiscount } : {}),
           admissionFeeStatus: finalFeeStatus,
@@ -6151,6 +6411,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           rollNumber: assignedRoll,
           session: assignedSession,
           guardianName: admission.guardianName.slice(0, 120),
+          ...(admission.guardianNameBn ? { guardianNameBn: admission.guardianNameBn } : {}),
           ...(admission.guardianType ? { guardianType: admission.guardianType } : {}),
           ...(admission.guardianRelation ? { guardianRelation: admission.guardianRelation } : {}),
           ...(admission.guardianPhoneCode ? { guardianPhoneCode: admission.guardianPhoneCode } : {}),
@@ -7349,7 +7610,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           obtainedTotal: summary.obtainedTotal,
           gpa: summary.gpa,
           letterGrade: summary.letterGrade,
-          published: true,
+          published: false,
           enteredBy: authUser.uid,
           schoolId: SCHOOL_ID,
           updatedAt: nowIso,
@@ -7362,39 +7623,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const notifyBatchMarksSaved = (savedCount: number) => {
         const actorName = (currentProfile?.fullName || authUser.displayName || 'Teacher').slice(0, 100);
+        // Notify Admin, Headteacher & Teachers internally; NEVER notify Students/Guardians
+        // until the Headteacher explicitly publishes/schedules the exam result.
         triggerNotification({
-          title: `Mark Entry Saved: Class ${input.className} — ${official.name}`,
-          message: `${actorName} saved ${subjectCode} - ${official.name} marks for ${savedCount} student(s) in Class ${input.className} (${cleanExam}, ${session}).`,
+          title: `Mark Entry Saved (Pending Publication): Class ${input.className} — ${official.name}`,
+          message: `${actorName} saved ${subjectCode} - ${official.name} marks for ${savedCount} student(s) in Class ${input.className} (${cleanExam}, ${session}). Results remain hidden from Students & Guardians until published by the Headteacher.`,
           type: 'result',
-          targetRoles: ['headteacher'],
+          targetRoles: ['headteacher', 'admin', 'teacher'],
           actionTab: 'results',
           referenceId: `${input.className}_${cleanExam}_${subjectCode}`,
           relatedEntityType: 'result',
         });
-        const studentUids: string[] = [];
-        const studentPhones: string[] = [];
-        for (const entry of input.entries) {
-          const stu = students.find((s) => s.id === entry.studentId);
-          const contacts = resolveStudentTargetContacts(stu);
-          contacts.targetUserIds.forEach((uid) => {
-            if (!studentUids.includes(uid)) studentUids.push(uid);
-          });
-          contacts.targetPhones.forEach((ph) => {
-            if (!studentPhones.includes(ph)) studentPhones.push(ph);
-          });
-        }
-        if (studentUids.length > 0 || studentPhones.length > 0) {
-          triggerNotification({
-            title: `Results Published: ${cleanExam} (${official.name})`,
-            message: `${cleanExam} marks for Class ${input.className} (${official.name}) have been published. Open Results & Marksheets to view.`,
-            type: 'result',
-            targetUserIds: studentUids,
-            targetPhones: studentPhones,
-            actionTab: 'results',
-            referenceId: `${input.className}_${cleanExam}_${subjectCode}`,
-            relatedEntityType: 'result',
-          });
-        }
       };
 
       if (isMobileMode) {
@@ -7459,11 +7698,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         try {
           if (isUpdate) {
             await updateDoc(doc(db, 'results', record.id), {
-              examName: record.examName,
-              session: record.session,
-              className: record.className,
-              studentName: record.studentName,
-              rollNumber: record.rollNumber,
               subjects: record.subjects,
               totalMarks: record.totalMarks,
               obtainedTotal: record.obtainedTotal,
@@ -7511,17 +7745,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           results: nextList,
         });
       }
-      // Sync verifiable marksheet snapshots to Firestore so QR scans work publicly
+      // Sync verifiable marksheet snapshots for the entire class/exam bucket so updated marks & peer Merit Ranks stay in sync
+      const bucketRecords = nextList.filter((r) => isSameExamBucket(r, targetBucket, session));
+      const mergedPeers = mergeAndRecalculateTabulationResults(
+        bucketRecords.length > 0 ? bucketRecords : recordsToPersist.map((p) => p.record),
+        markSystem.gradeScale,
+        students
+      );
+      const activePeers = mergedPeers.filter((p) => {
+        const stu = students.find((s) => s.id === p.studentId);
+        return !stu || stu.status !== 'left';
+      });
+      const rankedPeers = [...activePeers].sort(compareMeritRanking);
+      const snapshotTargets = new Map<string, ExamResultRecord>();
       for (const { record } of recordsToPersist) {
+        snapshotTargets.set(record.id, record);
+      }
+      for (const peer of rankedPeers) {
+        if (peer.id) snapshotTargets.set(peer.id, peer);
+      }
+      for (const record of snapshotTargets.values()) {
         const student = students.find((s) => s.id === record.studentId);
-        const matchingPeers = nextList.filter((r) => isSameExamBucket(r, record, session));
-        const mergedPeers = mergeAndRecalculateTabulationResults(
-          matchingPeers.length > 0 ? matchingPeers : [record],
-          markSystem.gradeScale,
-          students
-        );
-        const peers = [...mergedPeers].sort(compareMeritRanking);
-        const rankIdx = peers.findIndex(
+        const rankIdx = rankedPeers.findIndex(
           (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
         );
         try {
@@ -7545,7 +7790,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             gpa: Number(record.gpa),
             letterGrade: record.letterGrade.slice(0, 10),
             ...(rankIdx >= 0 ? { meritRank: rankIdx + 1 } : {}),
-            classTotalStudents: peers.length,
+            classTotalStudents: rankedPeers.length,
             schoolName: (settings.schoolName || 'Council Collegiate School and College').slice(0, 140),
             schoolNameBn: (settings.schoolNameBn || '').slice(0, 180),
             eiin: (settings.eiin || '').slice(0, 32),
@@ -8808,6 +9053,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async ({ actionType, targetId, details, payload }) => {
       if (!authUser) throw new Error('Not signed in');
       const isDeleteAction = isDeleteApprovalAction(actionType);
+      const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(actionType);
       if (isDeleteAction && actualRole !== 'headteacher') {
         throw new Error(
           uiLanguage === 'bn'
@@ -8828,6 +9074,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         throw new Error('Approval request was cancelled.');
       }
 
+      if (isMobileMode) {
+        await runSchoolActionApi('submitAdminApprovalRequest', { request: created });
+        await refreshServerState();
+      }
+
       setAdminApprovalRequests((prev) => {
         const next = [created, ...prev.filter((r) => r.id !== created.id)];
         saveAdminApprovalRequests(next);
@@ -8845,37 +9096,61 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const isStrictAdminAction = isDeleteAction || actionType === 'EDIT_FEE_RECEIPT';
       const notifType: 'fee' | 'account' = isFeeOrExpenseAction ? 'fee' : 'account';
       const notifRelatedEntity: 'fee' | 'user' = isFeeOrExpenseAction ? 'fee' : 'user';
-      const notifActionTab = isFeeOrExpenseAction
-        ? 'economic_account'
-        : actionType === 'DELETE_STUDENT'
-          ? 'students'
-          : 'staff';
+      const notifActionTab = isHeadteacherOnlyAction
+        ? 'notifications'
+        : isFeeOrExpenseAction
+          ? 'economic_account'
+          : actionType === 'DELETE_STUDENT'
+            ? 'students'
+            : 'staff';
 
-      triggerNotification({
-        title:
-          uiLanguage === 'bn'
-            ? `অ্যাডমিন অনুমোদন প্রয়োজন: ${actionLabelBn}`
-            : `Admin Approval Required: ${actionLabelEn}`,
-        message:
-          uiLanguage === 'bn'
-            ? `${requesterName} অনুমোদনের অনুরোধ পাঠিয়েছেন — ${details}`
-            : `${requesterName} requested approval — ${details}`,
-        type: notifType,
-        targetRoles: isStrictAdminAction ? ['admin'] : ['admin', 'headteacher'],
-        actionTab: notifActionTab,
-        referenceId: created.id,
-        relatedEntityType: notifRelatedEntity,
-      });
+      if (!isHeadteacherOnlyAction || !isMobileMode) {
+        triggerNotification({
+          title: isHeadteacherOnlyAction
+            ? uiLanguage === 'bn'
+              ? `প্রধান শিক্ষকের অনুমোদন প্রয়োজন: ${actionLabelBn}`
+              : `Headteacher Approval Required: ${actionLabelEn}`
+            : uiLanguage === 'bn'
+              ? `অ্যাডমিন অনুমোদন প্রয়োজন: ${actionLabelBn}`
+              : `Admin Approval Required: ${actionLabelEn}`,
+          message:
+            uiLanguage === 'bn'
+              ? `${requesterName} অনুমোদনের অনুরোধ পাঠিয়েছেন — ${details}`
+              : `${requesterName} requested approval — ${details}`,
+          type: notifType,
+          targetRoles: isHeadteacherOnlyAction
+            ? ['headteacher']
+            : isStrictAdminAction
+              ? ['admin']
+              : ['admin', 'headteacher'],
+          actionTab: notifActionTab,
+          referenceId: created.id,
+          relatedEntityType: notifRelatedEntity,
+        });
+      }
 
       pushToast(
         'success',
-        uiLanguage === 'bn'
-          ? 'অনুরোধটি সফলভাবে Admin-এর কাছে অনুমোদনের জন্য পাঠানো হয়েছে।'
-          : 'Request successfully sent to Admin for approval.'
+        isHeadteacherOnlyAction
+          ? uiLanguage === 'bn'
+            ? 'পরিবর্তনের অনুরোধটি প্রধান শিক্ষকের অনুমোদনের জন্য পাঠানো হয়েছে। অনুমোদন না হওয়া পর্যন্ত শিক্ষার্থীর বর্তমান তথ্য অপরিবর্তিত থাকবে।'
+            : 'Edit request sent to Headteacher for approval. The student profile remains unchanged until approved.'
+          : uiLanguage === 'bn'
+            ? 'অনুরোধটি সফলভাবে Admin-এর কাছে অনুমোদনের জন্য পাঠানো হয়েছে।'
+            : 'Request successfully sent to Admin for approval.'
       );
       return created;
     },
-    [actualRole, authUser, currentProfile?.fullName, pushToast, triggerNotification, uiLanguage]
+    [
+      actualRole,
+      authUser,
+      currentProfile?.fullName,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      triggerNotification,
+      uiLanguage,
+    ]
   );
 
   const approveAdminApprovalRequest: SchoolContextValue['approveAdminApprovalRequest'] =
@@ -8886,12 +9161,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!targetReq) {
           throw new Error('Approval request not found.');
         }
+        const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(targetReq.type);
         const isStrictAdminAction =
           targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
+        if (isHeadteacherOnlyAction && actualRole !== 'headteacher') {
+          throw new Error('Only the Headteacher can approve student profile edit requests.');
+        }
         if (isStrictAdminAction && actualRole !== 'admin') {
           throw new Error('Only Admin is authorized to approve deletion or Money Receipt edit requests.');
         }
-        if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
+        if (
+          !isHeadteacherOnlyAction &&
+          !isStrictAdminAction &&
+          actualRole !== 'admin' &&
+          actualRole !== 'headteacher'
+        ) {
           throw new Error('Only Admin or Headteacher can approve this request.');
         }
         if (targetReq.status !== 'PENDING') {
@@ -8906,7 +9190,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         let createdReceipt: FeeReceiptRecord | undefined;
 
-        if (targetReq.type === 'FEE_COLLECTION') {
+        if (targetReq.type === 'EDIT_STUDENT_PROFILE') {
+          if (!targetReq.payload || targetReq.payload.kind !== 'EDIT_STUDENT_PROFILE') {
+            throw new Error('Student profile edit payload is missing.');
+          }
+          await updateStudent(targetReq.payload.studentId, targetReq.payload.proposedPatch);
+        } else if (targetReq.type === 'FEE_COLLECTION') {
           if (!targetReq.payload || targetReq.payload.kind !== 'FEE_COLLECTION') {
             throw new Error('Fee collection payload is missing.');
           }
@@ -8953,6 +9242,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
+        if (isMobileMode) {
+          await runSchoolActionApi('resolveAdminApprovalRequest', {
+            requestId,
+            decision: 'APPROVED',
+          }).catch(() => {});
+          await refreshServerState();
+        }
+
         const reviewerName =
           currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
         const reviewedAt = new Date().toISOString();
@@ -8980,31 +9277,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           targetReq.type === 'DELETE_FEE_RECEIPT' ||
           targetReq.type === 'DELETE_SCHOOL_EXPENSE';
 
-        triggerNotification({
-          title:
-            uiLanguage === 'bn'
-              ? `অনুরোধ অনুমোদিত হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
-              : `Request Approved: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
-          message:
-            uiLanguage === 'bn'
-              ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
-              : `${reviewerName} approved & executed — ${targetReq.details}`,
-          type: isFeeOrExpenseAction ? 'fee' : 'account',
-          targetRoles: ['admin', 'headteacher'],
-          targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-          actionTab: isFeeOrExpenseAction
-            ? 'economic_account'
-            : targetReq.type === 'DELETE_STUDENT'
-              ? 'students'
-              : 'staff',
-          referenceId: targetReq.id,
-        });
+        if (!isHeadteacherOnlyAction || !isMobileMode) {
+          triggerNotification({
+            title:
+              uiLanguage === 'bn'
+                ? `অনুরোধ অনুমোদিত হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
+                : `Request Approved: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
+            message:
+              uiLanguage === 'bn'
+                ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
+                : `${reviewerName} approved & executed — ${targetReq.details}`,
+            type: isFeeOrExpenseAction ? 'fee' : 'account',
+            targetRoles: isHeadteacherOnlyAction ? ['headteacher'] : ['admin', 'headteacher'],
+            targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
+            actionTab: isFeeOrExpenseAction
+              ? 'economic_account'
+              : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
+                ? 'students'
+                : 'staff',
+            referenceId: targetReq.id,
+          });
+        }
 
         pushToast(
           'success',
-          uiLanguage === 'bn'
-            ? 'অনুরোধ অনুমোদিত এবং সফলভাবে কার্যকর করা হয়েছে!'
-            : 'Approval granted and action executed successfully!'
+          isHeadteacherOnlyAction
+            ? uiLanguage === 'bn'
+              ? 'শিক্ষার্থীর প্রোফাইল পরিবর্তন অনুমোদিত এবং সংরক্ষিত হয়েছে!'
+              : 'Student profile edit approved and committed!'
+            : uiLanguage === 'bn'
+              ? 'অনুরোধ অনুমোদিত এবং সফলভাবে কার্যকর করা হয়েছে!'
+              : 'Approval granted and action executed successfully!'
         );
 
         return createdReceipt ? { receipt: createdReceipt } : undefined;
@@ -9019,12 +9322,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         deleteSchoolExpense,
         deleteStaff,
         deleteStudent,
+        isMobileMode,
         pushToast,
+        refreshServerState,
         staff,
         students,
         triggerNotification,
         uiLanguage,
         updateFee,
+        updateStudent,
       ]
     );
 
@@ -9033,13 +9339,30 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) throw new Error('Not signed in');
       const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
       if (!targetReq) return;
+      const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(targetReq.type);
       const isStrictAdminAction =
         targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
+      if (isHeadteacherOnlyAction && actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can reject student profile edit requests.');
+      }
       if (isStrictAdminAction && actualRole !== 'admin') {
         throw new Error('Only Admin is authorized to reject deletion or Money Receipt edit requests.');
       }
-      if (!isStrictAdminAction && actualRole !== 'admin' && actualRole !== 'headteacher') {
+      if (
+        !isHeadteacherOnlyAction &&
+        !isStrictAdminAction &&
+        actualRole !== 'admin' &&
+        actualRole !== 'headteacher'
+      ) {
         throw new Error('Only Admin or Headteacher can reject this request.');
+      }
+
+      if (isMobileMode) {
+        await runSchoolActionApi('resolveAdminApprovalRequest', {
+          requestId,
+          decision: 'REJECTED',
+        }).catch(() => {});
+        await refreshServerState();
       }
 
       const reviewerName =
@@ -9069,29 +9392,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         targetReq.type === 'DELETE_FEE_RECEIPT' ||
         targetReq.type === 'DELETE_SCHOOL_EXPENSE';
 
-      triggerNotification({
-        title:
-          uiLanguage === 'bn'
-            ? `অনুরোধ বাতিল হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
-            : `Request Rejected: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
-        message:
-          uiLanguage === 'bn'
-            ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
-            : `${reviewerName} rejected the request — ${targetReq.details}`,
-        type: isFeeOrExpenseAction ? 'fee' : 'account',
-        targetRoles: ['admin', 'headteacher'],
-        targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-        actionTab: isFeeOrExpenseAction
-          ? 'economic_account'
-          : targetReq.type === 'DELETE_STUDENT'
-            ? 'students'
-            : 'staff',
-        referenceId: targetReq.id,
-      });
+      if (!isHeadteacherOnlyAction || !isMobileMode) {
+        triggerNotification({
+          title:
+            uiLanguage === 'bn'
+              ? `অনুরোধ বাতিল হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
+              : `Request Rejected: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
+          message:
+            uiLanguage === 'bn'
+              ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
+              : `${reviewerName} rejected the request — ${targetReq.details}`,
+          type: isFeeOrExpenseAction ? 'fee' : 'account',
+          targetRoles: isHeadteacherOnlyAction ? ['headteacher'] : ['admin', 'headteacher'],
+          targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
+          actionTab: isFeeOrExpenseAction
+            ? 'economic_account'
+            : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
+              ? 'students'
+              : 'staff',
+          referenceId: targetReq.id,
+        });
+      }
 
       pushToast(
         'info',
-        uiLanguage === 'bn' ? 'অনুরোধটি বাতিল করা হয়েছে।' : 'Approval request rejected.'
+        isHeadteacherOnlyAction
+          ? uiLanguage === 'bn'
+            ? 'শিক্ষার্থীর প্রোফাইল এডিট অনুরোধ বাতিল করা হয়েছে। পূর্বের তথ্য অপরিবর্তিত রয়েছে।'
+            : 'Student profile edit request rejected. Existing student data remains unchanged.'
+          : uiLanguage === 'bn'
+            ? 'অনুরোধটি বাতিল করা হয়েছে।'
+            : 'Approval request rejected.'
       );
     },
     [
@@ -9099,7 +9430,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       adminApprovalRequests,
       authUser,
       currentProfile?.fullName,
+      isMobileMode,
       pushToast,
+      refreshServerState,
       triggerNotification,
       uiLanguage,
     ]
@@ -9155,6 +9488,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         version: 2,
         exportedAt: new Date().toISOString(),
         schoolId: SCHOOL_ID,
+        marksWipeVersion: MARKS_WIPE_VERSION,
         settings,
         users,
         students,
@@ -9250,7 +9584,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           examSchedules: Array.isArray(parsed.examSchedules)
             ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
             : undefined,
-          results: Array.isArray(parsed.results) ? (parsed.results as unknown as ExamResultRecord[]) : undefined,
+          results:
+            parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
+              ? (parsed.results as unknown as ExamResultRecord[])
+              : [],
           fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
           teacherSalaries: Array.isArray(parsed.teacherSalaries)
             ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
@@ -9602,9 +9939,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 const nextExamSchedules = Array.isArray(parsed.examSchedules)
                   ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
                   : examSchedules;
-                const nextResults = Array.isArray(parsed.results)
-                  ? (parsed.results as unknown as ExamResultRecord[])
-                  : results;
+                const nextResults =
+                  parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
+                    ? (parsed.results as unknown as ExamResultRecord[])
+                    : [];
                 const nextFees = Array.isArray(parsed.fees)
                   ? (parsed.fees as unknown as FeeReceiptRecord[])
                   : fees;
@@ -9830,6 +10168,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     saveExamSubjectMarkRule,
     updateOwnProfile,
     updateUserAccount,
+    markHeadteacherResigned,
     transferHeadteacherRole,
     rejectAndDeleteUser,
     addStudent,

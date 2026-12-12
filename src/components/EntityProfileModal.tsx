@@ -49,6 +49,7 @@ import {
   formatYYYYMM,
   getCurrentYYYYMM,
 } from '../lib/salaryUtils';
+import { isExamResultPublishedForStudent } from '../lib/resultPublication';
 import {
   calculateStudentFeeSummary,
   extractEducationYear,
@@ -59,7 +60,9 @@ import {
   isNewAdmissionForEducationYear,
 } from '../lib/utils';
 import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
+import { canClassTeacherEditClass } from '../lib/adminApproval';
 import { AdminEditUserModal } from './AdminEditUserModal';
+import { AssignedClassSubjectsDisplay } from './AssignedClassSubjectsEditor';
 import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
 import { StudentFeeLedgerView } from './StudentFeeLedgerView';
 import { downloadUniversalDataUrl } from '../lib/universalDownload';
@@ -147,7 +150,13 @@ export const EntityProfileModal: React.FC = () => {
         [student.id, linkedUser?.uid || ''].filter(Boolean)
       );
       const studentResults = results
-        .filter((r) => r.studentId === student.id)
+        .filter((r) => {
+          if (r.studentId !== student.id) return false;
+          if (effectiveRole === 'student') {
+            return isExamResultPublishedForStudent(r, settings);
+          }
+          return true;
+        })
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
       const nidDocs = collectPersonNidDocuments({
         nidDocuments: student.nidDocuments?.length
@@ -250,18 +259,12 @@ export const EntityProfileModal: React.FC = () => {
       nidDocs,
       academicDocs,
     };
-  }, [activeEntityProfile, attendance, leaves, notices, results, settings, staff, students, users]);
+  }, [activeEntityProfile, attendance, effectiveRole, leaves, notices, results, settings, staff, students, users]);
 
   if (!activeEntityProfile || !resolved) return null;
 
   const isAdminOrHt = effectiveRole === 'headteacher' || effectiveRole === 'admin';
-  const canSeeStudentFees =
-    resolved.kind === 'student' &&
-    (effectiveRole === 'headteacher' ||
-      effectiveRole === 'admin' ||
-      effectiveRole === 'accountant' ||
-      (effectiveRole === 'student' &&
-        linkedStudents.some((ls) => ls.id === resolved.student.id)));
+  const canSeeStudentFees = resolved.kind === 'student' && isAdminOrHt;
 
   // Determine whether sensitive documents/signature can be viewed:
   // Admins/Headteachers see all; Teachers/Staff see own & student docs; Students see own docs.
@@ -414,6 +417,9 @@ export const EntityProfileModal: React.FC = () => {
     const assignedClasses = m?.assignedClasses?.length
       ? m.assignedClasses
       : u?.assignedClasses || [];
+    const assignedClassSubjects = m?.assignedClassSubjects?.length
+      ? m.assignedClassSubjects
+      : u?.assignedClassSubjects || [];
     const phoneDisplay = formatDisplayMobile(
       m?.normalizedPhone || u?.normalizedPhone,
       m?.phoneNumber || u?.phoneNumber
@@ -699,16 +705,9 @@ export const EntityProfileModal: React.FC = () => {
             {/* Attendance Percentage & Summary */}
             {renderAttendanceSummaryCard(resolved.attStats)}
 
-            {/* Teacher Salary, Due, Advance & Resignation Settlement Summary (Visible to Admin/Headteacher or the Staff Member themselves; Editable strictly by Headteacher) */}
+            {/* Teacher Salary, Due, Advance & Resignation Settlement Summary (Strictly Admin/Headteacher Only) */}
             {(() => {
-              const isOwnStaffProfile =
-                Boolean(currentProfile?.uid && u?.uid === currentProfile.uid) ||
-                Boolean(
-                  currentProfile?.normalizedPhone &&
-                    m?.normalizedPhone &&
-                    m.normalizedPhone === currentProfile.normalizedPhone
-                );
-              if (!m || (!isAdminOrHt && !isOwnStaffProfile)) return null;
+              if (!m || !isAdminOrHt) return null;
               const sal = calculateTeacherAccountSummary(
                 m,
                 schoolExpenses,
@@ -1102,7 +1101,6 @@ export const EntityProfileModal: React.FC = () => {
                                 maxLength={240}
                                 value={profResignReason}
                                 onChange={(e) => setProfResignReason(e.target.value)}
-                                placeholder={tx(language, 'e.g. Relocated / Personal', 'যেমন: ব্যক্তিগত কারণ')}
                                 className="w-full h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs"
                               />
                             </div>
@@ -1187,26 +1185,34 @@ export const EntityProfileModal: React.FC = () => {
                                 className="h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs font-bold"
                               />
                             )}
+                            <div>
+                              <label className="block text-[10px] font-bold text-rose-800 mb-0.5">
+                                {tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
+                              </label>
+                              <input
+                                type="number"
+                                required
+                                min={1}
+                                max={10000000}
+                                value={profDueAmount}
+                                onChange={(e) => setProfDueAmount(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-lg border border-rose-300 bg-white text-xs font-bold font-mono-num text-[#E41E3F]"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-rose-800 mb-0.5">
+                              {tx(language, 'Reason / Note *', 'কারণ / বিবরণ *')}
+                            </label>
                             <input
-                              type="number"
+                              type="text"
                               required
-                              min={1}
-                              max={10000000}
-                              value={profDueAmount}
-                              onChange={(e) => setProfDueAmount(e.target.value)}
-                              placeholder={tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
-                              className="h-9 px-2.5 rounded-lg border border-rose-300 bg-white text-xs font-bold font-mono-num text-[#E41E3F]"
+                              maxLength={280}
+                              value={profDueNote}
+                              onChange={(e) => setProfDueNote(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs"
                             />
                           </div>
-                          <input
-                            type="text"
-                            required
-                            maxLength={280}
-                            value={profDueNote}
-                            onChange={(e) => setProfDueNote(e.target.value)}
-                            placeholder={tx(language, 'Reason / Note *', 'কারণ / বিবরণ *')}
-                            className="w-full h-9 px-2.5 rounded-lg border border-rose-200 bg-white text-xs"
-                          />
                           <div className="flex items-center gap-2">
                             <button
                               type="submit"
@@ -1274,37 +1280,50 @@ export const EntityProfileModal: React.FC = () => {
                           className="rounded-xl bg-emerald-50/75 border border-emerald-200 p-3 space-y-2"
                         >
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="number"
-                              required
-                              min={1}
-                              max={sal.dueAmount}
-                              value={profDueAmount}
-                              onChange={(e) => setProfDueAmount(e.target.value)}
-                              placeholder={tx(language, 'Pay Due Amount (৳)', 'পরিশোধের পরিমাণ (৳)')}
-                              className="h-9 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold font-mono-num text-emerald-800"
-                            />
-                            <select
-                              value={profPayMethod}
-                              onChange={(e) =>
-                                setProfPayMethod(e.target.value as TeacherSalaryTransaction['paymentMethod'])
-                              }
-                              className="h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs font-bold"
-                            >
-                              <option value="Cash">Cash</option>
-                              <option value="bKash">bKash</option>
-                              <option value="Nagad">Nagad</option>
-                              <option value="Bank">Bank</option>
-                            </select>
+                            <div>
+                              <label className="block text-[10px] font-bold text-emerald-900 mb-0.5">
+                                {tx(language, 'Pay Due Amount (৳)', 'পরিশোধের পরিমাণ (৳)')}
+                              </label>
+                              <input
+                                type="number"
+                                required
+                                min={1}
+                                max={sal.dueAmount}
+                                value={profDueAmount}
+                                onChange={(e) => setProfDueAmount(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold font-mono-num text-emerald-800"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-emerald-900 mb-0.5">
+                                {tx(language, 'Payment Method', 'পরিশোধের মাধ্যম')}
+                              </label>
+                              <select
+                                value={profPayMethod}
+                                onChange={(e) =>
+                                  setProfPayMethod(e.target.value as TeacherSalaryTransaction['paymentMethod'])
+                                }
+                                className="w-full h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs font-bold"
+                              >
+                                <option value="Cash">Cash</option>
+                                <option value="bKash">bKash</option>
+                                <option value="Nagad">Nagad</option>
+                                <option value="Bank">Bank</option>
+                              </select>
+                            </div>
                           </div>
-                          <input
-                            type="text"
-                            maxLength={280}
-                            value={profDueNote}
-                            onChange={(e) => setProfDueNote(e.target.value)}
-                            placeholder={tx(language, 'Receipt Note (optional)', 'রসিদ নোট (ঐচ্ছিক)')}
-                            className="w-full h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs"
-                          />
+                          <div>
+                            <label className="block text-[10px] font-bold text-emerald-900 mb-0.5">
+                              {tx(language, 'Receipt Note (optional)', 'রসিদ নোট (ঐচ্ছিক)')}
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={280}
+                              value={profDueNote}
+                              onChange={(e) => setProfDueNote(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-emerald-200 bg-white text-xs"
+                            />
+                          </div>
                           <div className="flex items-center gap-2">
                             <button
                               type="submit"
@@ -1433,25 +1452,18 @@ export const EntityProfileModal: React.FC = () => {
                     </p>
                   </div>
                 )}
-                {assignedClasses.length > 0 && (
-                  <div className="rounded-xl bg-[#F7F8FA] p-3">
-                    <span className="text-[#65676B] block">
-                      {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
-                    </span>
-                    <p className="font-bold text-[#050505] mt-0.5">
-                      {assignedClasses.map((c) => localizeClassName(c, language)).join(' · ')}
-                    </p>
-                  </div>
-                )}
-                {subjects.length > 0 && (
+                {(assignedClassSubjects.length > 0 || assignedClasses.length > 0 || subjects.length > 0) && (
                   <div className="rounded-xl bg-[#F7F8FA] p-3 sm:col-span-2">
-                    <span className="text-[#65676B] block">
-                      {tx(language, 'Subjects', 'পাঠদানের বিষয়সমূহ')}
-                    </span>
-                    <p className="font-bold text-[#050505] flex items-center gap-1.5 mt-0.5">
+                    <span className="text-[#65676B] flex items-center gap-1.5 mb-1.5">
                       <BookOpen className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
-                      {subjects.join(' · ')}
-                    </p>
+                      {tx(language, 'Assigned Classes & Subjects', 'দায়িত্বপ্রাপ্ত শ্রেণি ও বিষয়সমূহ')}
+                    </span>
+                    <AssignedClassSubjectsDisplay
+                      assignments={assignedClassSubjects}
+                      fallbackClasses={assignedClasses}
+                      fallbackSubjects={subjects}
+                      language={language}
+                    />
                   </div>
                 )}
                 {bio && (
@@ -1793,14 +1805,17 @@ export const EntityProfileModal: React.FC = () => {
                 {tx(language, 'Re-activate', 'পুনরায় সক্রিয়')}
               </button>
             )}
-            {canAdminEditProfile && (
+            {(canAdminEditProfile ||
+              canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
               <button
                 type="button"
                 onClick={() => setEditProfileOpen(true)}
                 className="min-h-[34px] px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
               >
                 <Pencil className="w-3.5 h-3.5" />
-                {tx(language, 'Edit Profile', 'প্রোফাইল এডিট')}
+                {canAdminEditProfile
+                  ? tx(language, 'Edit Profile', 'প্রোফাইল এডিট')
+                  : tx(language, 'Edit (Approval)', 'এডিট (অনুমোদন)')}
               </button>
             )}
             <button
@@ -1869,11 +1884,6 @@ export const EntityProfileModal: React.FC = () => {
                     maxLength={240}
                     value={leftReasonDraft}
                     onChange={(e) => setLeftReasonDraft(e.target.value)}
-                    placeholder={tx(
-                      language,
-                      'e.g., Transferred / Left without clearing due',
-                      'যেমন: অন্যত্র বদলি / বকেয়া পরিশোধ না করে চলে গেছে'
-                    )}
                     className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-xs text-[#050505]"
                   />
                 </div>
@@ -1935,21 +1945,23 @@ export const EntityProfileModal: React.FC = () => {
                       {tx(language, 'Note:', 'মন্তব্য:')} {s.leftReason}
                     </p>
                   )}
-                  <p className="text-xs font-extrabold">
-                    {studentFeeSummary.accruedDueAmount > 0 ? (
-                      <span className="text-rose-700">
-                        {tx(
-                          language,
-                          `Unpaid Due: ৳${Math.round(studentFeeSummary.accruedDueAmount).toLocaleString()} — Certificate & MarkSheet downloads are locked until due reaches ৳0.`,
-                          `অপরিশোধিত বকেয়া: ৳${fmtDigits(Math.round(studentFeeSummary.accruedDueAmount).toLocaleString(), 'bn')} — বকেয়া ৳০ না হওয়া পর্যন্ত সার্টিফিকেট ও মার্কশিট ডাউনলোড বন্ধ থাকবে।`
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-emerald-700">
-                        {tx(language, 'All Dues Cleared (৳0).', 'সকল বকেয়া পরিশোধিত (৳০)।')}
-                      </span>
-                    )}
-                  </p>
+                  {canSeeStudentFees && (
+                    <p className="text-xs font-extrabold">
+                      {studentFeeSummary.accruedDueAmount > 0 ? (
+                        <span className="text-rose-700">
+                          {tx(
+                            language,
+                            `Unpaid Due: ৳${Math.round(studentFeeSummary.accruedDueAmount).toLocaleString()} — Certificate & MarkSheet downloads are locked until due reaches ৳0.`,
+                            `অপরিশোধিত বকেয়া: ৳${fmtDigits(Math.round(studentFeeSummary.accruedDueAmount).toLocaleString(), 'bn')} — বকেয়া ৳০ না হওয়া পর্যন্ত সার্টিফিকেট ও মার্কশিট ডাউনলোড বন্ধ থাকবে।`
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-700">
+                          {tx(language, 'All Dues Cleared (৳0).', 'সকল বকেয়া পরিশোধিত (৳০)।')}
+                        </span>
+                      )}
+                    </p>
+                  )}
                 </div>
               </div>
               {canAdminEditProfile && (
@@ -2261,13 +2273,15 @@ export const EntityProfileModal: React.FC = () => {
       </div>
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
-      {editProfileOpen && canAdminEditProfile && (
-        <AdminEditUserModal
-          user={resolved.linkedUser}
-          student={s}
-          onClose={() => setEditProfileOpen(false)}
-        />
-      )}
+      {editProfileOpen &&
+        (canAdminEditProfile ||
+          canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
+          <AdminEditUserModal
+            user={canAdminEditProfile ? resolved.linkedUser : null}
+            student={s}
+            onClose={() => setEditProfileOpen(false)}
+          />
+        )}
     </div>
   );
 };

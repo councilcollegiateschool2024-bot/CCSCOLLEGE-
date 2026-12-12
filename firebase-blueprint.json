@@ -20,8 +20,13 @@
         "normalizedPhone": { "type": "string", "maxLength": 32 },
         "designation": { "type": "string", "maxLength": 100 },
         "qualification": { "type": "string", "maxLength": 160 },
-        "subjects": { "type": "array", "maxLength": 10 },
+        "subjects": { "type": "array", "maxLength": 20 },
         "assignedClasses": { "type": "array", "maxLength": 15 },
+        "assignedClassSubjects": {
+          "type": "array",
+          "maxLength": 40,
+          "description": "Paired { className, subjectName } teaching assignments for teacher profiles."
+        },
         "bio": { "type": "string", "maxLength": 500 },
         "bloodGroup": { "type": "string", "maxLength": 10 },
         "dateOfBirth": { "type": "string", "maxLength": 24 },
@@ -30,6 +35,9 @@
         "joiningDate": { "type": "string", "maxLength": 24 },
         "address": { "type": "string", "maxLength": 320 },
         "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianNameBn": { "type": "string", "maxLength": 160 },
+        "guardianType": { "type": "string", "maxLength": 24 },
+        "guardianRelation": { "type": "string", "maxLength": 60 },
         "studentClass": { "type": "string", "maxLength": 40 },
         "studentRoll": { "type": "string", "maxLength": 30 },
         "presentAddress": { "type": "object", "description": "Cascading present address (division, district, upazila, postOffice, village)" },
@@ -99,6 +107,9 @@
         "attendanceCutoffTime": { "type": "string", "maxLength": 10 },
         "attendanceCutoffEnabled": { "type": "boolean" },
         "schoolHolidays": { "type": "array", "maxLength": 120, "description": "Configured school holiday dates (YYYY-MM-DD) where Auto-Absence is skipped" },
+        "governmentHolidays": { "type": "array", "maxLength": 250, "description": "Structured Government Leave / Holiday entries (id, title, titleBn, startDate, endDate, holidayType, academicYear, note)" },
+        "governmentHolidaysCustomizedYears": { "type": "array", "maxLength": 20, "description": "Academic years whose Government Holiday list has been customized by Admin/Headteacher" },
+        "resultPublications": { "type": "array", "maxLength": 200, "description": "Headteacher-controlled exam result publication schedules (session, examKey, examName, className or ALL, status, publishDate, publishTime, publishAtIso)" },
         "overtimeEnabled": { "type": "boolean" },
         "headteacherName": { "type": "string", "maxLength": 120 },
         "headteacherNameBn": { "type": "string", "maxLength": 120 },
@@ -136,6 +147,12 @@
         "rollNumber": { "type": "string", "minLength": 1, "maxLength": 30 },
         "session": { "type": "string", "maxLength": 32 },
         "guardianName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianNameBn": { "type": "string", "maxLength": 160 },
+        "guardianType": { "type": "string", "maxLength": 24 },
+        "guardianRelation": { "type": "string", "maxLength": 60 },
+        "guardianPhoneCode": { "type": "string", "maxLength": 10 },
+        "guardianPhoneNumber": { "type": "string", "maxLength": 24 },
+        "guardianNormalizedPhone": { "type": "string", "maxLength": 32 },
         "phoneCode": { "type": "string", "maxLength": 10 },
         "phoneNumber": { "type": "string", "maxLength": 24 },
         "normalizedPhone": { "type": "string", "maxLength": 32 },
@@ -185,11 +202,20 @@
         "fatherNameBn": { "type": "string", "maxLength": 160 },
         "motherName": { "type": "string", "maxLength": 120 },
         "motherNameBn": { "type": "string", "maxLength": 160 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianNameBn": { "type": "string", "maxLength": 160 },
+        "guardianType": { "type": "string", "maxLength": 24 },
+        "guardianRelation": { "type": "string", "maxLength": 60 },
         "roleType": { "type": "string", "enum": ["headteacher", "assistant_headteacher", "admin", "teacher", "staff", "accountant"] },
         "designation": { "type": "string", "maxLength": 100 },
         "qualification": { "type": "string", "maxLength": 160 },
-        "subjects": { "type": "array", "maxLength": 10 },
+        "subjects": { "type": "array", "maxLength": 20 },
         "assignedClasses": { "type": "array", "maxLength": 15 },
+        "assignedClassSubjects": {
+          "type": "array",
+          "maxLength": 40,
+          "description": "Paired { className, subjectName } teaching assignments for teachers and faculty."
+        },
         "bio": { "type": "string", "maxLength": 500 },
         "bloodGroup": { "type": "string", "maxLength": 10 },
         "nidNumber": { "type": "string", "maxLength": 40 },
@@ -294,6 +320,7 @@
         "studentPhotoUrl": { "type": "string", "maxLength": 350000 },
         "appliedClass": { "type": "string", "minLength": 1, "maxLength": 40 },
         "guardianName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianNameBn": { "type": "string", "maxLength": 160 },
         "guardianType": { "type": "string", "maxLength": 24 },
         "guardianRelation": { "type": "string", "maxLength": 60 },
         "guardianPhoneCode": { "type": "string", "maxLength": 10 },
@@ -666,6 +693,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["category", "title", "expenseDate", "amount", "paymentMethod", "recordedBy", "recordedByName", "schoolId", "createdAt", "updatedAt"]
+    },
+    "AdminApprovalRequest": {
+      "title": "AdminApprovalRequest",
+      "description": "Pending approval request for Class Teacher student profile edits (Headteacher approval) and Admin governance approvals",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["FEE_COLLECTION", "EDIT_FEE_RECEIPT", "DELETE_FEE_RECEIPT", "DELETE_STUDENT", "DELETE_TEACHER", "DELETE_SCHOOL_EXPENSE", "EDIT_STUDENT_PROFILE"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "requestedBy": { "type": "string", "maxLength": 120 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByRole": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "isRead": { "type": "boolean" },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "maxLength": 40 },
+        "payload": { "type": "object" },
+        "schoolId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "targetId", "details", "requestedBy", "requestedByUid", "status", "schoolId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -744,6 +793,10 @@
     "/schoolExpenses/{expenseId}": {
       "schema": { "$ref": "#/entities/SchoolExpense" },
       "description": "Economic Account school expenses (Teacher Salary, Voucher, School Rent) managed by Admin, Headteacher, and Accountant"
+    },
+    "/adminApprovalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminApprovalRequest" },
+      "description": "Approval queue for Class Teacher student profile edits (Headteacher approval) and Admin approvals"
     }
   }
 }

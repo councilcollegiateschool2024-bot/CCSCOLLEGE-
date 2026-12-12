@@ -47,6 +47,8 @@ import {
 import type { MarksheetVerificationRecord } from '../../types';
 import { BypassPresentModal } from '../BypassPresentModal';
 import { MarksheetVerifyView } from '../MarksheetVerifyView';
+import { TodayHolidayBanner } from '../TodayHolidayBanner';
+import { getSchoolHolidayInfoForDate } from '../../lib/governmentHolidays';
 
 interface QrScannerPageProps {
   defaultMode?: 'generator' | 'scanner';
@@ -162,7 +164,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const cutoffMinutes = cutoffState.cutoffMin;
   const lateThresholdMinutes = cutoffState.lateMin;
   const liveNowMinutes = cutoffState.nowMin;
-  const isTimeUpNow = cutoffState.isPastCutoff;
+  const todayHolidayInfo = getSchoolHolidayInfoForDate(getTodayISO(), settings);
+  const isTimeUpNow = cutoffState.isPastCutoff && !todayHolidayInfo.isHoliday;
 
   const probeCampusGeofence = async (
     forceFresh = false
@@ -348,6 +351,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     const nowTimeDisplayBn = formatTime12h(nowHHMM, 'bn');
     const nowTimeDisplay = language === 'bn' ? nowTimeDisplayBn : nowTimeDisplayEn;
     const liveEval = evaluateAttendanceCutoffState(settings, nowHHMM);
+    const liveHolidayInfo = getSchoolHolidayInfoForDate(today, settings);
+    const isPastCutoffToday = liveEval.isPastCutoff && !liveHolidayInfo.isHoliday;
     const cutoffDisplayEn = formatMinutesTo12h(liveEval.cutoffMin, 'en');
     const cutoffDisplayBn = formatMinutesTo12h(liveEval.cutoffMin, 'bn');
 
@@ -405,7 +410,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       }
 
       // If opened after cutoff strictly for MarkSheet verification, block attendance IDs
-      if (liveEval.isPastCutoff && marksheetVerifyCameraMode) {
+      if (isPastCutoffToday && marksheetVerifyCameraMode) {
         setMarksheetVerifyCameraMode(false);
         const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
         const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
@@ -453,8 +458,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
 
       const parsedId = parsedQr.id;
 
-      // 2. Strict Attendance Cutoff Time Check (Bangladesh time, never before Start Time)
-      if (liveEval.isPastCutoff) {
+      // 2. Strict Attendance Cutoff Time Check (Bangladesh time, never before Start Time, suspended on holidays)
+      if (isPastCutoffToday) {
         const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
         const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
         setScanFeedback({
@@ -1369,19 +1374,22 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       ) : (
         /* Live Camera Permission Prompt + Scanner + Cutoff Time Lock */
         <div className="space-y-4">
+          {todayHolidayInfo.isHoliday && <TodayHolidayBanner compact />}
           {/* Active Attendance Cutoff Time & Campus Geofence Status Banner */}
           <div
             className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-2.5 flex-wrap ${
               isTimeUpNow
                 ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : todayHolidayInfo.isHoliday
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
             }`}
           >
             <div className="flex items-center gap-2.5">
               {isTimeUpNow ? (
                 <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
               ) : (
-                <Clock className="w-5 h-5 text-emerald-600 shrink-0" />
+                <Clock className={`w-5 h-5 shrink-0 ${todayHolidayInfo.isHoliday ? 'text-amber-700' : 'text-emerald-600'}`} />
               )}
               <div>
                 <p className="text-xs font-extrabold">
@@ -1391,12 +1399,18 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                         'Auto-Locked — Cutoff Time Passed',
                         'স্বয়ংক্রিয় লক — হাজিরার শেষ সময় অতিক্রান্ত'
                       )
-                    : cutoffEnabled
+                    : todayHolidayInfo.isHoliday
                       ? tx(
                           language,
-                          'Scanner Active — QR Attendance Open',
-                          'স্ক্যানার চালু — QR হাজিরা উন্মুক্ত আছে'
+                          `Holiday: ${todayHolidayInfo.holidayTitle || 'School Holiday'} — Cutoff & Auto-Absence Suspended`,
+                          `ছুটি: ${todayHolidayInfo.holidayTitleBn || todayHolidayInfo.holidayTitle || 'বিদ্যালয় ছুটি'} — কাট-অফ ও অটো-অনুপস্থিতি বন্ধ`
                         )
+                      : cutoffEnabled
+                        ? tx(
+                            language,
+                            'Scanner Active — QR Attendance Open',
+                            'স্ক্যানার চালু — QR হাজিরা উন্মুক্ত আছে'
+                          )
                       : tx(
                           language,
                           'Scanner Active — Cutoff Lock Disabled',

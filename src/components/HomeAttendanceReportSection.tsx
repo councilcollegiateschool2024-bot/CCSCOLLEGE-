@@ -18,18 +18,21 @@ import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import {
   compareRollAsc,
   evaluateAttendanceCutoffState,
+  extractEducationYear,
   formatDateDMY,
   formatDisplayMobile,
   formatTime12h,
   getCurrentHHMM,
+  getEducationYearOptions,
   getTodayISO,
-  isSchoolHolidayDate,
+  isStudentEnrolledInYear,
   normalizeLocalDateISO,
   parseTimeToMinutes,
   sanitizeTelHref,
   sortPersonnelHeadteacherFirst,
   toLocalDateISO,
 } from '../lib/utils';
+import { getSchoolHolidayInfoForDate } from '../lib/governmentHolidays';
 import { findLinkedUserForStaff } from '../lib/performance';
 import {
   CLASS_LIST,
@@ -153,6 +156,8 @@ interface ResolvedDayCell {
   outTime?: string;
   isBypassPresent?: boolean;
   bypassReason?: string;
+  holidayTitle?: string;
+  holidayTitleBn?: string;
   source: 'attendance' | 'leave' | 'auto_absent' | 'pending' | 'holiday' | 'none';
 }
 
@@ -237,14 +242,20 @@ function resolvePersonDayStatus(
     }
   }
 
-  const holidayCheck = isSchoolHolidayDate(dateISO, settings.schoolHolidays);
+  const holidayCheck = getSchoolHolidayInfoForDate(dateISO, settings);
 
   if (bestRec) {
     // If cutoff was later extended on the same day or today was added as a holiday,
     // don't show a stale auto-absent entry as Absent.
     if (bestRec.isAutoAbsent && bestStatus === 'absent') {
       if (holidayCheck.isHoliday) {
-        return { dateISO, status: 'holiday', source: 'holiday' };
+        return {
+          dateISO,
+          status: 'holiday',
+          holidayTitle: holidayCheck.holidayTitle,
+          holidayTitleBn: holidayCheck.holidayTitleBn,
+          source: 'holiday',
+        };
       }
       if (dateISO === todayISO && !isTodayPastCutoff) {
         return { dateISO, status: 'pending', source: 'pending' };
@@ -287,6 +298,8 @@ function resolvePersonDayStatus(
     return {
       dateISO,
       status: 'holiday',
+      holidayTitle: holidayCheck.holidayTitle,
+      holidayTitleBn: holidayCheck.holidayTitleBn,
       source: 'holiday',
     };
   }
@@ -363,8 +376,22 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const liveHHMM = liveClock.hhmm;
 
   // Cascading Role-Based Lookup State (Strictly empty by default — no default individual report)
+  const defaultSessionYear = useMemo(
+    () => extractEducationYear(settings.academicSession) || todayISO.slice(0, 4),
+    [settings.academicSession, todayISO]
+  );
+  const educationYearOptions = useMemo(
+    () =>
+      getEducationYearOptions(
+        settings.academicSession,
+        settings.feeStructure,
+        students.map((s) => s.session || s.admissionYear)
+      ),
+    [settings.academicSession, settings.feeStructure, students]
+  );
   const [lookupRole, setLookupRole] = useState<LookupRole>('');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
+  const [studentSessionYear, setStudentSessionYear] = useState<string>(defaultSessionYear);
   const [selectedStudentClass, setSelectedStudentClass] = useState<string>('');
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -388,8 +415,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const cutoffTimeStr = formatTime12h(cutoffState.cutoffTimeStr || '10:30');
   const isTodayPastCutoff = cutoffState.isPastCutoff;
   const todayHolidayInfo = useMemo(
-    () => isSchoolHolidayDate(todayISO, settings.schoolHolidays),
-    [todayISO, settings.schoolHolidays]
+    () => getSchoolHolidayInfoForDate(todayISO, settings),
+    [todayISO, settings]
   );
 
   const fmtNum = (val: number | string) => fmtDigits(val, language);
@@ -446,7 +473,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const workingDatesDesc = useMemo(() => {
     const set = new Set<string>();
     for (const d of schoolActiveDates) {
-      if (d < todayISO && !isSchoolHolidayDate(d, settings.schoolHolidays).isHoliday) {
+      if (d < todayISO && !getSchoolHolidayInfoForDate(d, settings).isHoliday) {
         set.add(d);
       }
     }
@@ -454,7 +481,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
       set.add(todayISO);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [isTodayPastCutoff, schoolActiveDates, settings.schoolHolidays, todayHolidayInfo.isHoliday, todayISO]);
+  }, [isTodayPastCutoff, schoolActiveDates, settings, todayHolidayInfo.isHoliday, todayISO]);
 
   // Helper to construct match descriptors for any staff member or student
   const buildStaffPerson = (st: StaffMember): SelectedPersonInfo => {
@@ -599,6 +626,9 @@ export const HomeAttendanceReportSection: React.FC = () => {
     }
 
     for (const stu of activeStudents) {
+      if (!isStudentEnrolledInYear(stu, defaultSessionYear, settings.academicSession)) {
+        continue;
+      }
       const person = buildStudentPerson(stu);
       const cell = resolvePersonDayStatus(
         person,
@@ -685,6 +715,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
     activeStudents,
     approvedLeaves,
     cutoffTimeStr,
+    defaultSessionYear,
     isBn,
     isTodayPastCutoff,
     language,
@@ -696,12 +727,13 @@ export const HomeAttendanceReportSection: React.FC = () => {
     workingDatesDesc,
   ]);
 
-  // Filtered students for Step 3 (Student Search Box inside selected class)
+  // Filtered students for Step 3 (Student Search Box inside selected Education Year + Class)
   const matchingClassStudents = useMemo(() => {
     if (!selectedStudentClass) return [];
     const q = studentSearch.trim().toLowerCase();
     return activeStudents.filter((stu) => {
       if (stu.className !== selectedStudentClass) return false;
+      if (!isStudentEnrolledInYear(stu, studentSessionYear, settings.academicSession)) return false;
       if (!q) return true;
       return (
         (stu.fullName || '').toLowerCase().includes(q) ||
@@ -711,7 +743,13 @@ export const HomeAttendanceReportSection: React.FC = () => {
         (stu.normalizedPhone || '').includes(q)
       );
     });
-  }, [activeStudents, selectedStudentClass, studentSearch]);
+  }, [
+    activeStudents,
+    selectedStudentClass,
+    settings.academicSession,
+    studentSearch,
+    studentSessionYear,
+  ]);
 
   // Resolve the currently selected individual (if any)
   const selectedPerson: SelectedPersonInfo | null = useMemo(() => {
@@ -936,9 +974,9 @@ export const HomeAttendanceReportSection: React.FC = () => {
         };
       case 'holiday':
         return {
-          text: tx(language, 'Friday (Holiday)', 'শুক্রবার (সাপ্তাহিক ছুটি)'),
-          colorClass: 'text-[#65676B]',
-          cellBg: 'bg-[#F0F2F5] border-[#E4E6EB] text-[#65676B]',
+          text: tx(language, 'Holiday', 'সরকারি / সাপ্তাহিক ছুটি'),
+          colorClass: 'text-emerald-700',
+          cellBg: 'bg-emerald-50/70 border-emerald-200 text-emerald-800',
         };
       default:
         return {
@@ -947,6 +985,17 @@ export const HomeAttendanceReportSection: React.FC = () => {
           cellBg: 'bg-white border-[#E4E6EB] text-[#8A8D91]',
         };
     }
+  };
+
+  const formatCellStatusText = (cell: ResolvedDayCell): string => {
+    if (cell.status === 'holiday' && (cell.holidayTitle || cell.holidayTitleBn)) {
+      return tx(
+        language,
+        `Holiday: ${cell.holidayTitle || cell.holidayTitleBn}`,
+        `ছুটি: ${cell.holidayTitleBn || cell.holidayTitle}`
+      );
+    }
+    return statusLabel(cell.status).text;
   };
 
   const renderIndividualReportPanel = () => {
@@ -1232,7 +1281,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 </span>
               </p>
               <span className={`text-sm font-extrabold ${statusLabel(dailyCell.status).colorClass}`}>
-                {statusLabel(dailyCell.status).text}
+                {formatCellStatusText(dailyCell)}
               </span>
             </div>
             <div className="text-xs text-[#65676B] flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1302,7 +1351,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                     className={`h-11 rounded-lg border text-xs font-bold font-mono-num tabular-nums flex flex-col items-center justify-center gap-0.5 transition-all ${
                       meta.cellBg
                     } ${isSelectedDay ? 'ring-2 ring-[#0B3B8C] ring-offset-1' : ''}`}
-                    title={`${formatDateDMY(cell.dateISO, language)} — ${meta.text}`}
+                    title={`${formatDateDMY(cell.dateISO, language)} — ${formatCellStatusText(cell)}`}
                   >
                     <span>{fmtNum(dayNum)}</span>
                     <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
@@ -1335,7 +1384,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 <div className="font-semibold text-[#050505]">
                   {formatDateDMY(clickedCell.dateISO, language)}:{' '}
                   <span className={statusLabel(clickedCell.status).colorClass}>
-                    {statusLabel(clickedCell.status).text}
+                    {formatCellStatusText(clickedCell)}
                   </span>
                   {clickedCell.inTime ? ` (${fmtNum(clickedCell.inTime)})` : ''}
                 </div>
@@ -1545,7 +1594,11 @@ export const HomeAttendanceReportSection: React.FC = () => {
         </div>
 
         {/* Cascading Controls Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            lookupRole === 'student' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          } gap-3`}
+        >
           {/* STEP 1: Role Dropdown */}
           <div>
             <label className="block text-[11px] font-bold text-[#65676B] mb-1">
@@ -1598,11 +1651,36 @@ export const HomeAttendanceReportSection: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 2B: Class Dropdown (Visible ONLY when Role = Student) */}
+          {/* STEP 2B: Education Year Dropdown (Visible ONLY when Role = Student) */}
           {lookupRole === 'student' && (
             <div>
               <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-                {tx(language, 'Step 2 · Select Class', 'ধাপ ২ · শ্রেণি নির্বাচন করুন')}
+                {tx(language, 'Step 2 · Education Year', 'ধাপ ২ · শিক্ষাবর্ষ')}
+              </label>
+              <select
+                value={studentSessionYear}
+                onChange={(e) => {
+                  const nextYr = e.target.value;
+                  setStudentSessionYear(nextYr);
+                  setSelectedStudentId('');
+                  setSelectedYear(nextYr);
+                }}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-amber-50 border border-amber-300 text-sm font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              >
+                {educationYearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {fmtNum(yr)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* STEP 3B: Class Dropdown (Visible ONLY when Role = Student) */}
+          {lookupRole === 'student' && (
+            <div>
+              <label className="block text-[11px] font-bold text-[#65676B] mb-1">
+                {tx(language, 'Step 3 · Select Class', 'ধাপ ৩ · শ্রেণি নির্বাচন করুন')}
               </label>
               <select
                 value={selectedStudentClass}
@@ -1625,11 +1703,11 @@ export const HomeAttendanceReportSection: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 3B: Student Search Box (Visible ONLY after Class is selected) */}
+          {/* STEP 4B: Student Search Box (Visible ONLY after Class is selected) */}
           {lookupRole === 'student' && selectedStudentClass && (
             <div>
               <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-                {tx(language, 'Step 3 · Search Student', 'ধাপ ৩ · শিক্ষার্থী খুঁজুন')}
+                {tx(language, 'Step 4 · Search Student', 'ধাপ ৪ · শিক্ষার্থী খুঁজুন')}
               </label>
               <div className="relative">
                 <Search className="w-4 h-4 text-[#65676B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1656,6 +1734,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
               <span className="inline-flex items-center gap-1.5">
                 <GraduationCap className="w-3.5 h-3.5 text-[#0B3B8C]" />
                 {localizeClassName(selectedStudentClass, language)} ·{' '}
+                {tx(language, 'Session', 'সেশন')} {fmtNum(studentSessionYear)} ·{' '}
                 {fmtNum(matchingClassStudents.length)}{' '}
                 {tx(language, 'student(s) — tap a student to open report', 'জন শিক্ষার্থী — প্রতিবেদন দেখতে ক্লিক করুন')}
               </span>
@@ -1664,8 +1743,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
               <p className="p-4 text-center text-xs text-[#65676B]">
                 {tx(
                   language,
-                  'No matching students found in this class.',
-                  'এই শ্রেণিতে কোনো মিল পাওয়া যায়নি।'
+                  `No matching students found in this class for Session ${studentSessionYear}.`,
+                  `সেশন ${fmtNum(studentSessionYear)}-এর এই শ্রেণিতে কোনো শিক্ষার্থী পাওয়া যায়নি।`
                 )}
               </p>
             ) : (
@@ -1784,17 +1863,11 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
           {todayHolidayInfo.isHoliday && todayAbsenceList.length === 0 ? (
             <div className="p-6 text-center text-xs sm:text-sm text-emerald-700 font-bold">
-              {todayHolidayInfo.isFriday
-                ? tx(
-                    language,
-                    'Today is Friday — Weekly School Holiday. No absences recorded.',
-                    'আজ শুক্রবার — সাপ্তাহিক বিদ্যালয় ছুটি। কোনো অনুপস্থিতি নেই।'
-                  )
-                : tx(
-                    language,
-                    'Today is a Configured School Holiday. Auto-Absence is paused and no absences are recorded.',
-                    'আজ বিদ্যালয়ের নির্ধারিত ছুটির দিন। স্বয়ংক্রিয় অনুপস্থিতি বন্ধ রয়েছে এবং কোনো অনুপস্থিতি নেই।'
-                  )}
+              {tx(
+                language,
+                `Holiday: ${todayHolidayInfo.holidayTitle || 'School Holiday'} — Auto-absence marking is suspended and no absences are recorded today.`,
+                `ছুটি: ${todayHolidayInfo.holidayTitleBn || todayHolidayInfo.holidayTitle || 'বিদ্যালয় ছুটি'} — আজ স্বয়ংক্রিয় অনুপস্থিতি বন্ধ রয়েছে এবং কোনো অনুপস্থিতি নেই।`
+              )}
             </div>
           ) : !isTodayPastCutoff && todayAbsenceList.length === 0 ? (
             <div className="p-6 text-center space-y-1">

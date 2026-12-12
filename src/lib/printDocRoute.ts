@@ -229,12 +229,13 @@ export function buildBulkClassMarksheetsPrintUrl(params: {
   order?: 'roll' | 'merit';
   records: MarksheetVerificationRecord[];
 }): string {
+  const resolvedOrder: 'roll' | 'merit' = params.order === 'roll' ? 'roll' : 'merit';
   const safeRids = params.records
     .map((r) => String(r.id || '').trim())
     .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
-    .slice(0, 120);
+    .slice(0, 500);
 
-  const compactRecords = params.records.slice(0, 120).map((r) => ({
+  const compactRecords = params.records.slice(0, 500).map((r) => ({
     id: r.id,
     examName: r.examName,
     session: r.session,
@@ -261,14 +262,14 @@ export function buildBulkClassMarksheetsPrintUrl(params: {
       class: params.className,
       exam: params.examName,
       year: params.year,
-      order: params.order === 'merit' ? 'merit' : 'roll',
+      order: resolvedOrder,
       ...(safeRids.length > 0 ? { rids: safeRids.join(',') } : {}),
     },
     {
       className: params.className,
       examName: params.examName,
       year: params.year,
-      order: params.order === 'merit' ? 'merit' : 'roll',
+      order: resolvedOrder,
       records: compactRecords,
     }
   );

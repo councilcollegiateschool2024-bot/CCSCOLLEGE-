@@ -29,6 +29,7 @@ import {
   getOfficialPrintableMeta,
 } from '../../lib/utils';
 import type { UploadedDocumentFile } from '../../types';
+import { AssignedClassSubjectsDisplay } from '../AssignedClassSubjectsEditor';
 import {
   DocumentPreviewModal,
   triggerDocumentDownload,
@@ -640,19 +641,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   const displayJoiningDate = rawJoiningDate
     ? formatDateDMYDash(rawJoiningDate, language)
     : '—';
+  const assignedClassSubjectsList =
+    currentProfile?.assignedClassSubjects && currentProfile.assignedClassSubjects.length > 0
+      ? currentProfile.assignedClassSubjects
+      : linkedStaff?.assignedClassSubjects || [];
   const assignedClassesList =
     currentProfile?.assignedClasses && currentProfile.assignedClasses.length > 0
       ? currentProfile.assignedClasses
       : linkedStaff?.assignedClasses || [];
-  const displayAssignedClasses =
-    assignedClassesList.length > 0
-      ? assignedClassesList.map((c) => localizeClassName(c, language)).join(', ')
-      : '—';
   const subjectsList =
     currentProfile?.subjects && currentProfile.subjects.length > 0
       ? currentProfile.subjects
       : linkedStaff?.subjects || [];
-  const displaySubjects = subjectsList.length > 0 ? subjectsList.join(', ') : '—';
   const displayMobile = formatDisplayMobile(
     currentProfile?.normalizedPhone || linkedStaff?.normalizedPhone,
     currentProfile?.phoneNumber || linkedStaff?.phoneNumber
@@ -668,13 +668,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
       ? currentProfile?.motherNameBn || currentProfile?.motherName || ''
       : currentProfile?.motherName || currentProfile?.motherNameBn || '';
   const presentAddressText =
+    formatStructuredAddress(currentProfile?.presentAddress || linkedStaff?.presentAddress) ||
     currentProfile?.address ||
-    formatStructuredAddress(currentProfile?.presentAddress) ||
     linkedStaff?.address ||
     '';
-  const permanentAddressText = currentProfile?.sameAsPresentAddress
+  const permanentAddressText = (currentProfile?.sameAsPresentAddress ?? linkedStaff?.sameAsPresentAddress)
     ? presentAddressText
-    : formatStructuredAddress(currentProfile?.permanentAddress) || '';
+    : formatStructuredAddress(currentProfile?.permanentAddress || linkedStaff?.permanentAddress) || '';
   const displaySignature =
     currentProfile?.signatureDataUrl ||
     (currentProfile?.role === 'headteacher' && currentProfile?.status === 'approved'
@@ -871,18 +871,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
               </dd>
             </div>
 
-            <div>
-              <dt className="text-[#65676B] font-medium">
-                {tx(language, 'Assigned Classes', 'দায়িত্বপ্রাপ্ত শ্রেণি')}
+            <div className="sm:col-span-2 lg:col-span-3">
+              <dt className="text-[#65676B] font-medium mb-1">
+                {tx(language, 'Assigned Classes & Subjects', 'দায়িত্বপ্রাপ্ত শ্রেণি ও বিষয়সমূহ')}
               </dt>
-              <dd className="mt-0.5 font-bold text-[#050505]">{displayAssignedClasses}</dd>
-            </div>
-
-            <div className="sm:col-span-2 lg:col-span-2">
-              <dt className="text-[#65676B] font-medium">
-                {tx(language, 'Subjects Taught', 'পাঠদানের বিষয়সমূহ')}
-              </dt>
-              <dd className="mt-0.5 font-bold text-[#050505]">{displaySubjects}</dd>
+              <dd className="mt-0.5">
+                <AssignedClassSubjectsDisplay
+                  assignments={assignedClassSubjectsList}
+                  fallbackClasses={assignedClassesList}
+                  fallbackSubjects={subjectsList}
+                  language={language}
+                />
+              </dd>
             </div>
 
             {displayFather && (

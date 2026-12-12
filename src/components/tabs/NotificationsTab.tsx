@@ -31,10 +31,12 @@ import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../../lib/i18n';
 import {
   canAccessShortcut,
+  extractEducationYear,
   formatDateDMY,
   formatDatesInTextDMY,
   formatTimestamp,
   generateSafeId,
+  getEducationYearOptions,
   getTodayISO,
   resolveClassFeeStructure,
   sanitizeTelHref,
@@ -45,7 +47,12 @@ import {
   resolveNotificationActionTab,
   sortNotificationsForUser,
 } from '../../lib/notificationEngine';
-import { getAdminApprovalActionLabel, isDeleteApprovalAction } from '../../lib/adminApproval';
+import {
+  getAdminApprovalActionLabel,
+  isDeleteApprovalAction,
+  isHeadteacherOnlyApprovalAction,
+  type AdminApprovalEditStudentProfilePayload,
+} from '../../lib/adminApproval';
 import {
   createEmptySubjectsMap,
   formatExamTimeRange,
@@ -145,15 +152,18 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [lateReasonDraft, setLateReasonDraft] = useState('');
   const [submittingLateReason, setSubmittingLateReason] = useState(false);
 
+  const isHeadteacherRole = effectiveRole === 'headteacher';
+
   const pendingAdminApprovals = useMemo(
     () =>
       adminApprovalRequests.filter((r) => {
         if (r.status !== 'PENDING') return false;
+        if (isHeadteacherOnlyApprovalAction(r.type)) return isHeadteacherRole;
         const requiresStrictAdmin =
           r.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(r.type);
         return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
       }),
-    [adminApprovalRequests, canReviewActions, isStrictAdminRole]
+    [adminApprovalRequests, canReviewActions, isHeadteacherRole, isStrictAdminRole]
   );
 
   const processedAdminApprovals = useMemo(
@@ -161,12 +171,13 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       adminApprovalRequests
         .filter((r) => {
           if (r.status === 'PENDING') return false;
+          if (isHeadteacherOnlyApprovalAction(r.type)) return isHeadteacherRole;
           const requiresStrictAdmin =
             r.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(r.type);
           return requiresStrictAdmin ? isStrictAdminRole : canReviewActions;
         })
         .slice(0, 10),
-    [adminApprovalRequests, canReviewActions, isStrictAdminRole]
+    [adminApprovalRequests, canReviewActions, isHeadteacherRole, isStrictAdminRole]
   );
 
   const handleApproveAdminRequest = async (requestId: string) => {
@@ -211,6 +222,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     motherNameBn: '',
     motherName: '',
     appliedClass: CLASS_LIST[0] as string,
+    admissionYear: extractEducationYear(settings.academicSession) || '2026',
     guardianName: '',
     dateOfBirth: '',
     address: '',
@@ -410,6 +422,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       motherNameBn: adm.motherNameBn || '',
       motherName: adm.motherName || '',
       appliedClass: adm.appliedClass || CLASS_LIST[0],
+      admissionYear: extractEducationYear(adm.admissionYear || settings.academicSession),
       guardianName: adm.guardianName || '',
       dateOfBirth: adm.dateOfBirth || '',
       address: formatStructuredAddress(adm.presentAddress) || adm.address || '',
@@ -430,6 +443,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         motherNameBn: admEditForm.motherNameBn.trim(),
         motherName: admEditForm.motherName.trim(),
         appliedClass: admEditForm.appliedClass,
+        admissionYear: extractEducationYear(admEditForm.admissionYear || settings.academicSession),
         guardianName: admEditForm.guardianName.trim(),
         dateOfBirth: admEditForm.dateOfBirth.trim(),
         address: admEditForm.address.trim(),
@@ -757,7 +771,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                 const isBusy = approvalBusyId === req.id;
                 const isFee = req.type === 'FEE_COLLECTION';
                 const isEditReceipt = req.type === 'EDIT_FEE_RECEIPT';
-                const isNonDestructive = isFee || isEditReceipt;
+                const isEditStudent = req.type === 'EDIT_STUDENT_PROFILE';
+                const isNonDestructive = isFee || isEditReceipt || isEditStudent;
+                const studentEditPayload =
+                  isEditStudent && req.payload && req.payload.kind === 'EDIT_STUDENT_PROFILE'
+                    ? (req.payload as AdminApprovalEditStudentProfilePayload)
+                    : null;
                 return (
                   <div key={req.id} className="p-4 flex flex-col gap-3">
                     <div className="flex items-start gap-3">
@@ -766,7 +785,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                           isNonDestructive ? 'bg-[#E7F3FF] text-[#1877F2]' : 'bg-red-50 text-[#E41E3F]'
                         }`}
                       >
-                        {isEditReceipt ? (
+                        {isEditReceipt || isEditStudent ? (
                           <Pencil className="w-5 h-5" />
                         ) : isFee ? (
                           <Banknote className="w-5 h-5" />
@@ -774,20 +793,40 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                           <Trash2 className="w-5 h-5" />
                         )}
                       </div>
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-sm font-bold text-[#050505]">
                             {getAdminApprovalActionLabel(req.type, language)}
                           </span>
                           <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md whitespace-nowrap">
-                            {isEditReceipt
-                              ? tx(language, 'Pending Edit Approval', 'এডিট অনুমোদনের অপেক্ষায়')
-                              : isFee
-                                ? tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')
-                                : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
+                            {isEditStudent
+                              ? tx(language, 'Pending Headteacher Approval', 'প্রধান শিক্ষকের অনুমোদনের অপেক্ষায়')
+                              : isEditReceipt
+                                ? tx(language, 'Pending Edit Approval', 'এডিট অনুমোদনের অপেক্ষায়')
+                                : isFee
+                                  ? tx(language, 'Pending Approval', 'অনুমোদনের অপেক্ষায়')
+                                  : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
                           </span>
                         </div>
                         <p className="text-sm text-[#050505] leading-relaxed">{req.details}</p>
+                        {studentEditPayload && studentEditPayload.changedFields.length > 0 && (
+                          <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5 space-y-1">
+                            {studentEditPayload.changedFields.map((ch) => (
+                              <div key={ch.field} className="text-xs flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-bold text-[#050505]">
+                                  {language === 'bn' ? ch.labelBn : ch.label}:
+                                </span>
+                                <span className="line-through text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
+                                  {ch.before}
+                                </span>
+                                <span className="text-[#65676B] font-bold">→</span>
+                                <span className="font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                  {ch.after}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-xs text-[#65676B]">
                           {tx(language, 'Requested by', 'অনুরোধকারী')}:{' '}
                           <span className="font-semibold text-[#050505]">{req.requestedBy}</span>
@@ -822,7 +861,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         <CheckCircle2 className="w-4 h-4" />
                         {isBusy
                           ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
-                          : isEditReceipt
+                          : isEditReceipt || isEditStudent
                             ? tx(language, 'Approve Edit', 'এডিট অনুমোদন')
                             : isFee
                               ? tx(language, 'Approve', 'অনুমোদন করুন')
@@ -1513,6 +1552,26 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                             </div>
                             <div>
                               <label className="block text-[11px] font-bold text-[#65676B] mb-1">
+                                {tx(language, 'Education Year / Session', 'শিক্ষাবর্ষ / সেশন')}
+                              </label>
+                              <select
+                                value={admEditForm.admissionYear}
+                                onChange={(e) =>
+                                  setAdmEditForm((p) => ({ ...p, admissionYear: e.target.value }))
+                                }
+                                className="w-full h-9 px-3 rounded-lg bg-white border border-[#E4E6EB] text-xs font-semibold font-mono-num"
+                              >
+                                {getEducationYearOptions(settings.academicSession, settings.feeStructure, [
+                                  admEditForm.admissionYear,
+                                ]).map((yr) => (
+                                  <option key={yr} value={yr}>
+                                    {fmtDigits(yr, language)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-[#65676B] mb-1">
                                 {tx(language, 'Guardian Name', 'অভিভাবকের নাম')}
                               </label>
                               <input
@@ -1592,11 +1651,20 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
 
                           <div>
                             <span className="text-[#65676B] block">
-                              {tx(language, 'Applied Class', 'ভর্তির শ্রেণি')}
+                              {tx(language, 'Applied Class & Education Year', 'ভর্তির শ্রেণি ও শিক্ষাবর্ষ')}
                             </span>
-                            <span className="font-bold text-sm">
-                              {localizeClassName(adm.appliedClass, language)}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                              <span className="font-bold text-sm">
+                                {localizeClassName(adm.appliedClass, language)}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[11px] font-bold font-mono-num">
+                                {tx(language, 'Session', 'শিক্ষাবর্ষ')}:{' '}
+                                {fmtDigits(
+                                  extractEducationYear(adm.admissionYear || settings.academicSession),
+                                  language
+                                )}
+                              </span>
+                            </div>
                           </div>
 
                           {(adm.fatherName || adm.fatherNameBn || fatherErr) && (
@@ -2076,11 +2144,6 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         maxLength={500}
                         value={lateReasonDraft}
                         onChange={(e) => setLateReasonDraft(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'Please explain clearly why you arrived late for 3 consecutive school days...',
-                          'অনুগ্রহ করে টানা ৩ দিন বিদ্যালয়ে দেরিতে আসার সুস্পষ্ট কারণ এখানে লিখুন...'
-                        )}
                         className="w-full p-3 rounded-xl bg-white border border-[#CED0D4] text-xs focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                       <button
@@ -2835,11 +2898,15 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         <AdmissionApprovalModal
           admission={approveAdmissionTarget}
           students={students}
-          defaultSession={settings.academicSession}
+          defaultSession={extractEducationYear(
+            approveAdmissionTarget.admissionYear || settings.academicSession
+          )}
           defaultAdmissionFee={
             resolveClassFeeStructure(
               settings,
-              settings.academicSession,
+              extractEducationYear(
+                approveAdmissionTarget.admissionYear || settings.academicSession
+              ),
               approveAdmissionTarget.appliedClass
             ).admissionFee
           }

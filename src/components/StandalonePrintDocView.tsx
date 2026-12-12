@@ -38,6 +38,7 @@ import {
   sanitizeDownloadFilename,
   waitForDomPaint,
 } from '../lib/universalDownload';
+import { generateBulkMarksheetsSequentialPdf } from '../lib/bulkMarksheetPdf';
 import { compareMeritRanking, resolveSchoolLogoUrl } from '../lib/utils';
 import type { AppLang } from '../lib/i18n';
 import type {
@@ -211,7 +212,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [docState, setDocState] = useState<ResolvedPrintDocState | null>(null);
-  const [bulkOrder, setBulkOrder] = useState<'roll' | 'merit'>(route.order || 'roll');
+  const [bulkOrder, setBulkOrder] = useState<'roll' | 'merit'>(route.order || 'merit');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadingPdfRef = useRef(false);
   const [downloadStatus, setDownloadStatus] = useState<'idle' | 'generating' | 'saved' | 'error'>('idle');
@@ -278,7 +279,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           const targetExam = route.exam || String(decoded?.examName || '').trim();
           const targetYear = route.year || String(decoded?.year || '').trim();
           const initialOrder: 'roll' | 'merit' =
-            route.order === 'merit' || decoded?.order === 'merit' ? 'merit' : 'roll';
+            route.order === 'roll' || decoded?.order === 'roll' ? 'roll' : 'merit';
 
           const byKey = new Map<string, MarksheetVerificationRecord>();
 
@@ -326,7 +327,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             }
           }
 
-          // Third hydrate every rid from public Firestore marksheetSnapshots/{rid} (works on GitHub Pages with no login!)
+          // Third hydrate every rid from public Firestore marksheetSnapshots/{rid} in clean batches (works on GitHub Pages with no login!)
           const ridsToFetch = Array.from(
             new Set([
               ...(route.rids || []),
@@ -334,26 +335,30 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 .map((r) => r.id)
                 .filter((id) => Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id))),
             ])
-          ).slice(0, 120);
+          ).slice(0, 500);
 
           if (ridsToFetch.length > 0) {
-            const snapResults = await Promise.all(
-              ridsToFetch.map(async (rid) => {
-                try {
-                  const snap = await getDoc(doc(db, 'marksheetSnapshots', rid));
-                  return snap.exists()
-                    ? { id: snap.id, data: snap.data() as Record<string, unknown> }
-                    : null;
-                } catch {
-                  return null;
-                }
-              })
-            );
-            for (const item of snapResults) {
-              if (!item) continue;
-              const prev = byKey.get(item.id);
-              const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data, prev);
-              byKey.set(item.id, hydrated);
+            const BATCH_SIZE = 20;
+            for (let start = 0; start < ridsToFetch.length; start += BATCH_SIZE) {
+              const batch = ridsToFetch.slice(start, start + BATCH_SIZE);
+              const snapResults = await Promise.all(
+                batch.map(async (rid) => {
+                  try {
+                    const snap = await getDoc(doc(db, 'marksheetSnapshots', rid));
+                    return snap.exists()
+                      ? { id: snap.id, data: snap.data() as Record<string, unknown> }
+                      : null;
+                  } catch {
+                    return null;
+                  }
+                })
+              );
+              for (const item of snapResults) {
+                if (!item) continue;
+                const prev = byKey.get(item.id);
+                const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data, prev);
+                byKey.set(item.id, hydrated);
+              }
             }
           }
 
@@ -936,27 +941,15 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
         return;
       }
 
-      if (orderedMarksheets.length > 0 && stageRef.current) {
-        const pageNodes = Array.from(
-          stageRef.current.querySelectorAll<HTMLElement>('[data-bulk-marksheet-page="true"]')
-        );
-        if (pageNodes.length === 0) {
-          throw new Error('MarkSheet pages have not finished rendering yet.');
-        }
-        await downloadPDF(
-          { elements: pageNodes, orientation: 'portrait', marginMm: 2 },
-          docState.filename,
-          {
-            minCaptureWidth: 794,
-            containerPaddingPx: 0,
-            scale: 2,
-            settleMs: 300,
-            directDownloadOnly: true,
-            dialogTitle: docState.title,
-            onPageProgress: (cur, tot) =>
-              setProgressLabel(`Generating PDF (Page ${cur} of ${tot})...`),
-          }
-        );
+      if (orderedMarksheets.length > 0) {
+        const resolvedLogo = resolveSchoolLogoUrl('') || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+        await generateBulkMarksheetsSequentialPdf({
+          records: orderedMarksheets,
+          filename: docState.filename,
+          schoolLogoFallback: resolvedLogo,
+          onProgress: (cur, tot) =>
+            setProgressLabel(`Generating ${cur} of ${tot}...`),
+        });
         setDownloadStatus('saved');
         setProgressLabel('');
         return;
@@ -1009,7 +1002,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       downloadingPdfRef.current = false;
       setDownloadingPdf(false);
     }
-  }, [docState, loading, orderedMarksheets.length]);
+  }, [docState, loading, orderedMarksheets]);
 
   // Apply clean print isolation classes and auto-trigger direct PDF download ONLY after loading===false, data rendered, images/QR loaded, and >=600ms DOM paint settle
   useEffect(() => {
@@ -1036,13 +1029,13 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
     const triggerDirectAutoDownload = async () => {
       if (!route.autoprint || autoDownloadTriggeredRef.current) return;
 
-      // For HTML MarkSheet pages, wait strictly until all QR codes have generated (with safety cap)
-      if (orderedMarksheets.length > 0 && qrReadyCount < orderedMarksheets.length) {
+      // For single MarkSheet preview, wait briefly for QR; for bulk MarkSheets, sequential generator renders & waits for each student's QR one-by-one
+      if (orderedMarksheets.length === 1 && qrReadyCount < 1) {
         fallbackTimer = window.setTimeout(() => {
           if (cancelled || autoDownloadTriggeredRef.current) return;
           autoDownloadTriggeredRef.current = true;
           void handleDirectChromePdfDownload();
-        }, 3000);
+        }, 2500);
         return;
       }
 

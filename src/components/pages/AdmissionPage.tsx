@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Camera,
   CheckCircle2,
   Download,
@@ -44,8 +45,10 @@ import {
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import { downloadUniversalDataUrl } from '../../lib/universalDownload';
 import {
+  extractEducationYear,
   formatTimestamp,
   formatTitleCaseName,
+  getEducationYearOptions,
   getOfficialPrintableMeta,
   isImageFileCandidate,
   optimizeProfilePhotoFile,
@@ -118,6 +121,20 @@ export const AdmissionPage: React.FC = () => {
     pushToast,
   } = useSchool();
 
+  const defaultAdmissionYear = useMemo(
+    () => extractEducationYear(settings.academicSession) || '2026',
+    [settings.academicSession]
+  );
+
+  const admissionYearOptions = useMemo(
+    () =>
+      getEducationYearOptions(settings.academicSession, settings.feeStructure, [
+        ...admissions.map((a) => a.admissionYear),
+        ...students.map((s) => s.session || s.admissionYear),
+      ]),
+    [admissions, settings.academicSession, settings.feeStructure, students]
+  );
+
   const [form, setForm] = useState(() => ({
     applicantName: '',
     applicantNameBn: '',
@@ -130,6 +147,7 @@ export const AdmissionPage: React.FC = () => {
     motherNidNo: '',
     studentPhotoUrl: '',
     appliedClass: CLASS_LIST[0] as string,
+    admissionYear: extractEducationYear(settings.academicSession) || '2026',
     previousSchool: '',
     hasOtherGuardian: false,
     guardianName: '',
@@ -195,6 +213,7 @@ export const AdmissionPage: React.FC = () => {
     fatherNidNo: '',
     motherNidNo: '',
     appliedClass: CLASS_LIST[0] as string,
+    admissionYear: extractEducationYear(settings.academicSession) || '2026',
     guardianName: '',
     guardianPhoneCode: '+880',
     guardianPhoneNumber: '',
@@ -313,7 +332,7 @@ export const AdmissionPage: React.FC = () => {
     dateOfBirth: form.dateOfBirth,
     gender: form.gender,
     appliedClass: form.appliedClass,
-    admissionYear: settings.academicSession,
+    admissionYear: extractEducationYear(form.admissionYear || defaultAdmissionYear),
     phoneCode: form.phoneCode,
     phoneNumber: form.phoneNumber.trim(),
     guardianType: form.hasOtherGuardian ? 'other' : '',
@@ -332,7 +351,7 @@ export const AdmissionPage: React.FC = () => {
   const openA4FormPreview = async (pdfInput: AdmissionFormPdfInput) => {
     setPdfFilename(buildAdmissionPdfFilename(pdfInput.applicantName));
     setPdfSubtitle(
-      `${pdfInput.applicantName || tx(language, 'Draft Application', 'খসড়া আবেদন')} · ${tx(language, 'Class', 'শ্রেণি')} ${localizeClassName(pdfInput.appliedClass, language)}`
+      `${pdfInput.applicantName || tx(language, 'Draft Application', 'খসড়া আবেদন')} · ${tx(language, 'Class', 'শ্রেণি')} ${localizeClassName(pdfInput.appliedClass, language)} · ${tx(language, 'Session', 'সেশন')} ${fmtDigits(pdfInput.admissionYear || defaultAdmissionYear, language)}`
     );
     setPdfExternalPrintUrl(buildAdmissionPrintUrl(pdfInput, settings));
     setPdfPreviewOpen(true);
@@ -410,6 +429,7 @@ export const AdmissionPage: React.FC = () => {
       fatherNidNo: adm.fatherNidNo || '',
       motherNidNo: adm.motherNidNo || '',
       appliedClass: adm.appliedClass || CLASS_LIST[0],
+      admissionYear: extractEducationYear(adm.admissionYear || defaultAdmissionYear),
       guardianName: adm.guardianName || '',
       guardianPhoneCode: adm.guardianPhoneCode || '+880',
       guardianPhoneNumber: adm.guardianPhoneNumber || '',
@@ -436,6 +456,7 @@ export const AdmissionPage: React.FC = () => {
         fatherNidNo: reviewForm.fatherNidNo.trim(),
         motherNidNo: reviewForm.motherNidNo.trim(),
         appliedClass: reviewForm.appliedClass,
+        admissionYear: extractEducationYear(reviewForm.admissionYear || defaultAdmissionYear),
         guardianName: reviewForm.guardianName.trim(),
         guardianPhoneCode: reviewForm.guardianPhoneCode,
         guardianPhoneNumber: reviewForm.guardianPhoneNumber.trim(),
@@ -553,6 +574,13 @@ export const AdmissionPage: React.FC = () => {
     }
     if (!form.appliedClass.trim()) {
       errs.appliedClass = tx(language, 'Applying Class is required.', 'ভর্তির শ্রেণি নির্বাচন আবশ্যক।');
+    }
+    if (!form.admissionYear.trim()) {
+      errs.admissionYear = tx(
+        language,
+        'Education Year / Session is required.',
+        'শিক্ষাবর্ষ / সেশন নির্বাচন আবশ্যক।'
+      );
     }
     if (!form.fatherNameBn.trim()) {
       errs.fatherNameBn = tx(
@@ -686,6 +714,7 @@ export const AdmissionPage: React.FC = () => {
         motherNidNo: form.motherNidNo.trim(),
         ...(form.studentPhotoUrl ? { studentPhotoUrl: form.studentPhotoUrl } : {}),
         appliedClass: form.appliedClass,
+        admissionYear: extractEducationYear(form.admissionYear || defaultAdmissionYear),
         guardianName: resolvedGuardianName,
         guardianType: form.hasOtherGuardian ? 'other' : '',
         guardianRelation: form.hasOtherGuardian ? 'Other Guardian' : '',
@@ -772,6 +801,7 @@ export const AdmissionPage: React.FC = () => {
         motherNidNo: '',
         studentPhotoUrl: '',
         appliedClass: CLASS_LIST[0],
+        admissionYear: defaultAdmissionYear,
         previousSchool: '',
         hasOtherGuardian: false,
         guardianName: '',
@@ -844,7 +874,14 @@ export const AdmissionPage: React.FC = () => {
                     ? ` (${submittedConfirmation.pdfData.applicantNameBn})`
                     : ''}{' '}
                   · {tx(language, 'Class', 'শ্রেণি')}{' '}
-                  {localizeClassName(submittedConfirmation.pdfData.appliedClass, language)}
+                  {localizeClassName(submittedConfirmation.pdfData.appliedClass, language)} ·{' '}
+                  {tx(language, 'Education Year / Session', 'শিক্ষাবর্ষ / সেশন')}{' '}
+                  <span className="font-mono-num font-bold">
+                    {fmtDigits(
+                      submittedConfirmation.pdfData.admissionYear || defaultAdmissionYear,
+                      language
+                    )}
+                  </span>
                 </p>
               </div>
             </div>
@@ -1267,30 +1304,60 @@ export const AdmissionPage: React.FC = () => {
                   />
                 </div>
 
-                {/* Applying Class * + Immediate Previous School Name Box Directly Underneath */}
+                {/* Applying Class * + Education Year / Session * side-by-side + Conditional Previous School */}
                 <div className="sm:col-span-2 space-y-2.5">
-                  <div>
-                    <label className="block text-xs font-bold text-[#050505] mb-1">
-                      {tx(language, 'Applying Class', 'ভর্তির শ্রেণি')}{' '}
-                      <span className="text-rose-600 font-extrabold">*</span>
-                    </label>
-                    <select
-                      required
-                      value={form.appliedClass}
-                      onChange={(e) => handleClassChange(e.target.value)}
-                      className={`${inputBase('appliedClass')} font-bold`}
-                    >
-                      {CLASS_LIST.map((c) => (
-                        <option key={c} value={c}>
-                          {localizeClassName(c, language)}
-                        </option>
-                      ))}
-                    </select>
-                    {validationErrors.appliedClass && (
-                      <p className="text-[11px] font-bold text-rose-600 mt-1">
-                        {validationErrors.appliedClass}
-                      </p>
-                    )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#050505] mb-1">
+                        {tx(language, 'Applying Class', 'ভর্তির শ্রেণি')}{' '}
+                        <span className="text-rose-600 font-extrabold">*</span>
+                      </label>
+                      <select
+                        required
+                        value={form.appliedClass}
+                        onChange={(e) => handleClassChange(e.target.value)}
+                        className={`${inputBase('appliedClass')} font-bold`}
+                      >
+                        {CLASS_LIST.map((c) => (
+                          <option key={c} value={c}>
+                            {localizeClassName(c, language)}
+                          </option>
+                        ))}
+                      </select>
+                      {validationErrors.appliedClass && (
+                        <p className="text-[11px] font-bold text-rose-600 mt-1">
+                          {validationErrors.appliedClass}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold text-[#050505] mb-1 inline-flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-[#1877F2]" />
+                        {tx(language, 'Education Year / Session', 'শিক্ষাবর্ষ / সেশন')}{' '}
+                        <span className="text-rose-600 font-extrabold">*</span>
+                      </label>
+                      <select
+                        required
+                        value={form.admissionYear}
+                        onChange={(e) => {
+                          setForm((p) => ({ ...p, admissionYear: e.target.value }));
+                          clearFieldError('admissionYear');
+                        }}
+                        className={`${inputBase('admissionYear')} font-bold font-mono-num`}
+                      >
+                        {admissionYearOptions.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {fmtDigits(yr, language)}
+                          </option>
+                        ))}
+                      </select>
+                      {validationErrors.admissionYear && (
+                        <p className="text-[11px] font-bold text-rose-600 mt-1">
+                          {validationErrors.admissionYear}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   {/* Immediately Revealed Single Previous School Name Input for Any Class Other Than "Play" */}
@@ -1766,6 +1833,13 @@ export const AdmissionPage: React.FC = () => {
                             {tx(language, 'Class', 'শ্রেণি')}:{' '}
                             {localizeClassName(adm.appliedClass, language)}
                           </span>
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[11px] font-bold font-mono-num">
+                            {tx(language, 'Session', 'শিক্ষাবর্ষ')}:{' '}
+                            {fmtDigits(
+                              extractEducationYear(adm.admissionYear || defaultAdmissionYear),
+                              language
+                            )}
+                          </span>
                           <span
                             className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                               adm.status === 'approved'
@@ -1863,7 +1937,7 @@ export const AdmissionPage: React.FC = () => {
                           </p>
                         )}
 
-                        {adm.status === 'approved' && (feeAmt > 0 || feePaid > 0) && (
+                        {canReviewAdmissions && adm.status === 'approved' && (feeAmt > 0 || feePaid > 0) && (
                           <div className="flex items-center gap-2 flex-wrap mt-1">
                             <span
                               className={`px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num ${
@@ -2395,6 +2469,25 @@ export const AdmissionPage: React.FC = () => {
                   </select>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-bold text-[#65676B] mb-1">
+                    {tx(language, 'Education Year / Session', 'শিক্ষাবর্ষ / সেশন')}
+                  </label>
+                  <select
+                    value={reviewForm.admissionYear}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, admissionYear: e.target.value }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold font-mono-num"
+                  >
+                    {admissionYearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {fmtDigits(yr, language)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {reviewForm.appliedClass.toLowerCase() !== 'play' && (
                   <div>
                     <label className="block text-xs font-bold text-[#65676B] mb-1">
@@ -2503,10 +2596,13 @@ export const AdmissionPage: React.FC = () => {
         <AdmissionApprovalModal
           admission={approveTarget}
           students={students}
-          defaultSession={settings.academicSession}
+          defaultSession={extractEducationYear(approveTarget.admissionYear || defaultAdmissionYear)}
           defaultAdmissionFee={
-            resolveClassFeeStructure(settings, settings.academicSession, approveTarget.appliedClass)
-              .admissionFee
+            resolveClassFeeStructure(
+              settings,
+              extractEducationYear(approveTarget.admissionYear || defaultAdmissionYear),
+              approveTarget.appliedClass
+            ).admissionFee
           }
           language={language}
           busy={approveBusy}

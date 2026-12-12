@@ -17,6 +17,7 @@ export interface ParsedSchoolBackup {
   version?: number;
   exportedAt?: string;
   schoolId?: string;
+  marksWipeVersion?: string;
   settings?: Record<string, unknown>;
   users?: Array<Record<string, unknown>>;
   students?: Array<Record<string, unknown>>;

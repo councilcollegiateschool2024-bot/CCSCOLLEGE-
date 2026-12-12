@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Camera,
+  CheckCircle2,
+  Clock,
   Download,
   Eye,
   FileText,
@@ -8,21 +11,28 @@ import {
   ImagePlus,
   Loader2,
   MapPin,
+  Pencil,
   Phone,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import {
   createEmptyAddress,
   formatStructuredAddress,
   hasAddressData,
+  normalizeStructuredAddress,
 } from '../../lib/bdLocations';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
 import {
   ADMIN_APPROVAL_ALERT_MESSAGES,
+  buildStudentProfileEditDiff,
+  canClassTeacherEditClass,
   getAdminApprovalAlertMessage,
+  type AdminApprovalEditStudentProfilePayload,
 } from '../../lib/adminApproval';
 import { collectPersonNidDocuments, computePersonAttendanceStats } from '../../lib/performance';
 import { buildStudentQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrDownload';
@@ -30,7 +40,9 @@ import {
   compareRollAsc,
   extractEducationYear,
   formatTitleCaseName,
+  getEducationYearOptions,
   isImageFileCandidate,
+  isStudentEnrolledInYear,
   optimizeProfilePhotoFile,
   resolveClassFeeStructure,
 } from '../../lib/utils';
@@ -46,6 +58,7 @@ import {
 import { AddressFieldsGroup } from '../AddressFieldsGroup';
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
+import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 
 interface StudentsPageProps {
   initialClassFilter?: string | null;
@@ -58,9 +71,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 }) => {
   const {
     effectiveRole,
+    currentProfile,
     language,
     settings,
     students,
+    staff,
     attendance,
     leaves,
     adminApprovalRequests,
@@ -68,6 +83,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     updateStudent,
     addStudentExtraDue,
     submitAdminApprovalRequest,
+    approveAdminApprovalRequest,
+    rejectAdminApprovalRequest,
     pushToast,
     openEntityProfile,
   } = useSchool();
@@ -81,6 +98,21 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       ),
     [adminApprovalRequests]
   );
+
+  const pendingStudentEditRequests = useMemo(
+    () =>
+      adminApprovalRequests.filter(
+        (r) => r.type === 'EDIT_STUDENT_PROFILE' && r.status === 'PENDING'
+      ),
+    [adminApprovalRequests]
+  );
+
+  const pendingEditStudentIds = useMemo(
+    () => new Set(pendingStudentEditRequests.map((r) => r.targetId)),
+    [pendingStudentEditRequests]
+  );
+
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
 
   const [classFilter, setClassFilter] = useState<string>(
     initialClassFilter && CLASS_LIST.includes(initialClassFilter as (typeof CLASS_LIST)[number])
@@ -97,6 +129,20 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     }
   }, [initialClassFilter, initialClassNonce]);
 
+  const defaultYear = useMemo(
+    () => extractEducationYear(settings.academicSession) || '2026',
+    [settings.academicSession]
+  );
+  const yearOptions = useMemo(
+    () =>
+      getEducationYearOptions(
+        settings.academicSession,
+        settings.feeStructure,
+        students.map((s) => s.session || s.admissionYear)
+      ),
+    [settings.academicSession, settings.feeStructure, students]
+  );
+  const [yearFilter, setYearFilter] = useState<string>(defaultYear);
   const [searchText, setSearchText] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -117,7 +163,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     section: 'A',
     rollNumber: '',
     session: settings.academicSession,
+    hasOtherGuardian: false,
     guardianName: '',
+    guardianNameBn: '',
+    guardianRelation: '',
     phoneCode: '+880',
     phoneNumber: '',
     address: '',
@@ -140,10 +189,76 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     previousDueAmount: '',
     previousDueNote: '',
   });
+  const [guardianError, setGuardianError] = useState('');
 
-  const canEdit = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
+  const canAddStudent = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
+  const canDirectEdit = ['headteacher', 'admin'].includes(effectiveRole);
   const canDelete = effectiveRole === 'headteacher';
   const canManageCustomFee = ['headteacher', 'admin'].includes(effectiveRole);
+  const isTeacherApprovalEditMode = effectiveRole === 'teacher' && Boolean(editingId);
+
+  const canClassTeacherEditStudent = (stu: StudentRecord) =>
+    effectiveRole === 'teacher' &&
+    canClassTeacherEditClass(stu.className, currentProfile, staff, settings);
+
+  const openEditForm = (stu: StudentRecord) => {
+    const initialHasOther = detectHasOtherGuardian({
+      guardianType: stu.guardianType,
+      guardianName: stu.guardianName,
+      guardianNameBn: stu.guardianNameBn,
+      fatherName: stu.fatherName,
+    });
+    const normPresent = normalizeStructuredAddress(stu.presentAddress);
+    const sameAddr = Boolean(stu.sameAsPresentAddress);
+    const normPerm = sameAddr ? normPresent : normalizeStructuredAddress(stu.permanentAddress);
+    setEditingId(stu.id);
+    setForm({
+      fullName: stu.fullName || '',
+      fullNameBn: stu.fullNameBn || '',
+      fatherName: stu.fatherName || '',
+      fatherNameBn: stu.fatherNameBn || '',
+      motherName: stu.motherName || '',
+      motherNameBn: stu.motherNameBn || '',
+      className: stu.className || CLASS_LIST[0],
+      section: stu.section || 'A',
+      rollNumber: stu.rollNumber || '',
+      session: stu.session || defaultYear,
+      hasOtherGuardian: initialHasOther,
+      guardianName: initialHasOther ? stu.guardianName || '' : '',
+      guardianNameBn: initialHasOther ? stu.guardianNameBn || '' : '',
+      guardianRelation: initialHasOther ? stu.guardianRelation || '' : '',
+      phoneCode: stu.phoneCode || '+880',
+      phoneNumber: stu.phoneNumber || '',
+      address: stu.address || '',
+      presentAddress: normPresent,
+      permanentAddress: normPerm,
+      sameAsPresentAddress: sameAddr,
+      avatarUrl: stu.avatarUrl || '',
+      identityDocType: stu.identityDocType || 'birth_certificate',
+      identityDoc: stu.identityDoc || null,
+      fatherNidDoc: stu.fatherNidDoc || null,
+      motherNidDoc: stu.motherNidDoc || null,
+      nidDocuments: stu.nidDocuments || [],
+      bloodGroup: stu.bloodGroup || '',
+      dateOfBirth: stu.dateOfBirth || '',
+      gender: stu.gender || 'Male',
+      dafEnabled: stu.customAdmissionFee !== undefined && stu.customAdmissionFee !== null,
+      customAdmissionFee:
+        stu.customAdmissionFee !== undefined && stu.customAdmissionFee !== null
+          ? String(stu.customAdmissionFee)
+          : '',
+      dmfEnabled: stu.customMonthlyFee !== undefined && stu.customMonthlyFee !== null,
+      customMonthlyFee:
+        stu.customMonthlyFee !== undefined && stu.customMonthlyFee !== null
+          ? String(stu.customMonthlyFee)
+          : '',
+      previousDueAmount: '',
+      previousDueNote: '',
+    });
+    setGuardianError('');
+    setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const filteredStudents = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -153,6 +268,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     };
     return students
       .filter((s) => s.status !== 'left' && s.status !== 'alumni')
+      .filter((s) =>
+        yearFilter === 'All'
+          ? true
+          : isStudentEnrolledInYear(s, yearFilter, settings.academicSession)
+      )
       .filter((s) => (classFilter === 'All' ? true : s.className === classFilter))
       .filter((s) => {
         if (!q) return true;
@@ -176,7 +296,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           classOrder(a.className) - classOrder(b.className) ||
           compareRollAsc(a.rollNumber, b.rollNumber)
       );
-  }, [classFilter, searchText, students]);
+  }, [classFilter, searchText, settings.academicSession, students, yearFilter]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -192,8 +312,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
         : CLASS_LIST[0],
       section: 'A',
       rollNumber: '',
-      session: settings.academicSession,
+      session: yearFilter === 'All' ? defaultYear : yearFilter,
+      hasOtherGuardian: false,
       guardianName: '',
+      guardianNameBn: '',
+      guardianRelation: '',
       phoneCode: '+880',
       phoneNumber: '',
       address: '',
@@ -216,6 +339,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       previousDueAmount: '',
       previousDueNote: '',
     });
+    setGuardianError('');
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -267,12 +391,27 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setGuardianError('');
+    const normalizedFullName = formatTitleCaseName(form.fullName);
+    const normalizedFatherName = formatTitleCaseName(form.fatherName);
+    const normalizedMotherName = formatTitleCaseName(form.motherName);
+    const normalizedOtherGuardian = form.hasOtherGuardian
+      ? formatTitleCaseName(form.guardianName)
+      : '';
+    if (form.hasOtherGuardian && !normalizedOtherGuardian) {
+      const msg = "Please enter the Other Guardian's name";
+      setGuardianError(msg);
+      pushToast('error', msg);
+      return;
+    }
+
     setBusy(true);
     const resolvedPermanent = form.sameAsPresentAddress
       ? form.presentAddress
       : form.permanentAddress;
     const formattedAddress = formatStructuredAddress(form.presentAddress) || form.address;
     const {
+      hasOtherGuardian,
       dafEnabled,
       customAdmissionFee: customAdmRaw,
       dmfEnabled,
@@ -304,11 +443,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     const existingStudent = editingId ? students.find((x) => x.id === editingId) : null;
     const targetYr = extractEducationYear(form.session || settings.academicSession);
 
-    const normalizedFullName = formatTitleCaseName(restForm.fullName);
-    const normalizedFatherName = formatTitleCaseName(restForm.fatherName);
-    const normalizedMotherName = formatTitleCaseName(restForm.motherName);
-    const normalizedGuardianName =
-      formatTitleCaseName(form.guardianName) || normalizedFatherName;
+    const normalizedGuardianName = hasOtherGuardian
+      ? normalizedOtherGuardian
+      : normalizedFatherName || normalizedFullName;
 
     const initialExtraDues =
       !editingId && canManageCustomFee && parsedPreviousDue > 0
@@ -329,6 +466,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       fatherName: normalizedFatherName,
       motherName: normalizedMotherName,
       guardianName: normalizedGuardianName,
+      guardianNameBn: hasOtherGuardian ? form.guardianNameBn.trim() : '',
+      guardianType: (hasOtherGuardian ? 'other' : '') as '' | 'other',
+      guardianRelation: hasOtherGuardian ? form.guardianRelation.trim() : '',
       address: formattedAddress,
       presentAddress: hasAddressData(form.presentAddress) ? form.presentAddress : undefined,
       permanentAddress: hasAddressData(resolvedPermanent) ? resolvedPermanent : undefined,
@@ -347,13 +487,90 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     };
     try {
       if (editingId) {
-        await updateStudent(editingId, payload);
-        if (canManageCustomFee && parsedPreviousDue > 0) {
-          await addStudentExtraDue(editingId, {
-            amount: parsedPreviousDue,
-            note: cleanedPreviousDueNote,
-            educationYear: targetYr,
+        if (effectiveRole === 'teacher') {
+          if (!existingStudent || !canClassTeacherEditStudent(existingStudent)) {
+            throw new Error(
+              tx(
+                language,
+                'Only the assigned Class Teacher can submit profile edits for students in this class.',
+                'শুধুমাত্র নির্ধারিত শ্রেণি শিক্ষক তাঁর শ্রেণির শিক্ষার্থীদের প্রোফাইল পরিবর্তনের অনুরোধ পাঠাতে পারবেন।'
+              )
+            );
+          }
+          const proposedPatch: Partial<StudentRecord> = {
+            fullName: payload.fullName,
+            fullNameBn: payload.fullNameBn,
+            fatherName: payload.fatherName,
+            fatherNameBn: payload.fatherNameBn,
+            motherName: payload.motherName,
+            motherNameBn: payload.motherNameBn,
+            guardianName: payload.guardianName,
+            guardianNameBn: payload.guardianNameBn,
+            guardianType: payload.guardianType,
+            guardianRelation: payload.guardianRelation,
+            className: existingStudent.className,
+            section: payload.section,
+            rollNumber: payload.rollNumber,
+            session: payload.session,
+            phoneCode: payload.phoneCode,
+            phoneNumber: payload.phoneNumber,
+            address: payload.address,
+            presentAddress: payload.presentAddress,
+            permanentAddress: payload.permanentAddress,
+            sameAsPresentAddress: payload.sameAsPresentAddress,
+            avatarUrl: payload.avatarUrl,
+            identityDocType: payload.identityDocType,
+            identityDoc: payload.identityDoc,
+            fatherNidDoc: payload.fatherNidDoc,
+            motherNidDoc: payload.motherNidDoc,
+            nidDocuments: payload.nidDocuments,
+            bloodGroup: payload.bloodGroup,
+            dateOfBirth: payload.dateOfBirth,
+            gender: payload.gender,
+          };
+          const { changedFields, previousSnapshot, proposedPatch: cleanPatch } =
+            buildStudentProfileEditDiff(existingStudent, proposedPatch);
+          if (changedFields.length === 0) {
+            pushToast(
+              'info',
+              tx(language, 'No changes were made to this student profile.', 'প্রোফাইলে কোনো পরিবর্তন পাওয়া যায়নি।')
+            );
+            setBusy(false);
+            return;
+          }
+          const fieldSummary = changedFields
+            .slice(0, 4)
+            .map((c) => (language === 'bn' ? c.labelBn : c.label))
+            .join(', ');
+          const details =
+            language === 'bn'
+              ? `শিক্ষার্থী: ${existingStudent.fullNameBn || existingStudent.fullName} · ${localizeClassName(existingStudent.className, 'bn')} · রোল ${fmtDigits(existingStudent.rollNumber, 'bn')} — পরিবর্তিত তথ্য (${fmtDigits(changedFields.length, 'bn')}টি): ${fieldSummary}${changedFields.length > 4 ? '...' : ''}`
+              : `Student: ${existingStudent.fullName} · ${existingStudent.className} · Roll ${existingStudent.rollNumber} — ${changedFields.length} field(s) requested: ${fieldSummary}${changedFields.length > 4 ? '...' : ''}`;
+          await submitAdminApprovalRequest({
+            actionType: 'EDIT_STUDENT_PROFILE',
+            targetId: editingId,
+            details,
+            payload: {
+              kind: 'EDIT_STUDENT_PROFILE',
+              studentId: editingId,
+              studentName: existingStudent.fullName,
+              studentNameBn: existingStudent.fullNameBn,
+              className: existingStudent.className,
+              rollNumber: existingStudent.rollNumber,
+              previousSnapshot,
+              proposedPatch: cleanPatch,
+              changedFields,
+            },
           });
+        } else {
+          await updateStudent(editingId, payload);
+          if (canManageCustomFee && parsedPreviousDue > 0) {
+            await addStudentExtraDue(editingId, {
+              amount: parsedPreviousDue,
+              note: cleanedPreviousDueNote,
+              educationYear: targetYr,
+            });
+          }
         }
       } else {
         await addStudent({ ...payload, status: 'active' });
@@ -374,10 +591,146 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
+          {/* Headteacher Only: Pending Class Teacher Student Profile Edit Approvals */}
+          {effectiveRole === 'headteacher' && pendingStudentEditRequests.length > 0 && (
+            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-amber-300 overflow-hidden">
+              <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-amber-700 shrink-0" />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-amber-950">
+                      {tx(
+                        language,
+                        'Pending Student Profile Edit Approvals (Headteacher)',
+                        'শিক্ষার্থীর প্রোফাইল পরিবর্তন অনুমোদন অপেক্ষমাণ (প্রধান শিক্ষক)'
+                      )}
+                    </h3>
+                    <p className="text-[11px] text-amber-900">
+                      {tx(
+                        language,
+                        'Existing student profiles stay unchanged until you click Approve.',
+                        'আপনি অনুমোদন না করা পর্যন্ত শিক্ষার্থীর বর্তমান তথ্য অপরিবর্তিত থাকবে।'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 text-xs font-extrabold font-mono-num">
+                  {fmtDigits(pendingStudentEditRequests.length, language)}{' '}
+                  {tx(language, 'Pending', 'অপেক্ষমাণ')}
+                </span>
+              </div>
+              <div className="divide-y divide-[#E4E6EB]">
+                {pendingStudentEditRequests.map((req) => {
+                  const p =
+                    req.payload && req.payload.kind === 'EDIT_STUDENT_PROFILE'
+                      ? (req.payload as AdminApprovalEditStudentProfilePayload)
+                      : null;
+                  const isItemBusy = reviewBusyId === req.id;
+                  return (
+                    <div key={req.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div>
+                          <p className="text-sm font-extrabold text-[#050505]">
+                            {p ? `${p.studentNameBn || p.studentName}` : req.details}
+                            {p && (
+                              <span className="text-xs font-bold text-[#1877F2] ml-2">
+                                {localizeClassName(p.className, language)} ·{' '}
+                                {tx(language, 'Roll', 'রোল')}{' '}
+                                {fmtDigits(p.rollNumber || '-', language)}
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-[#65676B]">
+                            {tx(language, 'Requested by Class Teacher:', 'অনুরোধকারী শ্রেণি শিক্ষক:')}{' '}
+                            <span className="font-bold text-[#050505]">{req.requestedBy}</span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isItemBusy}
+                            onClick={async () => {
+                              setReviewBusyId(req.id);
+                              try {
+                                await rejectAdminApprovalRequest(req.id);
+                              } finally {
+                                setReviewBusyId(null);
+                              }
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5 text-[#65676B]" />
+                            {tx(language, 'Reject', 'বাতিল')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isItemBusy}
+                            onClick={async () => {
+                              setReviewBusyId(req.id);
+                              try {
+                                await approveAdminApprovalRequest(req.id);
+                              } finally {
+                                setReviewBusyId(null);
+                              }
+                            }}
+                            className="min-h-[36px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {isItemBusy
+                              ? tx(language, 'Applying...', 'প্রয়োগ হচ্ছে...')
+                              : tx(language, 'Approve & Apply', 'অনুমোদন ও প্রয়োগ করুন')}
+                          </button>
+                        </div>
+                      </div>
+                      {p && p.changedFields.length > 0 && (
+                        <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5 space-y-1.5">
+                          {p.changedFields.map((ch) => (
+                            <div
+                              key={ch.field}
+                              className="text-xs flex flex-wrap items-baseline gap-1.5"
+                            >
+                              <span className="font-bold text-[#050505]">
+                                {language === 'bn' ? ch.labelBn : ch.label}:
+                              </span>
+                              <span className="line-through text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
+                                {ch.before}
+                              </span>
+                              <span className="text-[#65676B] font-bold">→</span>
+                              <span className="font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                {ch.after}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Class Dropdown + Search + Add Bar */}
           <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-2.5">
             <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
-              <div className="w-full sm:w-52">
+              <div className="w-full sm:w-44">
+                <label className="block text-[11px] font-bold text-[#65676B] mb-1">
+                  {tx(language, 'Education Year / Session', 'শিক্ষাবর্ষ / সেশন')}
+                </label>
+                <select
+                  value={yearFilter}
+                  onChange={(e) => setYearFilter(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-amber-50 border border-amber-300 text-sm font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                >
+                  {yearOptions.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {fmtDigits(yr, language)}
+                    </option>
+                  ))}
+                  <option value="All">{tx(language, 'All Years', 'সকল শিক্ষাবর্ষ')}</option>
+                </select>
+              </div>
+              <div className="w-full sm:w-48">
                 <label className="block text-[11px] font-bold text-[#65676B] mb-1">
                   {tx(language, 'Select Class', 'শ্রেণি নির্বাচন করুন')}
                 </label>
@@ -407,7 +760,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
-              {canEdit && (
+              {canAddStudent && (
                 <button
                   type="button"
                   onClick={() => {
@@ -422,10 +775,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
               )}
             </div>
             <div className="flex items-center justify-between text-xs text-[#65676B]">
-              <span className="font-bold text-[#050505] inline-flex items-center gap-1.5">
+              <span className="font-bold text-[#050505] inline-flex items-center gap-1.5 flex-wrap">
                 <GraduationCap className="w-4 h-4 text-[#1877F2]" />
                 {localizeClassName(classFilter, language)} ·{' '}
-                {tx(language, 'Sorted by Roll Number', 'রোল ক্রমানুসারে সাজানো')} (
+                {yearFilter === 'All'
+                  ? tx(language, 'All Years', 'সকল শিক্ষাবর্ষ')
+                  : `${tx(language, 'Session', 'সেশন')} ${fmtDigits(yearFilter, language)}`}{' '}
+                · {tx(language, 'Sorted by Roll Number', 'রোল ক্রমানুসারে সাজানো')} (
                 {fmtDigits(filteredStudents.length, language)})
               </span>
               <span className="text-[11px]">
@@ -435,7 +791,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           </div>
 
           {/* Add/Edit Student Form */}
-          {showForm && canEdit && (
+          {showForm && (canAddStudent || isTeacherApprovalEditMode) && (
             <form
               onSubmit={handleSubmit}
               className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
@@ -457,6 +813,18 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   {tx(language, 'Cancel', 'বাতিল')}
                 </button>
               </div>
+              {isTeacherApprovalEditMode && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-950">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <p className="font-semibold leading-relaxed">
+                    {tx(
+                      language,
+                      `Class Teacher Edit Mode: Any additions, updates, or removals you submit will NOT apply immediately. A Pending Approval Request will be sent to Headteacher (${settings.headteacherName || 'Md. Sohel Rana'}), and the student profile remains unchanged until approved.`,
+                      `শ্রেণি শিক্ষক সম্পাদনা মোড: আপনার করা কোনো পরিবর্তন, সংযোজন বা মুছে ফেলা সরাসরি কার্যকর হবে না। এটি প্রধান শিক্ষক (${settings.headteacherNameBn || settings.headteacherName || 'মোঃ সোহেল রানা'})-এর অনুমোদনের জন্য পাঠানো হবে এবং অনুমোদনের আগে প্রোফাইল অপরিবর্তিত থাকবে।`
+                    )}
+                  </p>
+                </div>
+              )}
 
               {/* Optional Student Photo */}
               <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F7F8FA] border border-[#E4E6EB]">
@@ -525,11 +893,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(
-                      language,
-                      'Enter student name in Bangla',
-                      'বাংলায় শিক্ষার্থীর পূর্ণ নাম লিখুন'
-                    )}
                     value={form.fullNameBn}
                     onChange={(e) => setForm((p) => ({ ...p, fullNameBn: e.target.value }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -542,11 +905,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   <input
                     type="text"
                     required
-                    placeholder={tx(
-                      language,
-                      'Enter student name in English *',
-                      'ইংরেজিতে শিক্ষার্থীর পূর্ণ নাম লিখুন *'
-                    )}
                     value={form.fullName}
                     onChange={(e) =>
                       setForm((p) => ({
@@ -568,7 +926,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, "Father's Name in Bangla", 'বাংলায় পিতার নাম')}
                     value={form.fatherNameBn}
                     onChange={(e) => setForm((p) => ({ ...p, fatherNameBn: e.target.value }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -580,7 +937,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
                     value={form.fatherName}
                     onChange={(e) =>
                       setForm((p) => ({
@@ -592,13 +948,35 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
+                <OtherGuardianFields
+                  idPrefix="students-page-guardian"
+                  compact
+                  checked={form.hasOtherGuardian}
+                  onCheckedChange={(checked) => {
+                    setForm((p) => ({
+                      ...p,
+                      hasOtherGuardian: checked,
+                      ...(!checked ? { guardianName: '', guardianNameBn: '', guardianRelation: '' } : {}),
+                    }));
+                    if (!checked) setGuardianError('');
+                  }}
+                  guardianName={form.guardianName}
+                  onGuardianNameChange={(val) => {
+                    setForm((p) => ({ ...p, guardianName: val }));
+                    if (guardianError) setGuardianError('');
+                  }}
+                  guardianNameBn={form.guardianNameBn}
+                  onGuardianNameBnChange={(val) => setForm((p) => ({ ...p, guardianNameBn: val }))}
+                  guardianRelation={form.guardianRelation}
+                  onGuardianRelationChange={(val) => setForm((p) => ({ ...p, guardianRelation: val }))}
+                  error={guardianError}
+                />
                 <div>
                   <label className="block text-xs font-semibold text-[#65676B] mb-1">
                     {tx(language, "Mother's Name (in Bangla)", 'মাতার নাম (বাংলায়)')}
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, "Mother's Name in Bangla", 'বাংলায় মাতার নাম')}
                     value={form.motherNameBn}
                     onChange={(e) => setForm((p) => ({ ...p, motherNameBn: e.target.value }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -610,7 +988,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
                     value={form.motherName}
                     onChange={(e) =>
                       setForm((p) => ({
@@ -627,9 +1004,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     {tx(language, 'Class', 'শ্রেণি')}
                   </label>
                   <select
+                    disabled={isTeacherApprovalEditMode}
                     value={form.className}
                     onChange={(e) => setForm((p) => ({ ...p, className: e.target.value }))}
-                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold disabled:opacity-60"
                   >
                     {CLASS_LIST.map((c) => (
                       <option key={c} value={c}>
@@ -645,7 +1023,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   <input
                     type="text"
                     required
-                    placeholder={tx(language, 'Enter roll number *', 'রোল নম্বর লিখুন *')}
                     value={form.rollNumber}
                     onChange={(e) => setForm((p) => ({ ...p, rollNumber: e.target.value }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
@@ -657,28 +1034,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, 'e.g. A', 'যেমন: ক বা A')}
                     value={form.section}
                     onChange={(e) => setForm((p) => ({ ...p, section: e.target.value }))}
-                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                    {tx(language, 'Guardian Full Name *', 'অভিভাবকের পূর্ণ নাম *')}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder={tx(language, 'Guardian Full Name *', 'অভিভাবকের নাম লিখুন *')}
-                    value={form.guardianName}
-                    onChange={(e) =>
-                      setForm((p) => ({
-                        ...p,
-                        guardianName: formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }),
-                      }))
-                    }
-                    onBlur={() => setForm((p) => ({ ...p, guardianName: formatTitleCaseName(p.guardianName) }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
@@ -701,7 +1058,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     <input
                       type="tel"
                       required
-                      placeholder={tx(language, 'Mobile number *', 'মোবাইল নম্বর *')}
                       value={form.phoneNumber}
                       onChange={(e) => setForm((p) => ({ ...p, phoneNumber: e.target.value }))}
                       className="flex-1 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
@@ -714,7 +1070,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder={tx(language, 'e.g. O+', 'যেমন: O+')}
                     value={form.bloodGroup}
                     onChange={(e) => setForm((p) => ({ ...p, bloodGroup: e.target.value }))}
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -869,11 +1224,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                             type="number"
                             min={0}
                             max={1000000}
-                            placeholder={tx(
-                              language,
-                              `Default: ৳${clsFee.admissionFee}`,
-                              `ডিফল্ট: ৳${fmtDigits(clsFee.admissionFee, 'bn')}`
-                            )}
                             value={form.customAdmissionFee}
                             onChange={(e) =>
                               setForm((p) => ({ ...p, customAdmissionFee: e.target.value }))
@@ -906,11 +1256,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                             type="number"
                             min={0}
                             max={1000000}
-                            placeholder={tx(
-                              language,
-                              `Default: ৳${clsFee.monthlyFee}`,
-                              `ডিফল্ট: ৳${fmtDigits(clsFee.monthlyFee, 'bn')}`
-                            )}
                             value={form.customMonthlyFee}
                             onChange={(e) =>
                               setForm((p) => ({ ...p, customMonthlyFee: e.target.value }))
@@ -940,35 +1285,35 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="number"
-                          min={0}
-                          max={1000000}
-                          placeholder={tx(
-                            language,
-                            'Previous / Custom Due Fee (৳), e.g. 500',
-                            'পূর্ববর্তী / কাস্টম বকেয়া (৳), যেমন: 500'
-                          )}
-                          value={form.previousDueAmount}
-                          onChange={(e) =>
-                            setForm((p) => ({ ...p, previousDueAmount: e.target.value }))
-                          }
-                          className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm font-bold font-mono-num"
-                        />
-                        <input
-                          type="text"
-                          maxLength={160}
-                          placeholder={tx(
-                            language,
-                            'Reason / Note (e.g. Previous Year Due)',
-                            'কারণ / মন্তব্য (যেমন: পূর্ববর্তী বছরের বকেয়া)'
-                          )}
-                          value={form.previousDueNote}
-                          onChange={(e) =>
-                            setForm((p) => ({ ...p, previousDueNote: e.target.value }))
-                          }
-                          className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm"
-                        />
+                        <div>
+                          <label className="block text-[11px] font-semibold text-amber-900 mb-1">
+                            {tx(language, 'Amount (৳)', 'পরিমাণ (৳)')}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={1000000}
+                            value={form.previousDueAmount}
+                            onChange={(e) =>
+                              setForm((p) => ({ ...p, previousDueAmount: e.target.value }))
+                            }
+                            className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm font-bold font-mono-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-amber-900 mb-1">
+                            {tx(language, 'Reason / Note', 'কারণ / মন্তব্য')}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={form.previousDueNote}
+                            onChange={(e) =>
+                              setForm((p) => ({ ...p, previousDueNote: e.target.value }))
+                            }
+                            className="w-full h-9 px-3 rounded-lg bg-white border border-amber-300 text-sm"
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -982,9 +1327,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
               >
                 {busy
                   ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                  : editingId
-                    ? tx(language, 'Update Student', 'শিক্ষার্থী হালনাগাদ করুন')
-                    : tx(language, 'Save Student', 'শিক্ষার্থী সংরক্ষণ করুন')}
+                  : isTeacherApprovalEditMode
+                    ? tx(language, 'Submit for Headteacher Approval', 'প্রধান শিক্ষকের অনুমোদনের জন্য পাঠান')
+                    : editingId
+                      ? tx(language, 'Update Student', 'শিক্ষার্থী হালনাগাদ করুন')
+                      : tx(language, 'Save Student', 'শিক্ষার্থী সংরক্ষণ করুন')}
               </button>
             </form>
           )}
@@ -1058,6 +1405,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                                 {localizeClassName(GRADUATED_CLASS_LABEL, language)}
                               </span>
                             )}
+                            {pendingEditStudentIds.has(s.id) && (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {tx(language, 'Edit Pending Approval', 'এডিট অনুমোদন অপেক্ষমাণ')}
+                              </span>
+                            )}
                             {canManageCustomFee &&
                               s.customAdmissionFee !== undefined &&
                               s.customAdmissionFee !== null && (
@@ -1112,6 +1465,18 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                         className="flex items-center gap-2 flex-wrap"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {(canDirectEdit || canClassTeacherEditStudent(s)) && (
+                          <button
+                            type="button"
+                            onClick={() => openEditForm(s)}
+                            className="min-h-[36px] px-3 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            {effectiveRole === 'teacher'
+                              ? tx(language, 'Edit (Approval)', 'এডিট (অনুমোদন)')
+                              : tx(language, 'Edit', 'এডিট')}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEntityProfile({ kind: 'student', studentId: s.id })}

@@ -141,6 +141,22 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field] in ['nid', 'birth_certificate']);
     }
 
+    function isValidClassSubjectAssignment(item) {
+      return item is map
+        && item.keys().hasAll(['className', 'subjectName'])
+        && item.keys().hasOnly(['className', 'subjectName'])
+        && item.className is string && item.className.size() >= 1 && item.className.size() <= 40
+        && item.subjectName is string && item.subjectName.size() >= 1 && item.subjectName.size() <= 80;
+    }
+
+    function isValidOptionalClassSubjectAssignments(data, field) {
+      return !(field in data) || (
+        data[field] is list
+        && data[field].size() <= 40
+        && (data[field].size() == 0 || isValidClassSubjectAssignment(data[field][0]))
+      );
+    }
+
     // -------------------------------------------------------------------------
     // Validation Blueprints (Anti-Update-Gap Helpers)
     // -------------------------------------------------------------------------
@@ -149,9 +165,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
           'email', 'role', 'status', 'phoneCode', 'phoneNumber',
-          'normalizedPhone', 'designation', 'qualification', 'subjects', 'assignedClasses', 'bio',
+          'normalizedPhone', 'designation', 'qualification', 'subjects', 'assignedClasses', 'assignedClassSubjects', 'bio',
           'bloodGroup', 'dateOfBirth', 'gender', 'nidNumber', 'joiningDate',
-          'address', 'guardianName', 'studentClass', 'studentRoll',
+          'address', 'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation', 'studentClass', 'studentRoll',
           'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
           'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
           'academicCertificates', 'trainingCertificates',
@@ -166,8 +182,9 @@ service cloud.firestore {
         && data.schoolId == 'ccs_main'
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 10 && (data.subjects.size() == 0 || data.subjects[0] is string)))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 20 && (data.subjects.size() == 0 || data.subjects[0] is string)))
         && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 15 && (data.assignedClasses.size() == 0 || data.assignedClasses[0] is string)))
+        && isValidOptionalClassSubjectAssignments(data, 'assignedClassSubjects')
         && isValidOptionalString(data, 'fullNameBn', 160)
         && isValidOptionalString(data, 'fatherName', 120)
         && isValidOptionalString(data, 'fatherNameBn', 160)
@@ -186,6 +203,9 @@ service cloud.firestore {
         && isValidOptionalString(data, 'joiningDate', 24)
         && isValidOptionalString(data, 'address', 320)
         && isValidOptionalString(data, 'guardianName', 120)
+        && isValidOptionalString(data, 'guardianNameBn', 160)
+        && isValidOptionalString(data, 'guardianType', 24)
+        && isValidOptionalString(data, 'guardianRelation', 60)
         && isValidOptionalString(data, 'studentClass', 40)
         && isValidOptionalString(data, 'studentRoll', 30)
         && isValidOptionalAddress(data, 'presentAddress')
@@ -219,7 +239,8 @@ service cloud.firestore {
           'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
           'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
           'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-          'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
+          'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
+          'governmentHolidays', 'governmentHolidaysCustomizedYears', 'resultPublications', 'overtimeEnabled',
           'headteacherName', 'headteacherNameBn',
           'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
           'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure',
@@ -268,6 +289,9 @@ service cloud.firestore {
         && isValidOptionalString(data, 'attendanceCutoffTime', 10)
         && isValidOptionalBool(data, 'attendanceCutoffEnabled')
         && (!('schoolHolidays' in data) || (data.schoolHolidays is list && data.schoolHolidays.size() <= 120))
+        && (!('governmentHolidays' in data) || (data.governmentHolidays is list && data.governmentHolidays.size() <= 250))
+        && (!('governmentHolidaysCustomizedYears' in data) || (data.governmentHolidaysCustomizedYears is list && data.governmentHolidaysCustomizedYears.size() <= 20))
+        && (!('resultPublications' in data) || (data.resultPublications is list && data.resultPublications.size() <= 200))
         && isValidOptionalBool(data, 'overtimeEnabled')
         && isValidOptionalString(data, 'headteacherName', 120)
         && isValidOptionalString(data, 'headteacherNameBn', 120)
@@ -307,6 +331,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
           'className', 'section', 'rollNumber', 'session', 'guardianName',
+          'guardianNameBn', 'guardianType', 'guardianRelation',
+          'guardianPhoneCode', 'guardianPhoneNumber', 'guardianNormalizedPhone',
           'phoneCode', 'phoneNumber', 'normalizedPhone', 'address',
           'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
           'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
@@ -334,6 +360,12 @@ service cloud.firestore {
         && isValidOptionalString(data, 'motherNameBn', 160)
         && isValidOptionalString(data, 'section', 20)
         && isValidOptionalString(data, 'session', 32)
+        && isValidOptionalString(data, 'guardianNameBn', 160)
+        && isValidOptionalString(data, 'guardianType', 24)
+        && isValidOptionalString(data, 'guardianRelation', 60)
+        && isValidOptionalString(data, 'guardianPhoneCode', 10)
+        && isValidOptionalString(data, 'guardianPhoneNumber', 24)
+        && isValidOptionalString(data, 'guardianNormalizedPhone', 32)
         && isValidOptionalString(data, 'phoneCode', 10)
         && isValidOptionalString(data, 'phoneNumber', 24)
         && isValidOptionalString(data, 'address', 320)
@@ -372,8 +404,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
+          'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
           'roleType', 'designation', 'qualification', 'subjects',
-          'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
+          'assignedClasses', 'assignedClassSubjects', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
           'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
           'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
           'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
@@ -389,13 +422,18 @@ service cloud.firestore {
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 10 && (data.subjects.size() == 0 || data.subjects[0] is string)))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 20 && (data.subjects.size() == 0 || data.subjects[0] is string)))
         && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 15 && (data.assignedClasses.size() == 0 || data.assignedClasses[0] is string)))
+        && isValidOptionalClassSubjectAssignments(data, 'assignedClassSubjects')
         && isValidOptionalString(data, 'fullNameBn', 160)
         && isValidOptionalString(data, 'fatherName', 120)
         && isValidOptionalString(data, 'fatherNameBn', 160)
         && isValidOptionalString(data, 'motherName', 120)
         && isValidOptionalString(data, 'motherNameBn', 160)
+        && isValidOptionalString(data, 'guardianName', 120)
+        && isValidOptionalString(data, 'guardianNameBn', 160)
+        && isValidOptionalString(data, 'guardianType', 24)
+        && isValidOptionalString(data, 'guardianRelation', 60)
         && isValidOptionalString(data, 'qualification', 160)
         && isValidOptionalString(data, 'bio', 500)
         && isValidOptionalString(data, 'bloodGroup', 10)
@@ -495,7 +533,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'applicantName', 'applicantNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
           'birthCertificateNo', 'fatherNidNo', 'motherNidNo', 'studentPhotoUrl',
-          'appliedClass', 'guardianName', 'guardianType', 'guardianRelation',
+          'appliedClass', 'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
           'guardianPhoneCode', 'guardianPhoneNumber', 'guardianNormalizedPhone',
           'phoneCode', 'phoneNumber', 'normalizedPhone',
           'previousSchool', 'previousClass', 'previousRoll', 'dateOfBirth', 'gender', 'address',
@@ -1010,8 +1048,8 @@ service cloud.firestore {
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
               'email', 'bloodGroup', 'dateOfBirth', 'gender', 'nidNumber', 'joiningDate', 'address',
               'phoneCode', 'phoneNumber', 'normalizedPhone', 'designation',
-              'qualification', 'subjects', 'assignedClasses', 'bio',
-              'guardianName',
+              'qualification', 'subjects', 'assignedClasses', 'assignedClassSubjects', 'bio',
+              'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
               'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
               'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
               'academicCertificates', 'trainingCertificates',
@@ -1026,7 +1064,7 @@ service cloud.firestore {
             && incoming().get('studentRoll', '') == existing().get('studentRoll', '')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
-              'guardianName', 'email', 'bloodGroup', 'dateOfBirth', 'gender', 'bio', 'address',
+              'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation', 'email', 'bloodGroup', 'dateOfBirth', 'gender', 'bio', 'address',
               'phoneCode', 'phoneNumber', 'normalizedPhone',
               'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
               'avatarUrl', 'updatedAt'
@@ -1041,8 +1079,8 @@ service cloud.firestore {
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
               'email', 'bloodGroup', 'dateOfBirth', 'gender', 'nidNumber', 'joiningDate', 'address',
               'role', 'status', 'phoneCode', 'phoneNumber', 'normalizedPhone',
-              'designation', 'qualification', 'subjects', 'assignedClasses', 'bio',
-              'guardianName', 'studentClass', 'studentRoll',
+              'designation', 'qualification', 'subjects', 'assignedClasses', 'assignedClassSubjects', 'bio',
+              'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation', 'studentClass', 'studentRoll',
               'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
               'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
               'academicCertificates', 'trainingCertificates',
@@ -1081,7 +1119,8 @@ service cloud.firestore {
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
             'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
-            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays', 'overtimeEnabled',
+            'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
+            'governmentHolidays', 'governmentHolidaysCustomizedYears', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',
             'headteacherSignature', 'smsProvider', 'smsSenderId', 'smsApiUrl',
             'smsAutoAttendance', 'smsAutoFees', 'smsAutoNotice', 'markSystem', 'feeStructure',
@@ -1090,6 +1129,10 @@ service cloud.firestore {
           // Action 2: Assistant Teachers, Headteacher & Admin configure Exam Total Mark & Pass Mark settings
           (isTeacherOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
             'markSystem', 'updatedBy', 'updatedAt'
+          ])) ||
+          // Action 3: STRICTLY Headteacher ONLY schedules, publishes, or unpublishes Exam Results
+          (isHeadteacher() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'resultPublications', 'updatedBy', 'updatedAt'
           ]))
         );
       allow delete: if false;
@@ -1119,6 +1162,7 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
             'className', 'section', 'rollNumber', 'session', 'guardianName',
+            'guardianNameBn', 'guardianType', 'guardianRelation',
             'phoneCode', 'phoneNumber', 'normalizedPhone', 'address',
             'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
             'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
@@ -1127,15 +1171,6 @@ service cloud.firestore {
             'dafEnabled', 'customAdmissionFee', 'dmfEnabled', 'customMonthlyFee',
             'monthlyDiscountType', 'monthlyDiscountValue', 'monthlyDiscountNote', 'includeAdmissionFee',
             'extraDues', 'qrCodeValue', 'updatedAt'
-          ])) ||
-          (isTeacherOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
-            'className', 'section', 'rollNumber', 'session', 'guardianName',
-            'phoneCode', 'phoneNumber', 'normalizedPhone', 'address',
-            'presentAddress', 'permanentAddress', 'sameAsPresentAddress', 'avatarUrl',
-            'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
-            'bloodGroup', 'dateOfBirth', 'gender', 'status', 'admissionType', 'admissionYear',
-            'includeAdmissionFee', 'qrCodeValue', 'updatedAt'
           ])) ||
           (isAccountant() && incoming().diff(existing()).affectedKeys().hasOnly([
             'extraDues', 'updatedAt'
@@ -1182,8 +1217,9 @@ service cloud.firestore {
         && (
           (isHeadteacher() && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
+            'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
             'roleType', 'designation', 'qualification', 'subjects',
-            'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
+            'assignedClasses', 'assignedClassSubjects', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
             'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
             'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
             'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
@@ -1192,11 +1228,13 @@ service cloud.firestore {
           ])) ||
           (isStrictAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
+            'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
             'roleType', 'designation', 'qualification', 'subjects',
-            'assignedClasses', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
+            'assignedClasses', 'assignedClassSubjects', 'bio', 'bloodGroup', 'nidNumber', 'avatarUrl', 'signatureDataUrl',
             'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
             'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
             'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'joiningDate',
+            'resignationDate', 'resignationReason',
             'status', 'qrCodeValue', 'updatedAt'
           ])) ||
           (isStaffOrAbove()
@@ -1206,7 +1244,8 @@ service cloud.firestore {
                 && existing().normalizedPhone == getUserDoc().data.get('normalizedPhone', '')))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
-              'designation', 'qualification', 'subjects', 'assignedClasses', 'bio', 'bloodGroup',
+              'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
+              'designation', 'qualification', 'subjects', 'assignedClasses', 'assignedClassSubjects', 'bio', 'bloodGroup',
               'nidNumber', 'joiningDate', 'avatarUrl', 'signatureDataUrl',
               'address', 'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
               'identityDocType', 'identityDoc', 'nidDocuments', 'academicCertificates', 'trainingCertificates',
@@ -1327,11 +1366,12 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'applicantName', 'applicantNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
               'birthCertificateNo', 'fatherNidNo', 'motherNidNo', 'studentPhotoUrl',
-              'appliedClass', 'guardianName', 'guardianType', 'guardianRelation',
+              'appliedClass', 'admissionYear', 'guardianName', 'guardianType', 'guardianRelation',
               'guardianPhoneCode', 'guardianPhoneNumber', 'guardianNormalizedPhone',
               'phoneCode', 'phoneNumber', 'normalizedPhone',
               'previousSchool', 'previousClass', 'previousRoll', 'dateOfBirth', 'gender', 'address',
               'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
+              'admissionFeeAmount', 'admissionFeePaidAmount', 'admissionFeeStatus',
               'verificationStatus', 'verificationMismatches', 'verificationSummary',
               'verificationResolvedAt', 'verificationResolvedBy', 'updatedAt'
             ])) ||
@@ -1342,7 +1382,7 @@ service cloud.firestore {
               (incoming().get('approvalOverrideReason', '') is string && incoming().get('approvalOverrideReason', '').size() >= 3)
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'reviewedBy',
+              'status', 'reviewedBy', 'admissionYear',
               'admissionFeeAmount', 'admissionFeeDiscount', 'admissionFeeStatus',
               'admissionFeePaidAmount', 'admissionFeePaymentMethod', 'admissionFeeReceiptNo',
               'approvalOverrideReason', 'approvalOverrideBy', 'approvalOverrideAt',
@@ -1400,22 +1440,10 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(resultId) && isAdmin();
     }
 
-    // 10. Fees & Receipts (STRICTLY HEADTEACHER COLLECT/EDIT/DELETE; ADMIN READ-ONLY; HIDDEN FROM TEACHER/STAFF; STUDENT OWN ONLY)
+    // 10. Fees & Receipts (STRICTLY ADMIN & HEADTEACHER ONLY — HIDDEN FROM TEACHER, STAFF, ACCOUNTANT & STUDENT/GUARDIAN)
     match /fees/{feeId} {
-      allow get: if isVerified() && isValidId(feeId) && (
-        isAdmin() ||
-        (isApprovedUser() && userDoc().role == 'accountant') ||
-        (isApprovedUser() && userDoc().role == 'student'
-          && existing().get('studentOwnerPhone', '') != ''
-          && existing().get('studentOwnerPhone', '') == userDoc().get('normalizedPhone', '__none__'))
-      );
-      allow list: if isVerified() && resource.data.schoolId == 'ccs_main' && (
-        isAdmin() ||
-        (isApprovedUser() && userDoc().role == 'accountant') ||
-        (isApprovedUser() && userDoc().role == 'student'
-          && resource.data.get('studentOwnerPhone', '') != ''
-          && resource.data.get('studentOwnerPhone', '') == userDoc().get('normalizedPhone', '__none__'))
-      );
+      allow get: if isVerified() && isValidId(feeId) && isAdmin();
+      allow list: if isVerified() && resource.data.schoolId == 'ccs_main' && isAdmin();
       allow create: if isVerified()
         && isValidId(feeId)
         && isValidFeeReceipt(incoming())
@@ -1697,26 +1725,14 @@ service cloud.firestore {
         && (isAdmin() || (existing().createdBy == request.auth.uid && existing().status == 'draft'));
     }
 
-    // 18. Teacher & Staff Monthly Salary, Due & Advance Ledger (Admin/Headteacher full control; Teachers read own only)
+    // 18. Teacher & Staff Monthly Salary, Due & Advance Ledger (STRICTLY ADMIN & HEADTEACHER ONLY)
     match /teacherSalaries/{salaryId} {
       allow get: if isVerified()
         && isValidId(salaryId)
-        && (
-          isAdmin() ||
-          (isStaffOrAbove() && (
-            existing().get('staffUserId', '') == request.auth.uid ||
-            (userDoc().get('normalizedPhone', '') != '' && existing().get('staffNormalizedPhone', '') == userDoc().get('normalizedPhone', ''))
-          ))
-        );
+        && isAdmin();
       allow list: if isVerified()
         && resource.data.schoolId == 'ccs_main'
-        && (
-          isAdmin() ||
-          (isStaffOrAbove() && (
-            resource.data.get('staffUserId', '') == request.auth.uid ||
-            (userDoc().get('normalizedPhone', '') != '' && resource.data.get('staffNormalizedPhone', '') == userDoc().get('normalizedPhone', ''))
-          ))
-        );
+        && isAdmin();
       allow create: if isVerified()
         && isValidId(salaryId)
         && isValidTeacherSalary(incoming())
@@ -1735,14 +1751,14 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(salaryId) && isStrictAdmin();
     }
 
-    // 19. Economic Account School Expenses (Teacher Salary, Voucher, School Rent)
+    // 19. Economic Account School Expenses (STRICTLY ADMIN & HEADTEACHER ONLY)
     match /schoolExpenses/{expenseId} {
       allow get: if isVerified()
         && isValidId(expenseId)
-        && (isAdmin() || isAccountant());
+        && isAdmin();
       allow list: if isVerified()
         && resource.data.schoolId == 'ccs_main'
-        && (isAdmin() || isAccountant());
+        && isAdmin();
       allow create: if isVerified()
         && isValidId(expenseId)
         && isValidSchoolExpense(incoming())
@@ -1751,7 +1767,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (incoming().category == 'teacher_salary' && isHeadteacher()) ||
-          (incoming().category != 'teacher_salary' && (isAdmin() || isAccountant()))
+          (incoming().category != 'teacher_salary' && isAdmin())
         );
       allow update: if isVerified()
         && isValidId(expenseId)
@@ -1765,9 +1781,50 @@ service cloud.firestore {
         ])
         && (
           (incoming().category == 'teacher_salary' && isHeadteacher()) ||
-          (incoming().category != 'teacher_salary' && existing().category != 'teacher_salary' && (isAdmin() || isAccountant()))
+          (incoming().category != 'teacher_salary' && existing().category != 'teacher_salary' && isAdmin())
         );
       allow delete: if isVerified() && isValidId(expenseId) && isStrictAdmin();
+    }
+
+    // 20. Pending Approval Requests (Class Teacher Student Edit Requests -> Headteacher Approval; Admin Governance Approvals)
+    match /adminApprovalRequests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (
+        isAdmin() || existing().requestedByUid == request.auth.uid
+      );
+      allow list: if isVerified() && resource.data.schoolId == 'ccs_main' && (
+        isAdmin() || resource.data.requestedByUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && incoming().keys().hasAll(['type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'status', 'schoolId', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'requestedByRole',
+          'status', 'isRead', 'reviewedBy', 'reviewedAt', 'payload', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().schoolId == 'ccs_main'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().type == 'EDIT_STUDENT_PROFILE' && isTeacherOrAbove()) ||
+          (incoming().type != 'EDIT_STUDENT_PROFILE' && isAdmin())
+        );
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && incoming().requestedByUid == existing().requestedByUid
+        && incoming().type == existing().type
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isRead', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+        && (
+          (existing().type == 'EDIT_STUDENT_PROFILE' && isHeadteacher()) ||
+          (existing().type in ['EDIT_FEE_RECEIPT', 'DELETE_FEE_RECEIPT', 'DELETE_STUDENT', 'DELETE_TEACHER', 'DELETE_SCHOOL_EXPENSE'] && isStrictAdmin()) ||
+          (existing().type == 'FEE_COLLECTION' && isAdmin())
+        );
+      allow delete: if isVerified() && isValidId(requestId) && isStrictAdmin();
     }
   }
 }
