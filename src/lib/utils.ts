@@ -2206,6 +2206,8 @@ export interface PresentMonthFeeStatus {
 
 export interface StudentFeeSummary {
   educationYear: string;
+  isManualDueOnlyYear: boolean;
+  carriedForward2026Due: number;
   monthlyRate: number;
   classDefaultMonthlyFee: number;
   applicableMonthlyFee: number;
@@ -2235,7 +2237,7 @@ export interface StudentFeeSummary {
   accruedPayable: number;
   accruedDueAmount: number;
   advanceAmount: number;
-  balanceStatus: 'due' | 'paid' | 'advance' | 'not_set';
+  balanceStatus: 'due' | 'paid' | 'advance' | 'not_set' | 'no_due_added';
   totalPaid: number;
   totalDue: number;
   remainingYearlyBalance: number;
@@ -2737,18 +2739,22 @@ export function calculateStudentFeeSummary(
 
   const isPastYear = eduYearNum < currentCalYear;
   const isCurrentYear = eduYearNum === currentCalYear;
-  // Full Academic Year cumulative window: January (1) through December (12),
-  // or frozen at leaving month for Left School students, or 0 for years prior to enrollment.
+  // Academic Year Rule:
+  // - Year 2026 (and earlier): Manual Added Due Only — NO automatic monthly tuition accrual.
+  // - Year 2027 onward: Automatic Monthly Fee through December (Jan–Dec = up to 12 months × rate)
+  //   plus applicable Exam/Session/Admission fees and carried-forward unpaid 2026 Due balance.
+  const isManualDueOnlyYear = eduYearNum <= 2026;
   const startMonthIndex = 1;
-  const endMonthIndex = isBeforeEnrollmentYear
-    ? 0
-    : isFrozenByLeft
-      ? eduYearNum < frozenLeftYear
-        ? 12
-        : eduYearNum === frozenLeftYear
-          ? frozenLeftMonth
-          : 0
-      : 12;
+  const endMonthIndex =
+    isManualDueOnlyYear || isBeforeEnrollmentYear
+      ? 0
+      : isFrozenByLeft
+        ? eduYearNum < frozenLeftYear
+          ? 12
+          : eduYearNum === frozenLeftYear
+            ? frozenLeftMonth
+            : 0
+        : 12;
   const billableMonthsInYear =
     endMonthIndex >= startMonthIndex ? endMonthIndex - startMonthIndex + 1 : 0;
   const elapsedMonths = billableMonthsInYear;
@@ -2760,18 +2766,20 @@ export function calculateStudentFeeSummary(
         ? 12
         : 1;
   const isAfterLeftYear = isFrozenByLeft && eduYearNum > frozenLeftYear;
-  const isNonBillableYear = isAfterLeftYear || isBeforeEnrollmentYear;
+  const isNonBillableYear = isManualDueOnlyYear || isAfterLeftYear || isBeforeEnrollmentYear;
 
   const classFeeStructure = resolveClassFeeStructure(settings, educationYear, student.className);
   const {
-    classDefault,
-    applicable: applicableMonthlyFee,
+    classDefault: rawClassDefault,
+    applicable: rawApplicableMonthlyFee,
     hasCustom: hasCustomMonthlyFee,
     discountType: monthlyDiscountType,
     discountValue: monthlyDiscountValue,
     discountAmount: monthlyDiscountAmount,
     discountNote: monthlyDiscountNote,
   } = getApplicableMonthlyFee(student, settings, educationYear);
+  const classDefault = isManualDueOnlyYear ? 0 : rawClassDefault;
+  const applicableMonthlyFee = isManualDueOnlyYear ? 0 : rawApplicableMonthlyFee;
 
   const studentReceipts = allFees.filter(
     (f) => f.studentId === student.id && matchesEducationYearForReceipt(f, educationYear, activeYear)
@@ -2891,9 +2899,10 @@ export function calculateStudentFeeSummary(
   const includeAdmissionFee = isNewAdmission;
   const admissionFeeApplied = isNewAdmission ? applicableAdmissionFee : 0;
 
-  // Build 12-month ledger (January through December; months before enrollment year or after a Left student's leaving month have payable = 0)
+  // Build 12-month ledger (January through December; 2026 manual-due-only year, pre-enrollment years, or months after Left Date have payable = 0)
   const monthlyLedger: MonthFeeRow[] = CALENDAR_MONTHS.map((m) => {
     const isMonthFrozen =
+      isManualDueOnlyYear ||
       isBeforeEnrollmentYear ||
       m.index < startMonthIndex ||
       (isFrozenByLeft && m.index > endMonthIndex);
@@ -3085,7 +3094,7 @@ export function calculateStudentFeeSummary(
     });
   }
 
-  // Manual Previous / Extra Due Fee items added by Admin / Headteacher / Accountant
+  // Manual Previous / Extra Due Fee items added by Headteacher
   const matchingExtraDues = (Array.isArray(student.extraDues) ? student.extraDues : []).filter((d) => {
     if (!d || typeof d !== 'object') return false;
     const amt = Math.max(0, Math.round(Number(d.amount) || 0));
@@ -3094,7 +3103,8 @@ export function calculateStudentFeeSummary(
     return extractEducationYear(d.educationYear) === educationYear;
   });
 
-  let remainingExtraPaidPool = paidExtraDuesPool;
+  // In 2026 (Manual Added Due Only year), ALL 2026 receipts settle the 2026 manually added due balance.
+  let remainingExtraPaidPool = isManualDueOnlyYear ? totalPaid : paidExtraDuesPool;
   const extraDueRows: StudentExtraDueRow[] = matchingExtraDues.map((d) => {
     const amount = Math.max(0, Math.round(Number(d.amount) || 0));
     const paid = Math.min(amount, remainingExtraPaidPool);
@@ -3118,6 +3128,43 @@ export function calculateStudentFeeSummary(
   const extraDuesPaid = extraDueRows.reduce((s, r) => s + r.paid, 0);
   const extraDuesDue = extraDueRows.reduce((s, r) => s + r.due, 0);
 
+  // Starting in 2027, automatically carry forward any unpaid 2026 manually added due balance
+  const carriedForward2026Due = (() => {
+    if (eduYearNum !== 2027) return 0;
+    const dues2026 = (Array.isArray(student.extraDues) ? student.extraDues : [])
+      .filter((d) => {
+        if (!d || typeof d !== 'object') return false;
+        const amt = Math.max(0, Math.round(Number(d.amount) || 0));
+        if (amt <= 0) return false;
+        return d.educationYear ? extractEducationYear(d.educationYear) === '2026' : false;
+      })
+      .reduce((sum, d) => sum + Math.max(0, Math.round(Number(d.amount) || 0)), 0);
+    if (dues2026 <= 0) return 0;
+    const paid2026 = allFees
+      .filter(
+        (f) => f.studentId === student.id && matchesEducationYearForReceipt(f, '2026', activeYear)
+      )
+      .reduce((sum, f) => sum + Math.max(0, Number(f.amount) || 0), 0);
+    return Math.max(0, dues2026 - paid2026);
+  })();
+
+  if (carriedForward2026Due > 0) {
+    const paidTowardsCarry = Math.min(carriedForward2026Due, remainingExtraPaidPool);
+    remainingExtraPaidPool = Math.max(0, remainingExtraPaidPool - paidTowardsCarry);
+    const carryDueRemaining = Math.max(0, carriedForward2026Due - paidTowardsCarry);
+    if (carryDueRemaining > 0) {
+      previousDueItems.push({
+        id: 'carried-forward-2026-due',
+        category: 'extra_due',
+        labelEn: 'Carried-Forward 2026 Due Balance',
+        labelBn: '২০২৬ সালের বকেয়া জের',
+        payable: carriedForward2026Due,
+        paid: paidTowardsCarry,
+        due: carryDueRemaining,
+      });
+    }
+  }
+
   for (const exDue of extraDueRows) {
     if (exDue.due > 0) {
       previousDueItems.push({
@@ -3134,8 +3181,9 @@ export function calculateStudentFeeSummary(
 
   const previousDuesTotal = previousDueItems.reduce((sum, item) => sum + item.due, 0);
 
-  // Full Education Year Total (for Left students, freezes monthly tuition and future exams/fees after Leaving Date;
-  // for years earlier than student's enrolled Education Year, billable fees are strictly 0)
+  // Full Education Year Total:
+  // - 2026 (Manual Added Due Only): strictly equals manually added due entries for 2026 (zero automatic monthly/exam/session/admission).
+  // - 2027 onward: January–December monthly tuition + applicable exams, session, admission, others, added dues & carried-forward 2026 due.
   const effectiveExamTotal = isNonBillableYear
     ? 0
     : EXAM_FEE_OPTIONS.reduce((sum, ex) => {
@@ -3145,35 +3193,57 @@ export function calculateStudentFeeSummary(
   const effectiveSessionFee = isNonBillableYear ? 0 : classFeeStructure.sessionFee;
   const effectiveOthersFee = isNonBillableYear ? 0 : classFeeStructure.othersFee;
 
-  const yearlyTotal =
-    admissionFeeApplied +
-    billableMonthsInYear * applicableMonthlyFee +
-    effectiveExamTotal +
-    effectiveSessionFee +
-    effectiveOthersFee +
-    extraDuesTotal;
+  const yearlyTotal = isManualDueOnlyYear
+    ? extraDuesTotal
+    : admissionFeeApplied +
+      billableMonthsInYear * applicableMonthlyFee +
+      effectiveExamTotal +
+      effectiveSessionFee +
+      effectiveOthersFee +
+      extraDuesTotal +
+      carriedForward2026Due;
 
   const remainingYearlyBalance = Math.max(0, yearlyTotal - totalPaid);
 
-  // Full Education Year Cumulative Payable Through December (January to December)
-  // Monthly Tuition (up to 12 months × rate) + applicable Admission, Exam, Session, Others & Extra Dues
-  const accruedMonthlyPayable = billableMonthsInYear * applicableMonthlyFee;
-  const accruedExamPayable = effectiveExamTotal;
-  const accruedOneTimePayable =
-    (includeAdmissionFee ? admissionFeeApplied : 0) +
-    effectiveSessionFee +
-    effectiveOthersFee +
-    extraDuesTotal;
+  const accruedMonthlyPayable = isManualDueOnlyYear ? 0 : billableMonthsInYear * applicableMonthlyFee;
+  const accruedExamPayable = isManualDueOnlyYear ? 0 : effectiveExamTotal;
+  const accruedOneTimePayable = isManualDueOnlyYear
+    ? extraDuesTotal
+    : (includeAdmissionFee ? admissionFeeApplied : 0) +
+      effectiveSessionFee +
+      effectiveOthersFee +
+      extraDuesTotal +
+      carriedForward2026Due;
   const accruedPayable = accruedMonthlyPayable + accruedExamPayable + accruedOneTimePayable;
   const accruedDueAmount = Math.max(0, accruedPayable - totalPaid);
   const advanceAmount = Math.max(0, totalPaid - accruedPayable);
-  const isMonthlyFeeConfigured = applicableMonthlyFee > 0;
-  const isFeeConfigured = isMonthlyFeeConfigured || accruedPayable > 0;
+  const isMonthlyFeeConfigured = !isManualDueOnlyYear && applicableMonthlyFee > 0;
+  const isFeeConfigured = isManualDueOnlyYear
+    ? accruedPayable > 0
+    : isMonthlyFeeConfigured || accruedPayable > 0;
 
-  // Strict 4-state balance status:
-  // Never display 'paid' when Total Payable === 0 and no monthly fee rate is configured.
-  const balanceStatus: 'due' | 'paid' | 'advance' | 'not_set' =
-    accruedPayable === 0 && !isMonthlyFeeConfigured
+  // Strict Academic-Year Balance Status:
+  // - 2026 (Manual Added Due Only):
+  //     Added Dues === 0 && Total Paid === 0 -> 'no_due_added' ("No Due Added", gray)
+  //     Added Dues > Total Paid             -> 'due' ("Due: ৳X", red)
+  //     Total Paid > Added Dues             -> 'advance' ("Advance: ৳X", blue)
+  //     Added Dues > 0 && Paid === Added    -> 'paid' ("Paid (Clear)", green)
+  // - 2027+ (Automatic Monthly Fee Through December):
+  //     Unconfigured rate & Payable === 0   -> 'not_set' ("Fee Not Added", amber/gray)
+  //     Payable > Total Paid                -> 'due' ("Due: ৳X", red)
+  //     Total Paid > Payable                -> 'advance' ("Advance: ৳X", blue)
+  //     Payable > 0 && Paid === Payable     -> 'paid' ("Paid (Clear)", green)
+  const balanceStatus: StudentFeeSummary['balanceStatus'] = isManualDueOnlyYear
+    ? accruedPayable === 0
+      ? totalPaid > 0
+        ? 'advance'
+        : 'no_due_added'
+      : totalPaid < accruedPayable
+        ? 'due'
+        : totalPaid > accruedPayable
+          ? 'advance'
+          : 'paid'
+    : accruedPayable === 0 && !isMonthlyFeeConfigured
       ? totalPaid > 0
         ? 'advance'
         : 'not_set'
@@ -3254,6 +3324,8 @@ export function calculateStudentFeeSummary(
 
   return {
     educationYear,
+    isManualDueOnlyYear,
+    carriedForward2026Due,
     monthlyRate: applicableMonthlyFee,
     classDefaultMonthlyFee: classDefault,
     applicableMonthlyFee,

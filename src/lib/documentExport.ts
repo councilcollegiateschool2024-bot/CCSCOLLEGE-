@@ -1844,34 +1844,42 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
               Math.round(receipt.advanceAmount || 0).toLocaleString(),
               language
             )}`
-          : receipt.balanceStatus === 'not_set'
-            ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${language === 'bn' ? 'ফি যুক্ত করা হয়নি (Fee Not Added)' : 'Fee Not Added / Pending Setup'}`
-            : `${language === 'bn' ? 'ডিসেম্বর পর্যন্ত হিসাব স্থিতি:' : 'Balance Status (Up to Dec):'} Paid (Clear)`;
+          : receipt.balanceStatus === 'no_due_added'
+            ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${language === 'bn' ? 'কোনো বকেয়া যুক্ত নেই (No Due Added)' : 'No Due Added'}`
+            : receipt.balanceStatus === 'not_set'
+              ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${language === 'bn' ? 'ফি যুক্ত করা হয়নি (Fee Not Added)' : 'Fee Not Added / Pending Setup'}`
+              : `${language === 'bn' ? 'ডিসেম্বর পর্যন্ত হিসাব স্থিতি:' : 'Balance Status (Up to Dec):'} Paid (Clear)`;
 
     const stripBg =
       receipt.balanceStatus === 'due'
         ? '#FFF1F2'
         : receipt.balanceStatus === 'advance'
           ? '#EFF6FF'
-          : receipt.balanceStatus === 'not_set'
-            ? '#FFFBEB'
-            : '#ECFDF5';
+          : receipt.balanceStatus === 'no_due_added'
+            ? '#F1F5F9'
+            : receipt.balanceStatus === 'not_set'
+              ? '#FFFBEB'
+              : '#ECFDF5';
     const stripBorder =
       receipt.balanceStatus === 'due'
         ? '#FDA4AF'
         : receipt.balanceStatus === 'advance'
           ? '#93C5FD'
-          : receipt.balanceStatus === 'not_set'
-            ? '#FCD34D'
-            : '#6EE7B7';
+          : receipt.balanceStatus === 'no_due_added'
+            ? '#CBD5E1'
+            : receipt.balanceStatus === 'not_set'
+              ? '#FCD34D'
+              : '#6EE7B7';
     const stripColor =
       receipt.balanceStatus === 'due'
         ? '#BE123C'
         : receipt.balanceStatus === 'advance'
           ? '#1D4ED8'
-          : receipt.balanceStatus === 'not_set'
-            ? '#B45309'
-            : '#047857';
+          : receipt.balanceStatus === 'no_due_added'
+            ? '#475569'
+            : receipt.balanceStatus === 'not_set'
+              ? '#B45309'
+              : '#047857';
 
     ctx.fillStyle = stripBg;
     ctx.strokeStyle = stripBorder;

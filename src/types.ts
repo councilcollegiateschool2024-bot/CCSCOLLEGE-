@@ -901,7 +901,7 @@ export interface EconomicMoneyReceiptData {
   accruedPayable?: number;
   accruedDueAmount?: number;
   advanceAmount?: number;
-  balanceStatus?: 'due' | 'paid' | 'advance' | 'not_set';
+  balanceStatus?: 'due' | 'paid' | 'advance' | 'not_set' | 'no_due_added';
   elapsedMonths?: number;
   notes?: string;
   collectedByName: string;

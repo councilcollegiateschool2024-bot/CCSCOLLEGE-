@@ -1818,9 +1818,11 @@ export const EconomicAccountPage: React.FC = () => {
                               ? 'bg-rose-50 text-rose-700 border-rose-200'
                               : quickSummary.balanceStatus === 'advance'
                                 ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                : quickSummary.balanceStatus === 'not_set'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : quickSummary.balanceStatus === 'no_due_added'
+                                  ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                  : quickSummary.balanceStatus === 'not_set'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           }`}
                         >
                           {quickSummary.balanceStatus === 'due'
@@ -1833,9 +1835,11 @@ export const EconomicAccountPage: React.FC = () => {
                                   Math.round(quickSummary.advanceAmount).toLocaleString(),
                                   language
                                 )}`
-                              : quickSummary.balanceStatus === 'not_set'
-                                ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
-                                : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                              : quickSummary.balanceStatus === 'no_due_added'
+                                ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                : quickSummary.balanceStatus === 'not_set'
+                                  ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                                  : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
                         </span>
                       </button>
                     );
@@ -1883,19 +1887,27 @@ export const EconomicAccountPage: React.FC = () => {
                 </span>
               </div>
 
-              {/* Cumulative Student Fee Summary Through December (Monthly Rate, Total Payable Up to Dec, Total Paid, Remaining/Status) */}
+              {/* Academic-Year Student Fee Summary (2026: Manual Added Due Only | 2027+: Auto Monthly Through December) */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                 <div
                   className={`rounded-xl border p-3 text-center ${
-                    selectedStudentSummary.isMonthlyFeeConfigured
-                      ? 'bg-blue-50/70 border-blue-200'
-                      : 'bg-amber-50/80 border-amber-200'
+                    selectedStudentSummary.isManualDueOnlyYear
+                      ? 'bg-slate-50 border-slate-200'
+                      : selectedStudentSummary.isMonthlyFeeConfigured
+                        ? 'bg-blue-50/70 border-blue-200'
+                        : 'bg-amber-50/80 border-amber-200'
                   }`}
                 >
                   <p className="text-[11px] font-semibold text-slate-600">
-                    {tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, `${selectedEduYear} Fee Mode`, `${fmtDigits(selectedEduYear, 'bn')} ফি মোড`)
+                      : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
                   </p>
-                  {selectedStudentSummary.isMonthlyFeeConfigured ? (
+                  {selectedStudentSummary.isManualDueOnlyYear ? (
+                    <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-1">
+                      {tx(language, 'Manual Due Only', 'শুধু যোগকৃত বকেয়া')}
+                    </p>
+                  ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
                     <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 font-mono-num">
                       ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
                       <span className="text-[11px] font-semibold text-slate-500">
@@ -1908,26 +1920,43 @@ export const EconomicAccountPage: React.FC = () => {
                     </p>
                   )}
                   <p className="text-[10px] text-slate-500 mt-0.5">
-                    {selectedStudentSummary.isMonthlyFeeConfigured
-                      ? tx(
-                          language,
-                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
-                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
-                        )
-                      : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, 'Auto monthly starts Jan 2027', 'স্বয়ংক্রিয় মাসিক শুরু জানু ২০২৭')
+                      : selectedStudentSummary.isMonthlyFeeConfigured
+                        ? tx(
+                            language,
+                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
+                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                          )
+                        : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
                   </p>
                 </div>
 
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
                   <p className="text-[11px] font-semibold text-slate-600">
-                    {tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
+                      : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
                   </p>
                   <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 font-mono-num">
                     ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
                   </p>
-                  {selectedStudentSummary.extraDuesTotal > 0 ? (
+                  {selectedStudentSummary.isManualDueOnlyYear ? (
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      {tx(
+                        language,
+                        `${fmtDigits(selectedStudentSummary.extraDueRows.length, language)} added due entry(s)`,
+                        `${fmtDigits(selectedStudentSummary.extraDueRows.length, 'bn')}টি বকেয়া এন্ট্রি`
+                      )}
+                    </p>
+                  ) : selectedStudentSummary.carriedForward2026Due > 0 ? (
                     <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                      {tx(language, 'Incl. Prev. Due', 'পূর্বের বকেয়াসহ')} ৳
+                      {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
+                      {fmtDigits(Math.round(selectedStudentSummary.carriedForward2026Due).toLocaleString(), language)}
+                    </p>
+                  ) : selectedStudentSummary.extraDuesTotal > 0 ? (
+                    <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                      {tx(language, 'Incl. Added Due', 'যোগকৃত বকেয়াসহ')} ৳
                       {fmtDigits(Math.round(selectedStudentSummary.extraDuesTotal).toLocaleString(), language)}
                     </p>
                   ) : (
@@ -1963,9 +1992,11 @@ export const EconomicAccountPage: React.FC = () => {
                       ? 'bg-rose-50 border-rose-200'
                       : selectedStudentSummary.balanceStatus === 'advance'
                         ? 'bg-blue-50 border-blue-200'
-                        : selectedStudentSummary.balanceStatus === 'not_set'
-                          ? 'bg-amber-50 border-amber-200'
-                          : 'bg-emerald-50 border-emerald-200'
+                        : selectedStudentSummary.balanceStatus === 'no_due_added'
+                          ? 'bg-slate-50 border-slate-200'
+                          : selectedStudentSummary.balanceStatus === 'not_set'
+                            ? 'bg-amber-50 border-amber-200'
+                            : 'bg-emerald-50 border-emerald-200'
                   }`}
                 >
                   <p
@@ -1974,14 +2005,18 @@ export const EconomicAccountPage: React.FC = () => {
                         ? 'text-rose-700'
                         : selectedStudentSummary.balanceStatus === 'advance'
                           ? 'text-blue-700'
-                          : selectedStudentSummary.balanceStatus === 'not_set'
-                            ? 'text-amber-800'
-                            : 'text-emerald-700'
+                          : selectedStudentSummary.balanceStatus === 'no_due_added'
+                            ? 'text-slate-600'
+                            : selectedStudentSummary.balanceStatus === 'not_set'
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
                     }`}
                   >
                     {selectedStudentSummary.balanceStatus === 'advance'
                       ? tx(language, 'Advance Credit', 'অগ্রিম জমা')
-                      : tx(language, 'Due (Up to Dec)', 'বাকি (ডিসেম্বর পর্যন্ত)')}
+                      : selectedStudentSummary.isManualDueOnlyYear
+                        ? tx(language, 'Due Balance', 'বকেয়া স্থিতি')
+                        : tx(language, 'Due (Up to Dec)', 'বাকি (ডিসেম্বর পর্যন্ত)')}
                   </p>
                   <p
                     className={`text-base sm:text-xl font-extrabold mt-0.5 font-mono-num ${
@@ -1989,49 +2024,62 @@ export const EconomicAccountPage: React.FC = () => {
                         ? 'text-rose-700'
                         : selectedStudentSummary.balanceStatus === 'advance'
                           ? 'text-blue-700'
-                          : selectedStudentSummary.balanceStatus === 'not_set'
-                            ? 'text-amber-800'
-                            : 'text-emerald-700'
+                          : selectedStudentSummary.balanceStatus === 'no_due_added'
+                            ? 'text-slate-600'
+                            : selectedStudentSummary.balanceStatus === 'not_set'
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
                     }`}
                   >
-                    {selectedStudentSummary.balanceStatus === 'not_set'
+                    {selectedStudentSummary.balanceStatus === 'not_set' ||
+                    selectedStudentSummary.balanceStatus === 'no_due_added'
                       ? '—'
                       : selectedStudentSummary.balanceStatus === 'advance'
                         ? `৳${fmtDigits(Math.round(selectedStudentSummary.advanceAmount).toLocaleString(), language)}`
                         : `৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`}
                   </p>
                   <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
-                    {selectedStudentSummary.balanceStatus === 'not_set'
-                      ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
-                      : selectedStudentSummary.balanceStatus === 'paid'
-                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
-                        : selectedStudentSummary.balanceStatus === 'advance'
-                          ? tx(language, 'Overpaid / Advance', 'অগ্রিম ব্যালেন্স')
-                          : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
+                    {selectedStudentSummary.balanceStatus === 'no_due_added'
+                      ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                      : selectedStudentSummary.balanceStatus === 'not_set'
+                        ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                        : selectedStudentSummary.balanceStatus === 'paid'
+                          ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                          : selectedStudentSummary.balanceStatus === 'advance'
+                            ? tx(language, 'Overpaid / Advance', 'অগ্রিম ব্যালেন্স')
+                            : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
                   </p>
                 </div>
               </div>
 
-              {/* Cumulative Account Status Banner (Up to December: Due / Paid Clear / Advance / Fee Not Added) */}
+              {/* Current Balance Status Banner (2026: Manual Due Only | 2027+: Auto Monthly Through December) */}
               <div
                 className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                   selectedStudentSummary.balanceStatus === 'due'
                     ? 'bg-rose-50/75 border-rose-200'
                     : selectedStudentSummary.balanceStatus === 'advance'
                       ? 'bg-blue-50/80 border-blue-200'
-                      : selectedStudentSummary.balanceStatus === 'not_set'
-                        ? 'bg-amber-50/85 border-amber-200'
-                        : 'bg-emerald-50/80 border-emerald-200'
+                      : selectedStudentSummary.balanceStatus === 'no_due_added'
+                        ? 'bg-slate-50 border-slate-200'
+                        : selectedStudentSummary.balanceStatus === 'not_set'
+                          ? 'bg-amber-50/85 border-amber-200'
+                          : 'bg-emerald-50/80 border-emerald-200'
                 }`}
               >
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                      {tx(
-                        language,
-                        `Current Balance Status (Up to December · ${fmtDigits(selectedStudentSummary.elapsedMonths, language)} mo)`,
-                        `বর্তমান হিসাব অবস্থা (ডিসেম্বর পর্যন্ত · ${fmtDigits(selectedStudentSummary.elapsedMonths, 'bn')} মাস)`
-                      )}
+                      {selectedStudentSummary.isManualDueOnlyYear
+                        ? tx(
+                            language,
+                            `${selectedEduYear} Account Status (Manual Added Due Only)`,
+                            `${fmtDigits(selectedEduYear, 'bn')} হিসাব অবস্থা (শুধু যোগকৃত বকেয়া)`
+                          )
+                        : tx(
+                            language,
+                            `Current Balance Status (Up to December · ${fmtDigits(selectedStudentSummary.elapsedMonths, language)} mo)`,
+                            `বর্তমান হিসাব অবস্থা (ডিসেম্বর পর্যন্ত · ${fmtDigits(selectedStudentSummary.elapsedMonths, 'bn')} মাস)`
+                          )}
                     </span>
                     <span
                       className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-extrabold border ${
@@ -2039,9 +2087,11 @@ export const EconomicAccountPage: React.FC = () => {
                           ? 'bg-rose-600 text-white border-rose-700'
                           : selectedStudentSummary.balanceStatus === 'advance'
                             ? 'bg-blue-600 text-white border-blue-700'
-                            : selectedStudentSummary.balanceStatus === 'not_set'
-                              ? 'bg-amber-100 text-amber-900 border-amber-300'
-                              : 'bg-emerald-600 text-white border-emerald-700'
+                            : selectedStudentSummary.balanceStatus === 'no_due_added'
+                              ? 'bg-slate-200 text-slate-700 border-slate-300'
+                              : selectedStudentSummary.balanceStatus === 'not_set'
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : 'bg-emerald-600 text-white border-emerald-700'
                       }`}
                     >
                       {selectedStudentSummary.balanceStatus === 'due'
@@ -2054,13 +2104,21 @@ export const EconomicAccountPage: React.FC = () => {
                               Math.round(selectedStudentSummary.advanceAmount).toLocaleString(),
                               language
                             )}`
-                          : selectedStudentSummary.balanceStatus === 'not_set'
-                            ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                            : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                          : selectedStudentSummary.balanceStatus === 'no_due_added'
+                            ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
+                            : selectedStudentSummary.balanceStatus === 'not_set'
+                              ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
+                              : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    {selectedStudentSummary.balanceStatus === 'not_set' ? (
+                    {selectedStudentSummary.balanceStatus === 'no_due_added' ? (
+                      tx(
+                        language,
+                        'Year 2026 uses manually added due fees only (no automatic monthly tuition). Use "Add Previous / Custom Due Fee (৳)" below to add a 2026 due entry.',
+                        '২০২৬ শিক্ষাবর্ষে শুধুমাত্র হাতে যোগ করা বকেয়া ফি প্রযোজ্য (কোনো স্বয়ংক্রিয় মাসিক বেতন নেই)। ২০২৬ সালের বকেয়া যোগ করতে নিচের "বকেয়া ফি যোগ করুন" অপশন ব্যবহার করুন।'
+                      )
+                    ) : selectedStudentSummary.balanceStatus === 'not_set' ? (
                       tx(
                         language,
                         'Monthly tuition fee has not been configured yet for this student or class. Set a class or custom monthly fee rate to begin tracking dues through December.',
@@ -2068,11 +2126,17 @@ export const EconomicAccountPage: React.FC = () => {
                       )
                     ) : (
                       <>
-                        {tx(
-                          language,
-                          `Total Payable (Jan – Dec ${selectedEduYear})`,
-                          `মোট প্রদেয় (জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')})`
-                        )}
+                        {selectedStudentSummary.isManualDueOnlyYear
+                          ? tx(
+                              language,
+                              `2026 Total Payable (Added Dues)`,
+                              `২০২৬ মোট প্রদেয় (যোগকৃত বকেয়া)`
+                            )
+                          : tx(
+                              language,
+                              `Total Payable (Jan – Dec ${selectedEduYear})`,
+                              `মোট প্রদেয় (জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')})`
+                            )}
                         :{' '}
                         <span className="font-extrabold text-slate-900">
                           ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
@@ -2084,34 +2148,51 @@ export const EconomicAccountPage: React.FC = () => {
                       </>
                     )}
                   </p>
-                  {selectedStudentSummary.balanceStatus !== 'not_set' && (
-                    <p className="text-[11px] text-slate-500">
-                      {selectedStudentSummary.balanceStatus === 'advance'
-                        ? tx(
-                            language,
-                            'Total collected exceeds the full-year payable through December; excess amount is recorded as Advance.',
-                            'ডিসেম্বর পর্যন্ত মোট প্রদেয় ফি-এর চেয়ে বেশি জমা হয়েছে; অতিরিক্ত অংশ অগ্রিম হিসেবে সংরক্ষিত আছে।'
-                          )
-                        : selectedStudentSummary.balanceStatus === 'paid'
+                  {selectedStudentSummary.balanceStatus !== 'not_set' &&
+                    selectedStudentSummary.balanceStatus !== 'no_due_added' && (
+                      <p className="text-[11px] text-slate-500">
+                        {selectedStudentSummary.isManualDueOnlyYear
                           ? tx(
                               language,
-                              'Full academic year obligation through December is completely paid.',
-                              'ডিসেম্বর পর্যন্ত সম্পূর্ণ শিক্ষাবর্ষের ফি পরিশোধ হয়েছে।'
+                              'Calculated strictly from manually added 2026 due entries (automatic monthly tuition starts from January 2027).',
+                              '২০২৬ সালের হাতে যোগ করা বকেয়া এন্ট্রি থেকে হিসাব করা হয়েছে (স্বয়ংক্রিয় মাসিক বেতন জানুয়ারি ২০২৭ থেকে শুরু হবে)।'
                             )
-                          : tx(
-                              language,
-                              'Calculated cumulatively across all billable months through December plus applicable exams, admission & other fees.',
-                              'জানুয়ারি থেকে ডিসেম্বর পর্যন্ত সকল প্রযোজ্য মাসের বেতন ও অন্যান্য ফি মিলিয়ে স্বয়ংক্রিয়ভাবে হিসাব করা হয়েছে।'
-                            )}
-                    </p>
-                  )}
+                          : selectedStudentSummary.balanceStatus === 'advance'
+                            ? tx(
+                                language,
+                                'Total collected exceeds the full-year payable through December; excess amount is recorded as Advance.',
+                                'ডিসেম্বর পর্যন্ত মোট প্রদেয় ফি-এর চেয়ে বেশি জমা হয়েছে; অতিরিক্ত অংশ অগ্রিম হিসেবে সংরক্ষিত আছে।'
+                              )
+                            : selectedStudentSummary.balanceStatus === 'paid'
+                              ? tx(
+                                  language,
+                                  'Full academic year obligation through December is completely paid.',
+                                  'ডিসেম্বর পর্যন্ত সম্পূর্ণ শিক্ষাবর্ষের ফি পরিশোধ হয়েছে।'
+                                )
+                              : tx(
+                                  language,
+                                  selectedStudentSummary.carriedForward2026Due > 0
+                                    ? `Includes Jan–Dec monthly tuition, applicable fees & ৳${selectedStudentSummary.carriedForward2026Due.toLocaleString()} carried forward from 2026.`
+                                    : 'Calculated cumulatively across all billable months through December plus applicable exams, admission & other fees.',
+                                  selectedStudentSummary.carriedForward2026Due > 0
+                                    ? `জানুয়ারি–ডিসেম্বর মাসিক বেতন, প্রযোজ্য ফি এবং ২০২৬ সালের বকেয়া জের ৳${fmtDigits(selectedStudentSummary.carriedForward2026Due.toLocaleString(), 'bn')} সহ হিসাব করা হয়েছে।`
+                                    : 'জানুয়ারি থেকে ডিসেম্বর পর্যন্ত সকল প্রযোজ্য মাসের বেতন ও অন্যান্য ফি মিলিয়ে স্বয়ংক্রিয়ভাবে হিসাব করা হয়েছে।'
+                                )}
+                      </p>
+                    )}
                 </div>
 
                 <div className="sm:text-right shrink-0">
                   <p className="text-[11px] font-semibold text-slate-500">
-                    {tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, 'Monthly Tuition (2026)', 'মাসিক বেতন (২০২৬)')
+                      : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
                   </p>
-                  {selectedStudentSummary.isMonthlyFeeConfigured ? (
+                  {selectedStudentSummary.isManualDueOnlyYear ? (
+                    <p className="text-sm font-extrabold text-slate-700">
+                      {tx(language, 'Disabled (Manual Due)', 'প্রযোজ্য নয় (শুধু বকেয়া)')}
+                    </p>
+                  ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
                     <p className="text-sm font-extrabold text-slate-900">
                       ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
                       <span className="text-xs font-semibold text-slate-500">
@@ -4557,7 +4638,7 @@ export const EconomicAccountPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Cumulative Balance Status Through December (Due / Paid Clear / Advance / Fee Not Added) */}
+                {/* Balance Status (2026 Manual Due Only / 2027+ Up to December) */}
                 {activeReceipt.balanceStatus && (
                   <div
                     className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
@@ -4565,14 +4646,18 @@ export const EconomicAccountPage: React.FC = () => {
                         ? 'bg-rose-50 border-rose-300 text-rose-800'
                         : activeReceipt.balanceStatus === 'advance'
                           ? 'bg-blue-50 border-blue-300 text-blue-800'
-                          : activeReceipt.balanceStatus === 'not_set'
-                            ? 'bg-amber-50 border-amber-300 text-amber-900'
-                            : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                          : activeReceipt.balanceStatus === 'no_due_added'
+                            ? 'bg-slate-100 border-slate-300 text-slate-700'
+                            : activeReceipt.balanceStatus === 'not_set'
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     }`}
                   >
                     <span>
-                      {tx(language, 'Balance Status (Up to December)', 'হিসাব অবস্থা (ডিসেম্বর পর্যন্ত)')}
-                      {activeReceipt.elapsedMonths !== undefined
+                      {activeReceipt.elapsedMonths === 0
+                        ? tx(language, 'Balance Status (Manual Due)', 'হিসাব অবস্থা (যোগকৃত বকেয়া)')
+                        : tx(language, 'Balance Status (Up to December)', 'হিসাব অবস্থা (ডিসেম্বর পর্যন্ত)')}
+                      {activeReceipt.elapsedMonths && activeReceipt.elapsedMonths > 0
                         ? ` (${fmtDigits(activeReceipt.elapsedMonths, language)} ${tx(language, 'mo', 'মাস')})`
                         : ''}
                       :
@@ -4588,9 +4673,11 @@ export const EconomicAccountPage: React.FC = () => {
                               Math.round(activeReceipt.advanceAmount || 0).toLocaleString(),
                               language
                             )}`
-                          : activeReceipt.balanceStatus === 'not_set'
-                            ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                            : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                          : activeReceipt.balanceStatus === 'no_due_added'
+                            ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                            : activeReceipt.balanceStatus === 'not_set'
+                              ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
+                              : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
                     </span>
                   </div>
                 )}
