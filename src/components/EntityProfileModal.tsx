@@ -65,16 +65,21 @@ import { AdminEditUserModal } from './AdminEditUserModal';
 import { AssignedClassSubjectsDisplay } from './AssignedClassSubjectsEditor';
 import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
 import { StudentFeeLedgerView } from './StudentFeeLedgerView';
+import { SiblingBadge, SiblingsInSchoolCard } from './SiblingsInfoCard';
+import { findSiblingsForStudent } from '../lib/siblings';
 import { downloadUniversalDataUrl } from '../lib/universalDownload';
 
 export const EntityProfileModal: React.FC = () => {
   const {
     activeEntityProfile,
+    openEntityProfile,
     closeEntityProfile,
     language,
     effectiveRole,
     currentProfile,
     linkedStudents,
+    familySiblings,
+    switchSiblingAccount,
     settings,
     staff,
     students,
@@ -1685,6 +1690,7 @@ export const EntityProfileModal: React.FC = () => {
   const telHref = phoneDisplay ? `tel:${phoneDisplay.replace(/[^\d+]/g, '')}` : '';
   const isNewAdm = isNewAdmissionForEducationYear(s, settings.academicSession);
   const isLeftStudent = s.status === 'left';
+  const studentSiblings = findSiblingsForStudent(s, students, familySiblings);
   const studentFeeSummary = calculateStudentFeeSummary(
     s,
     fees,
@@ -2040,6 +2046,7 @@ export const EntityProfileModal: React.FC = () => {
                         )
                       : localizeStatus(s.status, language)}
                 </span>
+                <SiblingBadge count={studentSiblings.length} language={language} />
               </div>
 
               <div className="flex items-center gap-3 flex-wrap pt-1 text-xs text-[#65676B]">
@@ -2070,6 +2077,27 @@ export const EntityProfileModal: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Linked Siblings in School (আপন ভাই-বোন) */}
+          {studentSiblings.length > 0 && (
+            <SiblingsInSchoolCard
+              siblings={studentSiblings}
+              language={language}
+              onOpenSibling={
+                effectiveRole !== 'student'
+                  ? (sib) => openEntityProfile({ kind: 'student', studentId: sib.id })
+                  : undefined
+              }
+              onSwitchSibling={
+                effectiveRole === 'student'
+                  ? (uid) => {
+                      void switchSiblingAccount(uid);
+                      closeEntityProfile();
+                    }
+                  : undefined
+              }
+            />
+          )}
 
           {/* Attendance Percentage & Summary */}
           {renderAttendanceSummaryCard(resolved.attStats)}
@@ -2204,9 +2232,7 @@ export const EntityProfileModal: React.FC = () => {
                 canEditCustomFee={isAdminOrHt}
                 defaultExpandDiscountEditor={effectiveRole === 'headteacher'}
                 showSixSummaryCards={true}
-                canManageExtraDue={
-                  isAdminOrHt || effectiveRole === 'accountant'
-                }
+                canManageExtraDue={effectiveRole === 'headteacher'}
                 canCollectFee={false}
               />
             </div>

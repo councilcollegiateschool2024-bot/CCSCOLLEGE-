@@ -17,6 +17,7 @@ export type AdminApprovalActionType =
   | 'FEE_COLLECTION'
   | 'EDIT_FEE_RECEIPT'
   | 'DELETE_FEE_RECEIPT'
+  | 'DELETE_STUDENT_DUE'
   | 'DELETE_STUDENT'
   | 'DELETE_TEACHER'
   | 'DELETE_SCHOOL_EXPENSE'
@@ -25,6 +26,7 @@ export type AdminApprovalActionType =
 export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boolean {
   return (
     actionType === 'DELETE_FEE_RECEIPT' ||
+    actionType === 'DELETE_STUDENT_DUE' ||
     actionType === 'DELETE_STUDENT' ||
     actionType === 'DELETE_TEACHER' ||
     actionType === 'DELETE_SCHOOL_EXPENSE'
@@ -160,10 +162,22 @@ export interface AdminApprovalDeleteSchoolExpensePayload {
   expenseDate?: string;
 }
 
+export interface AdminApprovalDeleteStudentDuePayload {
+  kind: 'DELETE_STUDENT_DUE';
+  studentId: string;
+  studentName: string;
+  className: string;
+  dueId: string;
+  amount: number;
+  note: string;
+  educationYear: string;
+}
+
 export type AdminApprovalPayload =
   | AdminApprovalFeePayload
   | AdminApprovalEditFeeReceiptPayload
   | AdminApprovalDeleteFeeReceiptPayload
+  | AdminApprovalDeleteStudentDuePayload
   | AdminApprovalDeleteStudentPayload
   | AdminApprovalDeleteTeacherPayload
   | AdminApprovalDeleteSchoolExpensePayload
@@ -211,6 +225,14 @@ export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
     titleBn: 'মানি রসিদ ডিলিট অনুমোদন',
     titleEn: 'Request Money Receipt Deletion',
     confirmBn: 'ডিলিট অনুরোধ পাঠান',
+    confirmEn: 'Send Delete Request to Admin',
+  },
+  DELETE_STUDENT_DUE: {
+    bn: 'সতর্কতা! আপনি কি এই যোগকৃত বকেয়া ফি এন্ট্রিটি ডিলিট করার অনুরোধ পাঠাতে চান? অ্যাডমিন অনুমোদন করার পরই এটি স্থায়ীভাবে ডিলিট হবে।',
+    en: 'Warning: Are you sure you want to request deleting this added due fee entry? It will remain active until Admin approves.',
+    titleBn: 'বকেয়া ফি ডিলিট অনুমোদন',
+    titleEn: 'Request Due Fee Deletion',
+    confirmBn: 'অ্যাডমিন অনুমোদনের জন্য পাঠান',
     confirmEn: 'Send Delete Request to Admin',
   },
   DELETE_STUDENT: {
@@ -270,6 +292,9 @@ export function getAdminApprovalActionLabel(
   }
   if (actionType === 'DELETE_FEE_RECEIPT') {
     return lang === 'bn' ? 'মানি রসিদ ডিলিট অনুরোধ' : 'Delete Money Receipt Request';
+  }
+  if (actionType === 'DELETE_STUDENT_DUE') {
+    return lang === 'bn' ? 'বকেয়া ফি ডিলিট অনুরোধ' : 'Delete Student Due Fee Request';
   }
   if (actionType === 'DELETE_STUDENT') {
     return lang === 'bn' ? 'স্টুডেন্ট ডিলিট অনুরোধ' : 'Delete Student Request';

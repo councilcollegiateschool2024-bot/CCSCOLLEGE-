@@ -167,7 +167,7 @@ service cloud.firestore {
           'email', 'role', 'status', 'phoneCode', 'phoneNumber',
           'normalizedPhone', 'designation', 'qualification', 'subjects', 'assignedClasses', 'assignedClassSubjects', 'bio',
           'bloodGroup', 'dateOfBirth', 'gender', 'nidNumber', 'joiningDate',
-          'address', 'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation', 'studentClass', 'studentRoll',
+          'address', 'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation', 'studentClass', 'studentRoll', 'linkedStudentId',
           'presentAddress', 'permanentAddress', 'sameAsPresentAddress',
           'identityDocType', 'identityDoc', 'fatherNidDoc', 'motherNidDoc', 'nidDocuments',
           'academicCertificates', 'trainingCertificates',
@@ -208,6 +208,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'guardianRelation', 60)
         && isValidOptionalString(data, 'studentClass', 40)
         && isValidOptionalString(data, 'studentRoll', 30)
+        && isValidOptionalString(data, 'linkedStudentId', 64)
         && isValidOptionalAddress(data, 'presentAddress')
         && isValidOptionalAddress(data, 'permanentAddress')
         && isValidOptionalBool(data, 'sameAsPresentAddress')
@@ -1821,7 +1822,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isRead', 'reviewedBy', 'reviewedAt', 'updatedAt'])
         && (
           (existing().type == 'EDIT_STUDENT_PROFILE' && isHeadteacher()) ||
-          (existing().type in ['EDIT_FEE_RECEIPT', 'DELETE_FEE_RECEIPT', 'DELETE_STUDENT', 'DELETE_TEACHER', 'DELETE_SCHOOL_EXPENSE'] && isStrictAdmin()) ||
+          (existing().type in ['EDIT_FEE_RECEIPT', 'DELETE_FEE_RECEIPT', 'DELETE_STUDENT_DUE', 'DELETE_STUDENT', 'DELETE_TEACHER', 'DELETE_SCHOOL_EXPENSE'] && isStrictAdmin()) ||
           (existing().type == 'FEE_COLLECTION' && isAdmin())
         );
       allow delete: if isVerified() && isValidId(requestId) && isStrictAdmin();

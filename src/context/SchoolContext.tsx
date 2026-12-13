@@ -151,8 +151,12 @@ import {
   registerWithMobileApi,
   restoreInitialBackupApi,
   runSchoolActionApi,
+  switchSiblingAccountApi,
   syncCredentialsApi,
+  type LoginMobileResponse,
 } from '../lib/authApi';
+import { findLinkedUserForStudent } from '../lib/performance';
+import { generateUniqueStudentId } from '../lib/siblings';
 import {
   backupHasMeaningfulRecords,
   DEFAULT_GOOGLE_DRIVE_BACKUP_URL,
@@ -203,6 +207,7 @@ import {
   type SchoolExpenseCategory,
   type SchoolExpenseRecord,
   type SchoolSettings,
+  type SiblingAccountSummary,
   type StaffMember,
   type StudentExtraDueItem,
   type StudentPromotionTransferItem,
@@ -305,6 +310,8 @@ interface SchoolContextValue {
   students: StudentRecord[];
   linkedStudents: StudentRecord[];
   linkedStudent: StudentRecord | null;
+  siblingAccounts: SiblingAccountSummary[];
+  familySiblings: SiblingAccountSummary[];
   staff: StaffMember[];
   attendance: AttendanceRecord[];
   notices: NoticeRecord[];
@@ -328,7 +335,9 @@ interface SchoolContextValue {
     phoneCode: string;
     phoneNumber: string;
     password: string;
-  }) => Promise<void>;
+    targetUid?: string;
+  }) => Promise<LoginMobileResponse>;
+  switchSiblingAccount: (targetUid: string) => Promise<void>;
   registerWithMobile: (input: {
     fullName: string;
     fullNameBn?: string;
@@ -786,6 +795,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const latestFingerprintRef = useRef<string>('');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [siblingAccounts, setSiblingAccounts] = useState<SiblingAccountSummary[]>([]);
+  const [familySiblings, setFamilySiblings] = useState<SiblingAccountSummary[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [notices, setNotices] = useState<NoticeRecord[]>([]);
@@ -1222,6 +1233,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     setUsers(hydratedUsers);
     setStudents(hydratedStudents);
+    setSiblingAccounts(Array.isArray(data.siblingAccounts) ? data.siblingAccounts : []);
+    setFamilySiblings(Array.isArray(data.familySiblings) ? data.familySiblings : []);
     setStaff(hydratedStaff);
     setAttendance(hydratedAttendance);
     setNotices(hydratedNotices);
@@ -2182,8 +2195,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Duplicate Mobile Number Protection (strict across active records; excludes self/linked records & auto-prunes orphaned locks)
   const checkDuplicatePhone = useCallback(
-    async (normalized: string, excludeEntityIds?: string | string[]) => {
+    async (
+      normalized: string,
+      excludeEntityIds?: string | string[],
+      options?: { allowStudentSiblingShare?: boolean }
+    ) => {
       if (!normalized || normalized.length < 6) return;
+      const allowSiblingShare = Boolean(options?.allowStudentSiblingShare);
       const excludeSet = new Set<string>(
         (Array.isArray(excludeEntityIds)
           ? excludeEntityIds
@@ -2209,6 +2227,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         (u) =>
           !excludeSet.has(u.uid) &&
           !excludeSet.has(u.id) &&
+          (!allowSiblingShare || u.role !== 'student') &&
           isSamePhoneNumber(
             u.normalizedPhone || normalizePhone(u.phoneCode || '+880', u.phoneNumber || ''),
             normalized
@@ -2220,18 +2239,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
-      const studentMatch = students.find(
-        (s) =>
-          !excludeSet.has(s.id) &&
-          isSamePhoneNumber(
-            s.normalizedPhone || normalizePhone(s.phoneCode || '+880', s.phoneNumber || ''),
-            normalized
-          )
-      );
-      if (studentMatch) {
-        throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already used by student ${studentMatch.fullName}.`
+      if (!allowSiblingShare) {
+        const studentMatch = students.find(
+          (s) =>
+            !excludeSet.has(s.id) &&
+            isSamePhoneNumber(
+              s.normalizedPhone || normalizePhone(s.phoneCode || '+880', s.phoneNumber || ''),
+              normalized
+            )
         );
+        if (studentMatch) {
+          throw new Error(
+            `Duplicate mobile number blocked: ${normalized} is already used by student ${studentMatch.fullName}.`
+          );
+        }
       }
 
       const staffMatch = staff.find(
@@ -2248,20 +2269,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
-      // Only pending admissions can hold a phone reservation
-      const admMatch = admissions.find(
-        (a) =>
-          a.status === 'pending' &&
-          !excludeSet.has(a.id) &&
-          isSamePhoneNumber(
-            a.normalizedPhone || normalizePhone(a.phoneCode || '+880', a.phoneNumber || ''),
-            normalized
-          )
-      );
-      if (admMatch) {
-        throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`
+      // Only pending admissions can hold a phone reservation (skipped for sibling student sharing)
+      if (!allowSiblingShare) {
+        const admMatch = admissions.find(
+          (a) =>
+            a.status === 'pending' &&
+            !excludeSet.has(a.id) &&
+            isSamePhoneNumber(
+              a.normalizedPhone || normalizePhone(a.phoneCode || '+880', a.phoneNumber || ''),
+              normalized
+            )
         );
+        if (admMatch) {
+          throw new Error(
+            `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`
+          );
+        }
       }
 
       const regId = phoneToRegistryId(normalized);
@@ -2270,31 +2293,56 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (localMatch) {
         if (isEntityActive(localMatch.entityId)) {
-          throw new Error(
-            `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
-          );
-        }
-        // Orphaned lock from a previously deleted account — clean it automatically
-        try {
-          await deleteDoc(doc(db, 'phoneRegistry', localMatch.id));
-        } catch {
-          // Non-fatal cleanup
+          const skipLockForSibling =
+            allowSiblingShare &&
+            (localMatch.entityType === 'student' ||
+              localMatch.entityType === 'admission' ||
+              (localMatch.entityType === 'user' &&
+                users.some(
+                  (u) =>
+                    (u.uid === localMatch.entityId || u.id === localMatch.entityId) &&
+                    u.role === 'student'
+                )));
+          if (!skipLockForSibling) {
+            throw new Error(
+              `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
+            );
+          }
+        } else {
+          // Orphaned lock from a previously deleted account — clean it automatically
+          try {
+            await deleteDoc(doc(db, 'phoneRegistry', localMatch.id));
+          } catch {
+            // Non-fatal cleanup
+          }
         }
       }
 
       const regSnap = await getDoc(doc(db, 'phoneRegistry', regId));
       if (regSnap.exists()) {
         const regEntityId = String(regSnap.data().entityId || '');
+        const regEntityType = String(regSnap.data().entityType || '');
         if (!excludeSet.has(regEntityId)) {
           if (isEntityActive(regEntityId)) {
-            throw new Error(
-              `Duplicate mobile number blocked: ${normalized} already exists in school records.`
-            );
-          }
-          try {
-            await deleteDoc(doc(db, 'phoneRegistry', regId));
-          } catch {
-            // Non-fatal cleanup
+            const skipLockForSibling =
+              allowSiblingShare &&
+              (regEntityType === 'student' ||
+                regEntityType === 'admission' ||
+                (regEntityType === 'user' &&
+                  users.some(
+                    (u) => (u.uid === regEntityId || u.id === regEntityId) && u.role === 'student'
+                  )));
+            if (!skipLockForSibling) {
+              throw new Error(
+                `Duplicate mobile number blocked: ${normalized} already exists in school records.`
+              );
+            }
+          } else {
+            try {
+              await deleteDoc(doc(db, 'phoneRegistry', regId));
+            } catch {
+              // Non-fatal cleanup
+            }
           }
         }
       }
@@ -2569,11 +2617,44 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAuthSigningIn(true);
       try {
         const res = await loginWithMobileApi(input);
+        if (res.requiresSiblingSelection && Array.isArray(res.siblings) && res.siblings.length > 1) {
+          return res;
+        }
+        if (!res.user) {
+          throw new Error('Unable to complete login.');
+        }
         setMobileUser(res.user);
         setCurrentProfile(res.user);
+        setSiblingAccounts(Array.isArray(res.siblingAccounts) ? res.siblingAccounts : []);
         setNeedsInitialSetup(false);
         await refreshServerState();
         pushToast('success', 'Signed in to Council Collegiate School & College');
+        return res;
+      } finally {
+        setAuthSigningIn(false);
+      }
+    },
+    [pushToast, refreshServerState]
+  );
+
+  const switchSiblingAccount: SchoolContextValue['switchSiblingAccount'] = useCallback(
+    async (targetUid: string) => {
+      if (!targetUid) return;
+      setAuthSigningIn(true);
+      try {
+        const res = await switchSiblingAccountApi(targetUid);
+        setMobileUser(res.user);
+        setCurrentProfile(res.user);
+        if (Array.isArray(res.siblingAccounts)) {
+          setSiblingAccounts(res.siblingAccounts);
+        }
+        await refreshServerState();
+        pushToast('success', `Switched to ${res.user.fullName}'s profile`);
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to switch sibling account.'
+        );
       } finally {
         setAuthSigningIn(false);
       }
@@ -2675,6 +2756,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setRolePreview(null);
     setUsers([]);
     setStudents([]);
+    setSiblingAccounts([]);
+    setFamilySiblings([]);
     setStaff([]);
     setAttendance([]);
     setNotices([]);
@@ -4279,8 +4362,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pushToast('success', `Student "${input.fullName.trim()}" added`);
         return;
       }
-      await checkDuplicatePhone(norm);
-      const id = generateSafeId('stu');
+      await checkDuplicatePhone(norm, undefined, { allowStudentSiblingShare: true });
+      const id = generateUniqueStudentId(students, input.session || settings.academicSession);
       const payload = {
         fullName: input.fullName.trim().slice(0, 120),
         fullNameBn: (input.fullNameBn || '').trim().slice(0, 120),
@@ -4381,14 +4464,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if ('avatarUrl' in patch) {
         await persistProfileMediaLocally(studentId, { avatarUrl: patch.avatarUrl || '' });
-        const linkedStuUser = existing
-          ? users.find(
-              (u) =>
-                u.role === 'student' &&
-                existing.normalizedPhone &&
-                u.normalizedPhone === existing.normalizedPhone
-            )
-          : null;
+        const linkedStuUser = existing ? findLinkedUserForStudent(existing, users) : null;
         if (linkedStuUser) {
           await persistProfileMediaLocally(linkedStuUser.uid || linkedStuUser.id, {
             avatarUrl: patch.avatarUrl || '',
@@ -4418,18 +4494,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
       if (norm && !isSamePhoneNumber(norm, existing.normalizedPhone)) {
-        const linkedStuUserPre = users.find(
-          (u) =>
-            u.role === 'student' &&
-            (isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone) ||
-              u.uid === `usr_stu_${studentId}`)
-        );
+        const linkedStuUserPre = findLinkedUserForStudent(existing, users);
         const stuExcludeIds = [
           studentId,
           ...(linkedStuUserPre ? [linkedStuUserPre.uid, linkedStuUserPre.id] : []),
         ];
-        await checkDuplicatePhone(norm, stuExcludeIds);
-        await releasePhoneLock(existing.normalizedPhone, stuExcludeIds);
+        await checkDuplicatePhone(norm, stuExcludeIds, { allowStudentSiblingShare: true });
+        const otherSiblingUsesOld = students.some(
+          (s) => s.id !== studentId && isSamePhoneNumber(s.normalizedPhone, existing.normalizedPhone)
+        );
+        if (!otherSiblingUsesOld) {
+          await releasePhoneLock(existing.normalizedPhone, stuExcludeIds);
+        }
         await registerPhoneLock(norm, 'student', studentId);
       }
       const updatePayload: Record<string, unknown> = {
@@ -5993,7 +6069,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
         return createdAdm;
       }
-      await checkDuplicatePhone(norm);
+      await checkDuplicatePhone(norm, undefined, { allowStudentSiblingShare: true });
       const id = generateSafeId('adm');
       const nowIso = new Date().toISOString();
       const createdRecord: AdmissionRecord = {
@@ -8123,8 +8199,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addStudentExtraDue: SchoolContextValue['addStudentExtraDue'] = useCallback(
     async (studentId, input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
-        throw new Error('Only Admin, Headteacher, or Accountant can add student due fees.');
+      if (actualRole !== 'headteacher') {
+        throw new Error('Only the Headteacher can add student due fees.');
       }
       const student = students.find((s) => s.id === studentId);
       if (!student) throw new Error('Student not found.');
@@ -8185,8 +8261,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const removeStudentExtraDue: SchoolContextValue['removeStudentExtraDue'] = useCallback(
     async (studentId, dueId) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher' && actualRole !== 'admin' && actualRole !== 'accountant') {
-        throw new Error('Only Admin, Headteacher, or Accountant can remove due fee entries.');
+      if (actualRole !== 'admin') {
+        throw new Error('Admin approval is required to delete a student due fee entry.');
       }
       const student = students.find((s) => s.id === studentId);
       if (!student) throw new Error('Student not found.');
@@ -9224,6 +9300,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ? targetReq.payload.feeId
               : targetReq.targetId;
           await deleteFee(targetFeeId);
+        } else if (targetReq.type === 'DELETE_STUDENT_DUE') {
+          if (!targetReq.payload || targetReq.payload.kind !== 'DELETE_STUDENT_DUE') {
+            throw new Error('Student due fee deletion payload is missing.');
+          }
+          await removeStudentExtraDue(targetReq.payload.studentId, targetReq.payload.dueId);
         } else if (targetReq.type === 'DELETE_SCHOOL_EXPENSE') {
           const targetExpenseId =
             targetReq.payload && targetReq.payload.kind === 'DELETE_SCHOOL_EXPENSE'
@@ -9275,6 +9356,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           targetReq.type === 'FEE_COLLECTION' ||
           targetReq.type === 'EDIT_FEE_RECEIPT' ||
           targetReq.type === 'DELETE_FEE_RECEIPT' ||
+          targetReq.type === 'DELETE_STUDENT_DUE' ||
           targetReq.type === 'DELETE_SCHOOL_EXPENSE';
 
         if (!isHeadteacherOnlyAction || !isMobileMode) {
@@ -9325,6 +9407,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isMobileMode,
         pushToast,
         refreshServerState,
+        removeStudentExtraDue,
         staff,
         students,
         triggerNotification,
@@ -10137,6 +10220,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     students,
     linkedStudents,
     linkedStudent,
+    siblingAccounts,
+    familySiblings,
     staff,
     attendance,
     notices,
@@ -10157,6 +10242,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     pushToast,
     dismissToast,
     loginWithMobile,
+    switchSiblingAccount,
     registerWithMobile,
     loginWithGoogle,
     logout,

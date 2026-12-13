@@ -25,6 +25,8 @@ import type {
   FeeReceiptRecord,
   StudentRecord,
 } from '../types';
+import { findExistingSiblingsByPhone } from '../lib/siblings';
+import { SiblingBadge, SiblingsInSchoolCard } from './SiblingsInfoCard';
 
 export interface AdmissionApprovalPayload {
   rollNumber: string;
@@ -160,6 +162,28 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
   );
   const hasUnresolved =
     admission.verificationStatus === 'mismatch' || unresolvedMismatches.length > 0;
+
+  const existingSiblings = useMemo(
+    () =>
+      findExistingSiblingsByPhone(
+        {
+          normalizedPhone: admission.normalizedPhone,
+          phoneCode: admission.phoneCode,
+          phoneNumber: admission.phoneNumber,
+          fatherName: admission.fatherName,
+          motherName: admission.motherName,
+        },
+        students
+      ),
+    [
+      admission.fatherName,
+      admission.motherName,
+      admission.normalizedPhone,
+      admission.phoneCode,
+      admission.phoneNumber,
+      students,
+    ]
+  );
 
   const duplicateStudent = useMemo(() => {
     const cleanRoll = rollNumber.trim().toLowerCase();
@@ -412,6 +436,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   {tx(language, 'Education Year', 'শিক্ষাবর্ষ')}:{' '}
                   {fmtDigits(requestedAdmissionYear, language)}
                 </span>
+                <SiblingBadge count={existingSiblings.length} language={language} compact />
               </div>
             </div>
             <p className="text-[#65676B]">
@@ -419,6 +444,25 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
               <span className="font-mono-num">{admission.normalizedPhone}</span>
             </p>
           </div>
+
+          {/* Linked Siblings Already Studying in School */}
+          {existingSiblings.length > 0 && (
+            <SiblingsInSchoolCard
+              siblings={existingSiblings}
+              language={language}
+              compact
+              titleOverride={tx(
+                language,
+                'Existing Siblings in School (বিদ্যালয়ে আপন ভাই-বোন)',
+                'বিদ্যালয়ে অধ্যয়নরত আপন ভাই-বোন'
+              )}
+              noteText={tx(
+                language,
+                'Shared guardian mobile number detected. Approving will create a separate unique Student ID & separate student login with zero data mixing.',
+                'একই অভিভাবকের মোবাইল নম্বর পাওয়া গেছে। অনুমোদন করলে নতুন আলাদা শিক্ষার্থী আইডি ও প্রোফাইল তৈরি হবে—কোনো তথ্য মিশ্রিত হবে না।'
+              )}
+            />
+          )}
 
           {/* Unresolved Document Mismatch Safeguard */}
           {hasUnresolved && (

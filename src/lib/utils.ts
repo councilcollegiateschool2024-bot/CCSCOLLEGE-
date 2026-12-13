@@ -2166,7 +2166,7 @@ export interface MonthFeeRow {
   payable: number;
   paid: number;
   due: number;
-  status: 'paid' | 'partial' | 'unpaid';
+  status: 'paid' | 'partial' | 'unpaid' | 'not_set';
   period: 'past' | 'current' | 'upcoming';
 }
 
@@ -2200,7 +2200,7 @@ export interface PresentMonthFeeStatus {
   payable: number;
   paid: number;
   due: number;
-  status: 'paid' | 'partial' | 'unpaid';
+  status: 'paid' | 'partial' | 'unpaid' | 'not_set';
   isCurrentYear: boolean;
 }
 
@@ -2209,6 +2209,8 @@ export interface StudentFeeSummary {
   monthlyRate: number;
   classDefaultMonthlyFee: number;
   applicableMonthlyFee: number;
+  isMonthlyFeeConfigured: boolean;
+  isFeeConfigured: boolean;
   hasCustomMonthlyFee: boolean;
   monthlyDiscountType: 'none' | 'fixed' | 'percent';
   monthlyDiscountValue: number;
@@ -2221,6 +2223,8 @@ export interface StudentFeeSummary {
   includeAdmissionFee: boolean;
   admissionFeeApplied: number;
   examRate: number;
+  startMonthIndex: number;
+  endMonthIndex: number;
   elapsedMonths: number;
   billableMonthsInYear: number;
   isFrozenByLeft: boolean;
@@ -2231,7 +2235,7 @@ export interface StudentFeeSummary {
   accruedPayable: number;
   accruedDueAmount: number;
   advanceAmount: number;
-  balanceStatus: 'due' | 'paid' | 'advance';
+  balanceStatus: 'due' | 'paid' | 'advance' | 'not_set';
   totalPaid: number;
   totalDue: number;
   remainingYearlyBalance: number;
@@ -2594,33 +2598,83 @@ function matchesEducationYearForReceipt(
 }
 
 export function findLinkedStudentsForProfile(
-  profile: Pick<UserProfile, 'normalizedPhone' | 'phoneCode' | 'phoneNumber' | 'studentClass' | 'studentRoll' | 'fullName'> | null,
+  profile:
+    | Pick<
+        UserProfile,
+        | 'uid'
+        | 'id'
+        | 'linkedStudentId'
+        | 'normalizedPhone'
+        | 'phoneCode'
+        | 'phoneNumber'
+        | 'studentClass'
+        | 'studentRoll'
+        | 'fullName'
+      >
+    | Partial<UserProfile>
+    | null,
   students: StudentRecord[]
 ): StudentRecord[] {
   if (!profile || students.length === 0) return [];
+
+  // 1. Strict 1:1 studentId link (prevents mixing siblings sharing the same mobile number)
+  const linkedId = String(profile.linkedStudentId || '').trim();
+  if (linkedId) {
+    const exact = students.find((s) => s.id === linkedId);
+    if (exact) return [exact];
+  }
+
+  const uid = String(profile.uid || profile.id || '').trim();
+  if (uid.startsWith('usr_stu_')) {
+    const exactByUid = students.find(
+      (s) => `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` === uid
+    );
+    if (exactByUid) return [exactByUid];
+  }
+
   const profilePhone =
     profile.normalizedPhone ||
     normalizePhone(profile.phoneCode || '+880', profile.phoneNumber || '');
+  const cleanName = String(profile.fullName || '').trim().toLowerCase();
+  const cleanClass = String(profile.studentClass || '').trim().toLowerCase();
+  const cleanRoll = String(profile.studentRoll || '').trim().toLowerCase();
 
   if (profilePhone) {
-    const byPhone = students.filter((s) => s.normalizedPhone === profilePhone);
-    if (byPhone.length > 0) return byPhone;
+    const byPhone = students.filter((s) => isSamePhoneNumber(s.normalizedPhone, profilePhone));
+    if (byPhone.length === 1) return byPhone;
+    if (byPhone.length > 1) {
+      if (cleanName) {
+        const byPhoneAndName = byPhone.filter(
+          (s) => s.fullName.trim().toLowerCase() === cleanName
+        );
+        if (byPhoneAndName.length > 0) return [byPhoneAndName[0]];
+      }
+      if (cleanClass && cleanRoll) {
+        const byPhoneAndClassRoll = byPhone.filter(
+          (s) =>
+            s.className.toLowerCase() === cleanClass &&
+            String(s.rollNumber).trim().toLowerCase() === cleanRoll
+        );
+        if (byPhoneAndClassRoll.length > 0) return [byPhoneAndClassRoll[0]];
+      }
+      return [byPhone[0]];
+    }
   }
 
-  if (profile.studentClass && profile.studentRoll) {
+  if (cleanClass && cleanRoll) {
     const byClassRoll = students.filter(
       (s) =>
-        s.className.toLowerCase() === profile.studentClass?.toLowerCase() &&
-        String(s.rollNumber).trim().toLowerCase() === String(profile.studentRoll).trim().toLowerCase()
+        s.className.toLowerCase() === cleanClass &&
+        String(s.rollNumber).trim().toLowerCase() === cleanRoll
     );
-    if (byClassRoll.length > 0) return byClassRoll;
+    if (byClassRoll.length > 0) return [byClassRoll[0]];
   }
 
-  if (profile.fullName) {
+  if (cleanName) {
     const byName = students.filter(
-      (s) => s.fullName.trim().toLowerCase() === profile.fullName.trim().toLowerCase()
+      (s) => s.fullName.trim().toLowerCase() === cleanName
     );
-    if (byName.length > 0) return byName;
+    if (byName.length > 0) return [byName[0]];
   }
 
   return [];
@@ -2683,14 +2737,10 @@ export function calculateStudentFeeSummary(
 
   const isPastYear = eduYearNum < currentCalYear;
   const isCurrentYear = eduYearNum === currentCalYear;
-  const rawElapsedMonths = isBeforeEnrollmentYear
-    ? 0
-    : isPastYear
-      ? 12
-      : isCurrentYear
-        ? currentCalMonth
-        : 0;
-  const billableMonthsInYear = isBeforeEnrollmentYear
+  // Full Academic Year cumulative window: January (1) through December (12),
+  // or frozen at leaving month for Left School students, or 0 for years prior to enrollment.
+  const startMonthIndex = 1;
+  const endMonthIndex = isBeforeEnrollmentYear
     ? 0
     : isFrozenByLeft
       ? eduYearNum < frozenLeftYear
@@ -2699,11 +2749,9 @@ export function calculateStudentFeeSummary(
           ? frozenLeftMonth
           : 0
       : 12;
-  const elapsedMonths = isBeforeEnrollmentYear
-    ? 0
-    : isFrozenByLeft
-      ? Math.min(rawElapsedMonths, billableMonthsInYear)
-      : rawElapsedMonths;
+  const billableMonthsInYear =
+    endMonthIndex >= startMonthIndex ? endMonthIndex - startMonthIndex + 1 : 0;
+  const elapsedMonths = billableMonthsInYear;
   const presentMonthIndex = isFrozenByLeft
     ? Math.max(1, Math.min(12, billableMonthsInYear || 1))
     : isCurrentYear
@@ -2843,9 +2891,12 @@ export function calculateStudentFeeSummary(
   const includeAdmissionFee = isNewAdmission;
   const admissionFeeApplied = isNewAdmission ? applicableAdmissionFee : 0;
 
-  // Build 12-month ledger (months before enrollment year or after a Left student's leaving month have payable = 0)
+  // Build 12-month ledger (January through December; months before enrollment year or after a Left student's leaving month have payable = 0)
   const monthlyLedger: MonthFeeRow[] = CALENDAR_MONTHS.map((m) => {
-    const isMonthFrozen = isBeforeEnrollmentYear || (isFrozenByLeft && m.index > billableMonthsInYear);
+    const isMonthFrozen =
+      isBeforeEnrollmentYear ||
+      m.index < startMonthIndex ||
+      (isFrozenByLeft && m.index > endMonthIndex);
     const payable = isMonthFrozen ? 0 : applicableMonthlyFee;
     const paid = Math.min(payable > 0 ? payable : monthPaidMap[m.index], monthPaidMap[m.index]);
     const due = Math.max(0, payable - paid);
@@ -2861,7 +2912,15 @@ export function calculateStudentFeeSummary(
               : 'upcoming'
           : 'upcoming';
     const status: MonthFeeRow['status'] =
-      payable === 0 || due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+      payable === 0
+        ? paid > 0
+          ? 'paid'
+          : 'not_set'
+        : due === 0
+          ? 'paid'
+          : paid > 0
+            ? 'partial'
+            : 'unpaid';
     return {
       monthIndex: m.index,
       monthNameEn: m.en,
@@ -3096,34 +3155,35 @@ export function calculateStudentFeeSummary(
 
   const remainingYearlyBalance = Math.max(0, yearlyTotal - totalPaid);
 
-  // Automatic Monthly Accrued Payable Engine (Monthly Tuition × elapsed months + arrived one-time/exam/previous dues)
-  // For Left students, elapsedMonths and exam schedule are capped at the Leaving Date month so no new dues accrue
-  const accruedMonthlyPayable = elapsedMonths * applicableMonthlyFee;
-  const accruedExamPayable = isNonBillableYear
-    ? 0
-    : EXAM_FEE_OPTIONS.reduce((sum, ex) => {
-        if (isFrozenByLeft && ex.dueMonth > billableMonthsInYear) return sum;
-        const effectiveMaxMonth = isFrozenByLeft
-          ? Math.min(isPastYear ? 12 : isCurrentYear ? currentCalMonth : 0, billableMonthsInYear)
-          : isPastYear
-            ? 12
-            : isCurrentYear
-              ? currentCalMonth
-              : 0;
-        const isDueBySchedule = effectiveMaxMonth >= ex.dueMonth;
-        return sum + (isDueBySchedule ? classFeeStructure.examFees[ex.key] : 0);
-      }, 0);
+  // Full Education Year Cumulative Payable Through December (January to December)
+  // Monthly Tuition (up to 12 months × rate) + applicable Admission, Exam, Session, Others & Extra Dues
+  const accruedMonthlyPayable = billableMonthsInYear * applicableMonthlyFee;
+  const accruedExamPayable = effectiveExamTotal;
   const accruedOneTimePayable =
-    (!isNonBillableYear && (isPastYear || isCurrentYear)
-      ? (includeAdmissionFee ? admissionFeeApplied : 0) +
-        effectiveSessionFee +
-        effectiveOthersFee
-      : 0) + extraDuesTotal;
+    (includeAdmissionFee ? admissionFeeApplied : 0) +
+    effectiveSessionFee +
+    effectiveOthersFee +
+    extraDuesTotal;
   const accruedPayable = accruedMonthlyPayable + accruedExamPayable + accruedOneTimePayable;
   const accruedDueAmount = Math.max(0, accruedPayable - totalPaid);
   const advanceAmount = Math.max(0, totalPaid - accruedPayable);
-  const balanceStatus: 'due' | 'paid' | 'advance' =
-    totalPaid < accruedPayable ? 'due' : totalPaid > accruedPayable ? 'advance' : 'paid';
+  const isMonthlyFeeConfigured = applicableMonthlyFee > 0;
+  const isFeeConfigured = isMonthlyFeeConfigured || accruedPayable > 0;
+
+  // Strict 4-state balance status:
+  // Never display 'paid' when Total Payable === 0 and no monthly fee rate is configured.
+  const balanceStatus: 'due' | 'paid' | 'advance' | 'not_set' =
+    accruedPayable === 0 && !isMonthlyFeeConfigured
+      ? totalPaid > 0
+        ? 'advance'
+        : 'not_set'
+      : totalPaid < accruedPayable
+        ? 'due'
+        : totalPaid > accruedPayable
+          ? 'advance'
+          : accruedPayable > 0
+            ? 'paid'
+            : 'not_set';
 
   const totalDue = accruedDueAmount;
   const totalExamConfigured = effectiveExamTotal;
@@ -3197,6 +3257,8 @@ export function calculateStudentFeeSummary(
     monthlyRate: applicableMonthlyFee,
     classDefaultMonthlyFee: classDefault,
     applicableMonthlyFee,
+    isMonthlyFeeConfigured,
+    isFeeConfigured,
     hasCustomMonthlyFee,
     monthlyDiscountType,
     monthlyDiscountValue,
@@ -3209,6 +3271,8 @@ export function calculateStudentFeeSummary(
     includeAdmissionFee,
     admissionFeeApplied,
     examRate: totalExamConfigured || Math.max(0, Number(settings.defaultExamFee) || 0),
+    startMonthIndex,
+    endMonthIndex,
     elapsedMonths,
     billableMonthsInYear,
     isFrozenByLeft,

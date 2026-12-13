@@ -72,6 +72,8 @@ import {
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
+import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
+import { findExistingSiblingsByPhone } from '../../lib/siblings';
 import { buildAdmissionPrintUrl, buildFeeReceiptPrintUrl } from '../../lib/printDocRoute';
 
 interface VerifyDocumentsResponse {
@@ -118,6 +120,7 @@ export const AdmissionPage: React.FC = () => {
     updateAdmission,
     approveAdmission,
     rejectAndDeleteAdmission,
+    openEntityProfile,
     pushToast,
   } = useSchool();
 
@@ -896,6 +899,33 @@ export const AdmissionPage: React.FC = () => {
             </button>
           </div>
 
+          {(() => {
+            const confirmedSibs = findExistingSiblingsByPhone(
+              {
+                phoneCode: submittedConfirmation.pdfData.phoneCode,
+                phoneNumber: submittedConfirmation.pdfData.phoneNumber,
+                fatherName: submittedConfirmation.pdfData.fatherName,
+                motherName: submittedConfirmation.pdfData.motherName,
+              },
+              students
+            );
+            if (confirmedSibs.length === 0) return null;
+            return (
+              <div className="px-4 sm:px-6 pt-4">
+                <SiblingsInSchoolCard
+                  siblings={confirmedSibs}
+                  language={language}
+                  compact
+                  onOpenSibling={
+                    effectiveRole !== 'student'
+                      ? (sib) => openEntityProfile({ kind: 'student', studentId: sib.id })
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          })()}
+
           {/* Primary PDF Download Bar */}
           <div className="px-4 sm:px-6 py-4 bg-emerald-50/70 border-b border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1588,6 +1618,45 @@ export const AdmissionPage: React.FC = () => {
                       {validationErrors.phoneNumber}
                     </p>
                   )}
+                  <p className="text-[11px] text-[#65676B] mt-1">
+                    {tx(
+                      language,
+                      'Multiple siblings (brothers/sisters) can use the same guardian mobile number — each child gets a separate Student ID & profile.',
+                      'একাধিক আপন ভাই-বোন একই অভিভাবকের মোবাইল নম্বর ব্যবহার করতে পারবে — প্রতিটি শিক্ষার্থীর জন্য সম্পূর্ণ আলাদা আইডি ও প্রোফাইল থাকবে।'
+                    )}
+                  </p>
+                  {(() => {
+                    if (form.phoneNumber.replace(/\D/g, '').length < 7) return null;
+                    const liveFormSiblings = findExistingSiblingsByPhone(
+                      {
+                        phoneCode: form.phoneCode,
+                        phoneNumber: form.phoneNumber,
+                        fatherName: form.fatherName,
+                        motherName: form.motherName,
+                      },
+                      students
+                    );
+                    if (liveFormSiblings.length === 0) return null;
+                    return (
+                      <div className="mt-2">
+                        <SiblingsInSchoolCard
+                          siblings={liveFormSiblings}
+                          language={language}
+                          compact
+                          titleOverride={tx(
+                            language,
+                            'Siblings Already Studying Here (বিদ্যালয়ে আপন ভাই-বোন)',
+                            'এই নম্বরে বিদ্যালয়ে অধ্যয়নরত ভাই-বোন'
+                          )}
+                          onOpenSibling={
+                            effectiveRole !== 'student'
+                              ? (sib) => openEntityProfile({ kind: 'student', studentId: sib.id })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -1804,6 +1873,23 @@ export const AdmissionPage: React.FC = () => {
               const feeStatus = adm.admissionFeeStatus || 'unpaid';
               const feePaid = adm.admissionFeePaidAmount ?? 0;
               const isCardDownloading = downloadingCardId === adm.id;
+              const admSiblings = findExistingSiblingsByPhone(
+                {
+                  normalizedPhone: adm.normalizedPhone,
+                  phoneCode: adm.phoneCode,
+                  phoneNumber: adm.phoneNumber,
+                  fatherName: adm.fatherName,
+                  motherName: adm.motherName,
+                },
+                students
+              ).filter(
+                (sib) =>
+                  !(
+                    adm.status === 'approved' &&
+                    sib.fullName.trim().toLowerCase() === adm.applicantName.trim().toLowerCase() &&
+                    sib.className === adm.appliedClass
+                  )
+              );
 
               return (
                 <div
@@ -1867,6 +1953,7 @@ export const AdmissionPage: React.FC = () => {
                               {tx(language, 'Docs Verified', 'নথি যাচাইকৃত')}
                             </span>
                           )}
+                          <SiblingBadge count={admSiblings.length} language={language} compact />
                         </div>
 
                         <p className="text-xs text-[#65676B] mt-1">
@@ -1988,6 +2075,35 @@ export const AdmissionPage: React.FC = () => {
                         <p className="text-[11px] text-[#65676B] mt-1">
                           {tx(language, 'Applied', 'আবেদনের সময়')}: {formatTimestamp(adm.createdAt)}
                         </p>
+                        {admSiblings.length > 0 && (
+                          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px]">
+                            <span className="font-bold text-indigo-800">
+                              {tx(language, 'Siblings in School (ভাই-বোন):', 'বিদ্যালয়ে ভাই-বোন:')}
+                            </span>
+                            {admSiblings.map((sib) => (
+                              <button
+                                key={sib.id}
+                                type="button"
+                                onClick={() => {
+                                  if (effectiveRole !== 'student') {
+                                    openEntityProfile({ kind: 'student', studentId: sib.id });
+                                  }
+                                }}
+                                className={`px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-900 font-semibold ${
+                                  effectiveRole !== 'student' ? 'hover:bg-indigo-100 cursor-pointer' : 'cursor-default'
+                                }`}
+                              >
+                                {language === 'bn'
+                                  ? sib.fullNameBn || sib.fullName
+                                  : sib.fullName}{' '}
+                                ({language === 'bn' ? sib.relationBn : sib.relationEn} ·{' '}
+                                {localizeClassName(sib.className, language)},{' '}
+                                {tx(language, 'Roll', 'রোল')}{' '}
+                                {fmtDigits(sib.rollNumber || '-', language)})
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 

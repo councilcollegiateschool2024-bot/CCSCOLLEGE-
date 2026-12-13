@@ -11,6 +11,7 @@ import {
   Phone,
   QrCode,
   Settings,
+  Wallet,
   X,
 } from 'lucide-react';
 import { downloadPDF } from '../../lib/universalDownload';
@@ -35,6 +36,9 @@ import {
   triggerDocumentDownload,
 } from '../DocumentUploadSection';
 import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
+import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
+import { StudentFeeLedgerView } from '../StudentFeeLedgerView';
+import { findSiblingsForStudent } from '../../lib/siblings';
 
 interface ProfilePageProps {
   onOpenPersonalSettings?: () => void;
@@ -49,9 +53,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     settings,
     schoolLogoUrl,
     linkedStudent,
+    students,
+    familySiblings,
+    switchSiblingAccount,
     staff,
     attendance,
     leaves,
+    fees,
     results,
     notices,
     pushToast,
@@ -63,6 +71,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [downloadingIdPdf, setDownloadingIdPdf] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
+  const [switchingSiblingUid, setSwitchingSiblingUid] = useState<string | null>(null);
 
   const isStudentAccount =
     effectiveRole === 'student' || currentProfile?.role === 'student';
@@ -280,6 +289,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
       language === 'bn'
         ? settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'
         : settings.schoolName || 'Council Collegiate School and College';
+    const stuSiblings = findSiblingsForStudent(
+      {
+        id: stu?.id || currentProfile?.linkedStudentId || currentProfile?.uid || '',
+        normalizedPhone: stu?.normalizedPhone || currentProfile?.normalizedPhone,
+        phoneCode: stu?.phoneCode || currentProfile?.phoneCode,
+        phoneNumber: stu?.phoneNumber || currentProfile?.phoneNumber,
+        fatherName: stuFatherEn,
+        motherName: stuMotherEn,
+      },
+      students,
+      familySiblings
+    );
 
     return (
       <div className="pb-6 w-full max-w-full space-y-3">
@@ -305,9 +326,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
           <div className="p-5 sm:p-6 space-y-4">
             <div className="no-print flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="text-base font-extrabold text-[#050505]">
-                  {tx(language, 'My Student Profile', 'আমার শিক্ষার্থী প্রোফাইল')}
-                </h2>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base font-extrabold text-[#050505]">
+                    {tx(language, 'My Student Profile', 'আমার শিক্ষার্থী প্রোফাইল')}
+                  </h2>
+                  <SiblingBadge count={stuSiblings.length} language={language} compact />
+                </div>
                 <p className="text-xs text-[#65676B]">
                   {tx(
                     language,
@@ -433,6 +457,25 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
             </div>
           </div>
 
+          {/* Siblings in School Card (One-Tap Sibling Account Switcher) */}
+          {stuSiblings.length > 0 && (
+            <div className="no-print p-5 sm:p-6">
+              <SiblingsInSchoolCard
+                siblings={stuSiblings}
+                language={language}
+                switchingUid={switchingSiblingUid}
+                onSwitchSibling={async (uid) => {
+                  setSwitchingSiblingUid(uid);
+                  try {
+                    await switchSiblingAccount(uid);
+                  } finally {
+                    setSwitchingSiblingUid(null);
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {/* Section 2: Student & Guardian Details (Flat Clean Grid) */}
           <div className="no-print p-5 sm:p-6">
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 text-xs">
@@ -555,6 +598,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
               )}
             </dl>
           </div>
+
+          {/* Section 2.5: Student Personal Fee Dashboard (Read-Only, Cumulative Jan–Dec) */}
+          {stu && (
+            <div className="no-print p-5 sm:p-6 space-y-3 bg-[#FAFBFD]">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-[#1877F2]" />
+                <h3 className="text-sm font-extrabold text-[#050505]">
+                  {tx(language, 'My Fee Account (Jan – Dec)', 'আমার ফি হিসাব (জানুয়ারি – ডিসেম্বর)')}
+                </h3>
+              </div>
+              <StudentFeeLedgerView
+                student={stu}
+                allFees={fees}
+                canEditCustomFee={false}
+                canManageExtraDue={false}
+                canCollectFee={false}
+                showSixSummaryCards={false}
+              />
+            </div>
+          )}
 
           {/* Section 3: Download-Only Student Documents */}
           {stuDocs.length > 0 && (

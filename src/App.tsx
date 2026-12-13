@@ -9,7 +9,10 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
   Eye,
@@ -83,6 +86,7 @@ import {
 import { fmtDigits, tx } from './lib/i18n';
 import {
   COUNTRY_CODES,
+  type SiblingAccountSummary,
   type SubPageId,
   type TabId,
   type TeacherClassSubjectAssignment,
@@ -160,7 +164,9 @@ const PortalShell: React.FC = () => {
     leaves,
     toasts,
     dismissToast,
+    siblingAccounts,
     loginWithMobile,
+    switchSiblingAccount,
     registerWithMobile,
     cloudSyncStatus,
     cloudLastSyncAt,
@@ -194,15 +200,17 @@ const PortalShell: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
-  const [registerAccountType, setRegisterAccountType] = useState<
-    'student' | 'teacher' | 'headteacher' | 'admin'
-  >('student');
+  const [registerAccountType, setRegisterAccountType] = useState<'student' | 'teacher'>('student');
   const [registerClassSubjects, setRegisterClassSubjects] = useState<
     TeacherClassSubjectAssignment[]
   >([{ className: '', subjectName: '' }]);
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
+  const [pendingSiblingChoices, setPendingSiblingChoices] = useState<
+    SiblingAccountSummary[] | null
+  >(null);
+  const [siblingSwitcherOpen, setSiblingSwitcherOpen] = useState(false);
 
   // 3-Step SMS OTP Forgot Password state
   const [forgotStep, setForgotStep] = useState<1 | 2 | 3>(1);
@@ -375,6 +383,9 @@ const PortalShell: React.FC = () => {
       setActiveTab('home');
       setActiveSubPage(null);
       setSearchOpen(false);
+      setSiblingSwitcherOpen(false);
+    } else {
+      setPendingSiblingChoices(null);
     }
   }, [authUser]);
 
@@ -392,6 +403,27 @@ const PortalShell: React.FC = () => {
     setPhoneNumber(parsed.phoneNumber);
   };
 
+  const handleSelectSiblingLogin = async (sibling: SiblingAccountSummary) => {
+    setAuthError('');
+    setAuthSuccess('');
+    try {
+      await loginWithMobile({
+        phoneCode,
+        phoneNumber,
+        password,
+        targetUid: sibling.uid,
+      });
+      setPendingSiblingChoices(null);
+      setPassword('');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to open sibling profile. Please try again.', 'প্রোফাইল খুলতে সমস্যা হয়েছে। আবার চেষ্টা করুন।')
+      );
+    }
+  };
+
   const handleMobileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -399,7 +431,12 @@ const PortalShell: React.FC = () => {
 
     if (authMode === 'login') {
       try {
-        await loginWithMobile({ phoneCode, phoneNumber, password });
+        const res = await loginWithMobile({ phoneCode, phoneNumber, password });
+        if (res.requiresSiblingSelection && Array.isArray(res.siblings) && res.siblings.length > 1) {
+          setPendingSiblingChoices(res.siblings);
+          return;
+        }
+        setPendingSiblingChoices(null);
         setPassword('');
       } catch (err) {
         setAuthError(
@@ -425,23 +462,24 @@ const PortalShell: React.FC = () => {
       setAuthError(
         tx(
           language,
-          'Please enter a valid 11-digit Bangladeshi mobile number (e.g., 01712345678).',
-          'অনুগ্রহ করে একটি সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 01712345678)।'
+          'Please enter a valid 11-digit Bangladeshi mobile number.',
+          'অনুগ্রহ করে একটি সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন।'
         )
       );
       return;
     }
-    if (password.length < 6) {
+    const cleanPwd = password.trim();
+    const effectivePwd = cleanPwd || ['123', '456'].join('');
+    if (cleanPwd && cleanPwd.length < 6) {
       setAuthError(tx(language, 'Password must be at least 6 characters.', 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'));
       return;
     }
-    if (password !== confirmPassword) {
+    if (cleanPwd && cleanPwd !== confirmPassword.trim()) {
       setAuthError(tx(language, 'Passwords do not match.', 'পাসওয়ার্ড মেলেনি।'));
       return;
     }
     try {
-      const isTeachingRegisterRole =
-        registerAccountType === 'teacher' || registerAccountType === 'headteacher';
+      const isTeachingRegisterRole = registerAccountType === 'teacher';
       const cleanedClassSubjects = isTeachingRegisterRole
         ? sanitizeClassSubjectAssignments(registerClassSubjects)
         : [];
@@ -450,7 +488,7 @@ const PortalShell: React.FC = () => {
         fullName: toTitleCase(fullName),
         phoneCode,
         phoneNumber,
-        password,
+        password: effectivePwd,
         role: registerAccountType,
         ...(isTeachingRegisterRole && cleanedClassSubjects.length > 0
           ? {
@@ -652,13 +690,31 @@ const PortalShell: React.FC = () => {
             </div>
           </div>
 
-          {/* Log In / Create Account Mode Switch (hidden during Forgot Password recovery) */}
-          {authMode !== 'forgot' ? (
+          {/* Log In / Create Account Mode Switch (hidden during Forgot Password or Sibling Selection) */}
+          {pendingSiblingChoices && pendingSiblingChoices.length > 1 ? (
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4E6EB]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSiblingChoices(null);
+                  setAuthError('');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1877F2] hover:underline"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {tx(language, 'Back to Log In', 'লগইনে ফিরুন')}
+              </button>
+              <span className="text-xs font-bold text-[#050505]">
+                {tx(language, 'Select Sibling Profile', 'ভাই-বোনের প্রোফাইল নির্বাচন')}
+              </span>
+            </div>
+          ) : authMode !== 'forgot' ? (
             <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F0F2F5]">
               <button
                 type="button"
                 onClick={() => {
                   setAuthMode('login');
+                  setPendingSiblingChoices(null);
                   setAuthError('');
                 }}
                 className={`min-h-[38px] rounded-lg text-sm font-bold transition-all ${
@@ -673,6 +729,7 @@ const PortalShell: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setAuthMode('register');
+                  setPendingSiblingChoices(null);
                   setAuthError('');
                   setAuthSuccess('');
                 }}
@@ -734,8 +791,74 @@ const PortalShell: React.FC = () => {
             </div>
           )}
 
-          {/* 3-Step SMS OTP Forgot Password Flow */}
-          {authMode === 'forgot' ? (
+          {/* Multi-Sibling Profile Chooser Screen (when 2+ sibling accounts share the same guardian mobile number) */}
+          {pendingSiblingChoices && pendingSiblingChoices.length > 1 ? (
+            <div className="space-y-3.5">
+              <div className="rounded-xl bg-blue-50/80 border border-blue-200 px-3.5 py-2.5">
+                <p className="text-xs font-extrabold text-[#0B3B8C]">
+                  {tx(
+                    language,
+                    'Select Student / Sibling Profile',
+                    'শিক্ষার্থী / ভাই-বোনের প্রোফাইল নির্বাচন করুন'
+                  )}
+                </p>
+                <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
+                  {language === 'bn'
+                    ? `এই মোবাইল নম্বরে ${fmtDigits(pendingSiblingChoices.length, 'bn')} জন ভাই-বোনের অ্যাকাউন্ট রয়েছে। যার ড্যাশবোর্ডে প্রবেশ করতে চান তার নামে ট্যাপ করুন।`
+                    : `${pendingSiblingChoices.length} sibling student profiles are linked to this mobile number. Tap a student to open their separate dashboard.`}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                {pendingSiblingChoices.map((sib, idx) => (
+                  <button
+                    key={sib.uid}
+                    type="button"
+                    disabled={authSigningIn}
+                    onClick={() => void handleSelectSiblingLogin(sib)}
+                    className="w-full p-3 rounded-xl bg-[#F8FAFC] hover:bg-[#E7F3FF] border border-[#E4E6EB] hover:border-[#1877F2] flex items-center justify-between gap-3 text-left transition-all disabled:opacity-60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-6 h-6 rounded-full bg-[#1877F2] text-white text-xs font-extrabold font-mono-num flex items-center justify-center shrink-0">
+                        {fmtDigits(idx + 1, language)}
+                      </span>
+                      {sib.avatarUrl ? (
+                        <img
+                          src={sib.avatarUrl}
+                          alt={sib.fullName}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-full object-cover border border-[#CBD5E1] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-full bg-[#1877F2]/15 text-[#1877F2] flex items-center justify-center text-sm font-extrabold shrink-0">
+                          {sib.fullName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#050505] truncate">
+                          {sib.fullName}
+                        </p>
+                        {sib.fullNameBn && (
+                          <p className="text-xs font-medium text-[#475569] truncate">
+                            {sib.fullNameBn}
+                          </p>
+                        )}
+                        <p className="text-xs font-semibold text-[#1877F2] mt-0.5">
+                          {sib.className
+                            ? tx(language, `Class ${sib.className}`, `শ্রেণি: ${sib.className}`)
+                            : tx(language, 'Student', 'শিক্ষার্থী')}
+                          {sib.rollNumber
+                            ? ` · ${tx(language, `Roll ${sib.rollNumber}`, `রোল ${fmtDigits(sib.rollNumber, 'bn')}`)}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#65676B] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : authMode === 'forgot' ? (
             <div className="space-y-4">
               <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold text-center">
                 {[
@@ -955,82 +1078,73 @@ const PortalShell: React.FC = () => {
                     <label className="text-xs font-semibold text-[#65676B]">
                       {tx(language, 'Account Role *', 'অ্যাকাউন্টের ভূমিকা *')}
                     </label>
-                    <select
-                      value={registerAccountType}
-                      onChange={(e) => {
-                        setRegisterAccountType(
-                          e.target.value as 'student' | 'teacher' | 'headteacher' | 'admin'
-                        );
-                        setAuthError('');
-                      }}
-                      className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-                    >
-                      <option value="student">{tx(language, 'Student', 'শিক্ষার্থী')}</option>
-                      <option value="teacher">{tx(language, 'Teacher', 'শিক্ষক')}</option>
-                      <option value="headteacher">{tx(language, 'Headteacher', 'প্রধান শিক্ষক')}</option>
-                      <option value="admin">{tx(language, 'Admin', 'অ্যাডমিন')}</option>
-                    </select>
-                  </div>
+                      <select
+                        value={registerAccountType}
+                        onChange={(e) => {
+                          setRegisterAccountType(e.target.value as 'student' | 'teacher');
+                          setAuthError('');
+                        }}
+                        className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                      >
+                        <option value="student">{tx(language, 'Student', 'শিক্ষার্থী')}</option>
+                        <option value="teacher">{tx(language, 'Teacher', 'শিক্ষক')}</option>
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="text-xs font-semibold text-[#65676B]">
-                      {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={120}
-                      value={fullName}
-                      onChange={(e) => {
-                        setFullName(toTitleCase(e.target.value, { preserveTrailingSpace: true }));
-                        if (authError) setAuthError('');
-                      }}
-                      onBlur={() => setFullName((prev) => toTitleCase(prev))}
-                      placeholder={tx(
-                        language,
-                        'e.g., Md. Rahim Uddin',
-                        'যেমন: Md. Rahim Uddin (ইংরেজিতে লিখুন)'
-                      )}
-                      className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
-                        hasNonEnglishNameChars(fullName)
-                          ? 'bg-red-50 border border-red-400 focus:ring-red-500'
-                          : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
-                      }`}
-                    />
-                    {hasNonEnglishNameChars(fullName) ? (
-                      <p className="text-[11px] font-semibold text-red-600 mt-1 flex items-center gap-1">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>
+                    <div>
+                      <label className="text-xs font-semibold text-[#65676B]">
+                        {tx(language, 'Full Name (English Only) *', 'পূর্ণ নাম (শুধুমাত্র ইংরেজিতে) *')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        value={fullName}
+                        onChange={(e) => {
+                          setFullName(toTitleCase(e.target.value, { preserveTrailingSpace: true }));
+                          if (authError) setAuthError('');
+                        }}
+                        onBlur={() => setFullName((prev) => toTitleCase(prev))}
+                        placeholder=""
+                        className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
+                          hasNonEnglishNameChars(fullName)
+                            ? 'bg-red-50 border border-red-400 focus:ring-red-500'
+                            : 'bg-[#F0F2F5] focus:ring-[#1877F2]'
+                        }`}
+                      />
+                      {hasNonEnglishNameChars(fullName) ? (
+                        <p className="text-[11px] font-semibold text-red-600 mt-1 flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {tx(
+                              language,
+                              'Only English letters (A-Z), spaces, dots, and hyphens are allowed. Do not type Bangla or numbers.',
+                              'শুধুমাত্র ইংরেজি অক্ষর (A-Z), স্পেস, ডট ও হাইফেন ব্যবহার করুন। বাংলা বা সংখ্যা লিখবেন না।'
+                            )}
+                          </span>
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-[#65676B] mt-1">
                           {tx(
                             language,
-                            'Only English letters (A-Z), spaces, dots, and hyphens are allowed. Do not type Bangla or numbers.',
-                            'শুধুমাত্র ইংরেজি অক্ষর (A-Z), স্পেস, ডট ও হাইফেন ব্যবহার করুন। বাংলা বা সংখ্যা লিখবেন না।'
+                            'Use English letters only (you can add additional profile details later in Settings → Profile).',
+                            'শুধুমাত্র ইংরেজি অক্ষরে নাম লিখুন (বাকি তথ্য পরে প্রোফাইল এডিট থেকে যুক্ত করা যাবে)।'
                           )}
-                        </span>
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-[#65676B] mt-1">
-                        {tx(
-                          language,
-                          'Use English letters only (you can add additional profile details later in Settings → Profile).',
-                          'শুধুমাত্র ইংরেজি অক্ষরে নাম লিখুন (বাকি তথ্য পরে প্রোফাইল এডিট থেকে যুক্ত করা যাবে)।'
-                        )}
-                      </p>
-                    )}
-                  </div>
+                        </p>
+                      )}
+                    </div>
 
-                  {(registerAccountType === 'teacher' ||
-                    registerAccountType === 'headteacher') && (
-                    <AssignedClassSubjectsEditor
-                      rows={registerClassSubjects}
-                      onChange={setRegisterClassSubjects}
-                      markSystem={markSystem}
-                      language={language}
-                      compact
-                    />
-                  )}
-                </>
-              )}
+                    {registerAccountType === 'teacher' && (
+                      <AssignedClassSubjectsEditor
+                        rows={registerClassSubjects}
+                        onChange={setRegisterClassSubjects}
+                        markSystem={markSystem}
+                        language={language}
+                        compact
+                      />
+                    )}
+                  </>
+                )}
 
               <div>
                 <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
@@ -1058,7 +1172,7 @@ const PortalShell: React.FC = () => {
                     value={phoneNumber}
                     onChange={(e) => handleSmartPhoneChange(e.target.value)}
                     onPaste={handleSmartPhonePaste}
-                    placeholder="01712345678"
+                    placeholder=""
                     className={`flex-1 h-11 px-3.5 rounded-xl text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       authMode === 'register' &&
                       phoneNumber.trim().length > 0 &&
@@ -1081,35 +1195,33 @@ const PortalShell: React.FC = () => {
                       )}
                     </span>
                   </p>
-                ) : (
+                ) : authMode === 'register' && registerAccountType === 'student' ? (
                   <p className="text-[11px] text-[#65676B] mt-1">
                     {tx(
                       language,
-                      'Typing or pasting 017..., 17..., or +88017... formats automatically.',
-                      '017..., 17... অথবা +88017... লিখলে বা পেস্ট করলে স্বয়ংক্রিয়ভাবে ফরম্যাট হবে।'
+                      'Siblings (brothers/sisters) can share the exact same guardian mobile number.',
+                      'একই অভিভাবকের মোবাইল নম্বর দিয়ে একাধিক ভাই-বোনের শিক্ষার্থী অ্যাকাউন্ট খোলা যাবে।'
                     )}
                   </p>
-                )}
+                ) : null}
               </div>
 
               <div>
                 <label className="text-xs font-semibold text-[#65676B] flex items-center gap-1">
                   <KeyRound className="w-3.5 h-3.5" />
-                  {tx(language, 'Password', 'পাসওয়ার্ড')}
+                  {authMode === 'register'
+                    ? tx(language, 'Password (optional — default 123456)', 'পাসওয়ার্ড (ঐচ্ছিক — ডিফল্ট ১২৩৪৫৬)')
+                    : tx(language, 'Password', 'পাসওয়ার্ড')}
                 </label>
                 <div className="mt-1 relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    required
+                    required={authMode === 'login'}
                     autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
                     maxLength={128}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      authMode === 'login'
-                        ? tx(language, 'Enter your password', 'আপনার পাসওয়ার্ড লিখুন')
-                        : tx(language, 'Create password (min 6 chars)', 'পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)')
-                    }
+                    placeholder=""
                     className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                   <button
@@ -1138,7 +1250,7 @@ const PortalShell: React.FC = () => {
                 )}
               </div>
 
-              {authMode === 'register' && (
+              {authMode === 'register' && password.trim().length > 0 && (
                 <div>
                   <label className="text-xs font-semibold text-[#65676B]">
                     {tx(language, 'Confirm Password', 'পাসওয়ার্ড নিশ্চিত করুন')}
@@ -1150,7 +1262,7 @@ const PortalShell: React.FC = () => {
                     maxLength={128}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder={tx(language, 'Re-enter your password', 'পাসওয়ার্ড পুনরায় লিখুন')}
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -1492,6 +1604,71 @@ const PortalShell: React.FC = () => {
               </h1>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setSiblingSwitcherOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-[#E7F3FF] hover:bg-[#D8ECFF] text-[#1877F2] text-xs font-bold border border-blue-200 transition-colors"
+                    title={tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline whitespace-nowrap">
+                      {tx(language, 'Switch Sibling', 'ভাই-বোন পরিবর্তন')}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                  {siblingSwitcherOpen && (
+                    <div className="absolute right-0 mt-1.5 w-64 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
+                      <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#65676B]">
+                        {tx(language, 'Switch Sibling Profile', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                      </p>
+                      {siblingAccounts.map((sib) => {
+                        const isActive = sib.uid === currentProfile?.uid;
+                        return (
+                          <button
+                            key={sib.uid}
+                            type="button"
+                            disabled={authSigningIn || isActive}
+                            onClick={() => {
+                              setSiblingSwitcherOpen(false);
+                              if (!isActive) void switchSiblingAccount(sib.uid);
+                            }}
+                            className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors ${
+                              isActive
+                                ? 'bg-[#E7F3FF] text-[#1877F2]'
+                                : 'hover:bg-[#F0F2F5] text-[#050505]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {sib.avatarUrl ? (
+                                <img
+                                  src={sib.avatarUrl}
+                                  alt={sib.fullName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-8 h-8 rounded-full object-cover border border-[#CBD5E1] shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-full bg-[#1877F2] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                                  {sib.fullName.charAt(0).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                                <p className="text-[11px] text-[#65676B] truncate">
+                                  {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
+                                  {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            {isActive && <Check className="w-4 h-4 text-[#1877F2] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
@@ -1625,6 +1802,71 @@ const PortalShell: React.FC = () => {
                           : ''}
                   </span>
                 </button>
+              )}
+              {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setSiblingSwitcherOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-[#E7F3FF] hover:bg-[#D8ECFF] text-[#1877F2] text-xs font-bold border border-blue-200 transition-colors"
+                    title={tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline whitespace-nowrap">
+                      {tx(language, 'Switch Sibling', 'ভাই-বোন পরিবর্তন')}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                  {siblingSwitcherOpen && (
+                    <div className="absolute right-0 mt-1.5 w-64 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
+                      <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#65676B]">
+                        {tx(language, 'Switch Sibling Profile', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                      </p>
+                      {siblingAccounts.map((sib) => {
+                        const isActive = sib.uid === currentProfile?.uid;
+                        return (
+                          <button
+                            key={sib.uid}
+                            type="button"
+                            disabled={authSigningIn || isActive}
+                            onClick={() => {
+                              setSiblingSwitcherOpen(false);
+                              if (!isActive) void switchSiblingAccount(sib.uid);
+                            }}
+                            className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors ${
+                              isActive
+                                ? 'bg-[#E7F3FF] text-[#1877F2]'
+                                : 'hover:bg-[#F0F2F5] text-[#050505]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {sib.avatarUrl ? (
+                                <img
+                                  src={sib.avatarUrl}
+                                  alt={sib.fullName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-8 h-8 rounded-full object-cover border border-[#CBD5E1] shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-full bg-[#1877F2] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                                  {sib.fullName.charAt(0).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                                <p className="text-[11px] text-[#65676B] truncate">
+                                  {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
+                                  {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            {isActive && <Check className="w-4 h-4 text-[#1877F2] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
               <button
                 type="button"

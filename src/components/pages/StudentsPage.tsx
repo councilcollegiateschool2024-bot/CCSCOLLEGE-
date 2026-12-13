@@ -59,6 +59,8 @@ import { AddressFieldsGroup } from '../AddressFieldsGroup';
 import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
+import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
+import { findExistingSiblingsByPhone, findSiblingsForStudent } from '../../lib/siblings';
 
 interface StudentsPageProps {
   initialClassFilter?: string | null;
@@ -1039,9 +1041,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-[#65676B] mb-1">
-                    {tx(language, 'Unique Guardian Mobile *', 'অভিভাবকের মোবাইল নম্বর *')}
+                    {tx(
+                      language,
+                      'Guardian Mobile Number (Siblings Can Share) *',
+                      'অভিভাবকের মোবাইল নম্বর (ভাই-বোন একই নম্বর ব্যবহার করতে পারবে) *'
+                    )}
                   </label>
                   <div className="flex gap-2">
                     <select
@@ -1063,6 +1069,42 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                       className="flex-1 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
                     />
                   </div>
+                  {(() => {
+                    if (form.phoneNumber.replace(/\D/g, '').length < 7) return null;
+                    const matchedSibs = findExistingSiblingsByPhone(
+                      {
+                        phoneCode: form.phoneCode,
+                        phoneNumber: form.phoneNumber,
+                        fatherName: form.fatherName,
+                        motherName: form.motherName,
+                        excludeStudentId: editingId || undefined,
+                      },
+                      students
+                    );
+                    if (matchedSibs.length === 0) return null;
+                    return (
+                      <div className="mt-2">
+                        <SiblingsInSchoolCard
+                          siblings={matchedSibs}
+                          language={language}
+                          compact
+                          titleOverride={tx(
+                            language,
+                            'Siblings Found on This Guardian Mobile (ভাই-বোন শনাক্ত)',
+                            'এই অভিভাবকের নম্বরে বিদ্যমান ভাই-বোন পাওয়া গেছে'
+                          )}
+                          noteText={tx(
+                            language,
+                            'Allowed! This student will receive a separate unique Student ID and be linked as a Sibling (ভাই-বোন) with zero data mixing.',
+                            'অনুমোদিত! নতুন শিক্ষার্থীর জন্য আলাদা আইডি তৈরি হবে এবং আপন ভাই-বোন হিসেবে যুক্ত থাকবে—কোনো তথ্য মিশ্রিত হবে না।'
+                          )}
+                          onOpenSibling={(sib) =>
+                            openEntityProfile({ kind: 'student', studentId: sib.id })
+                          }
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#65676B] mb-1">
@@ -1347,6 +1389,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 const addrSummary = formatStructuredAddress(s.presentAddress) || s.address || '';
                 const nidDocs = collectPersonNidDocuments(s);
                 const attStats = computePersonAttendanceStats(attendance, leaves, 'student', [s.id]);
+                const studentSiblings = findSiblingsForStudent(s, students);
                 const primaryName = s.fullNameBn || s.fullName || '';
                 const secondaryName = s.fullNameBn && s.fullName ? s.fullName : '';
                 const paddedRoll = /^\d+$/.test(s.rollNumber.trim())
@@ -1400,6 +1443,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                               {tx(language, 'Present', 'উপস্থিত')}:{' '}
                               {fmtDigits(attStats.presentPercent, language)}%
                             </span>
+                            <SiblingBadge count={studentSiblings.length} language={language} compact />
                             {s.status === 'alumni' && (
                               <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                                 {localizeClassName(GRADUATED_CLASS_LABEL, language)}
@@ -1458,6 +1502,34 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                               <MapPin className="w-3 h-3 text-[#1877F2] shrink-0" />
                               <span>{addrSummary}</span>
                             </p>
+                          )}
+                          {studentSiblings.length > 0 && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px]"
+                            >
+                              <span className="font-bold text-indigo-800">
+                                {tx(language, 'Siblings (ভাই-বোন):', 'আপন ভাই-বোন:')}
+                              </span>
+                              {studentSiblings.map((sib) => (
+                                <button
+                                  key={sib.id}
+                                  type="button"
+                                  onClick={() =>
+                                    openEntityProfile({ kind: 'student', studentId: sib.id })
+                                  }
+                                  className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-semibold transition-colors"
+                                >
+                                  {language === 'bn'
+                                    ? sib.fullNameBn || sib.fullName
+                                    : sib.fullName}{' '}
+                                  ({language === 'bn' ? sib.relationBn : sib.relationEn} ·{' '}
+                                  {localizeClassName(sib.className, language)},{' '}
+                                  {tx(language, 'Roll', 'রোল')}{' '}
+                                  {fmtDigits(sib.rollNumber || '-', language)})
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
                       </div>

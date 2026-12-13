@@ -160,6 +160,7 @@ export interface UserProfile {
   guardianRelation?: string;
   studentClass?: string;
   studentRoll?: string;
+  linkedStudentId?: string;
   presentAddress?: StructuredAddress;
   permanentAddress?: StructuredAddress;
   sameAsPresentAddress?: boolean;
@@ -178,6 +179,22 @@ export interface UserProfile {
   schoolId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
+}
+
+export interface SiblingAccountSummary {
+  uid: string;
+  studentId?: string;
+  fullName: string;
+  fullNameBn?: string;
+  className?: string;
+  section?: string;
+  rollNumber?: string;
+  gender?: string;
+  avatarUrl?: string;
+  fatherName?: string;
+  motherName?: string;
+  normalizedPhone?: string;
+  status?: string;
 }
 
 export type ExamRoutineSheetStatus = 'draft' | 'pending_headteacher' | 'published';
@@ -884,7 +901,7 @@ export interface EconomicMoneyReceiptData {
   accruedPayable?: number;
   accruedDueAmount?: number;
   advanceAmount?: number;
-  balanceStatus?: 'due' | 'paid' | 'advance';
+  balanceStatus?: 'due' | 'paid' | 'advance' | 'not_set';
   elapsedMonths?: number;
   notes?: string;
   collectedByName: string;
@@ -960,7 +977,8 @@ export type NotificationActionTab =
   | 'economic_account'
   | 'teacher_salary'
   | 'certificates'
-  | 'leaves';
+  | 'leaves'
+  | 'notifications';
 
 export interface NotificationRecord {
   id: string;

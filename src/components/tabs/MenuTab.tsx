@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  Check,
   ChevronRight,
   FileBadge,
   FileSpreadsheet,
@@ -50,7 +51,17 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   onConsumeSettingsJump,
   onSettingsActiveChange,
 }) => {
-  const { authUser, effectiveRole, language, users, logout } = useSchool();
+  const {
+    authUser,
+    authSigningIn,
+    currentProfile,
+    effectiveRole,
+    language,
+    users,
+    siblingAccounts,
+    switchSiblingAccount,
+    logout,
+  } = useSchool();
 
   const t = getUiText(language);
   const [aboutSchoolOpen, setAboutSchoolOpen] = useState(false);
@@ -343,6 +354,81 @@ export const MenuTab: React.FC<MenuTabProps> = ({
 
   return (
     <div className="space-y-4 pb-[120px] w-full max-w-full">
+      {/* Quick One-Tap Sibling Account Switcher for Parents/Students Sharing One Guardian Mobile */}
+      {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-2.5 border border-blue-100">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-full bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </span>
+              <div>
+                <h3 className="text-xs font-extrabold text-[#050505]">
+                  {tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                </h3>
+                <p className="text-[11px] text-[#65676B]">
+                  {tx(
+                    language,
+                    'Tap a sibling to switch dashboards without logging out',
+                    'লগআউট না করেই অন্য ভাই-বোনের ড্যাশবোর্ডে যান'
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {siblingAccounts.map((sib) => {
+              const isActive = sib.uid === currentProfile?.uid;
+              return (
+                <button
+                  key={sib.uid}
+                  type="button"
+                  disabled={authSigningIn || isActive}
+                  onClick={() => {
+                    if (!isActive) void switchSiblingAccount(sib.uid);
+                  }}
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-all ${
+                    isActive
+                      ? 'bg-[#E7F3FF] border-[#1877F2] text-[#1877F2]'
+                      : 'bg-[#F8FAFC] hover:bg-[#F0F2F5] border-[#E4E6EB] text-[#050505]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {sib.avatarUrl ? (
+                      <img
+                        src={sib.avatarUrl}
+                        alt={sib.fullName}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-full object-cover border border-[#CBD5E1] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-[#1877F2] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                        {sib.fullName.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                      <p className="text-[11px] text-[#65676B] truncate">
+                        {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
+                        {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {isActive ? (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-[#1877F2] shrink-0">
+                      <Check className="w-3.5 h-3.5" />
+                      {tx(language, 'Active', 'সক্রিয়')}
+                    </span>
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-[#65676B] shrink-0" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Unified 2-Column Menu Grid */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3">
         <div className="grid grid-cols-2 gap-2.5">

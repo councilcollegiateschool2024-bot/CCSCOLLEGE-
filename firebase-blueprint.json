@@ -40,6 +40,7 @@
         "guardianRelation": { "type": "string", "maxLength": 60 },
         "studentClass": { "type": "string", "maxLength": 40 },
         "studentRoll": { "type": "string", "maxLength": 30 },
+        "linkedStudentId": { "type": "string", "maxLength": 64 },
         "presentAddress": { "type": "object", "description": "Cascading present address (division, district, upazila, postOffice, village)" },
         "permanentAddress": { "type": "object", "description": "Cascading permanent address (division, district, upazila, postOffice, village)" },
         "sameAsPresentAddress": { "type": "boolean" },

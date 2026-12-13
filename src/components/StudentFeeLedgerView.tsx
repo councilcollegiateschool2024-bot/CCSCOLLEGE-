@@ -12,6 +12,7 @@ import {
   PlusCircle,
   RotateCcw,
   Save,
+  ShieldAlert,
   Tag,
   Trash2,
   Wallet,
@@ -25,6 +26,10 @@ import {
   getEducationYearOptions,
 } from '../lib/utils';
 import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
+import { findSiblingsForStudent } from '../lib/siblings';
+import { ADMIN_APPROVAL_ALERT_MESSAGES } from '../lib/adminApproval';
+import { ConfirmModal } from './ConfirmModal';
+import { SiblingBadge, SiblingsInSchoolCard } from './SiblingsInfoCard';
 
 interface StudentFeeLedgerViewProps {
   student: StudentRecord;
@@ -63,26 +68,44 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     effectiveRole,
     settings,
     language,
+    students,
+    familySiblings,
+    adminApprovalRequests,
+    openEntityProfile,
     updateStudent,
     addStudentExtraDue,
-    removeStudentExtraDue,
+    submitAdminApprovalRequest,
     pushToast,
   } = useSchool();
-  const allowExtraDue =
-    canManageExtraDue ??
-    (effectiveRole === 'headteacher' ||
-      effectiveRole === 'admin' ||
-      effectiveRole === 'accountant');
+  const allowExtraDue = canManageExtraDue ?? effectiveRole === 'headteacher';
   const defaultYear = extractEducationYear(externalYear || student.session || settings.academicSession);
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [showFullSchedule, setShowFullSchedule] = useState(defaultExpandSchedule);
 
-  // Previous / Custom Due Fee (৳) addition & inline edit state
-  const [editingExtraDueId, setEditingExtraDueId] = useState<string | null>(null);
+  // Previous / Custom Due Fee (৳) addition & Admin-approved deletion state
   const [extraDueAmount, setExtraDueAmount] = useState('');
   const [extraDueNote, setExtraDueNote] = useState('');
   const [savingExtraDue, setSavingExtraDue] = useState(false);
-  const [removingExtraDueId, setRemovingExtraDueId] = useState<string | null>(null);
+  const [pendingDeleteDueRow, setPendingDeleteDueRow] = useState<{
+    id: string;
+    amount: number;
+    note: string;
+    educationYear: string;
+  } | null>(null);
+  const [requestingDueDelete, setRequestingDueDelete] = useState(false);
+
+  const pendingDueDeleteIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const req of adminApprovalRequests) {
+      if (req.status !== 'PENDING' || req.type !== 'DELETE_STUDENT_DUE') continue;
+      const dueId =
+        req.payload && req.payload.kind === 'DELETE_STUDENT_DUE'
+          ? req.payload.dueId
+          : req.targetId;
+      if (dueId) set.add(dueId);
+    }
+    return set;
+  }, [adminApprovalRequests]);
 
   const yearOptions = useMemo(
     () => getEducationYearOptions(settings.academicSession, settings.feeStructure),
@@ -92,6 +115,11 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
   const summary = useMemo(
     () => calculateStudentFeeSummary(student, allFees, settings, selectedYear),
     [student, allFees, settings, selectedYear]
+  );
+
+  const studentSiblings = useMemo(
+    () => findSiblingsForStudent(student, students, familySiblings),
+    [student, students, familySiblings]
   );
 
   // Headteacher Monthly Fee Discount & Optional DAF Admission Discount editor state
@@ -284,30 +312,14 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
       );
       return;
     }
-    const cleanNote =
-      extraDueNote.trim().slice(0, 160) ||
-      tx(language, 'Previous / Custom Due Fee', 'পূর্ববর্তী / কাস্টম বকেয়া ফি');
+    const cleanNote = extraDueNote.trim().slice(0, 160);
     setSavingExtraDue(true);
     try {
-      if (editingExtraDueId) {
-        const nextList = (student.extraDues || []).map((item) =>
-          item.id === editingExtraDueId
-            ? { ...item, amount: numericAmt, note: cleanNote }
-            : item
-        );
-        await updateStudent(student.id, { extraDues: nextList });
-        pushToast(
-          'success',
-          tx(language, 'Due fee updated successfully.', 'বকেয়া ফি সফলভাবে হালনাগাদ হয়েছে।')
-        );
-      } else {
-        await addStudentExtraDue(student.id, {
-          amount: numericAmt,
-          note: cleanNote,
-          educationYear: selectedYear,
-        });
-      }
-      setEditingExtraDueId(null);
+      await addStudentExtraDue(student.id, {
+        amount: numericAmt,
+        note: cleanNote,
+        educationYear: selectedYear,
+      });
       setExtraDueAmount('');
       setExtraDueNote('');
     } catch (err) {
@@ -322,20 +334,36 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     }
   };
 
-  const handleRemoveExtraDue = async (itemId: string) => {
-    if (!allowExtraDue) return;
-    setRemovingExtraDueId(itemId);
+  const handleConfirmRequestDeleteExtraDue = async () => {
+    if (!pendingDeleteDueRow || !allowExtraDue) return;
+    setRequestingDueDelete(true);
     try {
-      await removeStudentExtraDue(student.id, itemId);
+      const details = `${student.fullName} (${student.className}, ${pendingDeleteDueRow.educationYear}) — ৳${Math.round(pendingDeleteDueRow.amount).toLocaleString()} (${pendingDeleteDueRow.note})`;
+      await submitAdminApprovalRequest({
+        actionType: 'DELETE_STUDENT_DUE',
+        targetId: pendingDeleteDueRow.id,
+        details,
+        payload: {
+          kind: 'DELETE_STUDENT_DUE',
+          studentId: student.id,
+          studentName: student.fullName,
+          className: student.className,
+          dueId: pendingDeleteDueRow.id,
+          amount: Math.round(pendingDeleteDueRow.amount),
+          note: pendingDeleteDueRow.note,
+          educationYear: pendingDeleteDueRow.educationYear,
+        },
+      });
+      setPendingDeleteDueRow(null);
     } catch (err) {
       pushToast(
         'error',
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to remove due fee.', 'বকেয়া ফি মুছে ফেলা যায়নি।')
+          : tx(language, 'Unable to submit deletion request.', 'ডিলিট অনুরোধ পাঠানো যায়নি।')
       );
     } finally {
-      setRemovingExtraDueId(null);
+      setRequestingDueDelete(false);
     }
   };
 
@@ -362,6 +390,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 `শ্রেণি ${localizeClassName(student.className, 'bn')} · রোল ${fmtDigits(student.rollNumber, 'bn')}`
               )}
             </span>
+            <SiblingBadge count={studentSiblings.length} language={language} compact />
             {summary.hasCustomAdmissionFee && (
               <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold font-mono-num">
                 DAF: {formatTk(summary.admissionFeeApplied)}
@@ -393,15 +422,27 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             )}
           </div>
           <p className="text-[11.5px] text-[#65676B] mt-0.5">
-            {tx(
-              language,
-              `Net Monthly Fee: ${formatTk(summary.applicableMonthlyFee)}/mo`,
-              `প্রযোজ্য মাসিক বেতন: ${formatTk(summary.applicableMonthlyFee)}/মাস`
-            )}
-            {summary.monthlyDiscountAmount > 0 && (
-              <span className="ml-1.5 text-[#65676B]">
-                ({tx(language, 'Base:', 'মূল ফি:')} {formatTk(summary.classDefaultMonthlyFee)}
-                {summary.monthlyDiscountNote ? ` · ${summary.monthlyDiscountNote}` : ''})
+            {summary.isMonthlyFeeConfigured ? (
+              <>
+                {tx(
+                  language,
+                  `Monthly Fee Rate: ${formatTk(summary.applicableMonthlyFee)} / month`,
+                  `মাসিক বেতন হার: ${formatTk(summary.applicableMonthlyFee)} / মাস`
+                )}
+                {summary.monthlyDiscountAmount > 0 && (
+                  <span className="ml-1.5 text-[#65676B]">
+                    ({tx(language, 'Base:', 'মূল ফি:')} {formatTk(summary.classDefaultMonthlyFee)}
+                    {summary.monthlyDiscountNote ? ` · ${summary.monthlyDiscountNote}` : ''})
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="font-bold text-amber-700">
+                {tx(
+                  language,
+                  'Monthly Fee Rate: Not Set (Pending Setup)',
+                  'মাসিক বেতন হার: নির্ধারিত নয় (সেটআপ বাকি)'
+                )}
               </span>
             )}
           </p>
@@ -425,7 +466,25 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         </div>
       </div>
 
-      {/* TOP SUMMARY CARD: Yearly Total Fee, Total Paid, Remaining Yearly Balance */}
+      {studentSiblings.length > 0 && (
+        <SiblingsInSchoolCard
+          siblings={studentSiblings}
+          language={language}
+          compact
+          noteText={tx(
+            language,
+            `Separate fee ledger strictly for ${student.fullName} (ID: ${student.id}). Receipts & monthly fees never mix with siblings.`,
+            `${student.fullNameBn || student.fullName} (ID: ${student.id})-এর সম্পূর্ণ আলাদা ফি হিসাব। ভাই-বোনের ফি ও রসিদ কখনো মিশ্রিত হবে না।`
+          )}
+          onOpenSibling={
+            effectiveRole !== 'student'
+              ? (sib) => openEntityProfile({ kind: 'student', studentId: sib.id })
+              : undefined
+          }
+        />
+      )}
+
+      {/* TOP SUMMARY CARD: Cumulative Fee Account Through December (Jan - Dec) */}
       <div className="rounded-xl bg-gradient-to-br from-[#1877F2] via-[#1565C0] to-[#0D47A1] text-white p-4 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -434,16 +493,23 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               <span>
                 {tx(
                   language,
-                  `Yearly Total Fee (${summary.educationYear})`,
-                  `বার্ষিক মোট ফি (${fmtDigits(summary.educationYear, 'bn')})`
+                  `Total Payable (Up to December ${summary.educationYear})`,
+                  `মোট প্রদেয় ফি (ডিসেম্বর ${fmtDigits(summary.educationYear, 'bn')} পর্যন্ত)`
                 )}
               </span>
             </div>
-            <div className="text-[28px] font-extrabold leading-tight mt-1">
-              {formatTk(summary.yearlyTotal)}
+            <div className="text-[28px] font-extrabold leading-tight mt-1 font-mono-num">
+              {formatTk(summary.accruedPayable)}
             </div>
             <div className="text-[11.5px] text-white/80 mt-1">
               {(() => {
+                if (summary.balanceStatus === 'not_set') {
+                  return tx(
+                    language,
+                    'Monthly tuition fee rate is not configured yet for this student/class.',
+                    'এই শিক্ষার্থী বা শ্রেণির মাসিক বেতন এখনো নির্ধারণ করা হয়নি।'
+                  );
+                }
                 const examsTotal = summary.examFeeRows.reduce((acc, row) => acc + row.payable, 0);
                 const sessionFeeVal =
                   summary.otherFeeRows.find((r) => r.id === 'session')?.payable ??
@@ -471,8 +537,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   return (
                     tx(
                       language,
-                      `Admission (${formatTk(summary.admissionFeeApplied)}) + ${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)})`,
-                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)})`
+                      `Admission (${formatTk(summary.admissionFeeApplied)}) + ${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly (Jan–Dec) + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)})`,
+                      `ভর্তি (${formatTk(summary.admissionFeeApplied)}) + ${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক (জানু–ডিসে) + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)})`
                     ) +
                     extraDueSuffix +
                     frozenSuffix
@@ -481,8 +547,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 return (
                   tx(
                     language,
-                    `${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)}) · Admission Fee: ৳0 (Regular Student)`,
-                    `${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)}) · ভর্তি ফি: ৳০ (নিয়মিত শিক্ষার্থী)`
+                    `${billableM} × ${formatTk(summary.applicableMonthlyFee)} Monthly (Jan–Dec) + Exams (${formatTk(examsTotal)}) + Session (${formatTk(sessionFeeVal)}) + Others (${formatTk(othersFeeVal)}) · Admission Fee: ৳0`,
+                    `${fmtDigits(billableM, 'bn')} × ${formatTk(summary.applicableMonthlyFee)} মাসিক (জানু–ডিসে) + পরীক্ষা (${formatTk(examsTotal)}) + সেশন (${formatTk(sessionFeeVal)}) + অন্যান্য (${formatTk(othersFeeVal)}) · ভর্তি ফি: ৳০`
                   ) +
                   extraDueSuffix +
                   frozenSuffix
@@ -491,21 +557,37 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:min-w-[260px]">
-            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-3 py-2">
-              <div className="text-[11px] font-semibold text-white/80">
+          <div className="grid grid-cols-3 gap-2 w-full sm:w-auto sm:min-w-[330px]">
+            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-white/80">
+                {tx(language, 'Monthly Rate', 'মাসিক হার')}
+              </div>
+              <div className="text-[15px] font-extrabold text-white mt-0.5 font-mono-num">
+                {summary.isMonthlyFeeConfigured
+                  ? `${formatTk(summary.applicableMonthlyFee)}/${tx(language, 'mo', 'মাস')}`
+                  : tx(language, 'Not Set', 'নির্ধারিত নয়')}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-white/80">
                 {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
               </div>
-              <div className="text-[17px] font-extrabold text-[#B9F6CA]">
+              <div className="text-[15px] font-extrabold text-[#B9F6CA] mt-0.5 font-mono-num">
                 {formatTk(summary.totalPaid)}
               </div>
             </div>
-            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-3 py-2">
-              <div className="text-[11px] font-semibold text-white/80">
-                {tx(language, 'Remaining Yearly Balance', 'বার্ষিক অবশিষ্ট বকেয়া')}
+            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-white/80">
+                {summary.balanceStatus === 'advance'
+                  ? tx(language, 'Advance', 'অগ্রিম')
+                  : tx(language, 'Due (To Dec)', 'বাকি (ডিসে. পর্যন্ত)')}
               </div>
-              <div className="text-[17px] font-extrabold text-[#FFE082]">
-                {formatTk(summary.remainingYearlyBalance)}
+              <div className="text-[15px] font-extrabold text-[#FFE082] mt-0.5 font-mono-num">
+                {summary.balanceStatus === 'not_set'
+                  ? '—'
+                  : summary.balanceStatus === 'advance'
+                    ? formatTk(summary.advanceAmount)
+                    : formatTk(summary.accruedDueAmount)}
               </div>
             </div>
           </div>
@@ -514,39 +596,57 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
         {/* Yearly Payment Progress Bar */}
         <div className="mt-3">
           <div className="flex items-center justify-between text-[11px] text-white/85 mb-1">
-            <span>{tx(language, 'Annual Payment Progress', 'বার্ষিক পরিশোধের অগ্রগতি')}</span>
-            <span className="font-bold">{fmtDigits(paidPercent, language)}%</span>
+            <span>
+              {tx(
+                language,
+                'Cumulative Payment Progress (Jan – Dec)',
+                'বার্ষিক পরিশোধের অগ্রগতি (জানু – ডিসে)'
+              )}
+            </span>
+            <span className="font-bold">
+              {summary.balanceStatus === 'not_set'
+                ? tx(language, 'Pending Setup', 'সেটআপ বাকি')
+                : `${fmtDigits(paidPercent, language)}%`}
+            </span>
           </div>
           <div className="h-2 w-full rounded-full bg-white/20 overflow-hidden">
             <div
-              className="h-full rounded-full bg-[#69F0AE] transition-all duration-300"
-              style={{ width: `${paidPercent}%` }}
+              className={`h-full rounded-full transition-all duration-300 ${
+                summary.balanceStatus === 'not_set' ? 'bg-amber-300/60' : 'bg-[#69F0AE]'
+              }`}
+              style={{ width: `${summary.balanceStatus === 'not_set' ? 0 : paidPercent}%` }}
             />
           </div>
         </div>
 
-        {/* Automatic Monthly Accrued Balance Status (Due / Paid Clear / Advance) */}
+        {/* Current Balance Status Through December (Due / Paid Clear / Advance / Fee Not Added) */}
         <div
           className={`mt-3 rounded-lg px-3 py-2 border flex flex-wrap items-center justify-between gap-2 ${
             summary.balanceStatus === 'due'
               ? 'bg-rose-500/25 border-rose-300/50'
               : summary.balanceStatus === 'advance'
                 ? 'bg-sky-400/25 border-sky-200/50'
-                : 'bg-emerald-500/25 border-emerald-300/50'
+                : summary.balanceStatus === 'not_set'
+                  ? 'bg-amber-400/20 border-amber-200/60'
+                  : 'bg-emerald-500/25 border-emerald-300/50'
           }`}
         >
           <div className="text-[11.5px] text-white/95">
             <span className="font-bold">
               {tx(
                 language,
-                `Accrued Payable (${fmtDigits(summary.elapsedMonths, language)} mo):`,
-                `চলতি মাস পর্যন্ত প্রদেয় (${fmtDigits(summary.elapsedMonths, 'bn')} মাস):`
+                `Current Balance Status (Jan – Dec · ${fmtDigits(summary.elapsedMonths, language)} mo):`,
+                `বর্তমান হিসাব অবস্থা (জানু – ডিসে · ${fmtDigits(summary.elapsedMonths, 'bn')} মাস):`
               )}
             </span>{' '}
-            <span className="font-extrabold font-mono-num">{formatTk(summary.accruedPayable)}</span>
+            {summary.balanceStatus !== 'not_set' && (
+              <span className="font-extrabold font-mono-num">
+                {formatTk(summary.accruedPayable)}
+              </span>
+            )}
             {summary.balanceStatus === 'advance' && (
               <span className="ml-1.5 text-[10.5px] text-sky-100">
-                ({tx(language, 'Carries forward to upcoming months', 'পরবর্তী মাসে সমন্বয় হবে')})
+                ({tx(language, 'Advance credit balance', 'অগ্রিম জমা রয়েছে')})
               </span>
             )}
           </div>
@@ -556,14 +656,18 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 ? 'bg-rose-600 text-white'
                 : summary.balanceStatus === 'advance'
                   ? 'bg-sky-500 text-white'
-                  : 'bg-emerald-500 text-white'
+                  : summary.balanceStatus === 'not_set'
+                    ? 'bg-amber-100 text-amber-950'
+                    : 'bg-emerald-500 text-white'
             }`}
           >
             {summary.balanceStatus === 'due'
               ? `${tx(language, 'Due', 'বকেয়া')}: ${formatTk(summary.accruedDueAmount)}`
               : summary.balanceStatus === 'advance'
                 ? `${tx(language, 'Advance', 'অগ্রিম')}: ${formatTk(summary.advanceAmount)}`
-                : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                : summary.balanceStatus === 'not_set'
+                  ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
+                  : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
           </span>
         </div>
       </div>
@@ -608,19 +712,41 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-[#EFF6FF] rounded-xl border border-[#BFDBFE] p-3">
-            <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+          <div
+            className={`rounded-xl border p-3 ${
+              summary.isMonthlyFeeConfigured
+                ? 'bg-[#EFF6FF] border-[#BFDBFE]'
+                : 'bg-amber-50 border-amber-200'
+            }`}
+          >
+            <p
+              className={`text-[10.5px] font-bold uppercase tracking-wide ${
+                summary.isMonthlyFeeConfigured ? 'text-[#1D4ED8]' : 'text-amber-800'
+              }`}
+            >
               {tx(language, 'Net Monthly Fee', 'নিট মাসিক ফি')}
             </p>
-            <p className="text-[18px] font-extrabold font-mono-num text-[#1877F2] mt-1">
-              {formatTk(summary.applicableMonthlyFee)}
+            <p
+              className={`text-[18px] font-extrabold font-mono-num mt-1 ${
+                summary.isMonthlyFeeConfigured ? 'text-[#1877F2]' : 'text-amber-800'
+              }`}
+            >
+              {summary.isMonthlyFeeConfigured
+                ? formatTk(summary.applicableMonthlyFee)
+                : tx(language, 'Not Set', 'নির্ধারিত নয়')}
             </p>
-            <p className="text-[10.5px] text-[#1D4ED8] mt-0.5 font-mono-num">
-              {tx(
-                language,
-                `12 mo = ${formatTk(summary.applicableMonthlyFee * 12)}`,
-                `১২ মাস = ${formatTk(summary.applicableMonthlyFee * 12)}`
-              )}
+            <p
+              className={`text-[10.5px] mt-0.5 font-mono-num ${
+                summary.isMonthlyFeeConfigured ? 'text-[#1D4ED8]' : 'text-amber-700'
+              }`}
+            >
+              {summary.isMonthlyFeeConfigured
+                ? tx(
+                    language,
+                    `${summary.billableMonthsInYear} mo (Jan–Dec) = ${formatTk(summary.applicableMonthlyFee * summary.billableMonthsInYear)}`,
+                    `${fmtDigits(summary.billableMonthsInYear, 'bn')} মাস (জানু–ডিসে) = ${formatTk(summary.applicableMonthlyFee * summary.billableMonthsInYear)}`
+                  )
+                : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
             </p>
           </div>
 
@@ -658,29 +784,43 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
 
           <div
             className={`rounded-xl border p-3 ${
-              summary.remainingYearlyBalance > 0
-                ? 'bg-[#FFF5F5] border-[#FECACA]'
-                : 'bg-[#ECFDF5] border-[#A7F3D0]'
+              summary.balanceStatus === 'not_set'
+                ? 'bg-amber-50 border-amber-200'
+                : summary.remainingYearlyBalance > 0
+                  ? 'bg-[#FFF5F5] border-[#FECACA]'
+                  : 'bg-[#ECFDF5] border-[#A7F3D0]'
             }`}
           >
             <p
               className={`text-[10.5px] font-bold uppercase tracking-wide ${
-                summary.remainingYearlyBalance > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
+                summary.balanceStatus === 'not_set'
+                  ? 'text-amber-800'
+                  : summary.remainingYearlyBalance > 0
+                    ? 'text-[#B91C1C]'
+                    : 'text-[#047857]'
               }`}
             >
               {tx(language, 'Total Remaining Due', 'মোট অবশিষ্ট বকেয়া')}
             </p>
             <p
               className={`text-[18px] font-extrabold font-mono-num mt-1 ${
-                summary.remainingYearlyBalance > 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+                summary.balanceStatus === 'not_set'
+                  ? 'text-amber-800'
+                  : summary.remainingYearlyBalance > 0
+                    ? 'text-[#DC2626]'
+                    : 'text-[#059669]'
               }`}
             >
-              {formatTk(summary.remainingYearlyBalance)}
+              {summary.balanceStatus === 'not_set'
+                ? tx(language, 'Not Set', 'নির্ধারিত নয়')
+                : formatTk(summary.remainingYearlyBalance)}
             </p>
             <p className="text-[10.5px] text-[#65676B] mt-0.5">
-              {summary.remainingYearlyBalance > 0
-                ? tx(language, 'Annual balance left', 'বার্ষিক বাকি বকেয়া')
-                : tx(language, 'All fees cleared!', 'সকল ফি পরিশোধিত!')}
+              {summary.balanceStatus === 'not_set'
+                ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
+                : summary.remainingYearlyBalance > 0
+                  ? tx(language, 'Due through December', 'ডিসেম্বর পর্যন্ত বাকি')
+                  : tx(language, 'Paid (Clear) through December', 'ডিসেম্বর পর্যন্ত পরিশোধিত!')}
             </p>
           </div>
         </div>
@@ -708,19 +848,35 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
 
           <div className="p-3 flex-1">
             {summary.previousDueItems.length === 0 ? (
-              <div className="h-full min-h-[108px] flex flex-col items-center justify-center text-center py-3">
-                <CheckCircle2 className="w-7 h-7 text-[#2E7D32] mb-1.5" />
-                <div className="text-[13px] font-bold text-[#2E7D32]">
-                  {tx(language, 'No Previous Dues!', 'কোনো পূর্ববর্তী বকেয়া নেই!')}
+              summary.balanceStatus === 'not_set' ? (
+                <div className="h-full min-h-[108px] flex flex-col items-center justify-center text-center py-3">
+                  <AlertCircle className="w-7 h-7 text-amber-600 mb-1.5" />
+                  <div className="text-[13px] font-bold text-amber-800">
+                    {tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')}
+                  </div>
+                  <p className="text-[11.5px] text-[#65676B] mt-0.5">
+                    {tx(
+                      language,
+                      'No monthly tuition fee rate has been configured yet for this student.',
+                      'এই শিক্ষার্থীর মাসিক বেতন এখনো নির্ধারণ করা হয়নি।'
+                    )}
+                  </p>
                 </div>
-                <p className="text-[11.5px] text-[#65676B] mt-0.5">
-                  {tx(
-                    language,
-                    'All prior months and scheduled fees are cleared.',
-                    'পূর্ববর্তী সকল মাস এবং নির্ধারিত ফি পরিশোধিত।'
-                  )}
-                </p>
-              </div>
+              ) : (
+                <div className="h-full min-h-[108px] flex flex-col items-center justify-center text-center py-3">
+                  <CheckCircle2 className="w-7 h-7 text-[#2E7D32] mb-1.5" />
+                  <div className="text-[13px] font-bold text-[#2E7D32]">
+                    {tx(language, 'No Previous Dues!', 'কোনো পূর্ববর্তী বকেয়া নেই!')}
+                  </div>
+                  <p className="text-[11.5px] text-[#65676B] mt-0.5">
+                    {tx(
+                      language,
+                      'All prior months and scheduled fees are cleared.',
+                      'পূর্ববর্তী সকল মাস এবং নির্ধারিত ফি পরিশোধিত।'
+                    )}
+                  </p>
+                </div>
+              )
             ) : (
               <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-0.5">
                 {summary.previousDueItems.map((item) => (
@@ -798,14 +954,18 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   ? 'bg-[#E8F5E9] text-[#2E7D32]'
                   : summary.presentMonth.status === 'partial'
                     ? 'bg-[#FFF3E0] text-[#E65100]'
-                    : 'bg-[#FFEBEE] text-[#C62828]'
+                    : summary.presentMonth.status === 'not_set'
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-[#FFEBEE] text-[#C62828]'
               }`}
             >
               {summary.presentMonth.status === 'paid'
                 ? tx(language, 'Paid', 'পরিশোধিত')
                 : summary.presentMonth.status === 'partial'
                   ? tx(language, 'Partial', 'আংশিক পরিশোধিত')
-                  : tx(language, 'Unpaid', 'অপরিশোধিত')}
+                  : summary.presentMonth.status === 'not_set'
+                    ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                    : tx(language, 'Unpaid', 'অপরিশোধিত')}
             </span>
           </div>
 
@@ -827,7 +987,9 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     {tx(language, 'Month Fee', 'মাসিক ফি')}
                   </div>
                   <div className="text-[14px] font-extrabold text-[#1C1E21] mt-0.5">
-                    {formatTk(summary.presentMonth.payable)}
+                    {summary.presentMonth.status === 'not_set'
+                      ? tx(language, 'Not Set', 'নির্ধারিত নয়')
+                      : formatTk(summary.presentMonth.payable)}
                   </div>
                 </div>
                 <div className="rounded-lg bg-[#E8F5E9]/70 border border-[#C8E6C9] p-2.5">
@@ -851,17 +1013,23 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F2F5]">
               <div className="text-[11.5px] text-[#65676B]">
-                {summary.hasCustomMonthlyFee
+                {!summary.isMonthlyFeeConfigured
                   ? tx(
                       language,
-                      `Discounted Custom Monthly Fee active (Default ${formatTk(summary.classDefaultMonthlyFee)})`,
-                      `বিশেষ মাসিক বেতন চালু আছে (ডিফল্ট ${formatTk(summary.classDefaultMonthlyFee)})`
+                      'Monthly fee rate is not set yet (Pending Setup)',
+                      'মাসিক বেতনের হার এখনো নির্ধারণ করা হয়নি (সেটআপ বাকি)'
                     )
-                  : tx(
-                      language,
-                      'Standard class default monthly fee applied',
-                      'শ্রেণির নির্ধারিত ডিফল্ট মাসিক বেতন প্রযোজ্য'
-                    )}
+                  : summary.hasCustomMonthlyFee
+                    ? tx(
+                        language,
+                        `Discounted Custom Monthly Fee active (Default ${formatTk(summary.classDefaultMonthlyFee)})`,
+                        `বিশেষ মাসিক বেতন চালু আছে (ডিফল্ট ${formatTk(summary.classDefaultMonthlyFee)})`
+                      )
+                    : tx(
+                        language,
+                        'Standard class default monthly fee applied',
+                        'শ্রেণির নির্ধারিত ডিফল্ট মাসিক বেতন প্রযোজ্য'
+                      )}
               </div>
               {canCollectFee && onQuickCollect && summary.presentMonth.due > 0 && (
                 <button
@@ -894,7 +1062,9 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               </div>
               <div>
                 <h4 className="text-[13.5px] font-bold text-[#1C1E21]">
-                  {tx(language, 'Previous / Custom Due Fee (৳)', 'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳)')}
+                  {allowExtraDue
+                    ? tx(language, 'Add Previous / Custom Due Fee (৳)', 'পূর্ববর্তী / কাস্টম বকেয়া ফি যোগ করুন (৳)')
+                    : tx(language, 'Previous / Custom Due Fees (৳)', 'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳)')}
                 </h4>
                 <p className="text-[11.5px] text-[#65676B]">
                   {summary.extraDuesTotal > 0
@@ -905,12 +1075,18 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       )
                     : tx(
                         language,
-                        'Enter or update previous year dues, fine, or custom payable fees — automatically included in total payable & due.',
-                        'এই শিক্ষার্থীর পূর্ববর্তী বছরের বকেয়া বা কাস্টম ফি লিখুন বা হালনাগাদ করুন — মোট প্রদেয় ও বকেয়া হিসাবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।'
+                        'Add previous session dues or custom unpaid fees — included immediately in Total Payable & Due Balance.',
+                        'পূর্ববর্তী সেশনের বকেয়া বা কাস্টম বকেয়া ফি যোগ করুন — মোট প্রদেয় ও বকেয়া হিসাবে তাৎক্ষণিকভাবে যুক্ত হবে।'
                       )}
                 </p>
               </div>
             </div>
+            {allowExtraDue && (
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                <ShieldAlert className="w-3 h-3" />
+                {tx(language, 'Delete requires Admin Approval', 'ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক')}
+              </span>
+            )}
           </div>
 
           {allowExtraDue && (
@@ -921,18 +1097,16 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                 <div className="sm:col-span-4">
                   <label className="block text-[11px] font-bold text-[#65676B] mb-1">
-                    {tx(
-                      language,
-                      'Previous / Custom Due Fee (৳) *',
-                      'পূর্ববর্তী / কাস্টম বকেয়া ফি (৳) *'
-                    )}
+                    {tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
                   </label>
                   <input
                     type="number"
                     required
                     min={1}
                     max={1000000}
-                    placeholder="e.g. 1200"
+                    step="1"
+                    inputMode="numeric"
+                    placeholder=""
                     value={extraDueAmount}
                     onChange={(e) => setExtraDueAmount(e.target.value)}
                     className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13px] font-bold font-mono-num text-[#1C1E21]"
@@ -944,43 +1118,24 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    maxLength={140}
-                    placeholder={tx(
-                      language,
-                      'e.g. Previous year tuition due, fine...',
-                      'যেমন: গত বছরের বকেয়া বেতন, জরিমানা...'
-                    )}
+                    maxLength={160}
+                    placeholder=""
                     value={extraDueNote}
                     onChange={(e) => setExtraDueNote(e.target.value)}
                     className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13px] text-[#1C1E21]"
                   />
                 </div>
-                <div className="sm:col-span-3 flex items-end gap-1.5">
+                <div className="sm:col-span-3 flex items-end">
                   <button
                     type="submit"
                     disabled={savingExtraDue || !(Number(extraDueAmount) > 0)}
-                    className="flex-1 h-9 px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] disabled:opacity-60 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5"
+                    className="w-full h-9 px-3 rounded-lg bg-[#E41E3F] hover:bg-[#C81936] disabled:opacity-60 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5"
                   >
-                    <Save className="w-3.5 h-3.5" />
+                    <PlusCircle className="w-3.5 h-3.5" />
                     {savingExtraDue
-                      ? tx(language, 'Saving...', 'সংরক্ষণ...')
-                      : editingExtraDueId
-                        ? tx(language, 'Update', 'আপডেট')
-                        : tx(language, 'Save Due', 'বকেয়া সেভ')}
+                      ? tx(language, 'Adding...', 'যোগ হচ্ছে...')
+                      : tx(language, 'Add Due Fee', 'বকেয়া ফি যোগ করুন')}
                   </button>
-                  {editingExtraDueId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingExtraDueId(null);
-                        setExtraDueAmount('');
-                        setExtraDueNote('');
-                      }}
-                      className="h-9 px-2.5 rounded-lg bg-white border border-[#CED0D4] text-[#65676B] text-[12px] font-semibold"
-                    >
-                      {tx(language, 'Cancel', 'বাতিল')}
-                    </button>
-                  )}
                 </div>
               </div>
             </form>
@@ -988,92 +1143,124 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
 
           {summary.extraDueRows.length > 0 && (
             <div className="space-y-1.5">
-              {summary.extraDueRows.map((row) => (
-                <div
-                  key={row.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[12.5px] font-bold text-[#1C1E21]">{row.note}</span>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          row.status === 'paid'
-                            ? 'bg-emerald-50 text-emerald-700'
+              {summary.extraDueRows.map((row) => {
+                const isPendingDelete = pendingDueDeleteIds.has(row.id);
+                return (
+                  <div
+                    key={row.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F7F8FA] border border-[#E4E6EB] px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[12.5px] font-bold text-[#1C1E21]">{row.note}</span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            row.status === 'paid'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : row.status === 'partial'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {row.status === 'paid'
+                            ? tx(language, 'Paid', 'পরিশোধিত')
                             : row.status === 'partial'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-rose-50 text-rose-700'
+                              ? tx(language, 'Partial', 'আংশিক')
+                              : tx(language, 'Due', 'বকেয়া')}
+                        </span>
+                        {isPendingDelete && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                            <Clock className="w-2.5 h-2.5" />
+                            {tx(language, 'Pending Admin Approval', 'অ্যাডমিন অনুমোদনের অপেক্ষায়')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10.5px] text-[#65676B] mt-0.5">
+                        {tx(language, 'Date:', 'তারিখ:')}{' '}
+                        {row.addedAt ? formatDateDMYDash(row.addedAt, language) : '—'} ·{' '}
+                        {tx(language, 'Amount:', 'পরিমাণ:')} {formatTk(row.amount)} ·{' '}
+                        {tx(language, 'Paid:', 'পরিশোধ:')} {formatTk(row.paid)}
+                        {row.addedByName ? ` · ${row.addedByName}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`text-[13px] font-extrabold font-mono-num ${
+                          row.due > 0 ? 'text-[#C62828]' : 'text-[#2E7D32]'
                         }`}
                       >
-                        {row.status === 'paid'
-                          ? tx(language, 'Paid', 'পরিশোধিত')
-                          : row.status === 'partial'
-                            ? tx(language, 'Partial', 'আংশিক')
-                            : tx(language, 'Due', 'বকেয়া')}
+                        {row.due > 0 ? formatTk(row.due) : tx(language, 'Cleared', 'পরিশোধ')}
                       </span>
-                    </div>
-                    <p className="text-[10.5px] text-[#65676B] mt-0.5">
-                      {tx(language, 'Total:', 'মোট:')} {formatTk(row.amount)} ·{' '}
-                      {tx(language, 'Paid:', 'পরিশোধ:')} {formatTk(row.paid)}
-                      {row.addedAt ? ` · ${formatDateDMYDash(row.addedAt, language)}` : ''}
-                      {row.addedByName ? ` · ${row.addedByName}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`text-[13px] font-extrabold font-mono-num ${
-                        row.due > 0 ? 'text-[#C62828]' : 'text-[#2E7D32]'
-                      }`}
-                    >
-                      {row.due > 0 ? formatTk(row.due) : tx(language, 'Cleared', 'পরিশোধ')}
-                    </span>
-                    {canCollectFee && onQuickCollect && row.due > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onQuickCollect({
-                            studentId: student.id,
-                            feeType: 'Previous / Extra Due Fee',
-                            month: `${summary.presentMonth.monthNameEn} ${summary.educationYear}`,
-                            amount: row.due,
-                            notes: row.note,
-                          })
-                        }
-                        className="px-2 py-1 rounded-md bg-[#1877F2] hover:bg-[#166FE5] text-white text-[11px] font-semibold"
-                      >
-                        {tx(language, 'Pay', 'আদায়')}
-                      </button>
-                    )}
-                    {allowExtraDue && (
-                      <>
+                      {canCollectFee && onQuickCollect && row.due > 0 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingExtraDueId(row.id);
-                            setExtraDueAmount(String(row.amount));
-                            setExtraDueNote(row.note || '');
-                          }}
-                          title={tx(language, 'Edit Due Amount', 'বকেয়া সংশোধন করুন')}
-                          className="p-1.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800"
+                          onClick={() =>
+                            onQuickCollect({
+                              studentId: student.id,
+                              feeType: 'Previous / Extra Due Fee',
+                              month: `${summary.presentMonth.monthNameEn} ${summary.educationYear}`,
+                              amount: row.due,
+                              notes: row.note,
+                            })
+                          }
+                          className="px-2 py-1 rounded-md bg-[#1877F2] hover:bg-[#166FE5] text-white text-[11px] font-semibold"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
+                          {tx(language, 'Pay', 'আদায়')}
                         </button>
+                      )}
+                      {allowExtraDue && (
                         <button
                           type="button"
-                          disabled={removingExtraDueId === row.id}
-                          onClick={() => void handleRemoveExtraDue(row.id)}
-                          title={tx(language, 'Remove Due Item', 'বকেয়া মুছে ফেলুন')}
-                          className="p-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-[#E41E3F] disabled:opacity-50"
+                          disabled={isPendingDelete}
+                          onClick={() =>
+                            setPendingDeleteDueRow({
+                              id: row.id,
+                              amount: row.amount,
+                              note: row.note,
+                              educationYear: row.educationYear || selectedYear,
+                            })
+                          }
+                          title={tx(
+                            language,
+                            'Request Delete (Admin Approval Required)',
+                            'ডিলিট অনুরোধ পাঠান (অ্যাডমিন অনুমোদন আবশ্যক)'
+                          )}
+                          className="p-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-[#E41E3F] disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
-                      </>
-                    )}
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
+
+          <ConfirmModal
+            open={Boolean(pendingDeleteDueRow)}
+            destructive={true}
+            busy={requestingDueDelete}
+            title={
+              language === 'bn'
+                ? ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.titleBn
+                : ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.titleEn
+            }
+            message={
+              pendingDeleteDueRow
+                ? `${language === 'bn' ? ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.bn : ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.en}\n\n${student.fullName} (${student.className}) · ৳${Math.round(pendingDeleteDueRow.amount).toLocaleString()} — ${pendingDeleteDueRow.note}`
+                : ''
+            }
+            confirmLabel={
+              language === 'bn'
+                ? ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.confirmBn
+                : ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT_DUE.confirmEn
+            }
+            onConfirm={handleConfirmRequestDeleteExtraDue}
+            onCancel={() => {
+              if (!requestingDueDelete) setPendingDeleteDueRow(null);
+            }}
+          />
         </div>
       )}
 
@@ -1377,13 +1564,15 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   <div
                     key={m.monthIndex}
                     className={`rounded-lg border p-2 text-[12px] ${
-                      m.period === 'current'
-                        ? 'border-[#1877F2] bg-[#E7F3FF]/40'
-                        : m.status === 'paid'
-                          ? 'border-[#C8E6C9] bg-[#E8F5E9]/40'
-                          : m.period === 'past'
-                            ? 'border-[#FFCDD2] bg-[#FFF5F5]/60'
-                            : 'border-[#E4E6EB] bg-[#F7F8FA]'
+                      m.status === 'not_set'
+                        ? 'border-amber-200 bg-amber-50/50'
+                        : m.period === 'current'
+                          ? 'border-[#1877F2] bg-[#E7F3FF]/40'
+                          : m.status === 'paid'
+                            ? 'border-[#C8E6C9] bg-[#E8F5E9]/40'
+                            : m.period === 'past'
+                              ? 'border-[#FFCDD2] bg-[#FFF5F5]/60'
+                              : 'border-[#E4E6EB] bg-[#F7F8FA]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -1392,26 +1581,34 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       </span>
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          m.status === 'paid'
-                            ? 'bg-[#E8F5E9] text-[#2E7D32]'
-                            : m.status === 'partial'
-                              ? 'bg-[#FFF3E0] text-[#E65100]'
-                              : m.period === 'upcoming'
-                                ? 'bg-[#E4E6EB] text-[#65676B]'
-                                : 'bg-[#FFEBEE] text-[#C62828]'
+                          m.status === 'not_set'
+                            ? 'bg-amber-100 text-amber-900'
+                            : m.status === 'paid'
+                              ? 'bg-[#E8F5E9] text-[#2E7D32]'
+                              : m.status === 'partial'
+                                ? 'bg-[#FFF3E0] text-[#E65100]'
+                                : m.period === 'upcoming'
+                                  ? 'bg-[#E4E6EB] text-[#65676B]'
+                                  : 'bg-[#FFEBEE] text-[#C62828]'
                         }`}
                       >
-                        {m.status === 'paid'
-                          ? tx(language, 'Paid', 'পরিশোধ')
-                          : m.status === 'partial'
-                            ? tx(language, 'Partial', 'আংশিক')
-                            : m.period === 'upcoming'
-                              ? tx(language, 'Upcoming', 'আসন্ন')
-                              : tx(language, 'Due', 'বকেয়া')}
+                        {m.status === 'not_set'
+                          ? tx(language, 'Not Set', 'নির্ধারিত নয়')
+                          : m.status === 'paid'
+                            ? tx(language, 'Paid', 'পরিশোধ')
+                            : m.status === 'partial'
+                              ? tx(language, 'Partial', 'আংশিক')
+                              : m.period === 'upcoming'
+                                ? tx(language, 'Upcoming', 'আসন্ন')
+                                : tx(language, 'Due', 'বকেয়া')}
                       </span>
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-[#65676B]">
-                      <span>{formatTk(m.payable)}</span>
+                      <span>
+                        {m.status === 'not_set'
+                          ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                          : formatTk(m.payable)}
+                      </span>
                       {m.due > 0 && (
                         <span className="font-bold text-[#C62828]">
                           {tx(language, 'Due', 'বাকি')} {formatTk(m.due)}

@@ -365,6 +365,7 @@ interface StoredUser {
   guardianRelation?: string;
   studentClass?: string;
   studentRoll?: string;
+  linkedStudentId?: string;
   presentAddress?: StructuredAddressServer;
   permanentAddress?: StructuredAddressServer;
   sameAsPresentAddress?: boolean;
@@ -1584,9 +1585,263 @@ function getStandardDefaultPassword(): string {
 }
 
 /**
+ * Generates a strictly unique internal studentId (e.g. STU-2026-001, STU-2026-002).
+ * Guarantees zero collisions across all existing student IDs.
+ */
+function generateUniqueStudentIdServer(
+  students: Array<Record<string, unknown>>,
+  sessionYear?: string
+): string {
+  const yrMatch = String(sessionYear || new Date().getFullYear()).match(/\b(20\d{2})\b/);
+  const year = yrMatch ? yrMatch[1] : String(new Date().getFullYear());
+  const prefix = `STU-${year}-`;
+  const existingSet = new Set(students.map((s) => String(s.id || '').trim().toUpperCase()));
+  let maxSeq = 0;
+  for (const s of students) {
+    const idStr = String(s.id || '').trim().toUpperCase();
+    if (idStr.startsWith(prefix)) {
+      const parsed = Number.parseInt(idStr.slice(prefix.length), 10);
+      if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+    }
+  }
+  let next = maxSeq + 1;
+  let candidate = `${prefix}${String(next).padStart(3, '0')}`;
+  while (existingSet.has(candidate.toUpperCase())) {
+    next += 1;
+    candidate = `${prefix}${String(next).padStart(3, '0')}`;
+  }
+  return candidate;
+}
+
+function safeStudentUidForId(studentId: string): string {
+  return `usr_stu_${String(studentId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+}
+
+/**
+ * Strictly finds the SINGLE StudentRecord owned by a Student user account.
+ * Prioritizes linkedStudentId and usr_stu_<studentId> so siblings sharing a
+ * guardian mobile number NEVER overwrite or view each other's isolated records.
+ */
+function findOwnedStudentForUserServer(
+  user: StoredUser,
+  students: Array<Record<string, unknown>>,
+  prevNorm?: string
+): Record<string, unknown> | undefined {
+  if (user.linkedStudentId) {
+    const exact = students.find((s) => String(s.id || '') === user.linkedStudentId);
+    if (exact) return exact;
+  }
+  if (user.uid.startsWith('usr_stu_')) {
+    const byUid = students.find((s) => safeStudentUidForId(String(s.id || '')) === user.uid);
+    if (byUid) return byUid;
+  }
+  const phoneToMatch = user.normalizedPhone || prevNorm || '';
+  const cleanName = String(user.fullName || '').trim().toLowerCase();
+  const cleanClass = String(user.studentClass || '').trim().toLowerCase();
+  const cleanRoll = String(user.studentRoll || '').trim().toLowerCase();
+
+  if (phoneToMatch) {
+    const samePhone = students.filter((s) => {
+      const sNorm =
+        String(s.normalizedPhone || '') ||
+        normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || ''));
+      return Boolean(sNorm && isSamePhoneServer(sNorm, phoneToMatch));
+    });
+    if (samePhone.length === 1) return samePhone[0];
+    if (samePhone.length > 1) {
+      if (cleanName) {
+        const byName = samePhone.find(
+          (s) => String(s.fullName || '').trim().toLowerCase() === cleanName
+        );
+        if (byName) return byName;
+      }
+      if (cleanClass && cleanRoll) {
+        const byClassRoll = samePhone.find(
+          (s) =>
+            String(s.className || '').trim().toLowerCase() === cleanClass &&
+            String(s.rollNumber || '').trim().toLowerCase() === cleanRoll
+        );
+        if (byClassRoll) return byClassRoll;
+      }
+      return undefined;
+    }
+  }
+
+  if (cleanClass && cleanRoll) {
+    const byClassRoll = students.find(
+      (s) =>
+        String(s.className || '').trim().toLowerCase() === cleanClass &&
+        String(s.rollNumber || '').trim().toLowerCase() === cleanRoll &&
+        (!cleanName || String(s.fullName || '').trim().toLowerCase() === cleanName)
+    );
+    if (byClassRoll) return byClassRoll;
+  }
+  return undefined;
+}
+
+/**
+ * Strictly finds the SINGLE Student login account (`StoredUser`) linked to a StudentRecord.
+ * Guarantees sibling accounts sharing a mobile number are never mixed.
+ */
+function findOwnedUserForStudentServer(
+  stu: Record<string, unknown>,
+  users: StoredUser[],
+  prevNorm?: string
+): StoredUser | undefined {
+  const stuId = String(stu.id || '').trim();
+  const expectedUid = stuId ? safeStudentUidForId(stuId) : '';
+  const exact = users.find(
+    (u) =>
+      u.role === 'student' &&
+      ((stuId && u.linkedStudentId === stuId) ||
+        (expectedUid && (u.uid === expectedUid || u.id === expectedUid)))
+  );
+  if (exact) return exact;
+
+  const stuNorm =
+    String(stu.normalizedPhone || '').trim() ||
+    normalizePhoneServer(String(stu.phoneCode || '+880'), String(stu.phoneNumber || '')) ||
+    prevNorm ||
+    '';
+  const stuName = String(stu.fullName || '').trim().toLowerCase();
+  const stuClass = String(stu.className || '').trim().toLowerCase();
+  const stuRoll = String(stu.rollNumber || '').trim().toLowerCase();
+
+  if (stuNorm) {
+    const unlinkedSamePhone = users.filter(
+      (u) =>
+        u.role === 'student' &&
+        (!u.linkedStudentId || u.linkedStudentId === stuId) &&
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          stuNorm
+        )
+    );
+    if (unlinkedSamePhone.length > 0) {
+      if (stuName) {
+        const byName = unlinkedSamePhone.find(
+          (u) => String(u.fullName || '').trim().toLowerCase() === stuName
+        );
+        if (byName) return byName;
+      }
+      if (stuClass && stuRoll) {
+        const byClassRoll = unlinkedSamePhone.find(
+          (u) =>
+            String(u.studentClass || '').trim().toLowerCase() === stuClass &&
+            String(u.studentRoll || '').trim().toLowerCase() === stuRoll
+        );
+        if (byClassRoll) return byClassRoll;
+      }
+      // Only claim a generic phone-only account if it is NOT already linked to another student
+      // and no other student record has already claimed it
+      if (unlinkedSamePhone.length === 1 && !unlinkedSamePhone[0].linkedStudentId && !unlinkedSamePhone[0].uid.startsWith('usr_stu_')) {
+        return unlinkedSamePhone[0];
+      }
+    }
+  }
+  return undefined;
+}
+
+interface SiblingSummaryServer {
+  uid: string;
+  studentId?: string;
+  fullName: string;
+  fullNameBn?: string;
+  className?: string;
+  section?: string;
+  rollNumber?: string;
+  gender?: string;
+  avatarUrl?: string;
+  fatherName?: string;
+  motherName?: string;
+  normalizedPhone?: string;
+  status?: string;
+}
+
+function buildSiblingSummaryFromUserServer(
+  u: StoredUser,
+  students: Array<Record<string, unknown>>
+): SiblingSummaryServer {
+  const linked = findOwnedStudentForUserServer(u, students);
+  return {
+    uid: u.uid,
+    studentId: linked ? String(linked.id || '') : u.linkedStudentId || undefined,
+    fullName: String(linked?.fullName || u.fullName || 'Student'),
+    fullNameBn: String(linked?.fullNameBn || u.fullNameBn || ''),
+    className: String(linked?.className || u.studentClass || ''),
+    section: String(linked?.section || ''),
+    rollNumber: String(linked?.rollNumber || u.studentRoll || ''),
+    gender: String(linked?.gender || u.gender || ''),
+    avatarUrl: String(linked?.avatarUrl || u.avatarUrl || ''),
+    fatherName: String(linked?.fatherName || u.fatherName || ''),
+    motherName: String(linked?.motherName || u.motherName || ''),
+    normalizedPhone: u.normalizedPhone || '',
+    status: String(linked?.status || u.status || 'active'),
+  };
+}
+
+function getSiblingAccountSummariesForUserServer(
+  user: StoredUser,
+  state: SchoolDbState
+): SiblingSummaryServer[] {
+  if (user.role !== 'student' || !user.normalizedPhone) return [];
+  const samePhoneApproved = state.users.filter(
+    (u) =>
+      u.role === 'student' &&
+      u.status === 'approved' &&
+      isSamePhoneServer(
+        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+        user.normalizedPhone
+      )
+  );
+  if (samePhoneApproved.length <= 1) return [];
+  return samePhoneApproved
+    .map((u) => buildSiblingSummaryFromUserServer(u, state.students))
+    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+function getFamilySiblingsForUserServer(
+  user: StoredUser,
+  ownedStudentId: string,
+  state: SchoolDbState
+): SiblingSummaryServer[] {
+  if (user.role !== 'student' || !user.normalizedPhone) return [];
+  const out: SiblingSummaryServer[] = [];
+  for (const stu of state.students) {
+    const sid = String(stu.id || '').trim();
+    if (!sid || sid === ownedStudentId) continue;
+    const status = String(stu.status || 'active');
+    if (status === 'left' || status === 'alumni') continue;
+    const stuNorm =
+      String(stu.normalizedPhone || '').trim() ||
+      normalizePhoneServer(String(stu.phoneCode || '+880'), String(stu.phoneNumber || ''));
+    if (!stuNorm || !isSamePhoneServer(stuNorm, user.normalizedPhone)) continue;
+    const linkedU = findOwnedUserForStudentServer(stu, state.users);
+    out.push({
+      uid: linkedU?.uid || safeStudentUidForId(sid),
+      studentId: sid,
+      fullName: String(stu.fullName || 'Student'),
+      fullNameBn: String(stu.fullNameBn || ''),
+      className: String(stu.className || ''),
+      section: String(stu.section || ''),
+      rollNumber: String(stu.rollNumber || ''),
+      gender: String(stu.gender || ''),
+      avatarUrl: String(stu.avatarUrl || linkedU?.avatarUrl || ''),
+      fatherName: String(stu.fatherName || ''),
+      motherName: String(stu.motherName || ''),
+      normalizedPhone: stuNorm,
+      status,
+    });
+  }
+  return out.sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+/**
  * Ensures every active Teacher, Staff, and Student directory record has a
  * login-ready approved account using the default password (123456) ONLY when
- * no account exists yet for that normalized mobile number.
+ * no dedicated account exists yet for that member (each sibling student gets
+ * their own isolated login account keyed by linkedStudentId even when sharing
+ * the same guardian mobile number).
  * NEVER overwrites existing user passwords, roles, or profile details.
  */
 function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
@@ -1657,7 +1912,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     }
   }
 
-  // 2. Sync active Students directory records -> Guardian/Student login accounts
+  // 2. Sync active Students directory records -> Dedicated per-student login accounts (supports 2-3 siblings on same phone)
   for (const stu of state.students) {
     const status = String(stu.status || 'active');
     if (status === 'alumni' || status === 'left') continue;
@@ -1667,16 +1922,24 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const norm = rawNorm || normalizePhoneServer(phoneCode, rawLocal);
     if (!norm || norm.length < 10) continue;
 
-    const existing = state.users.find((u) => isSamePhoneServer(u.normalizedPhone, norm));
+    // Never collide with a non-student account (Teacher/Admin/Headteacher) holding this number
+    const nonStudentOwner = state.users.find(
+      (u) => u.role !== 'student' && isSamePhoneServer(u.normalizedPhone, norm)
+    );
+    if (nonStudentOwner) continue;
+
+    const stuId = String(stu.id || '').trim();
+    const existing = findOwnedUserForStudentServer(stu, state.users);
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
-      const uid = `usr_stu_${String(stu.id || generateId('s')).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+      const uid = safeStudentUidForId(stuId || generateId('s'));
       const cleanLocal = norm.startsWith(phoneCode)
         ? norm.slice(phoneCode.length)
         : rawLocal.replace(/\D/g, '').replace(/^0+/, '');
       state.users.push({
         id: uid,
         uid,
+        linkedStudentId: stuId,
         fullName: String(stu.fullName || 'Student').trim().slice(0, 120),
         ...(stu.fullNameBn ? { fullNameBn: String(stu.fullNameBn).trim().slice(0, 120) } : {}),
         ...(stu.fatherName ? { fatherName: String(stu.fatherName).trim().slice(0, 120) } : {}),
@@ -1702,6 +1965,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         guardianName: String(stu.guardianName || '').trim().slice(0, 120),
         studentClass: String(stu.className || '').trim().slice(0, 40),
         studentRoll: String(stu.rollNumber || '').trim().slice(0, 30),
+        gender: String(stu.gender || '').trim().slice(0, 20),
         avatarUrl: String(stu.avatarUrl || ''),
         signatureDataUrl: '',
         passwordSalt: salt,
@@ -1712,9 +1976,15 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         updatedAt: nowIso,
       });
       modified = true;
-    } else if (stu.avatarUrl && !existing.avatarUrl) {
-      existing.avatarUrl = String(stu.avatarUrl);
-      modified = true;
+    } else {
+      if (stuId && existing.linkedStudentId !== stuId) {
+        existing.linkedStudentId = stuId;
+        modified = true;
+      }
+      if (stu.avatarUrl && !existing.avatarUrl) {
+        existing.avatarUrl = String(stu.avatarUrl);
+        modified = true;
+      }
     }
   }
 
@@ -2621,41 +2891,48 @@ function isEntityActiveInDb(entityId: string): boolean {
 
 function isDuplicatePhoneInDb(
   normalized: string,
-  excludeEntityIds?: string | string[] | Set<string>
+  excludeEntityIds?: string | string[] | Set<string>,
+  options?: { allowStudentSiblingShare?: boolean }
 ): string | null {
   const targetKey = canonicalPhoneKeyServer(normalized);
   if (!targetKey || targetKey.length < 6) return null;
   const excludeSet = buildExcludeIdSet(excludeEntityIds);
+  const allowSiblingShare = Boolean(options?.allowStudentSiblingShare);
 
-  // Check active user accounts (excluding the user being edited and their linked IDs)
+  // Check active user accounts (when allowSiblingShare is true, another Student account NEVER blocks)
   const userMatch = dbState.users.find(
     (u) =>
       !excludeSet.has(u.uid) &&
       !excludeSet.has(u.id) &&
+      (!allowSiblingShare || u.role !== 'student') &&
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
         normalized
       )
   );
   if (userMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already registered to another account.`;
+    return allowSiblingShare
+      ? `Duplicate mobile number blocked: ${normalized} is already registered to a ${userMatch.role} account (${userMatch.fullName}).`
+      : `Duplicate mobile number blocked: ${normalized} is already registered to another account.`;
   }
 
-  // Check active student records (excluding self & linked IDs)
-  const studentMatch = dbState.students.find(
-    (s) =>
-      !excludeSet.has(String(s.id || '')) &&
-      isSamePhoneServer(
-        s.normalizedPhone ||
-          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
-        normalized
-      )
-  );
-  if (studentMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already used by student ${String(studentMatch.fullName)}.`;
+  // Check active student records (skipped when allowSiblingShare is true so siblings can share guardian phone)
+  if (!allowSiblingShare) {
+    const studentMatch = dbState.students.find(
+      (s) =>
+        !excludeSet.has(String(s.id || '')) &&
+        isSamePhoneServer(
+          s.normalizedPhone ||
+            normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+          normalized
+        )
+    );
+    if (studentMatch) {
+      return `Duplicate mobile number blocked: ${normalized} is already used by student ${String(studentMatch.fullName)}.`;
+    }
   }
 
-  // Check active staff records (excluding self & linked IDs)
+  // Check active staff records (ALWAYS enforced — teachers/staff cannot share numbers with students or other staff)
   const staffMatch = dbState.staff.find(
     (s) =>
       !excludeSet.has(String(s.id || '')) &&
@@ -2669,19 +2946,21 @@ function isDuplicatePhoneInDb(
     return `Duplicate mobile number blocked: ${normalized} is already used by ${String(staffMatch.fullName)}.`;
   }
 
-  // Only pending admissions can hold a phone reservation (approved/deleted admissions never block)
-  const admMatch = dbState.admissions.find(
-    (a) =>
-      String(a.status || 'pending') === 'pending' &&
-      !excludeSet.has(String(a.id || '')) &&
-      isSamePhoneServer(
-        a.normalizedPhone ||
-          normalizePhoneServer(String(a.phoneCode || '+880'), String(a.phoneNumber || '')),
-        normalized
-      )
-  );
-  if (admMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`;
+  // Pending admissions block non-student registrations, but siblings can share guardian mobile on admission forms
+  if (!allowSiblingShare) {
+    const admMatch = dbState.admissions.find(
+      (a) =>
+        String(a.status || 'pending') === 'pending' &&
+        !excludeSet.has(String(a.id || '')) &&
+        isSamePhoneServer(
+          a.normalizedPhone ||
+            normalizePhoneServer(String(a.phoneCode || '+880'), String(a.phoneNumber || '')),
+          normalized
+        )
+    );
+    if (admMatch) {
+      return `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`;
+    }
   }
 
   // Auto-prune any orphaned phoneRegistry entries left behind by deleted records
@@ -2697,6 +2976,14 @@ function isDuplicatePhoneInDb(
       if (!isEntityActiveInDb(lockEntityId)) {
         staleLockIds.add(String(lock.id || ''));
         continue;
+      }
+      if (allowSiblingShare) {
+        const lockType = String(lock.entityType || '');
+        if (lockType === 'student' || lockType === 'admission') continue;
+        if (lockType === 'user') {
+          const lockUser = dbState.users.find((u) => u.uid === lockEntityId || u.id === lockEntityId);
+          if (lockUser && lockUser.role === 'student') continue;
+        }
       }
       return `Duplicate mobile number blocked: ${normalized} is already registered to another ${String(lock.entityType)} record.`;
     }
@@ -3355,9 +3642,14 @@ function buildApiRouter(): express.Router {
       !rawServerLogo.includes('ccs_school_logo_')
         ? rawServerLogo
         : DEFAULT_LOGO_URL;
+    const siblingAccounts =
+      authCtx && authCtx.user.role === 'student'
+        ? getSiblingAccountSummariesForUserServer(authCtx.user, dbState)
+        : [];
     res.json({
       authenticated: Boolean(authCtx),
       user: authCtx ? sanitizeUser(authCtx.user) : null,
+      siblingAccounts,
       needsInitialSetup: !hasAnyUsers,
       canInitialRestore: isFreshServerStore(),
       hasDefaultBackupUrl: Boolean(getEffectiveServerBackupUrl()),
@@ -3660,37 +3952,71 @@ function buildApiRouter(): express.Router {
         )
     );
 
-    if (inStudentDirectory || inStaffDirectory) {
+    if (inStaffDirectory) {
       if (ensureDirectoryLoginAccounts(dbState)) {
         saveDb();
       }
       res.status(409).json({
         error:
-          'Your number is already registered in the school directory. Please log in directly using your mobile number and default password (123456).',
+          'This mobile number is already registered to a Teacher or Staff member in the school directory. Please log in directly.',
       });
       return;
     }
 
-    // Block duplicate registrations ONLY against currently active accounts (deleted accounts & orphaned locks never block)
-    const existingAccount = dbState.users.find((u) =>
+    if (assignedRole !== 'student' && inStudentDirectory) {
+      if (ensureDirectoryLoginAccounts(dbState)) {
+        saveDb();
+      }
+      res.status(409).json({
+        error:
+          'This mobile number is already registered in the student directory and cannot be reused for a Teacher account.',
+      });
+      return;
+    }
+
+    // Check active accounts:
+    // - For Teacher registration: block ANY duplicate phone across all active accounts.
+    // - For Student registration: allow sharing a guardian mobile number with sibling Student accounts,
+    //   but still block if the phone belongs to a non-student role OR if the exact same student name already exists on this phone.
+    const samePhoneAccounts = dbState.users.filter((u) =>
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
         normalizedPhone
       )
     );
-    if (existingAccount) {
-      const isDirectoryProvisioned =
-        existingAccount.uid.startsWith('usr_stu_') || existingAccount.uid.startsWith('usr_stf_');
+    const nonStudentAccount = samePhoneAccounts.find((u) => u.role !== 'student');
+    if (nonStudentAccount) {
       res.status(409).json({
-        error: isDirectoryProvisioned
-          ? 'Your number is already registered in the school directory. Please log in directly using your mobile number and default password (123456).'
-          : 'Already have an account with this mobile number.',
+        error: 'This mobile number is already registered to a school staff/admin account.',
       });
       return;
     }
+    if (assignedRole !== 'student' && samePhoneAccounts.length > 0) {
+      res.status(409).json({
+        error: 'Already have an account with this mobile number.',
+      });
+      return;
+    }
+    if (assignedRole === 'student') {
+      const normalizedNewName = fullName.trim().toLowerCase();
+      const exactSameSiblingAccount = samePhoneAccounts.find(
+        (u) => u.fullName.trim().toLowerCase() === normalizedNewName
+      );
+      if (exactSameSiblingAccount) {
+        const isDirectoryProvisioned = exactSameSiblingAccount.uid.startsWith('usr_stu_');
+        res.status(409).json({
+          error: isDirectoryProvisioned
+            ? `${fullName} is already registered in the school directory with this mobile number. Please log in directly using the default password (123456).`
+            : `An account for ${fullName} already exists with this mobile number. Please log in instead.`,
+        });
+        return;
+      }
+    }
 
-    // Clean any orphaned phoneRegistry lock for this number before creating the fresh account
-    releasePhoneInDb(normalizedPhone);
+    // Only clear orphaned phoneRegistry locks when no other active sibling holds the number
+    if (samePhoneAccounts.length === 0 && !inStudentDirectory) {
+      releasePhoneInDb(normalizedPhone);
+    }
 
     const uid = generateId('usr');
     const nowIso = new Date().toISOString();
@@ -3811,12 +4137,13 @@ function buildApiRouter(): express.Router {
     });
   });
 
-  // 3. Login with Mobile Number & Password (normalizes 017..., 17..., +88017...)
+  // 3. Login with Mobile Number & Password (supports single account & multi-sibling shared guardian phone)
   router.post('/auth/login', (req: Request, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const phoneCode = String(body.phoneCode || '+880').trim().slice(0, 10);
     const phoneNumber = String(body.phoneNumber || '').trim().slice(0, 30);
     const password = String(body.password || '');
+    const targetUid = String(body.targetUid || '').trim().slice(0, 128);
 
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
     const rateKey = `login_${req.ip || 'local'}_${normalizedPhone}`;
@@ -3839,13 +4166,22 @@ function buildApiRouter(): express.Router {
       saveDb();
     }
 
-    const user = dbState.users.find((u) => u.normalizedPhone === normalizedPhone);
-    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+    const phoneCandidates = dbState.users.filter((u) =>
+      isSamePhoneServer(
+        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+        normalizedPhone
+      )
+    );
+    const verifiedMatches = phoneCandidates.filter((u) =>
+      verifyPassword(password, u.passwordSalt, u.passwordHash)
+    );
+    if (verifiedMatches.length === 0) {
       res.status(401).json({ error: 'Invalid mobile number or password.' });
       return;
     }
 
-    if (user.status !== 'approved') {
+    const approvedMatches = verifiedMatches.filter((u) => u.status === 'approved');
+    if (approvedMatches.length === 0) {
       res.status(403).json({
         error:
           'Your account is pending approval by the Headteacher or Admin. Please try again once approved.',
@@ -3853,8 +4189,87 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    createSessionForUser(res, user.uid);
-    res.json({ user: sanitizeUser(user) });
+    // Multi-sibling profile selection flow: if 2+ approved accounts match this phone + password and no targetUid was chosen yet
+    if (approvedMatches.length > 1 && !targetUid) {
+      res.json({
+        requiresSiblingSelection: true,
+        siblings: approvedMatches
+          .map((u) => buildSiblingSummaryFromUserServer(u, dbState.students))
+          .sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      });
+      return;
+    }
+
+    let selectedUser = approvedMatches[0];
+    if (targetUid) {
+      const matchedTarget = approvedMatches.find((u) => u.uid === targetUid || u.id === targetUid);
+      if (!matchedTarget) {
+        res.status(403).json({ error: 'Selected student profile does not match the provided credentials.' });
+        return;
+      }
+      selectedUser = matchedTarget;
+    }
+
+    createSessionForUser(res, selectedUser.uid);
+    const siblingAccounts =
+      selectedUser.role === 'student'
+        ? getSiblingAccountSummariesForUserServer(selectedUser, dbState)
+        : [];
+    res.json({
+      user: sanitizeUser(selectedUser),
+      siblingAccounts,
+    });
+  });
+
+  // 3b. One-Tap Sibling Account Switcher (strictly verified: active student session -> approved sibling student sharing exact guardian phone)
+  router.post('/auth/switch-sibling', (req: Request, res: Response) => {
+    const authCtx = getAuthenticatedUser(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Please log in to switch sibling accounts.' });
+      return;
+    }
+    const { user, sessionTokenHash } = authCtx;
+    if (user.role !== 'student' || user.status !== 'approved' || !user.normalizedPhone) {
+      res.status(403).json({ error: 'Sibling account switching is only available for approved student/guardian sessions.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const targetUid = String(body.targetUid || '').trim().slice(0, 128);
+    if (!targetUid) {
+      res.status(400).json({ error: 'Please select a sibling profile to switch to.' });
+      return;
+    }
+
+    if (ensureDirectoryLoginAccounts(dbState)) {
+      saveDb();
+    }
+
+    const targetUser = dbState.users.find(
+      (u) =>
+        (u.uid === targetUid || u.id === targetUid) &&
+        u.role === 'student' &&
+        u.status === 'approved' &&
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          user.normalizedPhone
+        )
+    );
+    if (!targetUser) {
+      res.status(403).json({ error: 'You can only switch to an approved sibling profile sharing your guardian mobile number.' });
+      return;
+    }
+
+    // Rotate session token cleanly so the new session belongs strictly to targetUser
+    dbState.sessions = dbState.sessions.filter((s) => s.tokenHash !== sessionTokenHash);
+    createSessionForUser(res, targetUser.uid);
+
+    const siblingAccounts = getSiblingAccountSummariesForUserServer(targetUser, dbState);
+    res.json({
+      ok: true,
+      user: sanitizeUser(targetUser),
+      siblingAccounts,
+    });
   });
 
   // 4. Logout cleanly without deleting any school data
@@ -4557,23 +4972,17 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    // Strict Student / Guardian Self-Service Data Isolation (Own record, attendance, results, class routine, and personal fee ledger ONLY)
+    // Strict Student / Guardian Self-Service Data Isolation:
+    // Isolated strictly to the SINGLE logged-in student's own studentId (NEVER mixing sibling records!)
     if (user.role === 'student') {
-      let linkedStudents = dbState.students.filter(
-        (s) => user.normalizedPhone && s.normalizedPhone === user.normalizedPhone
+      const ownedStudent = findOwnedStudentForUserServer(user, dbState.students);
+      const linkedStudents = ownedStudent ? [ownedStudent] : [];
+      const siblingAccounts = getSiblingAccountSummariesForUserServer(user, dbState);
+      const familySiblings = getFamilySiblingsForUserServer(
+        user,
+        ownedStudent ? String(ownedStudent.id || '') : '',
+        dbState
       );
-      if (linkedStudents.length === 0 && user.studentClass && user.studentRoll) {
-        linkedStudents = dbState.students.filter(
-          (s) =>
-            String(s.className || '').toLowerCase() === String(user.studentClass || '').toLowerCase() &&
-            String(s.rollNumber || '').trim().toLowerCase() === String(user.studentRoll || '').trim().toLowerCase()
-        );
-      }
-      if (linkedStudents.length === 0 && user.fullName) {
-        linkedStudents = dbState.students.filter(
-          (s) => String(s.fullName || '').trim().toLowerCase() === user.fullName.trim().toLowerCase()
-        );
-      }
 
       const linkedStudentIds = new Set(linkedStudents.map((s) => String(s.id)));
       const linkedClasses = new Set(
@@ -4711,6 +5120,8 @@ function buildApiRouter(): express.Router {
         settings: dbState.settings,
         users: [sanitizeUser(user)],
         students: linkedStudents,
+        siblingAccounts,
+        familySiblings,
         staff: publicFaculty,
         attendance: ownAttendance,
         notices: publishedNotices,
@@ -4719,7 +5130,7 @@ function buildApiRouter(): express.Router {
         examSchedules: dbState.examSchedules.filter((s) => Boolean(s.publishedDates)),
         examRoutineSheets: dbState.examRoutineSheets.filter((s) => s.status === 'published'),
         results: ownResults,
-        fees: [],
+        fees: dbState.fees.filter((f) => linkedStudentIds.has(String(f.studentId))),
         teacherSalaries: [],
         schoolExpenses: [],
         leaves: [],
@@ -5921,21 +6332,27 @@ function buildApiRouter(): express.Router {
               }
             }
             if (isStudentRole) {
-              for (const stu of dbState.students) {
-                if (
-                  (prevNorm && isSamePhoneServer(stu.normalizedPhone, prevNorm)) ||
-                  user.uid === `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
-                ) {
-                  ownExcludeIds.push(String(stu.id || ''));
-                }
+              const ownedStu = findOwnedStudentForUserServer(user, dbState.students, prevNorm);
+              if (ownedStu) {
+                ownExcludeIds.push(String(ownedStu.id || ''));
               }
             }
-            const dup = isDuplicatePhoneInDb(newNorm, ownExcludeIds);
+            const dup = isDuplicatePhoneInDb(newNorm, ownExcludeIds, {
+              allowStudentSiblingShare: isStudentRole,
+            });
             if (dup) {
               res.status(409).json({ error: dup });
               return;
             }
-            if (prevNorm) releasePhoneInDb(prevNorm, ownExcludeIds);
+            const otherSiblingUsesPrev =
+              isStudentRole &&
+              Boolean(prevNorm) &&
+              dbState.students.some(
+                (s) =>
+                  !ownExcludeIds.includes(String(s.id || '')) &&
+                  isSamePhoneServer(s.normalizedPhone, prevNorm)
+              );
+            if (prevNorm && !otherSiblingUsesPrev) releasePhoneInDb(prevNorm, ownExcludeIds);
             registerPhoneInDb(newNorm, 'user', user.uid, user.uid);
           }
 
@@ -6132,43 +6549,38 @@ function buildApiRouter(): express.Router {
             }
           }
 
-          // Mirror saved student personal details onto linked Student record(s) (never touching class, section, roll, status, or fees)
+          // Mirror saved student personal details strictly onto ONLY this student's own StudentRecord (zero sibling mixing)
           if (isStudentRole) {
-            const linkedStudents = dbState.students.filter(
-              (s) =>
-                String(s.ownerId || '') === user.uid ||
-                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
-                (user.normalizedPhone && String(s.normalizedPhone || '') === user.normalizedPhone)
-            );
-            for (const stu of linkedStudents) {
-              stu.fullName = user.fullName;
-              if (user.fullNameBn !== undefined) stu.fullNameBn = user.fullNameBn;
-              if (user.fatherName !== undefined) stu.fatherName = user.fatherName;
-              if (user.fatherNameBn !== undefined) stu.fatherNameBn = user.fatherNameBn;
-              if (user.motherName !== undefined) stu.motherName = user.motherName;
-              if (user.motherNameBn !== undefined) stu.motherNameBn = user.motherNameBn;
+            const ownedStu = findOwnedStudentForUserServer(user, dbState.students, prevNorm);
+            if (ownedStu) {
+              ownedStu.fullName = user.fullName;
+              if (user.fullNameBn !== undefined) ownedStu.fullNameBn = user.fullNameBn;
+              if (user.fatherName !== undefined) ownedStu.fatherName = user.fatherName;
+              if (user.fatherNameBn !== undefined) ownedStu.fatherNameBn = user.fatherNameBn;
+              if (user.motherName !== undefined) ownedStu.motherName = user.motherName;
+              if (user.motherNameBn !== undefined) ownedStu.motherNameBn = user.motherNameBn;
               if (user.guardianName !== undefined && user.guardianName.trim()) {
-                stu.guardianName = user.guardianName.trim();
+                ownedStu.guardianName = user.guardianName.trim();
               }
-              if (user.guardianNameBn !== undefined) stu.guardianNameBn = user.guardianNameBn;
-              if (user.guardianType !== undefined) stu.guardianType = user.guardianType;
-              if (user.guardianRelation !== undefined) stu.guardianRelation = user.guardianRelation;
-              if (user.bloodGroup !== undefined) stu.bloodGroup = user.bloodGroup;
-              if (user.dateOfBirth !== undefined) stu.dateOfBirth = user.dateOfBirth;
-              if (user.gender !== undefined) stu.gender = user.gender;
-              stu.phoneCode = user.phoneCode;
-              stu.phoneNumber = user.phoneNumber;
-              stu.normalizedPhone = user.normalizedPhone;
+              if (user.guardianNameBn !== undefined) ownedStu.guardianNameBn = user.guardianNameBn;
+              if (user.guardianType !== undefined) ownedStu.guardianType = user.guardianType;
+              if (user.guardianRelation !== undefined) ownedStu.guardianRelation = user.guardianRelation;
+              if (user.bloodGroup !== undefined) ownedStu.bloodGroup = user.bloodGroup;
+              if (user.dateOfBirth !== undefined) ownedStu.dateOfBirth = user.dateOfBirth;
+              if (user.gender !== undefined) ownedStu.gender = user.gender;
+              ownedStu.phoneCode = user.phoneCode;
+              ownedStu.phoneNumber = user.phoneNumber;
+              ownedStu.normalizedPhone = user.normalizedPhone;
               if (user.presentAddress !== undefined) {
-                stu.presentAddress = user.presentAddress;
-                stu.address = user.address || formatAddressServer(user.presentAddress);
+                ownedStu.presentAddress = user.presentAddress;
+                ownedStu.address = user.address || formatAddressServer(user.presentAddress);
               } else if (user.address !== undefined) {
-                stu.address = user.address;
+                ownedStu.address = user.address;
               }
-              if (user.permanentAddress !== undefined) stu.permanentAddress = user.permanentAddress;
-              if (user.sameAsPresentAddress !== undefined) stu.sameAsPresentAddress = user.sameAsPresentAddress;
-              if (typeof payload.avatarUrl === 'string') stu.avatarUrl = user.avatarUrl;
-              stu.updatedAt = nowIso;
+              if (user.permanentAddress !== undefined) ownedStu.permanentAddress = user.permanentAddress;
+              if (user.sameAsPresentAddress !== undefined) ownedStu.sameAsPresentAddress = user.sameAsPresentAddress;
+              if (typeof payload.avatarUrl === 'string') ownedStu.avatarUrl = user.avatarUrl;
+              ownedStu.updatedAt = nowIso;
             }
           }
 
@@ -6277,20 +6689,35 @@ function buildApiRouter(): express.Router {
                   targetExcludeIds.push(String(s.id || ''));
                 }
               }
-              for (const stu of dbState.students) {
-                if (
-                  (prevNorm && isSamePhoneServer(stu.normalizedPhone, prevNorm)) ||
-                  target.uid === `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
-                ) {
-                  targetExcludeIds.push(String(stu.id || ''));
+              if (nextRole === 'student') {
+                const ownedStu = findOwnedStudentForUserServer(target, dbState.students, prevNorm);
+                if (ownedStu) targetExcludeIds.push(String(ownedStu.id || ''));
+              } else {
+                for (const stu of dbState.students) {
+                  if (
+                    (prevNorm && isSamePhoneServer(stu.normalizedPhone, prevNorm)) ||
+                    target.uid === safeStudentUidForId(String(stu.id || ''))
+                  ) {
+                    targetExcludeIds.push(String(stu.id || ''));
+                  }
                 }
               }
-              const dup = isDuplicatePhoneInDb(newNorm, targetExcludeIds);
+              const dup = isDuplicatePhoneInDb(newNorm, targetExcludeIds, {
+                allowStudentSiblingShare: nextRole === 'student',
+              });
               if (dup) {
                 res.status(409).json({ error: dup });
                 return;
               }
-              if (prevNorm) releasePhoneInDb(prevNorm, targetExcludeIds);
+              const otherSiblingUsesPrev =
+                nextRole === 'student' &&
+                Boolean(prevNorm) &&
+                dbState.students.some(
+                  (s) =>
+                    !targetExcludeIds.includes(String(s.id || '')) &&
+                    isSamePhoneServer(s.normalizedPhone, prevNorm)
+                );
+              if (prevNorm && !otherSiblingUsesPrev) releasePhoneInDb(prevNorm, targetExcludeIds);
               registerPhoneInDb(newNorm, 'user', target.uid, user.uid);
               target.normalizedPhone = newNorm;
             } else if (newNorm) {
@@ -6422,41 +6849,36 @@ function buildApiRouter(): express.Router {
 
           target.updatedAt = nowIso;
 
-          // Mirror updates to linked Student record(s) when editing a Student user
+          // Mirror updates strictly to ONLY this Student user's owned StudentRecord (never touching siblings)
           if (target.role === 'student') {
-            const linkedStudents = dbState.students.filter(
-              (s) =>
-                String(s.ownerId || '') === target.uid ||
-                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
-                (target.normalizedPhone && String(s.normalizedPhone || '') === target.normalizedPhone)
-            );
-            for (const stu of linkedStudents) {
-              stu.fullName = target.fullName;
-              if (target.fullNameBn !== undefined) stu.fullNameBn = target.fullNameBn;
-              if (target.fatherName !== undefined) stu.fatherName = target.fatherName;
-              if (target.fatherNameBn !== undefined) stu.fatherNameBn = target.fatherNameBn;
-              if (target.motherName !== undefined) stu.motherName = target.motherName;
-              if (target.motherNameBn !== undefined) stu.motherNameBn = target.motherNameBn;
-              if (target.guardianName) stu.guardianName = target.guardianName;
-              if (target.guardianNameBn !== undefined) stu.guardianNameBn = target.guardianNameBn;
-              if (target.guardianType !== undefined) stu.guardianType = target.guardianType;
-              if (target.guardianRelation !== undefined) stu.guardianRelation = target.guardianRelation;
+            const ownedStu = findOwnedStudentForUserServer(target, dbState.students, prevNorm);
+            if (ownedStu) {
+              ownedStu.fullName = target.fullName;
+              if (target.fullNameBn !== undefined) ownedStu.fullNameBn = target.fullNameBn;
+              if (target.fatherName !== undefined) ownedStu.fatherName = target.fatherName;
+              if (target.fatherNameBn !== undefined) ownedStu.fatherNameBn = target.fatherNameBn;
+              if (target.motherName !== undefined) ownedStu.motherName = target.motherName;
+              if (target.motherNameBn !== undefined) ownedStu.motherNameBn = target.motherNameBn;
+              if (target.guardianName) ownedStu.guardianName = target.guardianName;
+              if (target.guardianNameBn !== undefined) ownedStu.guardianNameBn = target.guardianNameBn;
+              if (target.guardianType !== undefined) ownedStu.guardianType = target.guardianType;
+              if (target.guardianRelation !== undefined) ownedStu.guardianRelation = target.guardianRelation;
               if (target.studentClass && isValidClassName(target.studentClass)) {
-                stu.className = target.studentClass;
+                ownedStu.className = target.studentClass;
               }
-              if (target.studentRoll) stu.rollNumber = target.studentRoll;
-              if (target.bloodGroup !== undefined) stu.bloodGroup = target.bloodGroup;
-              if (target.dateOfBirth !== undefined) stu.dateOfBirth = target.dateOfBirth;
-              if (target.gender !== undefined) stu.gender = target.gender;
-              if (target.address !== undefined) stu.address = target.address;
-              if (target.presentAddress !== undefined) stu.presentAddress = target.presentAddress;
-              if (target.permanentAddress !== undefined) stu.permanentAddress = target.permanentAddress;
-              if (target.sameAsPresentAddress !== undefined) stu.sameAsPresentAddress = target.sameAsPresentAddress;
-              stu.phoneCode = target.phoneCode;
-              stu.phoneNumber = target.phoneNumber;
-              stu.normalizedPhone = target.normalizedPhone;
-              if (typeof payload.avatarUrl === 'string') stu.avatarUrl = target.avatarUrl;
-              stu.updatedAt = nowIso;
+              if (target.studentRoll) ownedStu.rollNumber = target.studentRoll;
+              if (target.bloodGroup !== undefined) ownedStu.bloodGroup = target.bloodGroup;
+              if (target.dateOfBirth !== undefined) ownedStu.dateOfBirth = target.dateOfBirth;
+              if (target.gender !== undefined) ownedStu.gender = target.gender;
+              if (target.address !== undefined) ownedStu.address = target.address;
+              if (target.presentAddress !== undefined) ownedStu.presentAddress = target.presentAddress;
+              if (target.permanentAddress !== undefined) ownedStu.permanentAddress = target.permanentAddress;
+              if (target.sameAsPresentAddress !== undefined) ownedStu.sameAsPresentAddress = target.sameAsPresentAddress;
+              ownedStu.phoneCode = target.phoneCode;
+              ownedStu.phoneNumber = target.phoneNumber;
+              ownedStu.normalizedPhone = target.normalizedPhone;
+              if (typeof payload.avatarUrl === 'string') ownedStu.avatarUrl = target.avatarUrl;
+              ownedStu.updatedAt = nowIso;
             }
           } else {
             // Mirror updates to linked Teachers & Staff directory card
@@ -6815,7 +7237,7 @@ function buildApiRouter(): express.Router {
             return;
           }
           const norm = normalizePhoneServer(String(payload.phoneCode || '+880'), String(payload.phoneNumber || ''));
-          const dup = isDuplicatePhoneInDb(norm);
+          const dup = isDuplicatePhoneInDb(norm, undefined, { allowStudentSiblingShare: true });
           if (dup) {
             res.status(409).json({ error: dup });
             return;
@@ -6825,7 +7247,8 @@ function buildApiRouter(): express.Router {
             res.status(400).json({ error: 'Please select a valid class (Play, Nursery, One, Two, Three, Four, or Five).' });
             return;
           }
-          const id = generateId('stu');
+          const studentSessionStr = String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32);
+          const id = generateUniqueStudentIdServer(dbState.students, studentSessionStr);
           const stuPresent = sanitizeAddressServer(payload.presentAddress);
           const stuSameAddr = Boolean(payload.sameAsPresentAddress);
           const stuPermanent = stuSameAddr ? stuPresent : sanitizeAddressServer(payload.permanentAddress);
@@ -6957,24 +7380,26 @@ function buildApiRouter(): express.Router {
                 )
               : existingNorm;
 
-          const linkedStuUserBefore = dbState.users.find(
-            (u) =>
-              u.role === 'student' &&
-              ((existingNorm && isSamePhoneServer(u.normalizedPhone, existingNorm)) ||
-                u.uid === `usr_stu_${studentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
-          );
+          const linkedStuUserBefore = findOwnedUserForStudentServer(existing, dbState.users, existingNorm);
 
           if (newNorm && !isSamePhoneServer(newNorm, existingNorm)) {
             const stuExcludeIds = [
               studentId,
               ...(linkedStuUserBefore ? [linkedStuUserBefore.uid, linkedStuUserBefore.id] : []),
             ];
-            const dup = isDuplicatePhoneInDb(newNorm, stuExcludeIds);
+            const dup = isDuplicatePhoneInDb(newNorm, stuExcludeIds, { allowStudentSiblingShare: true });
             if (dup) {
               res.status(409).json({ error: dup });
               return;
             }
-            releasePhoneInDb(existingNorm, stuExcludeIds);
+            const otherSiblingUsesOld =
+              Boolean(existingNorm) &&
+              dbState.students.some(
+                (s) => String(s.id || '') !== studentId && isSamePhoneServer(s.normalizedPhone, existingNorm)
+              );
+            if (!otherSiblingUsesOld) {
+              releasePhoneInDb(existingNorm, stuExcludeIds);
+            }
             registerPhoneInDb(newNorm, 'student', studentId, user.uid);
           }
 
@@ -7145,9 +7570,17 @@ function buildApiRouter(): express.Router {
             delete cleanStuPatch.monthlyDiscountNote;
           }
 
-          // Extra Due Fee items: Admin, Headteacher, or Accountant only
+          // Extra Due Fee items:
+          // - Adding new due fee entries is strictly Headteacher only
+          // - Deleting any existing due fee entry strictly requires Admin (via DELETE_STUDENT_DUE approval)
           if ('extraDues' in patch) {
-            if (isAdminOrAbove(user) || user.role === 'accountant') {
+            if (isAdminOrAbove(user)) {
+              const prevList = Array.isArray(existing.extraDues)
+                ? (existing.extraDues as Array<Record<string, unknown>>)
+                : [];
+              const prevIds = new Set(
+                prevList.map((item) => String(item?.id || '').trim()).filter(Boolean)
+              );
               const rawList = Array.isArray(patch.extraDues) ? patch.extraDues : [];
               const sanitizedDues: Array<Record<string, unknown>> = [];
               for (const rawItem of rawList.slice(0, 50)) {
@@ -7173,6 +7606,23 @@ function buildApiRouter(): express.Router {
                   addedAt: String(item.addedAt || nowIso).slice(0, 40),
                 });
               }
+              const nextIds = new Set(
+                sanitizedDues.map((item) => String(item.id || '').trim()).filter(Boolean)
+              );
+              const removedAnyExisting = Array.from(prevIds).some((id) => !nextIds.has(id));
+              const addedAnyNew = Array.from(nextIds).some((id) => !prevIds.has(id));
+              if (removedAnyExisting && !isStrictAdmin(user)) {
+                res.status(403).json({
+                  error: 'Admin approval is required to delete a student due fee entry.',
+                });
+                return;
+              }
+              if (addedAnyNew && !isHeadteacher(user)) {
+                res.status(403).json({
+                  error: 'Only the Headteacher can add student due fee entries.',
+                });
+                return;
+              }
               cleanStuPatch.extraDues = sanitizedDues;
             } else {
               delete cleanStuPatch.extraDues;
@@ -7188,16 +7638,11 @@ function buildApiRouter(): express.Router {
           };
           dbState.students[idx] = updatedStudent;
 
-          // Mirror Admin/Headteacher/Teacher student edits onto linked Student login account
+          // Mirror Admin/Headteacher/Teacher student edits strictly onto THIS student's dedicated login account (zero sibling mixing)
           const linkedStuUser =
-            linkedStuUserBefore ||
-            dbState.users.find(
-              (u) =>
-                u.role === 'student' &&
-                ((prevStuNorm && isSamePhoneServer(u.normalizedPhone, prevStuNorm)) ||
-                  (newNorm && isSamePhoneServer(u.normalizedPhone, newNorm)))
-            );
+            linkedStuUserBefore || findOwnedUserForStudentServer(updatedStudent, dbState.users, prevStuNorm);
           if (linkedStuUser) {
+            linkedStuUser.linkedStudentId = studentId;
             if (typeof updatedStudent.fullName === 'string' && updatedStudent.fullName.trim()) {
               linkedStuUser.fullName = updatedStudent.fullName.trim().slice(0, 120);
             }
@@ -7246,40 +7691,34 @@ function buildApiRouter(): express.Router {
             dbState.students = dbState.students.filter((s) => s.id !== studentId);
             const removedIds: string[] = [studentId];
 
-            // Only delete linked student login & release phone if no sibling student still holds this exact number
+            // Remove strictly THIS student's own login account (leaving siblings sharing the same guardian phone intact)
+            const ownedUser = findOwnedUserForStudentServer(existing, dbState.users, existingNorm);
+            if (ownedUser && !isProtectedAdminAccount(ownedUser)) {
+              removedIds.push(ownedUser.uid);
+              dbState.users = dbState.users.filter((u) => u.uid !== ownedUser.uid);
+              dbState.sessions = dbState.sessions.filter((s) => s.uid !== ownedUser.uid);
+            }
+
             const siblingStillUsesPhone =
               Boolean(existingNorm) &&
-              dbState.students.some((s) =>
+              (dbState.students.some((s) =>
                 isSamePhoneServer(
                   s.normalizedPhone ||
                     normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
                   existingNorm
                 )
-              );
+              ) ||
+                dbState.users.some((u) =>
+                  isSamePhoneServer(
+                    u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+                    existingNorm
+                  )
+                ));
 
             if (!siblingStillUsesPhone) {
-              const linkedUsers = dbState.users.filter(
-                (u) =>
-                  u.role === 'student' &&
-                  !isProtectedAdminAccount(u) &&
-                  ((existingNorm &&
-                    isSamePhoneServer(
-                      u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-                      existingNorm
-                    )) ||
-                    u.uid === `usr_stu_${studentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
-              );
-              const linkedUids = new Set(linkedUsers.map((u) => u.uid));
-              for (const lu of linkedUsers) {
-                removedIds.push(lu.uid);
-              }
-              if (linkedUids.size > 0) {
-                dbState.users = dbState.users.filter((u) => !linkedUids.has(u.uid));
-                dbState.sessions = dbState.sessions.filter((s) => !linkedUids.has(s.uid));
-              }
               releasePhoneInDb(existingNorm, removedIds);
             } else {
-              releasePhoneInDb('', [studentId]);
+              releasePhoneInDb('', removedIds);
             }
 
             for (const rid of removedIds) {
@@ -8445,7 +8884,7 @@ function buildApiRouter(): express.Router {
 
         case 'submitAdmission': {
           const norm = normalizePhoneServer(String(payload.phoneCode || '+880'), String(payload.phoneNumber || ''));
-          const dup = isDuplicatePhoneInDb(norm);
+          const dup = isDuplicatePhoneInDb(norm, undefined, { allowStudentSiblingShare: true });
           if (dup) {
             res.status(409).json({ error: dup });
             return;
@@ -8848,7 +9287,7 @@ function buildApiRouter(): express.Router {
           }
           adm.updatedAt = nowIso;
 
-          const stuId = generateId('stu');
+          const stuId = generateUniqueStudentIdServer(dbState.students, assignedSession);
           const roll = assignedRoll;
           const enrolledStudent = {
             id: stuId,
@@ -8923,13 +9362,12 @@ function buildApiRouter(): express.Router {
           dbState.students.push(enrolledStudent);
           registerPhoneInDb(String(adm.normalizedPhone || ''), 'student', stuId, user.uid);
           ensureDirectoryLoginAccounts(dbState);
-          // Ensure student photo from Admission Form transfers cleanly into the linked Student user account
+          // Ensure student photo from Admission Form transfers strictly to THIS newly enrolled student's own login account (zero sibling mixing)
           if (adm.studentPhotoUrl) {
-            const linkedUser = dbState.users.find(
-              (u) => u.normalizedPhone === String(adm.normalizedPhone || '') && u.role === 'student'
-            );
+            const linkedUser = findOwnedUserForStudentServer(enrolledStudent, dbState.users);
             if (linkedUser) {
               linkedUser.avatarUrl = String(adm.studentPhotoUrl);
+              linkedUser.linkedStudentId = stuId;
               linkedUser.updatedAt = nowIso;
             }
           }
@@ -10824,6 +11262,7 @@ function buildApiRouter(): express.Router {
             'FEE_COLLECTION',
             'EDIT_FEE_RECEIPT',
             'DELETE_FEE_RECEIPT',
+            'DELETE_STUDENT_DUE',
             'DELETE_STUDENT',
             'DELETE_TEACHER',
             'DELETE_SCHOOL_EXPENSE',
@@ -10931,6 +11370,7 @@ function buildApiRouter(): express.Router {
           const isStrictAdminOnly =
             reqType === 'EDIT_FEE_RECEIPT' ||
             reqType === 'DELETE_FEE_RECEIPT' ||
+            reqType === 'DELETE_STUDENT_DUE' ||
             reqType === 'DELETE_STUDENT' ||
             reqType === 'DELETE_TEACHER' ||
             reqType === 'DELETE_SCHOOL_EXPENSE';

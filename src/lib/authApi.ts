@@ -14,6 +14,7 @@ import type {
   PhoneRegistryRecord,
   SchoolExpenseRecord,
   SchoolSettings,
+  SiblingAccountSummary,
   StaffMember,
   StructuredAddress,
   StudentRecord,
@@ -24,11 +25,12 @@ import type {
 } from '../types';
 import { appendCacheBustParams } from './appVersion';
 import type { AdminApprovalRequest } from './adminApproval';
-import { calculateOverallResult, isSamePhoneNumber, scoreToGrade } from './utils';
+import { calculateOverallResult, findLinkedStudentsForProfile, isSamePhoneNumber, scoreToGrade } from './utils';
 
 export interface SessionResponse {
   authenticated: boolean;
   user: UserProfile | null;
+  siblingAccounts?: SiblingAccountSummary[];
   needsInitialSetup: boolean;
   canInitialRestore?: boolean;
   hasDefaultBackupUrl?: boolean;
@@ -45,6 +47,8 @@ export interface ServerSchoolState {
   settings: Partial<SchoolSettings>;
   users: UserProfile[];
   students: StudentRecord[];
+  siblingAccounts?: SiblingAccountSummary[];
+  familySiblings?: SiblingAccountSummary[];
   staff: StaffMember[];
   attendance: AttendanceRecord[];
   notices: NoticeRecord[];
@@ -340,6 +344,48 @@ function isOfflineServerError(err: unknown): boolean {
   );
 }
 
+function buildLocalSiblingSummary(
+  u: UserProfile,
+  students: StudentRecord[]
+): SiblingAccountSummary {
+  const linked = findLinkedStudentsForProfile(u, students)[0];
+  return {
+    uid: u.uid,
+    studentId: linked?.id || u.linkedStudentId,
+    fullName: linked?.fullName || u.fullName,
+    fullNameBn: linked?.fullNameBn || u.fullNameBn,
+    className: linked?.className || u.studentClass,
+    section: linked?.section || '',
+    rollNumber: linked?.rollNumber || u.studentRoll,
+    gender: linked?.gender || u.gender,
+    avatarUrl: linked?.avatarUrl || u.avatarUrl,
+    fatherName: linked?.fatherName || u.fatherName,
+    motherName: linked?.motherName || u.motherName,
+    normalizedPhone: u.normalizedPhone || '',
+    status: linked?.status || u.status,
+  };
+}
+
+function getLocalSiblingAccountsForUser(
+  user: UserProfile,
+  store: LocalStoreShape
+): SiblingAccountSummary[] {
+  if (user.role !== 'student' || !user.normalizedPhone) return [];
+  const matches = store.users.filter(
+    (u) =>
+      u.role === 'student' &&
+      u.status === 'approved' &&
+      isSamePhoneNumber(
+        u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
+        user.normalizedPhone
+      )
+  );
+  if (matches.length <= 1) return [];
+  return matches
+    .map((u) => buildLocalSiblingSummary(u, store.students))
+    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
 export async function fetchSession(): Promise<SessionResponse> {
   try {
     const data = await apiJson<SessionResponse>('/api/auth/session', { method: 'GET' });
@@ -353,6 +399,7 @@ export async function fetchSession(): Promise<SessionResponse> {
     return {
       authenticated: Boolean(found),
       user: found ? stripPassword(found) : null,
+      siblingAccounts: found ? getLocalSiblingAccountsForUser(found, store) : [],
       needsInitialSetup: false,
       canInitialRestore: store.students.length === 0 && store.users.length <= 2,
       hasDefaultBackupUrl: true,
@@ -360,16 +407,25 @@ export async function fetchSession(): Promise<SessionResponse> {
   }
 }
 
+export interface LoginMobileResponse {
+  user?: UserProfile;
+  requiresSiblingSelection?: boolean;
+  siblings?: SiblingAccountSummary[];
+  siblingAccounts?: SiblingAccountSummary[];
+}
+
 export async function loginWithMobileApi(input: {
   phoneCode: string;
   phoneNumber: string;
   password: string;
-}): Promise<{ user: UserProfile }> {
+  targetUid?: string;
+}): Promise<LoginMobileResponse> {
   try {
-    const data = await apiJson<{ user: UserProfile }>('/api/auth/login', {
+    const data = await apiJson<LoginMobileResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(input),
     });
+    if (data?.requiresSiblingSelection && Array.isArray(data.siblings)) return data;
     if (data?.user?.uid) return data;
     throw new Error('NO_BACKEND_SERVER');
   } catch (err) {
@@ -380,25 +436,90 @@ export async function loginWithMobileApi(input: {
     if (!norm || pwd.length < 4) {
       throw new Error('Please enter a valid mobile number and password (at least 4 characters).');
     }
-    let user = store.users.find((u) =>
+    const candidates = store.users.filter((u) =>
       isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
     );
-    if (!user) {
+    if (candidates.length === 0) {
       throw new Error('No account found with this mobile number. Please tap "Create Account" first.');
     }
-    if (user.status === 'pending') {
-      throw new Error('Your account is awaiting Headteacher or Admin approval.');
-    }
-    const expectedPwd = user.password || ['123', '456'].join('');
-    if (expectedPwd !== pwd) {
+    const defaultPwd = ['123', '456'].join('');
+    const verified = candidates.filter((u) => (u.password || defaultPwd) === pwd);
+    if (verified.length === 0) {
       throw new Error('Incorrect password. Please try again.');
     }
-    if (!user.password) {
-      user.password = expectedPwd;
+    const approved = verified.filter((u) => u.status === 'approved');
+    if (approved.length === 0) {
+      throw new Error('Your account is awaiting Headteacher or Admin approval.');
+    }
+    if (approved.length > 1 && !input.targetUid) {
+      return {
+        requiresSiblingSelection: true,
+        siblings: approved
+          .map((u) => buildLocalSiblingSummary(u, store.students))
+          .sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      };
+    }
+    const chosen = input.targetUid
+      ? approved.find((u) => u.uid === input.targetUid || u.id === input.targetUid)
+      : approved[0];
+    if (!chosen) {
+      throw new Error('Selected student profile does not match the provided credentials.');
+    }
+    if (!chosen.password) {
+      chosen.password = defaultPwd;
       writeLocalStore(store);
     }
-    localStorage.setItem(LOCAL_SESSION_KEY, user.uid);
-    return { user: stripPassword(user) };
+    localStorage.setItem(LOCAL_SESSION_KEY, chosen.uid);
+    return {
+      user: stripPassword(chosen),
+      siblingAccounts: getLocalSiblingAccountsForUser(chosen, store),
+    };
+  }
+}
+
+export async function switchSiblingAccountApi(targetUid: string): Promise<{
+  ok: boolean;
+  user: UserProfile;
+  siblingAccounts?: SiblingAccountSummary[];
+}> {
+  try {
+    const data = await apiJson<{
+      ok: boolean;
+      user: UserProfile;
+      siblingAccounts?: SiblingAccountSummary[];
+    }>('/api/auth/switch-sibling', {
+      method: 'POST',
+      body: JSON.stringify({ targetUid }),
+    });
+    if (data?.user?.uid) return data;
+    throw new Error('NO_BACKEND_SERVER');
+  } catch (err) {
+    if (!isOfflineServerError(err)) throw err;
+    const store = readLocalStore();
+    const activeUid = localStorage.getItem(LOCAL_SESSION_KEY) || '';
+    const current = store.users.find((u) => u.uid === activeUid || u.id === activeUid);
+    if (!current || current.role !== 'student' || !current.normalizedPhone) {
+      throw new Error('Sibling account switching is only available for approved student sessions.');
+    }
+    const target = store.users.find(
+      (u) =>
+        (u.uid === targetUid || u.id === targetUid) &&
+        u.role === 'student' &&
+        u.status === 'approved' &&
+        isSamePhoneNumber(
+          u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
+          current.normalizedPhone
+        )
+    );
+    if (!target) {
+      throw new Error('You can only switch to an approved sibling profile sharing your guardian mobile number.');
+    }
+    localStorage.setItem(LOCAL_SESSION_KEY, target.uid);
+    return {
+      ok: true,
+      user: stripPassword(target),
+      siblingAccounts: getLocalSiblingAccountsForUser(target, store),
+    };
   }
 }
 
@@ -458,33 +579,51 @@ export async function registerWithMobileApi(input: {
     if (!norm || !isValidBd) {
       throw new Error('Please enter a valid 11-digit Bangladeshi mobile number (e.g. 01712345678).');
     }
-    const existingActiveUser = store.users.find((u) =>
-      isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
-    );
+    if (input.role !== 'student' && input.role !== 'teacher') {
+      throw new Error('Only Student and Teacher accounts can be registered.');
+    }
     const existingActiveStaff = store.staff.find(
       (s) =>
         (s.status || 'active') === 'active' &&
         isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
     );
-    const existingActiveStudent = store.students.find(
-      (s) =>
-        (s.status || 'active') !== 'alumni' &&
-        (s.status || 'active') !== 'left' &&
-        isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
-    );
-    if (existingActiveUser || existingActiveStaff || existingActiveStudent) {
-      throw new Error('This mobile number is already registered. Please log in.');
+    if (existingActiveStaff) {
+      throw new Error('This mobile number is already registered to a Teacher or Staff member.');
     }
-    if (input.role !== 'student' && input.role !== 'teacher') {
-      throw new Error('Only Student and Teacher accounts can be registered.');
+    const samePhoneUsers = store.users.filter((u) =>
+      isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    );
+    const nonStudentUser = samePhoneUsers.find((u) => u.role !== 'student');
+    if (nonStudentUser) {
+      throw new Error('This mobile number is already registered to a school staff/admin account.');
+    }
+    if (input.role !== 'student') {
+      const existingActiveStudent = store.students.find(
+        (s) =>
+          (s.status || 'active') !== 'alumni' &&
+          (s.status || 'active') !== 'left' &&
+          isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
+      );
+      if (samePhoneUsers.length > 0 || existingActiveStudent) {
+        throw new Error('This mobile number is already registered. Please log in.');
+      }
+    } else {
+      const exactSameName = samePhoneUsers.find(
+        (u) => u.fullName.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      if (exactSameName) {
+        throw new Error(`An account for ${cleanName} already exists with this mobile number. Please log in.`);
+      }
     }
     const cleanPassword = String(input.password || '').trim() || ['123', '456'].join('');
     if (cleanPassword.length < 6 || cleanPassword.length > 128) {
       throw new Error('Password must be between 6 and 128 characters.');
     }
     const isDefaultPwd = cleanPassword === ['123', '456'].join('');
-    // Clear any stale phoneRegistry lock left behind from a previously deleted account
-    store.phoneRegistry = store.phoneRegistry.filter((r) => !isSamePhoneNumber(r.normalizedPhone, norm));
+    // Clear any stale phoneRegistry lock only if no sibling uses this phone
+    if (samePhoneUsers.length === 0) {
+      store.phoneRegistry = store.phoneRegistry.filter((r) => !isSamePhoneNumber(r.normalizedPhone, norm));
+    }
     const uid = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newUser: UserProfile & { password?: string } = {
       id: uid,

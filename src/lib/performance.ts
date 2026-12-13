@@ -498,14 +498,47 @@ export function findLinkedUserForStudent(
   student: StudentRecord,
   users: UserProfile[]
 ): UserProfile | null {
+  const safeUid = `usr_stu_${String(student.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+  const exactById = users.find(
+    (u) =>
+      u.role === 'student' &&
+      (u.linkedStudentId === student.id || u.uid === safeUid || u.id === safeUid)
+  );
+  if (exactById) return exactById;
+
+  const studentName = String(student.fullName || '').trim().toLowerCase();
+  const samePhoneUsers = student.normalizedPhone
+    ? users.filter(
+        (u) =>
+          u.role === 'student' &&
+          u.normalizedPhone &&
+          u.normalizedPhone === student.normalizedPhone
+      )
+    : [];
+
+  if (samePhoneUsers.length > 0) {
+    const byName = samePhoneUsers.find(
+      (u) => String(u.fullName || '').trim().toLowerCase() === studentName
+    );
+    if (byName) return byName;
+    const byClassRoll = samePhoneUsers.find(
+      (u) =>
+        u.studentClass &&
+        u.studentRoll &&
+        u.studentClass.toLowerCase() === student.className.toLowerCase() &&
+        String(u.studentRoll).trim().toLowerCase() === String(student.rollNumber).trim().toLowerCase()
+    );
+    if (byClassRoll) return byClassRoll;
+    if (samePhoneUsers.length === 1) return samePhoneUsers[0];
+  }
+
   return (
     users.find(
       (u) =>
         u.role === 'student' &&
-        ((student.normalizedPhone &&
-          u.normalizedPhone &&
-          u.normalizedPhone === student.normalizedPhone) ||
-          (u.studentClass === student.className && u.studentRoll === student.rollNumber))
+        u.studentClass === student.className &&
+        u.studentRoll === student.rollNumber &&
+        (!studentName || String(u.fullName || '').trim().toLowerCase() === studentName)
     ) || null
   );
 }
