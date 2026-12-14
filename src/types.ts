@@ -184,6 +184,8 @@ export interface UserProfile {
 export interface SiblingAccountSummary {
   uid: string;
   studentId?: string;
+  role?: UserRole;
+  designation?: string;
   fullName: string;
   fullNameBn?: string;
   className?: string;
@@ -749,6 +751,19 @@ export interface SubjectMark {
   obtainedMarks: number;
   grade: string;
   gpa: number;
+  absent?: boolean;
+}
+
+export interface TabulationSubjectColumn {
+  key: string;
+  code: string;
+  name: string;
+  fullMarks: number;
+  passMarks?: number;
+  writtenFull?: number;
+  oralFull?: number;
+  practicalFull?: number;
+  isReligion?: boolean;
 }
 
 export interface OfficialSubjectDef {

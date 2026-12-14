@@ -291,8 +291,10 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
     const phoneCode = String(member.phoneCode || '+880').trim() || '+880';
     const norm = normBdPhone(phoneCode, member.normalizedPhone || member.phoneNumber || '');
     if (!norm || normalizeLocalPhone(norm).length < 9) continue;
-    const existing = store.users.find((u) =>
-      isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    const existing = store.users.find(
+      (u) =>
+        u.role !== 'student' &&
+        isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
     );
     if (!existing) {
       const uid = `usr_stf_${String(member.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
@@ -329,22 +331,19 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
         updatedAt: nowIso,
       });
       changed = true;
+    } else if (existing.status === 'pending') {
+      existing.status = 'approved';
+      changed = true;
     }
   }
 
-  // 4. Ensure every active student has a dedicated approved login account (supports multiple siblings on same phone)
+  // 4. Ensure every active student has a dedicated approved login account
+  //    (supports siblings AND teachers' children sharing the same mobile number)
   for (const stu of store.students) {
     if (stu.status === 'alumni' || stu.status === 'left') continue;
     const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
     const norm = normBdPhone(phoneCode, stu.normalizedPhone || stu.phoneNumber || '');
     if (!norm || normalizeLocalPhone(norm).length < 9) continue;
-
-    const nonStudentOwner = store.users.find(
-      (u) =>
-        u.role !== 'student' &&
-        isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
-    );
-    if (nonStudentOwner) continue;
 
     const stuId = String(stu.id || '').trim();
     const expectedUid = `usr_stu_${stuId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
@@ -398,9 +397,15 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
         updatedAt: nowIso,
       });
       changed = true;
-    } else if (stuId && existing.linkedStudentId !== stuId) {
-      existing.linkedStudentId = stuId;
-      changed = true;
+    } else {
+      if (existing.status === 'pending') {
+        existing.status = 'approved';
+        changed = true;
+      }
+      if (stuId && existing.linkedStudentId !== stuId) {
+        existing.linkedStudentId = stuId;
+        changed = true;
+      }
     }
   }
 
@@ -584,10 +589,23 @@ function buildLocalSiblingSummary(
   u: UserProfile,
   students: StudentRecord[]
 ): SiblingAccountSummary {
+  if (u.role !== 'student') {
+    return {
+      uid: u.uid,
+      role: u.role,
+      designation: u.designation || '',
+      fullName: u.fullName,
+      fullNameBn: u.fullNameBn,
+      avatarUrl: u.avatarUrl,
+      normalizedPhone: u.normalizedPhone || '',
+      status: u.status,
+    };
+  }
   const linked = findLinkedStudentsForProfile(u, students)[0];
   return {
     uid: u.uid,
     studentId: linked?.id || u.linkedStudentId,
+    role: 'student',
     fullName: linked?.fullName || u.fullName,
     fullNameBn: linked?.fullNameBn || u.fullNameBn,
     className: linked?.className || u.studentClass,
@@ -849,32 +867,23 @@ export async function registerWithMobileApi(input: {
         (s.status || 'active') === 'active' &&
         isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
     );
-    if (existingActiveStaff) {
-      throw new Error('This mobile number is already registered to a Teacher or Staff member.');
-    }
     const samePhoneUsers = store.users.filter((u) =>
       isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
     );
     const nonStudentUser = samePhoneUsers.find((u) => u.role !== 'student');
-    if (nonStudentUser) {
-      throw new Error('This mobile number is already registered to a school staff/admin account.');
-    }
+
     if (input.role !== 'student') {
-      const existingActiveStudent = store.students.find(
-        (s) =>
-          (s.status || 'active') !== 'alumni' &&
-          (s.status || 'active') !== 'left' &&
-          isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
-      );
-      if (samePhoneUsers.length > 0 || existingActiveStudent) {
-        throw new Error('This mobile number is already registered. Please log in.');
+      if (existingActiveStaff || nonStudentUser) {
+        throw new Error(
+          'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).'
+        );
       }
     } else {
-      const exactSameName = samePhoneUsers.find(
-        (u) => u.fullName.trim().toLowerCase() === cleanName.toLowerCase()
+      const exactSameStudent = samePhoneUsers.find(
+        (u) => u.role === 'student' && u.fullName.trim().toLowerCase() === cleanName.toLowerCase()
       );
-      if (exactSameName) {
-        throw new Error(`An account for ${cleanName} already exists with this mobile number. Please log in.`);
+      if (exactSameStudent) {
+        throw new Error(`A student account for ${cleanName} already exists with this mobile number. Please log in.`);
       }
     }
     const cleanPassword = String(input.password || '').trim() || ['123', '456'].join('');

@@ -49,6 +49,7 @@ import {
   buildMarksheetPrintUrl,
   buildSingleMarksheetPrintUrl,
   buildTabulationPrintUrl,
+  saveTabulationPrintCache,
 } from '../../lib/printDocRoute';
 import {
   PrintableTabulationSheet,
@@ -70,6 +71,7 @@ import {
   getLeftStudentUnpaidDueBlock,
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
+  getTabulationSubjectColumnsForClass,
   isStudentEnrolledInYear,
   localizeExamName,
   matchesExamFilter,
@@ -955,33 +957,17 @@ export const ResultsPage: React.FC = () => {
     const rankMap = new Map<string, number>();
     byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
 
-    // Collect ordered unique subject columns across all students in this tabulation view
-    const subjectColMap = new Map<
-      string,
-      { key: string; code: string; name: string; fullMarks: number }
-    >();
-    for (const rec of byMerit) {
-      for (const sub of rec.subjects) {
-        const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
-        if (!key || subjectColMap.has(key)) continue;
-        const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-        subjectColMap.set(key, {
-          key,
-          code: String(sub.subjectCode || official.code || '').trim(),
-          name: String(sub.subject || official.name || '').trim(),
-          fullMarks: Number(sub.fullMarks) || 100,
-        });
-      }
-    }
-    const orderedSubjects = Array.from(subjectColMap.values()).sort((a, b) => {
-      const cA = parseInt(a.code || '9999', 10);
-      const cB = parseInt(b.code || '9999', 10);
-      if (Number.isFinite(cA) && Number.isFinite(cB) && cA !== cB) return cA - cB;
-      return a.name.localeCompare(b.name);
-    });
+    // Dynamically fetch EVERY enabled subject configured for the selected Class
+    // (plus any extra recorded subjects present on saved student rows)
+    const orderedSubjects = getTabulationSubjectColumnsForClass(tabClass, markSystem, byMerit);
 
     const passedRows = byMerit.filter(
-      (r) => countFailedSubjects(r) === 0 && r.letterGrade !== 'F' && r.gpa > 0
+      (r) =>
+        Array.isArray(r.subjects) &&
+        r.subjects.length > 0 &&
+        countFailedSubjects(r) === 0 &&
+        r.letterGrade !== 'F' &&
+        r.gpa > 0
     );
     const passedCount = passedRows.length;
     const highestTotal =
@@ -1006,7 +992,7 @@ export const ResultsPage: React.FC = () => {
     educationYear,
     isStudent,
     linkedStudents,
-    markSystem.gradeScale,
+    markSystem,
     nowMs,
     results,
     settings,
@@ -1449,6 +1435,7 @@ export const ResultsPage: React.FC = () => {
           ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
           : tabExamName,
       year: educationYear || defaultEducationYear,
+      subjectColumns: tabulationSubjects,
       rows: classResults,
       settings,
       classTeacherName: tabulationClassTeacher?.name || '',
@@ -1465,10 +1452,22 @@ export const ResultsPage: React.FC = () => {
     tabExamName,
     tabTutorialDate,
     tabulationClassTeacher?.name,
+    tabulationSubjects,
   ]);
 
   const handleSyncTabulationSnapshots = () => {
     if (!canDownloadBulkMarksheets || classResults.length === 0) return;
+    saveTabulationPrintCache({
+      className: tabClass,
+      examName:
+        tabExamKey === 'tutorial' && tabTutorialDate
+          ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
+          : tabExamName,
+      year: educationYear || defaultEducationYear,
+      classTeacherName: tabulationClassTeacher?.name || '',
+      subjectColumns: tabulationSubjects,
+      rows: classResults,
+    });
     classResults.slice(0, 80).forEach((rec) => {
       void syncMarksheetSnapshot(rec);
     });
@@ -2807,6 +2806,7 @@ export const ResultsPage: React.FC = () => {
                 }
                 session={educationYear || defaultEducationYear}
                 rows={classResults}
+                subjectColumns={tabulationSubjects}
                 schoolCode={settings.schoolCode || '491957'}
                 emisCode={settings.emisCode || '0070240143'}
                 schoolName={settings.schoolName || 'Council Collegiate School and College'}

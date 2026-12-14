@@ -5,6 +5,7 @@ import { jsPDF } from 'jspdf';
 import { db } from '../lib/firebase';
 import {
   decodePrintPayloadFromUrlParam,
+  readTabulationPrintCache,
   type ParsedPrintDocRoute,
 } from '../lib/printDocRoute';
 import {
@@ -39,7 +40,14 @@ import {
   waitForDomPaint,
 } from '../lib/universalDownload';
 import { generateBulkMarksheetsSequentialPdf } from '../lib/bulkMarksheetPdf';
-import { compareMeritRanking, resolveSchoolLogoUrl } from '../lib/utils';
+import {
+  calculateOverallResult,
+  compareMeritRanking,
+  getTabulationSubjectColumnsForClass,
+  mergeSubjectMarksList,
+  normalizeSubjectKey,
+  resolveSchoolLogoUrl,
+} from '../lib/utils';
 import type { AppLang } from '../lib/i18n';
 import type {
   CertificateRecord,
@@ -48,6 +56,8 @@ import type {
   MasterExamRoutineRecord,
   SchoolSettings,
   StudentRecord,
+  SubjectMark,
+  TabulationSubjectColumn,
 } from '../types';
 
 const DEFAULT_PRINT_SETTINGS: SchoolSettings = {
@@ -110,6 +120,7 @@ interface ResolvedPrintDocState {
     examName: string;
     session: string;
     rows: TabulationRowData[];
+    subjectColumns: TabulationSubjectColumn[];
     schoolCode: string;
     emisCode: string;
     schoolName: string;
@@ -400,11 +411,95 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             decoded?.settings as Partial<SchoolSettings> | undefined
           );
 
-          const byKey = new Map<string, TabulationRowData>();
+          const byStudentKey = new Map<string, TabulationRowData>();
+          const ridsSeen = new Set<string>(route.rids || []);
           let resolvedClassTeacherName = String(decoded?.classTeacherName || '').trim();
           let resolvedClassTeacherSignature = '';
           let resolvedHeadteacherSignature = '';
           let resolvedSchoolLogo = logoUrl;
+          let resolvedSubjectColumns: TabulationSubjectColumn[] = [];
+
+          const normalizeColumnList = (rawCols: unknown): TabulationSubjectColumn[] => {
+            if (!Array.isArray(rawCols)) return [];
+            const out: TabulationSubjectColumn[] = [];
+            const seen = new Set<string>();
+            for (const c of rawCols) {
+              if (!c || typeof c !== 'object') continue;
+              const obj = c as Record<string, unknown>;
+              const name = String(obj.name || '').trim();
+              const code = String(obj.code || '').trim();
+              const key = String(obj.key || normalizeSubjectKey(name, code)).trim();
+              if (!name || !key || seen.has(key)) continue;
+              seen.add(key);
+              out.push({
+                key,
+                code,
+                name,
+                fullMarks: Math.max(1, Number(obj.fullMarks) || 100),
+                ...(obj.passMarks !== undefined ? { passMarks: Number(obj.passMarks) } : {}),
+                ...(obj.writtenFull !== undefined ? { writtenFull: Number(obj.writtenFull) } : {}),
+                ...(obj.oralFull !== undefined ? { oralFull: Number(obj.oralFull) } : {}),
+                ...(obj.practicalFull !== undefined ? { practicalFull: Number(obj.practicalFull) } : {}),
+                ...(obj.isReligion ? { isReligion: true } : {}),
+              });
+            }
+            return out;
+          };
+
+          const mergeRowIntoBucket = (incoming: TabulationRowData) => {
+            const stuKey = incoming.studentId
+              ? `sid:${incoming.studentId}`
+              : `roll:${String(incoming.rollNumber || '').trim()}:${String(incoming.studentName || '').trim().toLowerCase()}`;
+            if (!stuKey) return;
+            if (incoming.id && /^[a-zA-Z0-9_-]{1,128}$/.test(incoming.id)) {
+              ridsSeen.add(incoming.id);
+            }
+            const prev = byStudentKey.get(stuKey);
+            if (!prev) {
+              byStudentKey.set(stuKey, incoming);
+              return;
+            }
+            const mergedSubjects: SubjectMark[] = mergeSubjectMarksList([
+              prev.subjects || [],
+              incoming.subjects || [],
+            ]);
+            const summary =
+              mergedSubjects.length > 0 ? calculateOverallResult(mergedSubjects) : null;
+            byStudentKey.set(stuKey, {
+              ...prev,
+              ...incoming,
+              id: incoming.id || prev.id,
+              studentName: incoming.studentName || prev.studentName,
+              rollNumber: incoming.rollNumber || prev.rollNumber,
+              subjects: mergedSubjects.length > 0 ? mergedSubjects : prev.subjects || incoming.subjects,
+              totalMarks: summary ? summary.totalMarks : incoming.totalMarks || prev.totalMarks,
+              obtainedTotal: summary
+                ? summary.obtainedTotal
+                : incoming.obtainedTotal || prev.obtainedTotal,
+              gpa: summary ? summary.gpa : incoming.gpa ?? prev.gpa,
+              letterGrade: summary ? summary.letterGrade : incoming.letterGrade || prev.letterGrade,
+            });
+          };
+
+          // 1) Hydrate from same-origin local tabulation cache when available (supports 70+ students offline)
+          const cachedTab = readTabulationPrintCache(targetClass, targetExam, targetYear);
+          if (cachedTab) {
+            if (Array.isArray(cachedTab.subjectColumns) && cachedTab.subjectColumns.length > 0) {
+              resolvedSubjectColumns = normalizeColumnList(cachedTab.subjectColumns);
+            }
+            if (!resolvedClassTeacherName && cachedTab.classTeacherName) {
+              resolvedClassTeacherName = cachedTab.classTeacherName;
+            }
+            for (const row of cachedTab.rows) {
+              mergeRowIntoBucket(row);
+            }
+          }
+
+          // 2) Hydrate from URL payload (`?d=...`)
+          const decodedSubjectCols = normalizeColumnList(decoded?.subjectColumns);
+          if (decodedSubjectCols.length > 0) {
+            resolvedSubjectColumns = decodedSubjectCols;
+          }
 
           const decodedRows = Array.isArray(decoded?.rows)
             ? decoded.rows
@@ -418,18 +513,21 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
               String(rawItem.id || ''),
               rawItem
             );
-            const rowWithFailCount: TabulationRowData = {
+            const rowWithCounts: TabulationRowData = {
               ...rec,
               ...(typeof rawItem.failedSubjectCount === 'number' &&
               Number.isFinite(rawItem.failedSubjectCount)
                 ? { failedSubjectCount: rawItem.failedSubjectCount }
                 : {}),
+              ...(typeof rawItem.passedSubjectCount === 'number' &&
+              Number.isFinite(rawItem.passedSubjectCount)
+                ? { passedSubjectCount: rawItem.passedSubjectCount }
+                : {}),
             };
-            const key = rec.id || rec.studentId || `${rec.rollNumber}_${rec.studentName}`;
-            if (key) byKey.set(key, rowWithFailCount);
+            mergeRowIntoBucket(rowWithCounts);
           }
 
-          // Enrich or load from server API (/api/marksheets/bulk) when available
+          // 3) Enrich or load from server API (/api/marksheets/bulk) when available
           if (targetClass) {
             try {
               const sp = new URLSearchParams({
@@ -443,15 +541,22 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
               });
               if (resp.ok) {
                 const json = (await resp.json()) as {
+                  classSubjects?: Array<{
+                    code?: string;
+                    name?: string;
+                    fullMarks?: number;
+                    passMarks?: number;
+                    isReligion?: boolean;
+                  }>;
                   marksheets?: MarksheetVerificationRecord[];
                 };
+                const serverCols = normalizeColumnList(json?.classSubjects);
+                if (serverCols.length > 0) {
+                  resolvedSubjectColumns = serverCols;
+                }
                 if (Array.isArray(json?.marksheets)) {
                   for (const m of json.marksheets) {
-                    const key = m.id || m.studentId || `${m.rollNumber}_${m.studentName}`;
-                    if (key) {
-                      const prev = byKey.get(key);
-                      byKey.set(key, prev ? { ...prev, ...m } : m);
-                    }
+                    mergeRowIntoBucket(m);
                     if (!resolvedClassTeacherName && m.classTeacherName) {
                       resolvedClassTeacherName = m.classTeacherName;
                     }
@@ -468,19 +573,14 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
                 }
               }
             } catch {
-              // Static host (GitHub Pages) or offline — proceed with URL payload & Firestore snapshots
+              // Static host (GitHub Pages) or offline — proceed with URL payload, cache & Firestore snapshots
             }
           }
 
-          // Enrich from public Firestore marksheetSnapshots/{rid} (works on GitHub Pages with zero login)
-          const ridsToFetch = Array.from(
-            new Set([
-              ...(route.rids || []),
-              ...Array.from(byKey.values())
-                .map((r) => r.id)
-                .filter((id) => Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id))),
-            ])
-          ).slice(0, 120);
+          // 4) Enrich from public Firestore marksheetSnapshots/{rid} (works on GitHub Pages with zero login)
+          const ridsToFetch = Array.from(ridsSeen)
+            .filter((id) => Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))
+            .slice(0, 120);
 
           if (ridsToFetch.length > 0) {
             const snapResults = await Promise.all(
@@ -497,9 +597,8 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             );
             for (const item of snapResults) {
               if (!item) continue;
-              const prev = byKey.get(item.id) as MarksheetVerificationRecord | undefined;
-              const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data, prev);
-              byKey.set(item.id, hydrated);
+              const hydrated = hydrateMarksheetFromSnapshotDoc(item.id, item.data);
+              mergeRowIntoBucket(hydrated);
               if (!resolvedClassTeacherName && hydrated.classTeacherName) {
                 resolvedClassTeacherName = hydrated.classTeacherName;
               }
@@ -515,7 +614,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             }
           }
 
-          const sortedRows = sortTabulationRowsDescending(Array.from(byKey.values()));
+          const sortedRows = sortTabulationRowsDescending(Array.from(byStudentKey.values()));
           if (sortedRows.length === 0) {
             throw new Error(
               'No tabulation records were found for this link. Please open "Download Tabulation Sheet (PDF)" from the Tabulation tab.'
@@ -525,6 +624,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           const resolvedClass = targetClass || sortedRows[0].className || 'Class';
           const resolvedExam = targetExam || sortedRows[0].examName || 'Examination';
           const resolvedSession = targetYear || sortedRows[0].session || settings.academicSession;
+          const finalSubjectColumns =
+            resolvedSubjectColumns.length > 0
+              ? resolvedSubjectColumns
+              : getTabulationSubjectColumnsForClass(resolvedClass, settings.markSystem, sortedRows);
+
           const safeSlug = sanitizeDownloadFilename(
             `Tabulation_Sheet_Class_${resolvedClass}_${resolvedExam}_${resolvedSession}`,
             'Tabulation_Sheet'
@@ -541,6 +645,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
               examName: resolvedExam,
               session: resolvedSession,
               rows: sortedRows,
+              subjectColumns: finalSubjectColumns,
               schoolCode: settings.schoolCode || '491957',
               emisCode: settings.emisCode || '0070240143',
               schoolName: settings.schoolName || 'Council Collegiate School and College',
@@ -1219,6 +1324,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             examName={docState.tabulationData.examName}
             session={docState.tabulationData.session}
             rows={docState.tabulationData.rows}
+            subjectColumns={docState.tabulationData.subjectColumns}
             schoolCode={docState.tabulationData.schoolCode}
             emisCode={docState.tabulationData.emisCode}
             schoolName={docState.tabulationData.schoolName}

@@ -5,6 +5,8 @@ import type {
   MasterExamRoutineRecord,
   SchoolSettings,
   StudentRecord,
+  SubjectMark,
+  TabulationSubjectColumn,
 } from '../types';
 import type { AppLang } from './i18n';
 import type { AdmitCardRoutineRow } from './documentExport';
@@ -12,6 +14,8 @@ import type { AdmissionFormPdfInput } from './admissionFormPdf';
 import { isCapacitorNative, sanitizeDownloadFilename } from './universalDownload';
 import {
   countFailedSubjects,
+  countPassedSubjects,
+  isAttemptedSubjectMark,
   sanitizeHeadteacherName,
   sanitizeHeadteacherNameBn,
 } from './utils';
@@ -275,10 +279,14 @@ export function buildBulkClassMarksheetsPrintUrl(params: {
   );
 }
 
-export function buildTabulationPrintUrl(params: {
+const TABULATION_PRINT_CACHE_KEY = 'ccs_tabulation_print_cache_v1';
+
+export interface TabulationPrintCachePayload {
   className: string;
   examName: string;
   year: string;
+  classTeacherName?: string;
+  subjectColumns: TabulationSubjectColumn[];
   rows: Array<{
     id: string;
     studentId: string;
@@ -287,22 +295,72 @@ export function buildTabulationPrintUrl(params: {
     className: string;
     examName: string;
     session?: string;
-    subjects?: Array<{
-      subjectCode?: string;
-      subject: string;
-      fullMarks: number;
-      passMarks?: number;
-      writtenMarks?: number;
-      oralMarks?: number;
-      practicalMarks?: number;
-      writtenFull?: number;
-      oralFull?: number;
-      practicalFull?: number;
-      obtainedMarks: number;
-      grade: string;
-      gpa: number;
-    }>;
+    subjects?: SubjectMark[];
     failedSubjectCount?: number;
+    passedSubjectCount?: number;
+    totalMarks: number;
+    obtainedTotal: number;
+    gpa: number;
+    letterGrade: string;
+  }>;
+  savedAt: number;
+}
+
+export function saveTabulationPrintCache(payload: Omit<TabulationPrintCachePayload, 'savedAt'>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanPayload: TabulationPrintCachePayload = {
+      ...payload,
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(TABULATION_PRINT_CACHE_KEY, JSON.stringify(cleanPayload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readTabulationPrintCache(
+  className?: string,
+  examName?: string,
+  year?: string
+): TabulationPrintCachePayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(TABULATION_PRINT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TabulationPrintCachePayload;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.rows)) return null;
+    // Match class (case-insensitive) and exam/year when provided
+    const norm = (v?: string) => String(v || '').trim().toLowerCase();
+    if (className && norm(parsed.className) !== norm(className)) return null;
+    if (year && parsed.year && norm(parsed.year) !== norm(year)) return null;
+    if (examName && parsed.examName && norm(parsed.examName) !== norm(examName)) {
+      const pExam = norm(parsed.examName);
+      const tExam = norm(examName);
+      if (!pExam.includes(tExam) && !tExam.includes(pExam)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function buildTabulationPrintUrl(params: {
+  className: string;
+  examName: string;
+  year: string;
+  subjectColumns?: TabulationSubjectColumn[];
+  rows: Array<{
+    id: string;
+    studentId: string;
+    studentName: string;
+    rollNumber: string;
+    className: string;
+    examName: string;
+    session?: string;
+    subjects?: SubjectMark[];
+    failedSubjectCount?: number;
+    passedSubjectCount?: number;
     totalMarks: number;
     obtainedTotal: number;
     gpa: number;
@@ -316,7 +374,50 @@ export function buildTabulationPrintUrl(params: {
     .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
     .slice(0, 120);
 
-  const compactRows = params.rows.slice(0, 120).map((r) => ({
+  const compactSubjectColumns = (params.subjectColumns || []).map((c) => ({
+    key: c.key,
+    code: c.code,
+    name: c.name,
+    fullMarks: c.fullMarks,
+    ...(c.writtenFull !== undefined ? { writtenFull: c.writtenFull } : {}),
+    ...(c.oralFull !== undefined ? { oralFull: c.oralFull } : {}),
+    ...(c.practicalFull !== undefined ? { practicalFull: c.practicalFull } : {}),
+  }));
+
+  const compactRowsWithSubjects = params.rows.slice(0, 120).map((r) => ({
+    id: r.id,
+    studentId: r.studentId,
+    studentName: r.studentName,
+    rollNumber: r.rollNumber,
+    className: r.className,
+    examName: r.examName,
+    session: r.session,
+    subjects: (r.subjects || [])
+      .filter(isAttemptedSubjectMark)
+      .map((s) => ({
+        subjectCode: s.subjectCode || '',
+        subject: s.subject,
+        fullMarks: s.fullMarks,
+        passMarks: s.passMarks,
+        ...(s.writtenFull !== undefined ? { writtenFull: s.writtenFull } : {}),
+        ...(s.oralFull !== undefined ? { oralFull: s.oralFull } : {}),
+        ...(s.practicalFull !== undefined ? { practicalFull: s.practicalFull } : {}),
+        ...(s.writtenMarks !== undefined ? { writtenMarks: s.writtenMarks } : {}),
+        ...(s.oralMarks !== undefined ? { oralMarks: s.oralMarks } : {}),
+        ...(s.practicalMarks !== undefined ? { practicalMarks: s.practicalMarks } : {}),
+        obtainedMarks: s.obtainedMarks,
+        grade: s.grade,
+        gpa: s.gpa,
+      })),
+    totalMarks: r.totalMarks,
+    obtainedTotal: r.obtainedTotal,
+    gpa: r.gpa,
+    letterGrade: r.letterGrade,
+    failedSubjectCount: countFailedSubjects(r),
+    passedSubjectCount: countPassedSubjects(r),
+  }));
+
+  const compactRowsSummaryOnly = params.rows.slice(0, 120).map((r) => ({
     id: r.id,
     studentId: r.studentId,
     studentName: r.studentName,
@@ -329,7 +430,30 @@ export function buildTabulationPrintUrl(params: {
     gpa: r.gpa,
     letterGrade: r.letterGrade,
     failedSubjectCount: countFailedSubjects(r),
+    passedSubjectCount: countPassedSubjects(r),
   }));
+
+  const fullPayload = {
+    className: params.className,
+    examName: params.examName,
+    year: params.year,
+    classTeacherName: params.classTeacherName || '',
+    settings: compactSettingsForPrint(params.settings),
+    subjectColumns: compactSubjectColumns,
+    rows: compactRowsWithSubjects,
+  };
+
+  // Prefer full subject marks inside the URL when under the safe URL budget; otherwise
+  // keep subjectColumns + summary rows in the URL while /api/marksheets/bulk, local cache,
+  // and Firestore snapshots hydrate the full per-subject marks seamlessly.
+  const encodedFull = encodePrintPayloadToUrlParam(fullPayload);
+  const chosenPayload =
+    encodedFull && encodedFull.length <= 10500
+      ? fullPayload
+      : {
+          ...fullPayload,
+          rows: compactRowsSummaryOnly,
+        };
 
   return buildPrintUrl(
     {
@@ -339,14 +463,7 @@ export function buildTabulationPrintUrl(params: {
       year: params.year,
       ...(safeRids.length > 0 ? { rids: safeRids.join(',') } : {}),
     },
-    {
-      className: params.className,
-      examName: params.examName,
-      year: params.year,
-      classTeacherName: params.classTeacherName || '',
-      settings: compactSettingsForPrint(params.settings),
-      rows: compactRows,
-    }
+    chosenPayload
   );
 }
 

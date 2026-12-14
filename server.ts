@@ -1715,6 +1715,8 @@ function findOwnedUserForStudentServer(
 interface SiblingSummaryServer {
   uid: string;
   studentId?: string;
+  role?: UserRole;
+  designation?: string;
   fullName: string;
   fullNameBn?: string;
   className?: string;
@@ -1732,10 +1734,23 @@ function buildSiblingSummaryFromUserServer(
   u: StoredUser,
   students: Array<Record<string, unknown>>
 ): SiblingSummaryServer {
+  if (u.role !== 'student') {
+    return {
+      uid: u.uid,
+      role: u.role,
+      designation: u.designation || '',
+      fullName: String(u.fullName || 'Teacher'),
+      fullNameBn: String(u.fullNameBn || ''),
+      avatarUrl: String(u.avatarUrl || ''),
+      normalizedPhone: u.normalizedPhone || '',
+      status: String(u.status || 'approved'),
+    };
+  }
   const linked = findOwnedStudentForUserServer(u, students);
   return {
     uid: u.uid,
     studentId: linked ? String(linked.id || '') : u.linkedStudentId || undefined,
+    role: 'student',
     fullName: String(linked?.fullName || u.fullName || 'Student'),
     fullNameBn: String(linked?.fullNameBn || u.fullNameBn || ''),
     className: String(linked?.className || u.studentClass || ''),
@@ -1873,11 +1888,13 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
     if (!norm || norm.length < 10) continue;
 
-    const existing = state.users.find((u) =>
-      isSamePhoneServer(
-        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-        norm
-      )
+    const existing = state.users.find(
+      (u) =>
+        u.role !== 'student' &&
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          norm
+        )
     );
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
@@ -1923,13 +1940,20 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         updatedAt: nowIso,
       });
       modified = true;
-    } else if (member.avatarUrl && !existing.avatarUrl) {
-      existing.avatarUrl = String(member.avatarUrl);
-      modified = true;
+    } else {
+      if (existing.status === 'pending') {
+        existing.status = 'approved';
+        modified = true;
+      }
+      if (member.avatarUrl && !existing.avatarUrl) {
+        existing.avatarUrl = String(member.avatarUrl);
+        modified = true;
+      }
     }
   }
 
-  // 2. Sync active Students directory records -> Dedicated per-student login accounts (supports 2-3 siblings on same phone)
+  // 2. Sync active Students directory records -> Dedicated per-student login accounts
+  //    (supports siblings AND teachers' children sharing the same mobile number with full data isolation)
   for (const stu of state.students) {
     const status = String(stu.status || 'active');
     if (status === 'alumni' || status === 'left') continue;
@@ -1938,17 +1962,6 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const rawNorm = String(stu.normalizedPhone || '').trim();
     const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
     if (!norm || norm.length < 10) continue;
-
-    // Never collide with a non-student account (Teacher/Admin/Headteacher) holding this number
-    const nonStudentOwner = state.users.find(
-      (u) =>
-        u.role !== 'student' &&
-        isSamePhoneServer(
-          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-          norm
-        )
-    );
-    if (nonStudentOwner) continue;
 
     const stuId = String(stu.id || '').trim();
     const existing = findOwnedUserForStudentServer(stu, state.users);
@@ -1997,6 +2010,10 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
       });
       modified = true;
     } else {
+      if (existing.status === 'pending') {
+        existing.status = 'approved';
+        modified = true;
+      }
       if (stuId && existing.linkedStudentId !== stuId) {
         existing.linkedStudentId = stuId;
         modified = true;
@@ -2925,42 +2942,31 @@ function isDuplicatePhoneInDb(
   const excludeSet = buildExcludeIdSet(excludeEntityIds);
   const allowSiblingShare = Boolean(options?.allowStudentSiblingShare);
 
-  // Check active user accounts (when allowSiblingShare is true, another Student account NEVER blocks)
+  // Students are allowed to share a mobile number with siblings OR with a Teacher/Staff parent
+  // without mixing data. Duplicate-number blocking applies strictly to Teacher/Staff accounts.
+  if (allowSiblingShare) {
+    return null;
+  }
+
+  // Check active non-student user accounts (block duplicate Teacher/Staff phone numbers)
   const userMatch = dbState.users.find(
     (u) =>
+      u.role !== 'student' &&
       !excludeSet.has(u.uid) &&
       !excludeSet.has(u.id) &&
-      (!allowSiblingShare || u.role !== 'student') &&
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
         normalized
       )
   );
   if (userMatch) {
-    return allowSiblingShare
-      ? `Duplicate mobile number blocked: ${normalized} is already registered to a ${userMatch.role} account (${userMatch.fullName}).`
-      : `Duplicate mobile number blocked: ${normalized} is already registered to another account.`;
+    return `Duplicate mobile number blocked: ${normalized} is already registered to a ${userMatch.role} account (${userMatch.fullName}).`;
   }
 
-  // Check active student records (skipped when allowSiblingShare is true so siblings can share guardian phone)
-  if (!allowSiblingShare) {
-    const studentMatch = dbState.students.find(
-      (s) =>
-        !excludeSet.has(String(s.id || '')) &&
-        isSamePhoneServer(
-          s.normalizedPhone ||
-            normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
-          normalized
-        )
-    );
-    if (studentMatch) {
-      return `Duplicate mobile number blocked: ${normalized} is already used by student ${String(studentMatch.fullName)}.`;
-    }
-  }
-
-  // Check active staff records (ALWAYS enforced — teachers/staff cannot share numbers with students or other staff)
+  // Check active staff records (block duplicate Teacher/Staff phone numbers)
   const staffMatch = dbState.staff.find(
     (s) =>
+      String(s.status || 'active') === 'active' &&
       !excludeSet.has(String(s.id || '')) &&
       isSamePhoneServer(
         s.normalizedPhone ||
@@ -2970,23 +2976,6 @@ function isDuplicatePhoneInDb(
   );
   if (staffMatch) {
     return `Duplicate mobile number blocked: ${normalized} is already used by ${String(staffMatch.fullName)}.`;
-  }
-
-  // Pending admissions block non-student registrations, but siblings can share guardian mobile on admission forms
-  if (!allowSiblingShare) {
-    const admMatch = dbState.admissions.find(
-      (a) =>
-        String(a.status || 'pending') === 'pending' &&
-        !excludeSet.has(String(a.id || '')) &&
-        isSamePhoneServer(
-          a.normalizedPhone ||
-            normalizePhoneServer(String(a.phoneCode || '+880'), String(a.phoneNumber || '')),
-          normalized
-        )
-    );
-    if (admMatch) {
-      return `Duplicate mobile number blocked: ${normalized} is already used in a pending admission application.`;
-    }
   }
 
   // Auto-prune any orphaned phoneRegistry entries left behind by deleted records
@@ -3003,15 +2992,13 @@ function isDuplicatePhoneInDb(
         staleLockIds.add(String(lock.id || ''));
         continue;
       }
-      if (allowSiblingShare) {
-        const lockType = String(lock.entityType || '');
-        if (lockType === 'student' || lockType === 'admission') continue;
-        if (lockType === 'user') {
-          const lockUser = dbState.users.find((u) => u.uid === lockEntityId || u.id === lockEntityId);
-          if (lockUser && lockUser.role === 'student') continue;
-        }
+      const lockType = String(lock.entityType || '');
+      if (lockType === 'student' || lockType === 'admission') continue;
+      if (lockType === 'user') {
+        const lockUser = dbState.users.find((u) => u.uid === lockEntityId || u.id === lockEntityId);
+        if (!lockUser || lockUser.role === 'student') continue;
       }
-      return `Duplicate mobile number blocked: ${normalized} is already registered to another ${String(lock.entityType)} record.`;
+      return `Duplicate mobile number blocked: ${normalized} is already registered to another ${lockType} record.`;
     }
     if (staleLockIds.size > 0) {
       dbState.phoneRegistry = dbState.phoneRegistry.filter(
@@ -3987,69 +3974,47 @@ function buildApiRouter(): express.Router {
         )
     );
 
-    if (inStaffDirectory) {
-      if (ensureDirectoryLoginAccounts(dbState)) {
-        saveDb();
-      }
-      res.status(409).json({
-        error:
-          'This mobile number is already registered to a Teacher or Staff member in the school directory. Please log in directly.',
-      });
-      return;
-    }
-
-    if (assignedRole !== 'student' && inStudentDirectory) {
-      if (ensureDirectoryLoginAccounts(dbState)) {
-        saveDb();
-      }
-      res.status(409).json({
-        error:
-          'This mobile number is already registered in the student directory and cannot be reused for a Teacher account.',
-      });
-      return;
-    }
-
-    // Check active accounts:
-    // - For Teacher registration: block ANY duplicate phone across all active accounts.
-    // - For Student registration: allow sharing a guardian mobile number with sibling Student accounts,
-    //   but still block if the phone belongs to a non-student role OR if the exact same student name already exists on this phone.
+    // Check active accounts & directories:
+    // - For Teacher registration: block if this mobile number is ALREADY registered to a Teacher/Staff/Admin/Headteacher account.
+    // - For Student registration: ALLOW sharing a mobile number with a Teacher/Staff parent OR sibling Student(s)
+    //   (only block if an exact same-name Student account already exists on this phone).
     const samePhoneAccounts = dbState.users.filter((u) =>
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
         normalizedPhone
       )
     );
-    const nonStudentAccount = samePhoneAccounts.find((u) => u.role !== 'student');
-    if (nonStudentAccount) {
-      res.status(409).json({
-        error: 'This mobile number is already registered to a school staff/admin account.',
-      });
-      return;
-    }
-    if (assignedRole !== 'student' && samePhoneAccounts.length > 0) {
-      res.status(409).json({
-        error: 'Already have an account with this mobile number.',
-      });
-      return;
-    }
-    if (assignedRole === 'student') {
+    const existingTeacherOrStaffAccount = samePhoneAccounts.find((u) => u.role !== 'student');
+
+    if (assignedRole !== 'student') {
+      if (inStaffDirectory || existingTeacherOrStaffAccount) {
+        if (ensureDirectoryLoginAccounts(dbState)) {
+          saveDb();
+        }
+        res.status(409).json({
+          error:
+            'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).',
+        });
+        return;
+      }
+    } else {
       const normalizedNewName = fullName.trim().toLowerCase();
-      const exactSameSiblingAccount = samePhoneAccounts.find(
-        (u) => u.fullName.trim().toLowerCase() === normalizedNewName
+      const exactSameStudentAccount = samePhoneAccounts.find(
+        (u) => u.role === 'student' && u.fullName.trim().toLowerCase() === normalizedNewName
       );
-      if (exactSameSiblingAccount) {
-        const isDirectoryProvisioned = exactSameSiblingAccount.uid.startsWith('usr_stu_');
+      if (exactSameStudentAccount) {
+        const isDirectoryProvisioned = exactSameStudentAccount.uid.startsWith('usr_stu_');
         res.status(409).json({
           error: isDirectoryProvisioned
             ? `${fullName} is already registered in the school directory with this mobile number. Please log in directly using the default password (123456).`
-            : `An account for ${fullName} already exists with this mobile number. Please log in instead.`,
+            : `A student account for ${fullName} already exists with this mobile number. Please log in instead.`,
         });
         return;
       }
     }
 
-    // Only clear orphaned phoneRegistry locks when no other active sibling holds the number
-    if (samePhoneAccounts.length === 0 && !inStudentDirectory) {
+    // Only clear orphaned phoneRegistry locks when no other active account holds the number
+    if (samePhoneAccounts.length === 0 && !inStudentDirectory && !inStaffDirectory) {
       releasePhoneInDb(normalizedPhone);
     }
 
@@ -5633,12 +5598,54 @@ function buildApiRouter(): express.Router {
       return compareRoll(a.rollNumber, b.rollNumber);
     });
 
+    const ms = (dbState.settings.markSystem || createDefaultMarkSystemServer()) as {
+      classes?: Record<
+        string,
+        Array<{
+          code?: string;
+          name?: string;
+          enabled?: boolean;
+          fullMarks?: number;
+          passMarks?: number;
+          writtenMarks?: number;
+          oralMarks?: number;
+          practicalMarks?: number;
+          isReligion?: boolean;
+        }>
+      >;
+    };
+    const msClasses = ms?.classes && typeof ms.classes === 'object' ? ms.classes : {};
+    const matchedClassKey = Object.keys(msClasses).find(
+      (k) => normClass(k) === targetClassNorm
+    );
+    const classSubjects = (matchedClassKey ? msClasses[matchedClassKey] : [])
+      .filter((s) => s && s.enabled)
+      .map((s) => {
+        const fullMarks = Math.max(1, Number(s.fullMarks) || 100);
+        const writtenFull = Math.max(0, Number(s.writtenMarks) || 0);
+        const oralFull = Math.max(0, Number(s.oralMarks) || 0);
+        const practicalFull = Math.max(0, Number(s.practicalMarks) || 0);
+        return {
+          code: String(s.code || '').trim(),
+          name: String(s.name || '').trim(),
+          fullMarks,
+          passMarks: Number(s.passMarks) || Math.round((fullMarks * 33) / 100),
+          writtenFull:
+            writtenFull === 0 && oralFull === 0 && practicalFull === 0 ? fullMarks : writtenFull,
+          oralFull,
+          practicalFull,
+          ...(s.isReligion ? { isReligion: true } : {}),
+        };
+      })
+      .filter((s) => Boolean(s.name));
+
     res.json({
       ok: true,
       className,
       examName: exam,
       year: targetYr || year,
       order,
+      classSubjects,
       marksheets: sanitized,
     });
   });

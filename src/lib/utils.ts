@@ -21,6 +21,7 @@ import {
   type SchoolSettings,
   type StudentRecord,
   type SubjectMark,
+  type TabulationSubjectColumn,
   type UserProfile,
   type UserRole,
 } from '../types';
@@ -53,7 +54,14 @@ export const BOOTSTRAPPED_HEADTEACHER_EMAIL = 'councilcollegiateschool2024@gmail
 
 export function resolveSchoolLogoUrl(raw?: string | null): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!trimmed) return SCHOOL_LOGO_URL;
+  if (
+    !trimmed ||
+    trimmed === '/logo.png' ||
+    trimmed === './logo.png' ||
+    trimmed === 'logo.png'
+  ) {
+    return SCHOOL_LOGO_URL;
+  }
   if (
     LEGACY_DEFAULT_SCHOOL_LOGO_URLS.includes(trimmed) ||
     trimmed.includes('ccs_official_crest_') ||
@@ -1441,24 +1449,162 @@ function toEpochMs(ts: unknown): number {
   return 0;
 }
 
+export function isAttemptedSubjectMark(sub?: SubjectMark | null): boolean {
+  if (!sub || typeof sub !== 'object') return false;
+  if (sub.absent === true) return false;
+  if ((sub as unknown as { isAbsent?: boolean }).isAbsent === true) return false;
+  const gradeUpper = String(sub.grade || '').trim().toUpperCase();
+  if (
+    gradeUpper === 'AB' ||
+    gradeUpper === 'ABS' ||
+    gradeUpper === 'ABSENT' ||
+    gradeUpper === 'N/A' ||
+    gradeUpper === '-' ||
+    gradeUpper === '—'
+  ) {
+    return false;
+  }
+  const raw = (sub as unknown as { obtainedMarks?: unknown }).obtainedMarks;
+  if (raw === null || raw === undefined || raw === '') return false;
+  const num = Number(raw);
+  return Number.isFinite(num);
+}
+
+/**
+ * Resolves the complete ordered list of English subject columns configured for a
+ * given Class (`Play`..`Five`), merging in any additional subjects present on
+ * saved student rows so no class subject is ever omitted from the Tabulation Sheet.
+ */
+export function getTabulationSubjectColumnsForClass(
+  className?: string | null,
+  markSystem?: Partial<MarkSystemConfig> | null,
+  rows?: Array<{ subjects?: SubjectMark[] }>
+): TabulationSubjectColumn[] {
+  const normalizedMs = normalizeMarkSystemConfig(markSystem);
+  const classKey = normalizeClassNameKey(className);
+  const canonicalClass =
+    CLASS_LIST.find((cls) => normalizeClassNameKey(cls) === classKey) ||
+    String(className || '').trim();
+
+  const colMap = new Map<string, TabulationSubjectColumn>();
+  const orderedKeys: string[] = [];
+
+  const configuredRules = canonicalClass ? normalizedMs.classes[canonicalClass] : undefined;
+  if (Array.isArray(configuredRules) && configuredRules.length > 0) {
+    for (const rule of configuredRules) {
+      if (!rule || !rule.enabled) continue;
+      const official = resolveOfficialSubject(rule.name, rule.code);
+      const key = normalizeSubjectKey(rule.name || official.name, rule.code || official.code);
+      if (!key || colMap.has(key)) continue;
+      const fullMarks = Math.max(1, Number(rule.fullMarks) || 100);
+      const writtenFull = Math.max(0, Number(rule.writtenMarks) || 0);
+      const oralFull = Math.max(0, Number(rule.oralMarks) || 0);
+      const practicalFull = Math.max(0, Number(rule.practicalMarks) || 0);
+      colMap.set(key, {
+        key,
+        code: String(rule.code || official.code || '').trim(),
+        name: String(rule.name || official.name || '').trim(),
+        fullMarks,
+        passMarks: Number(rule.passMarks) || Math.round((fullMarks * 33) / 100),
+        writtenFull:
+          writtenFull === 0 && oralFull === 0 && practicalFull === 0 ? fullMarks : writtenFull,
+        oralFull,
+        practicalFull,
+        ...(rule.isReligion || official.isReligion ? { isReligion: true } : {}),
+      });
+      orderedKeys.push(key);
+    }
+  }
+
+  // Merge in any extra recorded subject or component marks present in student rows
+  // (without reordering configured class subjects)
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (!Array.isArray(row?.subjects)) continue;
+      for (const sub of row.subjects) {
+        if (!sub || (!sub.subject && !sub.subjectCode)) continue;
+        if (!isAttemptedSubjectMark(sub)) continue;
+        const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
+        const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+        if (!key) continue;
+        const subWFull = Math.max(0, Number(sub.writtenFull) || 0);
+        const subOFull = Math.max(0, Number(sub.oralFull) || 0);
+        const subPFull = Math.max(0, Number(sub.practicalFull) || 0);
+        const subWMark = Math.max(0, Number(sub.writtenMarks) || 0);
+        const subOMark = Math.max(0, Number(sub.oralMarks) || 0);
+        const subPMark = Math.max(0, Number(sub.practicalMarks) || 0);
+        const existing = colMap.get(key);
+        if (!existing) {
+          const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
+          const inferredW = subWFull > 0 ? subWFull : subWMark > 0 ? fullMarks : 0;
+          const inferredO = subOFull > 0 ? subOFull : subOMark > 0 ? fullMarks : 0;
+          const inferredP = subPFull > 0 ? subPFull : subPMark > 0 ? fullMarks : 0;
+          colMap.set(key, {
+            key,
+            code: String(sub.subjectCode || official.code || '').trim(),
+            name: String(sub.subject || official.name || '').trim(),
+            fullMarks,
+            passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
+            writtenFull:
+              inferredW === 0 && inferredO === 0 && inferredP === 0 ? fullMarks : inferredW,
+            oralFull: inferredO,
+            practicalFull: inferredP,
+            ...(official.isReligion ? { isReligion: true } : {}),
+          });
+          orderedKeys.push(key);
+        } else {
+          if (Number(sub.fullMarks) > 0 && existing.fullMarks !== Number(sub.fullMarks)) {
+            // Reflect exam-specific fullMarks override (e.g. Tutorial exam out of 20 or 50)
+            existing.fullMarks = Number(sub.fullMarks);
+          }
+          // Only infer component splits from student rows when the subject has NO configured split at all;
+          // never add unconfigured components (e.g. Oral/Practical) onto a configured single-mark subject.
+          const existingHasConfiguredSplit =
+            (Number(existing.writtenFull) || 0) > 0 ||
+            (Number(existing.oralFull) || 0) > 0 ||
+            (Number(existing.practicalFull) || 0) > 0;
+          if (!existingHasConfiguredSplit) {
+            if (subWFull > 0 || subWMark > 0) {
+              existing.writtenFull = subWFull > 0 ? subWFull : existing.fullMarks;
+            }
+            if (subOFull > 0 || subOMark > 0) {
+              existing.oralFull = subOFull > 0 ? subOFull : existing.fullMarks;
+            }
+            if (subPFull > 0 || subPMark > 0) {
+              existing.practicalFull = subPFull > 0 ? subPFull : existing.fullMarks;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return orderedKeys
+    .map((k) => colMap.get(k))
+    .filter((c): c is TabulationSubjectColumn => Boolean(c));
+}
+
 function normalizeSubjectMarkEntry(sub: SubjectMark, gradeScale?: GradeBandRule[]): SubjectMark {
   const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
   const passMarks =
     sub.passMarks !== undefined && Number.isFinite(Number(sub.passMarks))
       ? Math.max(0, Number(sub.passMarks))
       : Math.round((fullMarks * 33) / 100);
-  const w = Number(sub.writtenMarks ?? 0) || 0;
-  const o = Number(sub.oralMarks ?? 0) || 0;
-  const p = Number(sub.practicalMarks ?? 0) || 0;
+  const w = Math.max(0, Number(sub.writtenMarks ?? 0) || 0);
+  const o = Math.max(0, Number(sub.oralMarks ?? 0) || 0);
+  const p = Math.max(0, Number(sub.practicalMarks ?? 0) || 0);
+  const componentSum = w + o + p;
   const hasBreakdown =
     sub.writtenMarks !== undefined ||
     sub.oralMarks !== undefined ||
     sub.practicalMarks !== undefined;
   const rawObtained = Number(sub.obtainedMarks);
   const obtainedMarks =
-    Number.isFinite(rawObtained) && (rawObtained > 0 || !hasBreakdown)
-      ? Math.max(0, Math.min(fullMarks, rawObtained))
-      : Math.max(0, Math.min(fullMarks, w + o + p));
+    hasBreakdown && componentSum > 0
+      ? Math.max(0, Math.min(fullMarks, componentSum))
+      : Number.isFinite(rawObtained)
+        ? Math.max(0, Math.min(fullMarks, rawObtained))
+        : Math.max(0, Math.min(fullMarks, componentSum));
   const computed = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
   const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
   return {
@@ -1468,7 +1614,7 @@ function normalizeSubjectMarkEntry(sub: SubjectMark, gradeScale?: GradeBandRule[
     fullMarks,
     passMarks,
     obtainedMarks,
-    grade: sub.grade && sub.grade.trim() ? computed.grade : computed.grade,
+    grade: computed.grade,
     gpa: computed.gpa,
   };
 }
@@ -1482,6 +1628,7 @@ export function mergeSubjectMarksList(
     if (!Array.isArray(list)) continue;
     for (const rawSub of list) {
       if (!rawSub || (!rawSub.subject && !rawSub.subjectCode)) continue;
+      if (!isAttemptedSubjectMark(rawSub)) continue;
       const key = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode);
       if (!key) continue;
       map.set(key, normalizeSubjectMarkEntry(rawSub, gradeScale));
@@ -1828,12 +1975,38 @@ export function getEffectiveSubjectPassMarks(
 }
 
 export function isSubjectFailed(sub: SubjectMark): boolean {
+  if (!isAttemptedSubjectMark(sub)) return false;
   const obtained = Number(sub.obtainedMarks) || 0;
   const passMarks = getEffectiveSubjectPassMarks(sub);
   if (obtained < passMarks) return true;
   if (String(sub.grade || '').trim().toUpperCase() === 'F') return true;
   if (sub.gpa !== undefined && Number(sub.gpa) <= 0) return true;
   return false;
+}
+
+export function countAttemptedSubjects(record: { subjects?: SubjectMark[] }): number {
+  if (!Array.isArray(record.subjects)) return 0;
+  return record.subjects.reduce((count, sub) => count + (isAttemptedSubjectMark(sub) ? 1 : 0), 0);
+}
+
+export function countPassedSubjects(record: {
+  subjects?: SubjectMark[];
+  passedSubjectCount?: number;
+}): number {
+  if (Array.isArray(record.subjects) && record.subjects.length > 0) {
+    return record.subjects.reduce(
+      (count, sub) => count + (isAttemptedSubjectMark(sub) && !isSubjectFailed(sub) ? 1 : 0),
+      0
+    );
+  }
+  if (
+    typeof record.passedSubjectCount === 'number' &&
+    Number.isFinite(record.passedSubjectCount) &&
+    record.passedSubjectCount >= 0
+  ) {
+    return Math.floor(record.passedSubjectCount);
+  }
+  return 0;
 }
 
 export function countFailedSubjects(record: {
@@ -1843,7 +2016,10 @@ export function countFailedSubjects(record: {
   failedSubjectCount?: number;
 }): number {
   if (Array.isArray(record.subjects) && record.subjects.length > 0) {
-    return record.subjects.reduce((count, sub) => count + (isSubjectFailed(sub) ? 1 : 0), 0);
+    const attempted = record.subjects.filter(isAttemptedSubjectMark);
+    if (attempted.length > 0) {
+      return attempted.reduce((count, sub) => count + (isSubjectFailed(sub) ? 1 : 0), 0);
+    }
   }
   if (
     typeof record.failedSubjectCount === 'number' &&
@@ -1861,6 +2037,7 @@ export function compareMeritRanking(
   a: {
     subjects?: SubjectMark[];
     failedSubjectCount?: number;
+    passedSubjectCount?: number;
     obtainedTotal?: number;
     gpa?: number;
     letterGrade?: string;
@@ -1869,21 +2046,31 @@ export function compareMeritRanking(
   b: {
     subjects?: SubjectMark[];
     failedSubjectCount?: number;
+    passedSubjectCount?: number;
     obtainedTotal?: number;
     gpa?: number;
     letterGrade?: string;
     rollNumber?: string;
   }
 ): number {
-  // Priority 1: Failed subject count ascending (0 fails first -> 1 fail -> 2 fails -> 3 fails...)
+  // Priority 0: Students with at least one attempted subject rank above completely absent students
+  const attA = Array.isArray(a.subjects) ? countAttemptedSubjects(a) : Number(a.obtainedTotal || 0) > 0 ? 1 : 0;
+  const attB = Array.isArray(b.subjects) ? countAttemptedSubjects(b) : Number(b.obtainedTotal || 0) > 0 ? 1 : 0;
+  if ((attA > 0) !== (attB > 0)) return attA > 0 ? -1 : 1;
+
+  // Priority 1: Failed subject count ascending (0 fails first -> 1 fail -> 2 fails -> ...)
   const failDiff = countFailedSubjects(a) - countFailedSubjects(b);
   if (failDiff !== 0) return failDiff;
 
-  // Priority 2: Total obtained marks descending (highest to lowest within the same fail-count group)
+  // Priority 2: Passed subject count descending (more passed subjects ranks higher)
+  const passDiff = countPassedSubjects(b) - countPassedSubjects(a);
+  if (passDiff !== 0) return passDiff;
+
+  // Priority 3: Total obtained marks descending (highest to lowest within same fail & pass count)
   const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
   if (totalDiff !== 0) return totalDiff;
 
-  // Priority 3: GPA descending, then previous Roll Number ascending
+  // Priority 4: GPA descending, then Roll Number ascending
   const gpaDiff = (Number(b.gpa) || 0) - (Number(a.gpa) || 0);
   if (gpaDiff !== 0) return gpaDiff;
 
@@ -1899,17 +2086,18 @@ export function calculateOverallResult(
   gpa: number;
   letterGrade: string;
 } {
-  if (!subjects.length) {
-    return { totalMarks: 100, obtainedTotal: 0, gpa: 0, letterGrade: 'F' };
+  const attempted = Array.isArray(subjects) ? subjects.filter(isAttemptedSubjectMark) : [];
+  if (!attempted.length) {
+    return { totalMarks: 0, obtainedTotal: 0, gpa: 0, letterGrade: 'F' };
   }
-  const totalMarks = subjects.reduce((s, x) => s + (Number(x.fullMarks) || 0), 0);
-  const obtainedTotal = subjects.reduce((s, x) => s + (Number(x.obtainedMarks) || 0), 0);
-  const hasFail = subjects.some((s) => isSubjectFailed(s));
+  const totalMarks = attempted.reduce((s, x) => s + (Number(x.fullMarks) || 0), 0);
+  const obtainedTotal = attempted.reduce((s, x) => s + (Number(x.obtainedMarks) || 0), 0);
+  const hasFail = attempted.some((s) => isSubjectFailed(s));
   if (hasFail) {
     return { totalMarks, obtainedTotal, gpa: 0, letterGrade: 'F' };
   }
   const avgGpa = Number(
-    (subjects.reduce((s, x) => s + (Number(x.gpa) || 0), 0) / subjects.length).toFixed(2)
+    (attempted.reduce((s, x) => s + (Number(x.gpa) || 0), 0) / attempted.length).toFixed(2)
   );
   const scale =
     Array.isArray(gradeScale) && gradeScale.length > 0
