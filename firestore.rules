@@ -698,7 +698,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'examName', 'session', 'className', 'studentId', 'studentName', 'rollNumber',
-          'subjects', 'totalMarks', 'obtainedTotal', 'gpa', 'letterGrade',
+          'subjects', 'clearedSubjectKeys', 'totalMarks', 'obtainedTotal', 'gpa', 'letterGrade',
           'published', 'enteredBy', 'schoolId', 'createdAt', 'updatedAt'
         ])
         && data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 120
@@ -707,6 +707,7 @@ service cloud.firestore {
         && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
         && data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 30
         && data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 15 && data.subjects[0] is map
+        && (!('clearedSubjectKeys' in data) || (data.clearedSubjectKeys is list && data.clearedSubjectKeys.size() <= 20 && (data.clearedSubjectKeys.size() == 0 || data.clearedSubjectKeys[0] is string)))
         && data.totalMarks is number && data.totalMarks > 0 && data.totalMarks <= 3000
         && data.obtainedTotal is number && data.obtainedTotal >= 0 && data.obtainedTotal <= 3000
         && data.gpa is number && data.gpa >= 0 && data.gpa <= 5
@@ -717,6 +718,46 @@ service cloud.firestore {
         && data.updatedAt is timestamp
         && isValidOptionalString(data, 'session', 32)
         && isValidOptionalBool(data, 'published');
+    }
+
+    function isValidSubjectMarkDoc(data) {
+      return data.keys().hasAll([
+          'session', 'examKey', 'examName', 'className', 'studentId', 'studentName', 'rollNumber',
+          'subjectKey', 'subject', 'fullMarks', 'passMarks', 'obtainedMarks', 'grade', 'gpa',
+          'enteredBy', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'session', 'examKey', 'examName', 'className', 'studentId', 'studentName', 'rollNumber',
+          'subjectKey', 'subjectCode', 'subject', 'fullMarks', 'passMarks',
+          'writtenFull', 'oralFull', 'practicalFull',
+          'writtenMarks', 'oralMarks', 'practicalMarks',
+          'obtainedMarks', 'grade', 'gpa', 'enteredBy', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && data.session is string && data.session.size() >= 1 && data.session.size() <= 32
+        && data.examKey is string && data.examKey.size() >= 1 && data.examKey.size() <= 64
+        && data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 120
+        && isValidSchoolClass(data.className)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 30
+        && data.subjectKey is string && data.subjectKey.size() >= 1 && data.subjectKey.size() <= 80
+        && isValidOptionalString(data, 'subjectCode', 16)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 500
+        && data.passMarks is number && data.passMarks >= 0 && data.passMarks <= 500
+        && (!('writtenFull' in data) || (data.writtenFull is number && data.writtenFull >= 0 && data.writtenFull <= 500))
+        && (!('oralFull' in data) || (data.oralFull is number && data.oralFull >= 0 && data.oralFull <= 500))
+        && (!('practicalFull' in data) || (data.practicalFull is number && data.practicalFull >= 0 && data.practicalFull <= 500))
+        && (!('writtenMarks' in data) || (data.writtenMarks is number && data.writtenMarks >= 0 && data.writtenMarks <= 500))
+        && (!('oralMarks' in data) || (data.oralMarks is number && data.oralMarks >= 0 && data.oralMarks <= 500))
+        && (!('practicalMarks' in data) || (data.practicalMarks is number && data.practicalMarks >= 0 && data.practicalMarks <= 500))
+        && data.obtainedMarks is number && data.obtainedMarks >= 0 && data.obtainedMarks <= 500
+        && data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 10
+        && data.gpa is number && data.gpa >= 0 && data.gpa <= 5
+        && data.enteredBy is string && data.enteredBy.size() >= 1 && data.enteredBy.size() <= 128
+        && data.schoolId == 'ccs_main'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidFeeReceipt(data) {
@@ -1178,9 +1219,9 @@ service cloud.firestore {
           ])) ||
           // Self-linked student updates ONLY personal details (class, section, roll, session, status & fees remain locked)
           ((existing().ownerId == request.auth.uid
-              || (userExists()
-                && getUserDoc().data.get('normalizedPhone', '') != ''
-                && existing().normalizedPhone == getUserDoc().data.get('normalizedPhone', '')))
+              || (userDocExists()
+                && userDoc().get('normalizedPhone', '') != ''
+                && existing().normalizedPhone == userDoc().get('normalizedPhone', '')))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
               'guardianName', 'bloodGroup', 'phoneCode', 'phoneNumber', 'normalizedPhone',
@@ -1240,9 +1281,9 @@ service cloud.firestore {
           ])) ||
           (isStaffOrAbove()
             && (existing().ownerId == request.auth.uid
-              || (userExists()
-                && getUserDoc().data.get('normalizedPhone', '') != ''
-                && existing().normalizedPhone == getUserDoc().data.get('normalizedPhone', '')))
+              || (userDocExists()
+                && userDoc().get('normalizedPhone', '') != ''
+                && existing().normalizedPhone == userDoc().get('normalizedPhone', '')))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn',
               'guardianName', 'guardianNameBn', 'guardianType', 'guardianRelation',
@@ -1435,10 +1476,41 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'subjects', 'totalMarks', 'obtainedTotal', 'gpa', 'letterGrade', 'published', 'updatedAt'
+          'subjects', 'clearedSubjectKeys', 'totalMarks', 'obtainedTotal', 'gpa', 'letterGrade', 'published', 'updatedAt'
         ])
         && isTeacherOrAbove();
-      allow delete: if isVerified() && isValidId(resultId) && isAdmin();
+      allow delete: if isVerified() && isValidId(resultId) && isTeacherOrAbove();
+    }
+
+    // 9b. Atomic Per-Subject Marks (Deterministic ID: marks_{year}_{examId}_{className}_{studentId}_{subjectId})
+    match /marks/{markId} {
+      allow get: if isVerified() && isValidId(markId);
+      allow list: if isVerified() && resource.data.schoolId == 'ccs_main';
+      allow create: if isVerified()
+        && isValidId(markId)
+        && isValidSubjectMarkDoc(incoming())
+        && incoming().enteredBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isTeacherOrAbove();
+      allow update: if isVerified()
+        && isValidId(markId)
+        && isValidSubjectMarkDoc(incoming())
+        && incoming().session == existing().session
+        && incoming().examKey == existing().examKey
+        && incoming().className == existing().className
+        && incoming().studentId == existing().studentId
+        && incoming().subjectKey == existing().subjectKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'examName', 'studentName', 'rollNumber', 'subjectCode', 'subject',
+          'fullMarks', 'passMarks', 'writtenFull', 'oralFull', 'practicalFull',
+          'writtenMarks', 'oralMarks', 'practicalMarks', 'obtainedMarks',
+          'grade', 'gpa', 'enteredBy', 'updatedAt'
+        ])
+        && isTeacherOrAbove();
+      allow delete: if isVerified() && isValidId(markId) && isTeacherOrAbove();
     }
 
     // 10. Fees & Receipts (STRICTLY ADMIN & HEADTEACHER ONLY — HIDDEN FROM TEACHER, STAFF, ACCOUNTANT & STUDENT/GUARDIAN)

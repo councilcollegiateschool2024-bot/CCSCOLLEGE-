@@ -2698,27 +2698,13 @@ function loadDb(): SchoolDbState {
       deletedIds: Array.isArray(parsed.deletedIds)
         ? parsed.deletedIds.filter((x): x is string => typeof x === 'string')
         : [],
-      marksWipeVersion:
-        typeof parsed.marksWipeVersion === 'string' ? parsed.marksWipeVersion : undefined,
+      marksWipeVersion: MARKS_WIPE_VERSION,
     };
-    let marksWipedNow = false;
-    if (loaded.marksWipeVersion !== MARKS_WIPE_VERSION) {
-      const existingResultIds = loaded.results
-        .map((r) => String((r as { id?: unknown })?.id || '').trim())
-        .filter(Boolean);
-      const delSet = new Set<string>(loaded.deletedIds || []);
-      for (const rid of existingResultIds) delSet.add(rid);
-      loaded.deletedIds = Array.from(delSet).slice(-2000);
-      loaded.results = [];
-      loaded.marksWipeVersion = MARKS_WIPE_VERSION;
-      marksWipedNow = true;
-    }
     const classesChanged = migrateLegacyClasses(loaded);
     const coreChanged = ensurePermanentCoreAccounts(loaded);
     const dirChanged = ensureDirectoryLoginAccounts(loaded);
     const personnelChanged = syncPersonnelDirectoryFromUsers(loaded);
     if (
-      marksWipedNow ||
       classesChanged ||
       coreChanged ||
       dirChanged ||
@@ -3529,14 +3515,8 @@ function buildApiRouter(): express.Router {
     const schedulesRestored = cleanArray(parsed.examSchedules, 'sched', 1000);
     if (schedulesRestored) dbState.examSchedules = schedulesRestored;
 
-    const backupHasCleanMarksWipe = parsed.marksWipeVersion === MARKS_WIPE_VERSION;
-    if (backupHasCleanMarksWipe) {
-      const resultsRestored = cleanArray(parsed.results, 'res', 10000);
-      if (resultsRestored) dbState.results = resultsRestored;
-    } else {
-      // Never re-inject pre-wipe demo/old marks from legacy backups
-      dbState.results = [];
-    }
+    const resultsRestored = cleanArray(parsed.results, 'res', 10000);
+    if (resultsRestored) dbState.results = resultsRestored;
     dbState.marksWipeVersion = MARKS_WIPE_VERSION;
 
     const feesRestored = cleanArray(parsed.fees, 'fee', 15000);

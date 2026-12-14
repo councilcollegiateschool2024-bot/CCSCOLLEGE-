@@ -536,6 +536,71 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
   }
 }
 
+export function mirrorMergedSnapshotToLocalAuthStore(data: Partial<ServerSchoolState>): void {
+  try {
+    const existing = readLocalStore();
+    const passwordMap = new Map<string, string>();
+    for (const u of existing.users) {
+      if (u.password && u.password.trim()) {
+        if (u.uid) passwordMap.set(u.uid, u.password.trim());
+        if (u.id) passwordMap.set(u.id, u.password.trim());
+      }
+    }
+    const hydratedUsers =
+      Array.isArray(data.users) && data.users.length > 0
+        ? data.users.map((u) => {
+            const rawPwd = (u as UserProfile & { password?: string }).password;
+            const savedPwd =
+              (typeof rawPwd === 'string' && rawPwd.trim()) ||
+              passwordMap.get(u.uid) ||
+              passwordMap.get(u.id) ||
+              DEFAULT_LOCAL_PASSWORD;
+            return { ...u, password: savedPwd };
+          })
+        : existing.users;
+    const nextStore: LocalStoreShape = {
+      ...existing,
+      settings:
+        data.settings && typeof data.settings === 'object'
+          ? { ...existing.settings, ...(data.settings as Record<string, unknown>) }
+          : existing.settings,
+      users: hydratedUsers,
+      students: Array.isArray(data.students) ? data.students : existing.students,
+      staff: Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff,
+      attendance: Array.isArray(data.attendance) ? data.attendance : existing.attendance,
+      notices: Array.isArray(data.notices) ? data.notices : existing.notices,
+      admissions: Array.isArray(data.admissions) ? data.admissions : existing.admissions,
+      examRoutines: Array.isArray(data.examRoutines) ? data.examRoutines : existing.examRoutines,
+      examSchedules: Array.isArray(data.examSchedules) ? data.examSchedules : existing.examSchedules,
+      examRoutineSheets: Array.isArray(data.examRoutineSheets)
+        ? data.examRoutineSheets
+        : existing.examRoutineSheets,
+      results: Array.isArray(data.results) ? data.results : existing.results,
+      fees: Array.isArray(data.fees) ? data.fees : existing.fees,
+      teacherSalaries: Array.isArray(data.teacherSalaries)
+        ? data.teacherSalaries
+        : existing.teacherSalaries,
+      schoolExpenses: Array.isArray(data.schoolExpenses)
+        ? data.schoolExpenses
+        : existing.schoolExpenses,
+      leaves: Array.isArray(data.leaves) ? data.leaves : existing.leaves,
+      certificates: Array.isArray(data.certificates) ? data.certificates : existing.certificates,
+      notifications: Array.isArray(data.notifications) ? data.notifications : existing.notifications,
+      phoneRegistry: Array.isArray(data.phoneRegistry) ? data.phoneRegistry : existing.phoneRegistry,
+      adminApprovalRequests: Array.isArray(data.adminApprovalRequests)
+        ? data.adminApprovalRequests
+        : existing.adminApprovalRequests || [],
+      deletedIds: Array.isArray(data.deletedIds)
+        ? Array.from(new Set([...existing.deletedIds, ...data.deletedIds])).slice(-2000)
+        : existing.deletedIds,
+    };
+    const { store: migrated } = migrateAndSyncLocalStore(nextStore);
+    writeLocalStore(migrated);
+  } catch {
+    // Non-fatal offline cache mirror
+  }
+}
+
 function stripPassword(u: UserProfile & { password?: string }): UserProfile {
   const copy = { ...u };
   delete copy.password;

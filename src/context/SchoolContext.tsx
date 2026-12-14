@@ -52,6 +52,7 @@ import {
   makeExamSubjectKey,
   mergeExamResultLists,
   mergeSubjectMarksList,
+  normalizeExamKey,
   normalizeMarkSystemConfig,
   normalizePhone,
   normalizeSubjectKey,
@@ -148,6 +149,7 @@ import {
   fetchSession,
   loginWithMobileApi,
   logoutApi,
+  mirrorMergedSnapshotToLocalAuthStore,
   registerWithMobileApi,
   restoreInitialBackupApi,
   runLocalAuthStartupMigration,
@@ -156,6 +158,13 @@ import {
   syncCredentialsApi,
   type LoginMobileResponse,
 } from '../lib/authApi';
+import {
+  buildDeterministicMarkDocId,
+  buildDeterministicResultDocId,
+  mergeAtomicMarksIntoResults,
+  mergeCloudSnapshots,
+  type SubjectMarkCloudDoc,
+} from '../lib/cloudSync';
 import { findLinkedUserForStudent } from '../lib/performance';
 import { generateUniqueStudentId } from '../lib/siblings';
 import {
@@ -736,6 +745,8 @@ interface SchoolContextValue {
   syncNowToGoogleDrive: () => Promise<void>;
   restoreFromGoogleDrive: (urlOverride?: string) => Promise<void>;
   isRefreshingAppData: boolean;
+  marksSyncing: boolean;
+  syncLiveMarksNow: (opts?: { force?: boolean }) => Promise<void>;
   refreshAppData: (opts?: { silentToast?: boolean }) => Promise<void>;
   activeEntityProfile: EntityProfileTarget | null;
   openEntityProfile: (target: EntityProfileTarget) => void;
@@ -788,7 +799,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
   const [cloudSyncError, setCloudSyncError] = useState<string>('');
   const [isRefreshingAppData, setIsRefreshingAppData] = useState(false);
+  const [marksSyncing, setMarksSyncing] = useState(false);
   const refreshInFlightRef = useRef(false);
+  const lastLiveSyncAtRef = useRef<number>(0);
   const syncHydratedRef = useRef(false);
   const lastSyncedFingerprintRef = useRef<string>('');
   const suppressAutoSyncUntilRef = useRef<number>(0);
@@ -806,10 +819,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [examRoutines, setExamRoutines] = useState<ExamRoutineRecord[]>([]);
   const [examRoutineSheets, setExamRoutineSheets] = useState<MasterExamRoutineRecord[]>([]);
   const [examSchedules, setExamSchedules] = useState<ExamScheduleRecord[]>([]);
-  const [results, setResults] = useState<ExamResultRecord[]>(() => {
-    ensureInitialMarksWipedSync();
-    return getLocalResultsSync();
-  });
+  const [results, setResults] = useState<ExamResultRecord[]>(() => getLocalResultsSync());
+  const [atomicMarks, setAtomicMarks] = useState<SubjectMarkCloudDoc[]>([]);
   const [fees, setFees] = useState<FeeReceiptRecord[]>([]);
   const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryTransaction[]>([]);
   const [schoolExpenses, setSchoolExpenses] = useState<SchoolExpenseRecord[]>([]);
@@ -1531,10 +1542,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   examSchedules: Array.isArray(parsed.examSchedules)
                     ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
                     : undefined,
-                  results:
-                    parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
-                      ? (parsed.results as unknown as ExamResultRecord[])
-                      : [],
+                  results: Array.isArray(parsed.results)
+                    ? (parsed.results as unknown as ExamResultRecord[])
+                    : undefined,
                   fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
                   leaves: Array.isArray(parsed.leaves) ? (parsed.leaves as unknown as LeaveRecord[]) : undefined,
                   certificates: Array.isArray(parsed.certificates)
@@ -1716,16 +1726,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setExamRoutineSheets([]);
         setExamSchedules([]);
         setResults([]);
+        setAtomicMarks([]);
         setFees([]);
         setLeaves([]);
         setCertificates([]);
         setNotifications([]);
         setPhoneRegistry([]);
+        setMarksSyncing(false);
       }
       return;
     }
 
     const unsubs: Array<() => void> = [];
+    let resultsHydrated = false;
+    let marksHydrated = false;
+    setMarksSyncing(true);
+    const finishMarksHydrationCheck = () => {
+      if (resultsHydrated && marksHydrated) {
+        setMarksSyncing(false);
+      }
+    };
 
     // 1. Current user profile
     unsubs.push(
@@ -1740,10 +1760,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       )
     );
 
-    // 2. Users collection (bootstrapped headteacher lists all, others list own)
-    const usersQuery = isBootstrappedHT
-      ? query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID))
-      : query(collection(db, 'users'), where('uid', '==', firebaseUser.uid));
+    // 2. Users collection (headteacher/admin lists all, others list own)
+    const usersQuery =
+      isBootstrappedHT || actualRole === 'headteacher' || actualRole === 'admin'
+        ? query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID))
+        : query(collection(db, 'users'), where('uid', '==', firebaseUser.uid));
     unsubs.push(
       onSnapshot(
         usersQuery,
@@ -1869,44 +1890,49 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bindSchoolCollection<ExamRoutineRecord>('examRoutines', setExamRoutines);
     bindSchoolCollection<MasterExamRoutineRecord>('examRoutineSheets', setExamRoutineSheets);
     bindSchoolCollection<ExamScheduleRecord>('examSchedules', setExamSchedules);
-    bindSchoolCollection<ExamResultRecord>('results', setResults);
-
-    // One-time Firestore wipe of pre-existing student marks (Admin / Headteacher only; never wipes newly entered marks)
-    if (
-      (actualRole === 'headteacher' || actualRole === 'admin') &&
-      typeof window !== 'undefined' &&
-      window.localStorage.getItem('ccs_firestore_marks_wipe_v1') !== MARKS_WIPE_VERSION
-    ) {
-      void (async () => {
-        try {
-          const resultsSnap = await getDocs(
-            query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID))
-          );
-          const wipedIds: string[] = [];
-          for (const d of resultsSnap.docs) {
-            wipedIds.push(d.id);
-            try {
-              await deleteDoc(doc(db, 'results', d.id));
-            } catch {
-              // Non-blocking individual delete retry on next load if offline
-            }
-            try {
-              await deleteDoc(doc(db, 'marksheetSnapshots', d.id));
-            } catch {
-              // Snapshot may not exist for every result doc
-            }
-          }
-          if (wipedIds.length > 0) {
-            await recordExplicitDeletionLocally(wipedIds);
-          }
-          setResults([]);
-          await persistResultsLocally([]);
-          window.localStorage.setItem('ccs_firestore_marks_wipe_v1', MARKS_WIPE_VERSION);
-        } catch {
-          // Non-blocking if offline; will complete once online
+    // Live results listener (never wipes historical marks)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID)),
+        (snap) => {
+          const rawList = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Record<string, unknown>),
+          })) as ExamResultRecord[];
+          setResults(rawList);
+          void persistResultsLocally(rawList);
+          resultsHydrated = true;
+          finishMarksHydrationCheck();
+        },
+        (err) => {
+          resultsHydrated = true;
+          finishMarksHydrationCheck();
+          handleFirestoreError(err, OperationType.LIST, 'results');
         }
-      })();
-    }
+      )
+    );
+
+    // Live atomic per-subject /marks listener (deterministic IDs so concurrent subject entries never clobber)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'marks'), where('schoolId', '==', SCHOOL_ID)),
+        (snap) => {
+          const liveMarks = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Record<string, unknown>),
+          })) as SubjectMarkCloudDoc[];
+          setAtomicMarks(liveMarks);
+          marksHydrated = true;
+          finishMarksHydrationCheck();
+        },
+        (err) => {
+          marksHydrated = true;
+          finishMarksHydrationCheck();
+          handleFirestoreError(err, OperationType.LIST, 'marks');
+        }
+      )
+    );
+
     // Strictly restrict Economic Account collections (fees, teacherSalaries, schoolExpenses)
     // to Admin and Headteacher accounts only.
     if (actualRole === 'headteacher' || actualRole === 'admin') {
@@ -1918,6 +1944,34 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setTeacherSalaries([]);
       setSchoolExpenses([]);
     }
+
+    // Live approval queue listener
+    const approvalsQuery =
+      actualRole === 'headteacher' || actualRole === 'admin'
+        ? query(collection(db, 'adminApprovalRequests'), where('schoolId', '==', SCHOOL_ID))
+        : query(
+            collection(db, 'adminApprovalRequests'),
+            where('schoolId', '==', SCHOOL_ID),
+            where('requestedByUid', '==', firebaseUser.uid)
+          );
+    unsubs.push(
+      onSnapshot(
+        approvalsQuery,
+        (snap) => {
+          const liveReqs = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Record<string, unknown>),
+          })) as AdminApprovalRequest[];
+          setAdminApprovalRequests((prev) => {
+            const merged = mergeAdminApprovalRequests(prev, liveReqs);
+            saveAdminApprovalRequests(merged);
+            return merged;
+          });
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'adminApprovalRequests')
+      )
+    );
+
     bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
     bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
     bindSchoolCollection<NotificationRecord>('notifications', (next) =>
@@ -1971,7 +2025,39 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setCloudSyncStatus('syncing');
       setCloudSyncError('');
       try {
-        const { syncedAt } = await pushBackupToGoogleDrive(targetUrl, snapshotJson, {
+        // Non-destructive Merge-Before-Push: fetch the latest shared cloud snapshot first
+        // so concurrent edits from other devices/teachers (e.g., Bangla + English marks)
+        // NEVER overwrite each other.
+        let payloadToPush = snapshotJson;
+        if (!opts?.isTest) {
+          try {
+            const remoteRes = await Promise.race([
+              fetchBackupFromGoogleDrive(targetUrl),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
+            ]);
+            if (remoteRes && backupHasMeaningfulRecords(remoteRes.parsed)) {
+              const localParsed = JSON.parse(snapshotJson) as Record<string, unknown>;
+              const explicitDeleted = getExplicitDeletedIdsSync();
+              const merged = mergeCloudSnapshots(
+                localParsed,
+                remoteRes.parsed as unknown as Record<string, unknown>,
+                explicitDeleted,
+                settings.markSystem?.gradeScale,
+                true
+              );
+              payloadToPush = JSON.stringify({
+                version: 2,
+                schoolId: SCHOOL_ID,
+                exportedAt: new Date().toISOString(),
+                marksWipeVersion: MARKS_WIPE_VERSION,
+                ...merged,
+              });
+            }
+          } catch {
+            // If remote read times out or cloud is brand new, push local snapshot safely
+          }
+        }
+        const { syncedAt } = await pushBackupToGoogleDrive(targetUrl, payloadToPush, {
           isTest: opts?.isTest,
         });
         lastSyncedFingerprintRef.current = fingerprint;
@@ -2003,7 +2089,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         syncInFlightRef.current = false;
       }
     },
-    [cloudLastSyncAt]
+    [cloudLastSyncAt, settings.markSystem?.gradeScale]
   );
 
   // Track browser online/offline transitions and auto-flush pending cloud sync immediately on reconnect
@@ -2082,11 +2168,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       notifications,
       adminApprovalRequests,
       phoneRegistry,
+      deletedIds: getExplicitDeletedIdsSync(),
     };
     const fingerprint = JSON.stringify(coreSnapshotObj);
     const fullSnapshotJson = JSON.stringify({
       ...coreSnapshotObj,
       exportedAt: new Date().toISOString(),
+      marksWipeVersion: MARKS_WIPE_VERSION,
       settings,
     });
 
@@ -2769,6 +2857,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setExamRoutineSheets([]);
     setExamSchedules([]);
     setResults([]);
+    setAtomicMarks([]);
     setFees([]);
     setLeaves([]);
     setCertificates([]);
@@ -2960,6 +3049,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     markSystemRef.current = markSystem;
   }, [markSystem]);
+
+  // Unified live results combining legacy `results` docs and atomic per-subject `/marks` docs
+  const effectiveResults = useMemo<ExamResultRecord[]>(
+    () => mergeAtomicMarksIntoResults(results, atomicMarks, markSystem.gradeScale, students),
+    [atomicMarks, markSystem.gradeScale, results, students]
+  );
 
   const saveMarkSystem = useCallback(
     async (config: MarkSystemConfig, options?: { toastMessage?: string }) => {
@@ -7500,11 +7595,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) return;
       const summary = calculateOverallResult(input.subjects, markSystem.gradeScale);
       const nowIso = new Date().toISOString();
-      const id = input.id || generateSafeId('res');
+      const sessionStr = (input.session || settings.academicSession || '2026').slice(0, 32);
+      const id =
+        input.id ||
+        buildDeterministicResultDocId({
+          session: sessionStr,
+          examName: input.examName.trim().slice(0, 120),
+          className: input.className.slice(0, 40),
+          studentId: input.studentId,
+        });
       const localRecord: ExamResultRecord = {
         id,
         examName: input.examName.trim().slice(0, 120),
-        session: (input.session || settings.academicSession).slice(0, 32),
+        session: sessionStr,
         className: input.className.slice(0, 40),
         studentId: input.studentId,
         studentName: input.studentName.slice(0, 120),
@@ -7557,6 +7660,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextList = mergeExamResultLists([persistedRec], results, markSystem.gradeScale);
         setResults(nextList);
         await persistResultsLocally(nextList);
+        mirrorMergedSnapshotToLocalAuthStore({ results: nextList });
         await refreshServerState();
         notifySingleResultSaved(persistedRec.id);
         pushToast('success', `Marks saved for ${input.studentName} (${summary.letterGrade} · GPA ${summary.gpa.toFixed(2)})`);
@@ -7564,12 +7668,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (input.id) {
         try {
-          await updateDoc(doc(db, 'results', id), {
-            subjects: input.subjects.slice(0, 15),
-            ...summary,
-            published: input.published,
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(
+            doc(db, 'results', id),
+            {
+              subjects: input.subjects.slice(0, 15),
+              ...summary,
+              published: input.published,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
           const nextList = mergeExamResultLists([localRecord], results, markSystem.gradeScale);
           setResults(nextList);
           await persistResultsLocally(nextList);
@@ -7641,7 +7749,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // Compute updated records locally for immediate optimistic + localStorage/IndexedDB persistence
       const updatedMap = new Map<string, ExamResultRecord>();
-      results.forEach((r) => updatedMap.set(r.id, r));
+      effectiveResults.forEach((r) => updatedMap.set(r.id, r));
 
       const recordsToPersist: Array<{ record: ExamResultRecord; isUpdate: boolean }> = [];
       const deletedRecordIds: string[] = [];
@@ -7651,7 +7759,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       for (const entry of input.entries) {
         savedStudentIdSet.add(entry.studentId);
         // Match any existing record(s) for this student in the same normalized (class, exam, year) bucket
-        const matchingRecords = results.filter(
+        const matchingRecords = effectiveResults.filter(
           (r) =>
             r.studentId === entry.studentId &&
             isSameExamBucket(r, targetBucket, session)
@@ -7686,7 +7794,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (k) => String(k || '').trim().toLowerCase() !== targetSubjectKey
         );
         const summary = calculateOverallResult(baseSubjects, markSystem.gradeScale);
-        const id = existing?.id || generateSafeId('res');
+        const id =
+          existing?.id ||
+          buildDeterministicResultDocId({
+            session,
+            examName: cleanExam,
+            className: input.className,
+            studentId: entry.studentId,
+          });
         const nextRec: ExamResultRecord = {
           id,
           examName: cleanExam,
@@ -7714,7 +7829,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       let optimisticClearedCount = 0;
       for (const stuId of clearIds) {
         if (savedStudentIdSet.has(stuId)) continue;
-        const matchingRecords = results.filter(
+        const matchingRecords = effectiveResults.filter(
           (r) => r.studentId === stuId && isSameExamBucket(r, targetBucket, session)
         );
         if (matchingRecords.length === 0) continue;
@@ -7827,6 +7942,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const mergedAfterServer = Array.from(postServerMap.values());
         setResults(mergedAfterServer);
         await persistResultsLocally(mergedAfterServer);
+        mirrorMergedSnapshotToLocalAuthStore({ results: mergedAfterServer });
 
         const existingSnap = getLocalSchoolSnapshotSync();
         if (existingSnap) {
@@ -7856,12 +7972,158 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return savedCount + clearedCount;
       }
 
-      // Firestore mode: update local state + cache immediately, then persist every student transcript
+      // Firestore mode: update local state + cache immediately, then atomically persist `/marks/{markId}`
+      // AND merge-persist `/results/{resultId}` so concurrent multi-teacher subject entries never clobber each other
+      const examBucketKey = normalizeExamKey(cleanExam).slice(0, 64) || 'exam';
+      const existingAtomicById = new Map<string, SubjectMarkCloudDoc>();
+      atomicMarks.forEach((m) => existingAtomicById.set(m.id, m));
+
+      const nextAtomicMap = new Map<string, SubjectMarkCloudDoc>(existingAtomicById);
+      const atomicCreatesOrUpdates: Array<{
+        markId: string;
+        existedLocally: boolean;
+        createPayload: Record<string, unknown>;
+        updatePayload: Record<string, unknown>;
+      }> = [];
+
+      for (const entry of input.entries) {
+        const markId = buildDeterministicMarkDocId({
+          session,
+          examName: cleanExam,
+          className: input.className,
+          studentId: entry.studentId,
+          subject: official.name,
+          subjectCode,
+        });
+        const optionalNumbers: Record<string, number> = {};
+        if (typeof input.writtenFull === 'number' && Number.isFinite(input.writtenFull)) {
+          optionalNumbers.writtenFull = input.writtenFull;
+        }
+        if (typeof input.oralFull === 'number' && Number.isFinite(input.oralFull)) {
+          optionalNumbers.oralFull = input.oralFull;
+        }
+        if (typeof input.practicalFull === 'number' && Number.isFinite(input.practicalFull)) {
+          optionalNumbers.practicalFull = input.practicalFull;
+        }
+        if (typeof entry.writtenMarks === 'number' && Number.isFinite(entry.writtenMarks)) {
+          optionalNumbers.writtenMarks = entry.writtenMarks;
+        }
+        if (typeof entry.oralMarks === 'number' && Number.isFinite(entry.oralMarks)) {
+          optionalNumbers.oralMarks = entry.oralMarks;
+        }
+        if (typeof entry.practicalMarks === 'number' && Number.isFinite(entry.practicalMarks)) {
+          optionalNumbers.practicalMarks = entry.practicalMarks;
+        }
+
+        const updatePayload: Record<string, unknown> = {
+          examName: cleanExam,
+          studentName: entry.studentName.slice(0, 120),
+          rollNumber: entry.rollNumber.slice(0, 30),
+          subjectCode,
+          subject: official.name.slice(0, 100),
+          fullMarks: Number(input.fullMarks),
+          passMarks: Number(input.passMarks),
+          ...optionalNumbers,
+          obtainedMarks: Number(entry.obtainedMarks),
+          grade: String(entry.grade || 'F').slice(0, 10),
+          gpa: Number(entry.gpa),
+          enteredBy: authUser.uid,
+          updatedAt: serverTimestamp(),
+        };
+
+        const createPayload: Record<string, unknown> = {
+          session,
+          examKey: examBucketKey,
+          className: input.className,
+          studentId: entry.studentId,
+          subjectKey: targetSubjectKey.slice(0, 80),
+          ...updatePayload,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        };
+
+        nextAtomicMap.set(markId, {
+          id: markId,
+          session,
+          examKey: examBucketKey,
+          examName: cleanExam,
+          className: input.className,
+          studentId: entry.studentId,
+          studentName: entry.studentName.slice(0, 120),
+          rollNumber: entry.rollNumber.slice(0, 30),
+          subjectKey: targetSubjectKey.slice(0, 80),
+          subjectCode,
+          subject: official.name.slice(0, 100),
+          fullMarks: Number(input.fullMarks),
+          passMarks: Number(input.passMarks),
+          ...optionalNumbers,
+          obtainedMarks: Number(entry.obtainedMarks),
+          grade: String(entry.grade || 'F').slice(0, 10),
+          gpa: Number(entry.gpa),
+          enteredBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          updatedAt: nowIso,
+        });
+
+        atomicCreatesOrUpdates.push({
+          markId,
+          existedLocally: existingAtomicById.has(markId),
+          createPayload,
+          updatePayload,
+        });
+      }
+
+      const atomicMarkIdsToDelete: string[] = [];
+      for (const stuId of clearIds) {
+        if (savedStudentIdSet.has(stuId)) continue;
+        const markId = buildDeterministicMarkDocId({
+          session,
+          examName: cleanExam,
+          className: input.className,
+          studentId: stuId,
+          subject: official.name,
+          subjectCode,
+        });
+        atomicMarkIdsToDelete.push(markId);
+        nextAtomicMap.delete(markId);
+      }
+
       if (deletedRecordIds.length > 0) {
         void recordExplicitDeletionLocally(deletedRecordIds);
       }
+      setAtomicMarks(Array.from(nextAtomicMap.values()));
       setResults(optimisticList);
       await persistResultsLocally(optimisticList);
+
+      // Persist atomic per-subject marks (`/marks/{markId}`) with deterministic IDs & merge writes
+      for (const item of atomicCreatesOrUpdates) {
+        const markRef = doc(db, 'marks', item.markId);
+        try {
+          if (item.existedLocally) {
+            try {
+              await setDoc(markRef, item.updatePayload, { merge: true });
+            } catch {
+              await setDoc(markRef, item.createPayload);
+            }
+          } else {
+            try {
+              await setDoc(markRef, item.createPayload);
+            } catch {
+              await setDoc(markRef, item.updatePayload, { merge: true });
+            }
+          }
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            item.existedLocally ? OperationType.UPDATE : OperationType.CREATE,
+            `marks/${item.markId}`
+          );
+        }
+      }
+
+      for (const delMarkId of atomicMarkIdsToDelete) {
+        await deleteDoc(doc(db, 'marks', delMarkId)).catch(() => {});
+      }
 
       for (const delId of deletedRecordIds) {
         try {
@@ -7873,38 +8135,84 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       for (const { record, isUpdate } of recordsToPersist) {
+        const resultRef = doc(db, 'results', record.id);
+        const updateFields = {
+          subjects: record.subjects,
+          clearedSubjectKeys: record.clearedSubjectKeys || [],
+          totalMarks: record.totalMarks,
+          obtainedTotal: record.obtainedTotal,
+          gpa: record.gpa,
+          letterGrade: record.letterGrade,
+          published: true,
+          updatedAt: serverTimestamp(),
+        };
+        const createFields = {
+          examName: record.examName,
+          session: record.session,
+          className: record.className,
+          studentId: record.studentId,
+          studentName: record.studentName,
+          rollNumber: record.rollNumber,
+          ...updateFields,
+          enteredBy: authUser.uid,
+          schoolId: SCHOOL_ID,
+          createdAt: serverTimestamp(),
+        };
         try {
           if (isUpdate) {
-            await updateDoc(doc(db, 'results', record.id), {
-              subjects: record.subjects,
-              clearedSubjectKeys: record.clearedSubjectKeys || [],
-              totalMarks: record.totalMarks,
-              obtainedTotal: record.obtainedTotal,
-              gpa: record.gpa,
-              letterGrade: record.letterGrade,
-              published: true,
-              updatedAt: serverTimestamp(),
-            });
+            try {
+              await setDoc(resultRef, updateFields, { merge: true });
+            } catch {
+              await setDoc(resultRef, createFields);
+            }
           } else {
-            await setDoc(doc(db, 'results', record.id), {
-              examName: record.examName,
-              session: record.session,
-              className: record.className,
-              studentId: record.studentId,
-              studentName: record.studentName,
-              rollNumber: record.rollNumber,
-              subjects: record.subjects,
-              clearedSubjectKeys: record.clearedSubjectKeys || [],
-              totalMarks: record.totalMarks,
-              obtainedTotal: record.obtainedTotal,
-              gpa: record.gpa,
-              letterGrade: record.letterGrade,
-              published: true,
-              enteredBy: authUser.uid,
-              schoolId: SCHOOL_ID,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            try {
+              await setDoc(resultRef, createFields);
+            } catch {
+              // Concurrent multi-device create for the same deterministic result ID: merge remote subjects before updating
+              const remoteSnap = await getDoc(resultRef);
+              if (remoteSnap.exists()) {
+                const remoteData = remoteSnap.data() as Partial<ExamResultRecord>;
+                const remoteSubjects = Array.isArray(remoteData.subjects) ? remoteData.subjects : [];
+                const mergedSubjects = mergeSubjectMarksList(
+                  [remoteSubjects, record.subjects],
+                  markSystem.gradeScale
+                ).filter(
+                  (s) =>
+                    !(record.clearedSubjectKeys || []).includes(
+                      normalizeSubjectKey(s.subject, s.subjectCode)
+                    )
+                );
+                const mergedSummary = calculateOverallResult(mergedSubjects, markSystem.gradeScale);
+                const mergedCleared = Array.from(
+                  new Set([
+                    ...(Array.isArray(remoteData.clearedSubjectKeys) ? remoteData.clearedSubjectKeys : []),
+                    ...(record.clearedSubjectKeys || []),
+                  ])
+                ).filter(
+                  (k) =>
+                    !mergedSubjects.some(
+                      (s) => normalizeSubjectKey(s.subject, s.subjectCode) === String(k).toLowerCase()
+                    )
+                );
+                await setDoc(
+                  resultRef,
+                  {
+                    subjects: mergedSubjects.slice(0, 15),
+                    clearedSubjectKeys: mergedCleared,
+                    totalMarks: mergedSummary.totalMarks,
+                    obtainedTotal: mergedSummary.obtainedTotal,
+                    gpa: mergedSummary.gpa,
+                    letterGrade: mergedSummary.letterGrade,
+                    published: true,
+                    updatedAt: serverTimestamp(),
+                  },
+                  { merge: true }
+                );
+              } else {
+                throw new Error('Failed to create result document');
+              }
+            }
           }
         } catch (err) {
           handleFirestoreError(
@@ -8000,14 +8308,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return savedCount + clearedCount;
     },
     [
+      atomicMarks,
       authUser,
       currentProfile?.fullName,
+      effectiveResults,
       isMobileMode,
       markSystem.gradeScale,
       pushToast,
       refreshServerState,
       resolveStudentTargetContacts,
-      results,
       settings.academicSession,
       settings.address,
       settings.eiin,
@@ -9798,10 +10107,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           examSchedules: Array.isArray(parsed.examSchedules)
             ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
             : undefined,
-          results:
-            parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
-              ? (parsed.results as unknown as ExamResultRecord[])
-              : [],
+          results: Array.isArray(parsed.results)
+            ? (parsed.results as unknown as ExamResultRecord[])
+            : undefined,
           fees: Array.isArray(parsed.fees) ? (parsed.fees as unknown as FeeReceiptRecord[]) : undefined,
           teacherSalaries: Array.isArray(parsed.teacherSalaries)
             ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
@@ -10105,175 +10413,228 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ]);
 
             if (driveResult && backupHasMeaningfulRecords(driveResult.parsed)) {
-              const { parsed, rawJson } = driveResult;
-              const cloudExportedAt = typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '';
-              const shouldApplyCloud =
-                !hasPendingLocal &&
-                (!cloudLastSyncAt || !cloudExportedAt || cloudExportedAt >= cloudLastSyncAt);
-
-              if (shouldApplyCloud) {
-                suppressAutoSyncUntilRef.current = Date.now() + 5000;
-                saveLocalDbSnapshot(rawJson);
-
-                const nextSettings: SchoolSettings =
-                  parsed.settings && typeof parsed.settings === 'object'
-                    ? {
-                        ...DEFAULT_SCHOOL_SETTINGS,
-                        ...settings,
-                        ...(parsed.settings as Partial<SchoolSettings>),
-                        googleDriveBackupUrl: activeUrl,
-                        language: uiLanguageRef.current,
-                      }
-                    : settings;
-
-                const nextUsers = Array.isArray(parsed.users)
-                  ? (parsed.users as unknown as UserProfile[])
-                  : users;
-                const nextStudents = Array.isArray(parsed.students)
-                  ? (parsed.students as unknown as StudentRecord[])
-                  : students;
-                const nextStaff = Array.isArray(parsed.staff)
-                  ? (parsed.staff as unknown as StaffMember[])
-                  : staff;
-                const nextAttendance = Array.isArray(parsed.attendance)
-                  ? (parsed.attendance as unknown as AttendanceRecord[])
-                  : attendance;
-                const nextNotices = Array.isArray(parsed.notices)
-                  ? (parsed.notices as unknown as NoticeRecord[])
-                  : notices;
-                const nextAdmissions = Array.isArray(parsed.admissions)
-                  ? (parsed.admissions as unknown as AdmissionRecord[])
-                  : admissions;
-                const nextExamRoutines = Array.isArray(parsed.examRoutines)
-                  ? (parsed.examRoutines as unknown as ExamRoutineRecord[])
-                  : examRoutines;
-                const nextExamRoutineSheets = Array.isArray(parsed.examRoutineSheets)
-                  ? (parsed.examRoutineSheets as unknown as MasterExamRoutineRecord[])
-                  : examRoutineSheets;
-                const nextExamSchedules = Array.isArray(parsed.examSchedules)
-                  ? (parsed.examSchedules as unknown as ExamScheduleRecord[])
-                  : examSchedules;
-                const nextResults =
-                  parsed.marksWipeVersion === MARKS_WIPE_VERSION && Array.isArray(parsed.results)
+              const { parsed } = driveResult;
+              const explicitDeleted = getExplicitDeletedIdsSync();
+              const merged = mergeCloudSnapshots(
+                {
+                  settings,
+                  users: users as unknown as Array<Record<string, unknown>>,
+                  students: students as unknown as Array<Record<string, unknown>>,
+                  staff: staff as unknown as Array<Record<string, unknown>>,
+                  attendance: attendance as unknown as Array<Record<string, unknown>>,
+                  notices: notices as unknown as Array<Record<string, unknown>>,
+                  admissions: admissions as unknown as Array<Record<string, unknown>>,
+                  examRoutines: examRoutines as unknown as Array<Record<string, unknown>>,
+                  examRoutineSheets: examRoutineSheets as unknown as Array<Record<string, unknown>>,
+                  examSchedules: examSchedules as unknown as Array<Record<string, unknown>>,
+                  results,
+                  fees: fees as unknown as Array<Record<string, unknown>>,
+                  teacherSalaries: teacherSalaries as unknown as Array<Record<string, unknown>>,
+                  schoolExpenses: schoolExpenses as unknown as Array<Record<string, unknown>>,
+                  leaves: leaves as unknown as Array<Record<string, unknown>>,
+                  certificates: certificates as unknown as Array<Record<string, unknown>>,
+                  notifications: notifications as unknown as Array<Record<string, unknown>>,
+                  phoneRegistry: phoneRegistry as unknown as Array<Record<string, unknown>>,
+                  adminApprovalRequests: adminApprovalRequests as unknown as Array<Record<string, unknown>>,
+                  deletedIds: explicitDeleted,
+                },
+                {
+                  settings: (parsed.settings as Partial<SchoolSettings>) || undefined,
+                  users: Array.isArray(parsed.users) ? parsed.users : undefined,
+                  students: Array.isArray(parsed.students) ? parsed.students : undefined,
+                  staff: Array.isArray(parsed.staff) ? parsed.staff : undefined,
+                  attendance: Array.isArray(parsed.attendance) ? parsed.attendance : undefined,
+                  notices: Array.isArray(parsed.notices) ? parsed.notices : undefined,
+                  admissions: Array.isArray(parsed.admissions) ? parsed.admissions : undefined,
+                  examRoutines: Array.isArray(parsed.examRoutines) ? parsed.examRoutines : undefined,
+                  examRoutineSheets: Array.isArray(parsed.examRoutineSheets)
+                    ? parsed.examRoutineSheets
+                    : undefined,
+                  examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : undefined,
+                  results: Array.isArray(parsed.results)
                     ? (parsed.results as unknown as ExamResultRecord[])
-                    : [];
-                const nextFees = Array.isArray(parsed.fees)
-                  ? (parsed.fees as unknown as FeeReceiptRecord[])
-                  : fees;
-                const nextTeacherSalaries = Array.isArray(parsed.teacherSalaries)
-                  ? (parsed.teacherSalaries as unknown as TeacherSalaryTransaction[])
-                  : teacherSalaries;
-                const nextSchoolExpenses = Array.isArray(parsed.schoolExpenses)
-                  ? (parsed.schoolExpenses as unknown as SchoolExpenseRecord[])
-                  : schoolExpenses;
-                const nextLeaves = Array.isArray(parsed.leaves)
-                  ? (parsed.leaves as unknown as LeaveRecord[])
-                  : leaves;
-                const nextCertificates = Array.isArray(parsed.certificates)
-                  ? (parsed.certificates as unknown as CertificateRecord[])
-                  : certificates;
-                const nextNotifications = Array.isArray(parsed.notifications)
-                  ? (parsed.notifications as unknown as NotificationRecord[])
-                  : notifications;
-                const nextPhoneRegistry = Array.isArray(parsed.phoneRegistry)
-                  ? (parsed.phoneRegistry as unknown as PhoneRegistryRecord[])
-                  : phoneRegistry;
+                    : undefined,
+                  fees: Array.isArray(parsed.fees) ? parsed.fees : undefined,
+                  teacherSalaries: Array.isArray(parsed.teacherSalaries)
+                    ? parsed.teacherSalaries
+                    : undefined,
+                  schoolExpenses: Array.isArray(parsed.schoolExpenses)
+                    ? parsed.schoolExpenses
+                    : undefined,
+                  leaves: Array.isArray(parsed.leaves) ? parsed.leaves : undefined,
+                  certificates: Array.isArray(parsed.certificates) ? parsed.certificates : undefined,
+                  notifications: Array.isArray(parsed.notifications) ? parsed.notifications : undefined,
+                  phoneRegistry: Array.isArray(parsed.phoneRegistry) ? parsed.phoneRegistry : undefined,
+                  adminApprovalRequests: Array.isArray(parsed.adminApprovalRequests)
+                    ? parsed.adminApprovalRequests
+                    : undefined,
+                  deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : undefined,
+                },
+                explicitDeleted,
+                markSystem.gradeScale,
+                false
+              );
 
-                // Refresh current user profile seamlessly without ever clearing login session
-                if (currentProfile && nextUsers.length > 0) {
-                  const matchedProfile = nextUsers.find(
-                    (u) =>
-                      u.uid === currentProfile.uid ||
-                      (currentProfile.normalizedPhone &&
-                        u.normalizedPhone === currentProfile.normalizedPhone)
-                  );
-                  if (matchedProfile) {
-                    const mergedProfile: UserProfile = {
-                      ...currentProfile,
-                      ...matchedProfile,
-                      avatarUrl: matchedProfile.avatarUrl || currentProfile.avatarUrl || '',
-                      signatureDataUrl:
-                        matchedProfile.signatureDataUrl || currentProfile.signatureDataUrl || '',
-                    };
-                    setCurrentProfile(mergedProfile);
-                    if (isMobileMode) {
-                      setMobileUser(mergedProfile);
-                    }
+              suppressAutoSyncUntilRef.current = Date.now() + 4000;
+
+              const nextSettings: SchoolSettings = {
+                ...DEFAULT_SCHOOL_SETTINGS,
+                ...settings,
+                ...(merged.settings || {}),
+                googleDriveBackupUrl: activeUrl,
+                language: uiLanguageRef.current,
+              };
+              const nextUsers = (merged.users || users) as unknown as UserProfile[];
+              const nextStudents = (merged.students || students) as unknown as StudentRecord[];
+              const nextStaff = (merged.staff || staff) as unknown as StaffMember[];
+              const nextAttendance = (merged.attendance || attendance) as unknown as AttendanceRecord[];
+              const nextNotices = (merged.notices || notices) as unknown as NoticeRecord[];
+              const nextAdmissions = (merged.admissions || admissions) as unknown as AdmissionRecord[];
+              const nextExamRoutines = (merged.examRoutines || examRoutines) as unknown as ExamRoutineRecord[];
+              const nextExamRoutineSheets = (merged.examRoutineSheets || examRoutineSheets) as unknown as MasterExamRoutineRecord[];
+              const nextExamSchedules = (merged.examSchedules || examSchedules) as unknown as ExamScheduleRecord[];
+              const nextResults = (merged.results || results) as ExamResultRecord[];
+              const nextFees = (merged.fees || fees) as unknown as FeeReceiptRecord[];
+              const nextTeacherSalaries = (merged.teacherSalaries || teacherSalaries) as unknown as TeacherSalaryTransaction[];
+              const nextSchoolExpenses = (merged.schoolExpenses || schoolExpenses) as unknown as SchoolExpenseRecord[];
+              const nextLeaves = (merged.leaves || leaves) as unknown as LeaveRecord[];
+              const nextCertificates = (merged.certificates || certificates) as unknown as CertificateRecord[];
+              const nextNotifications = (merged.notifications || notifications) as unknown as NotificationRecord[];
+              const nextPhoneRegistry = (merged.phoneRegistry || phoneRegistry) as unknown as PhoneRegistryRecord[];
+              const nextApprovals = mergeAdminApprovalRequests(
+                loadAdminApprovalRequests(),
+                (merged.adminApprovalRequests || []) as unknown as AdminApprovalRequest[]
+              );
+
+              if (Array.isArray(merged.deletedIds) && merged.deletedIds.length > 0) {
+                void recordExplicitDeletionLocally(merged.deletedIds);
+              }
+
+              // Refresh current user profile seamlessly without ever clearing login session
+              if (currentProfile && nextUsers.length > 0) {
+                const matchedProfile = nextUsers.find(
+                  (u) =>
+                    u.uid === currentProfile.uid ||
+                    (currentProfile.normalizedPhone &&
+                      u.normalizedPhone === currentProfile.normalizedPhone)
+                );
+                if (matchedProfile) {
+                  const mergedProfile: UserProfile = {
+                    ...currentProfile,
+                    ...matchedProfile,
+                    avatarUrl: matchedProfile.avatarUrl || currentProfile.avatarUrl || '',
+                    signatureDataUrl:
+                      matchedProfile.signatureDataUrl || currentProfile.signatureDataUrl || '',
+                  };
+                  setCurrentProfile(mergedProfile);
+                  if (isMobileMode) {
+                    setMobileUser(mergedProfile);
                   }
                 }
-
-                setSettings(nextSettings);
-                if (nextSettings.schoolLogoUrl) {
-                  setCachedSchoolLogo(resolveSchoolLogoUrl(nextSettings.schoolLogoUrl));
-                }
-                setUsers(nextUsers);
-                setStudents(nextStudents);
-                setStaff(nextStaff);
-                setAttendance(nextAttendance);
-                setNotices(nextNotices);
-                setAdmissions(nextAdmissions);
-                setExamRoutines(nextExamRoutines);
-                setExamRoutineSheets(nextExamRoutineSheets);
-                setExamSchedules(nextExamSchedules);
-                setResults(nextResults);
-                setFees(nextFees);
-                setTeacherSalaries(nextTeacherSalaries);
-                setSchoolExpenses(nextSchoolExpenses);
-                setLeaves(nextLeaves);
-                setCertificates(nextCertificates);
-                setNotifications(mergeIncomingNotifications(nextNotifications));
-                const remoteApprovals = (
-                  parsed as { adminApprovalRequests?: AdminApprovalRequest[] }
-                ).adminApprovalRequests;
-                if (Array.isArray(remoteApprovals)) {
-                  const mergedApprovals = mergeAdminApprovalRequests(
-                    loadAdminApprovalRequests(),
-                    remoteApprovals
-                  );
-                  saveAdminApprovalRequests(mergedApprovals);
-                  setAdminApprovalRequests(mergedApprovals);
-                }
-                setPhoneRegistry(nextPhoneRegistry);
-
-                void persistSchoolSettingsLocally(nextSettings);
-                void persistResultsLocally(nextResults);
-                void persistSchoolSnapshotLocally({
-                  settings: nextSettings,
-                  users: nextUsers,
-                  students: nextStudents,
-                  staff: nextStaff,
-                  attendance: nextAttendance,
-                  notices: nextNotices,
-                  admissions: nextAdmissions,
-                  examRoutines: nextExamRoutines,
-                  examRoutineSheets: nextExamRoutineSheets,
-                  examSchedules: nextExamSchedules,
-                  results: nextResults,
-                  fees: nextFees,
-                  teacherSalaries: nextTeacherSalaries,
-                  schoolExpenses: nextSchoolExpenses,
-                  leaves: nextLeaves,
-                  certificates: nextCertificates,
-                  notifications: nextNotifications,
-                });
-
-                // Mirror into localStorage/server fallback store cleanly (non-admin 403 ignored safely)
-                if (isMobileMode) {
-                  void runSchoolActionApi('restoreSchoolBackup', {
-                    backup: parsed,
-                    backupUrl: activeUrl,
-                  }).catch(() => {
-                    // Safe no-op for non-admin roles on server mode; local state & localStorage are already updated
-                  });
-                }
-
-                const nowIso = new Date().toISOString();
-                setCloudLastSyncAt(nowIso);
-                setStoredGdriveLastSyncAt(nowIso);
-                setCloudSyncStatus('synced');
-                setCloudSyncError('');
-                setGdrivePendingSync(false);
               }
+
+              setSettings(nextSettings);
+              if (nextSettings.schoolLogoUrl) {
+                setCachedSchoolLogo(resolveSchoolLogoUrl(nextSettings.schoolLogoUrl));
+              }
+              setUsers(nextUsers);
+              setStudents(nextStudents);
+              setStaff(nextStaff);
+              setAttendance(nextAttendance);
+              setNotices(nextNotices);
+              setAdmissions(nextAdmissions);
+              setExamRoutines(nextExamRoutines);
+              setExamRoutineSheets(nextExamRoutineSheets);
+              setExamSchedules(nextExamSchedules);
+              setResults(nextResults);
+              setFees(nextFees);
+              setTeacherSalaries(nextTeacherSalaries);
+              setSchoolExpenses(nextSchoolExpenses);
+              setLeaves(nextLeaves);
+              setCertificates(nextCertificates);
+              setNotifications(mergeIncomingNotifications(nextNotifications));
+              saveAdminApprovalRequests(nextApprovals);
+              setAdminApprovalRequests(nextApprovals);
+              setPhoneRegistry(nextPhoneRegistry);
+
+              const mergedSnapshotPayload = {
+                version: 2,
+                marksWipeVersion: MARKS_WIPE_VERSION,
+                exportedAt: new Date().toISOString(),
+                schoolId: SCHOOL_ID,
+                settings: nextSettings,
+                users: nextUsers,
+                students: nextStudents,
+                staff: nextStaff,
+                attendance: nextAttendance,
+                notices: nextNotices,
+                admissions: nextAdmissions,
+                examRoutines: nextExamRoutines,
+                examRoutineSheets: nextExamRoutineSheets,
+                examSchedules: nextExamSchedules,
+                results: nextResults,
+                fees: nextFees,
+                teacherSalaries: nextTeacherSalaries,
+                schoolExpenses: nextSchoolExpenses,
+                leaves: nextLeaves,
+                certificates: nextCertificates,
+                notifications: nextNotifications,
+                phoneRegistry: nextPhoneRegistry,
+                adminApprovalRequests: nextApprovals,
+                deletedIds: merged.deletedIds || explicitDeleted,
+              };
+              saveLocalDbSnapshot(JSON.stringify(mergedSnapshotPayload));
+
+              // Mirror merged multi-device snapshot into offline cache & local auth fallback DB
+              mirrorMergedSnapshotToLocalAuthStore({
+                settings: nextSettings,
+                users: nextUsers,
+                students: nextStudents,
+                staff: nextStaff,
+                attendance: nextAttendance,
+                notices: nextNotices,
+                admissions: nextAdmissions,
+                examRoutines: nextExamRoutines,
+                examRoutineSheets: nextExamRoutineSheets,
+                examSchedules: nextExamSchedules,
+                results: nextResults,
+                fees: nextFees,
+                teacherSalaries: nextTeacherSalaries,
+                schoolExpenses: nextSchoolExpenses,
+                leaves: nextLeaves,
+                certificates: nextCertificates,
+                notifications: nextNotifications,
+                phoneRegistry: nextPhoneRegistry,
+              });
+
+              void persistSchoolSettingsLocally(nextSettings);
+              void persistResultsLocally(nextResults);
+              void persistSchoolSnapshotLocally({
+                settings: nextSettings,
+                users: nextUsers,
+                students: nextStudents,
+                staff: nextStaff,
+                attendance: nextAttendance,
+                notices: nextNotices,
+                admissions: nextAdmissions,
+                examRoutines: nextExamRoutines,
+                examRoutineSheets: nextExamRoutineSheets,
+                examSchedules: nextExamSchedules,
+                results: nextResults,
+                fees: nextFees,
+                teacherSalaries: nextTeacherSalaries,
+                schoolExpenses: nextSchoolExpenses,
+                leaves: nextLeaves,
+                certificates: nextCertificates,
+                notifications: nextNotifications,
+              });
+
+              const nowIso = new Date().toISOString();
+              setCloudLastSyncAt(nowIso);
+              setStoredGdriveLastSyncAt(nowIso);
+              setCloudSyncStatus('synced');
+              setCloudSyncError('');
+              setGdrivePendingSync(false);
             }
           } catch {
             // Graceful offline/network fallback — local data remains intact
@@ -10295,10 +10656,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [
+      adminApprovalRequests,
       admissions,
       attendance,
       certificates,
-      cloudLastSyncAt,
       currentProfile,
       examRoutineSheets,
       examRoutines,
@@ -10307,6 +10668,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fees,
       isMobileMode,
       leaves,
+      markSystem.gradeScale,
       notices,
       notifications,
       phoneRegistry,
@@ -10321,6 +10683,80 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       users,
     ]
   );
+
+  // Instant live marks sync for Tabulation Sheet (Tabulation-1 & Tabulation-2) & MarkSheet views.
+  // In Firestore mode, fetches fresh `/marks` and `/results` from the cloud; in Mobile mode,
+  // triggers a non-destructive multi-device merge pull so cross-device marks appear immediately.
+  const syncLiveMarksNow = useCallback(
+    async (opts?: { force?: boolean }) => {
+      if (!authUser) return;
+      const now = Date.now();
+      if (!opts?.force && now - lastLiveSyncAtRef.current < 4000) return;
+      lastLiveSyncAtRef.current = now;
+      setMarksSyncing(true);
+      try {
+        if (!isMobileMode && firebaseUser) {
+          const [marksSnap, resultsSnap] = await Promise.all([
+            getDocs(query(collection(db, 'marks'), where('schoolId', '==', SCHOOL_ID))),
+            getDocs(query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID))),
+          ]);
+          const fetchedAtomic = marksSnap.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as Omit<SubjectMarkCloudDoc, 'id'>) }) as SubjectMarkCloudDoc
+          );
+          const fetchedResults = resultsSnap.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as Omit<ExamResultRecord, 'id'>) }) as ExamResultRecord
+          );
+          const deletedSet = new Set(getExplicitDeletedIdsSync());
+          const filteredResults = fetchedResults.filter((r) => !deletedSet.has(r.id));
+          setAtomicMarks(fetchedAtomic);
+          setResults((prev) => {
+            const merged = mergeExamResultLists(filteredResults, prev, markSystem.gradeScale, deletedSet);
+            void persistResultsLocally(merged);
+            return merged;
+          });
+        } else if (isMobileMode) {
+          await refreshAppData({ silentToast: true });
+        }
+      } catch {
+        // Offline cache remains visible seamlessly
+      } finally {
+        setMarksSyncing(false);
+      }
+    },
+    [authUser, firebaseUser, isMobileMode, markSystem.gradeScale, refreshAppData]
+  );
+
+  // Real-time multi-device sync loop for Mobile Number/Password mode (Android APK / Web Portal):
+  // Automatically pulls & merges remote cloud changes on login, app focus/resume, and every 25s while visible.
+  const refreshAppDataRef = useRef(refreshAppData);
+  refreshAppDataRef.current = refreshAppData;
+  useEffect(() => {
+    if (!isMobileMode || !authUser) return;
+    let lastAutoPull = 0;
+    const triggerSilentCloudMerge = (minGapMs: number) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoPull < minGapMs) return;
+      lastAutoPull = now;
+      void refreshAppDataRef.current({ silentToast: true });
+    };
+
+    const bootTimer = window.setTimeout(() => triggerSilentCloudMerge(0), 1200);
+    const intervalId = window.setInterval(() => triggerSilentCloudMerge(20000), 25000);
+    const handleVisibleOrFocus = () => triggerSilentCloudMerge(10000);
+
+    window.addEventListener('focus', handleVisibleOrFocus);
+    window.addEventListener('online', handleVisibleOrFocus);
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibleOrFocus);
+      window.removeEventListener('online', handleVisibleOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+    };
+  }, [authUser, isMobileMode]);
 
   const effectiveSettings = useMemo<SchoolSettings>(
     () => ({
@@ -10360,7 +10796,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     examRoutines,
     examRoutineSheets,
     examSchedules,
-    results,
+    results: effectiveResults,
     fees,
     teacherSalaries,
     schoolExpenses,
@@ -10456,6 +10892,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
     isRefreshingAppData,
+    marksSyncing,
+    syncLiveMarksNow,
     refreshAppData,
     activeEntityProfile,
     openEntityProfile,

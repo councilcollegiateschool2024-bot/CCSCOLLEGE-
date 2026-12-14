@@ -435,6 +435,7 @@
         "studentName": { "type": "string", "maxLength": 120 },
         "rollNumber": { "type": "string", "maxLength": 30 },
         "subjects": { "type": "array", "maxLength": 15 },
+        "clearedSubjectKeys": { "type": "array", "maxLength": 20, "description": "Canonical subject keys explicitly cleared as absent/not attempted" },
         "totalMarks": { "type": "number" },
         "obtainedTotal": { "type": "number" },
         "gpa": { "type": "number" },
@@ -716,6 +717,39 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["type", "targetId", "details", "requestedBy", "requestedByUid", "status", "schoolId", "createdAt", "updatedAt"]
+    },
+    "SubjectMarkDoc": {
+      "title": "SubjectMarkDoc",
+      "description": "Atomic per-student per-subject exam mark keyed by deterministic ID marks_{year}_{examId}_{className}_{studentId}_{subjectId} for conflict-free multi-device sync",
+      "type": "object",
+      "properties": {
+        "session": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "examKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "examName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rollNumber": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "subjectKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subjectCode": { "type": "string", "maxLength": 16 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fullMarks": { "type": "number" },
+        "passMarks": { "type": "number" },
+        "writtenFull": { "type": "number" },
+        "oralFull": { "type": "number" },
+        "practicalFull": { "type": "number" },
+        "writtenMarks": { "type": "number" },
+        "oralMarks": { "type": "number" },
+        "practicalMarks": { "type": "number" },
+        "obtainedMarks": { "type": "number" },
+        "grade": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "gpa": { "type": "number" },
+        "enteredBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session", "examKey", "examName", "className", "studentId", "studentName", "rollNumber", "subjectKey", "subject", "fullMarks", "passMarks", "obtainedMarks", "grade", "gpa", "enteredBy", "schoolId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -754,6 +788,10 @@
     "/results/{resultId}": {
       "schema": { "$ref": "#/entities/ExamResult" },
       "description": "Student exam marks, GPA, and marksheets"
+    },
+    "/marks/{markId}": {
+      "schema": { "$ref": "#/entities/SubjectMarkDoc" },
+      "description": "Atomic per-student per-subject exam marks using deterministic IDs for conflict-free multi-device Tabulation & MarkSheet sync"
     },
     "/fees/{feeId}": {
       "schema": { "$ref": "#/entities/FeeReceipt" },

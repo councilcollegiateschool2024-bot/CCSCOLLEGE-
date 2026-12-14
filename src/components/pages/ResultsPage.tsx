@@ -130,6 +130,8 @@ export const ResultsPage: React.FC = () => {
     linkedStudents,
     linkedStudent,
     results,
+    marksSyncing,
+    syncLiveMarksNow,
     saveExamSubjectMarkRule,
     saveSubjectMarksBatch,
     syncMarksheetSnapshot,
@@ -262,6 +264,32 @@ export const ResultsPage: React.FC = () => {
     setEducationYear(defaultEducationYear);
     setMsYear((prev) => prev || defaultEducationYear);
   }, [defaultEducationYear]);
+
+  // Immediately pull & sync live cloud marks whenever opening Tabulation Sheet or MarkSheet
+  // or switching Academic Year / Exam / Class so saved marks from any device appear instantly.
+  useEffect(() => {
+    if (mode !== 'tabulation' && mode !== 'marksheet') return;
+    void syncLiveMarksNow();
+  }, [mode, educationYear, tabExamKey, tabClass, msYear, msExamKey, msClass, syncLiveMarksNow]);
+
+  // Keep an opened Marksheet live-synced whenever updated marks arrive from the cloud
+  useEffect(() => {
+    if (!activeMarksheet) return;
+    const latest = results.find(
+      (r) =>
+        r.id === activeMarksheet.id ||
+        (r.studentId === activeMarksheet.studentId &&
+          normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className) &&
+          normalizeExamKey(r.examName) === normalizeExamKey(activeMarksheet.examName) &&
+          extractResultYear(r) === extractResultYear(activeMarksheet))
+    );
+    if (!latest) return;
+    const prevKey = `${activeMarksheet.obtainedTotal}|${activeMarksheet.totalMarks}|${activeMarksheet.gpa}|${activeMarksheet.subjects.length}|${String(activeMarksheet.updatedAt || '')}`;
+    const nextKey = `${latest.obtainedTotal}|${latest.totalMarks}|${latest.gpa}|${latest.subjects.length}|${String(latest.updatedAt || '')}`;
+    if (nextKey !== prevKey) {
+      setActiveMarksheet(latest);
+    }
+  }, [activeMarksheet, results]);
 
   // Live 1-second clock for scheduled Result Publication countdowns & exact-second unlock
   const hasPublishedOrScheduledRules = Boolean(
@@ -2753,13 +2781,19 @@ export const ResultsPage: React.FC = () => {
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
           <div className="no-print px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-3">
             <div>
-              <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2">
+              <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2 flex-wrap">
                 <FileSpreadsheet className="w-4 h-4 text-amber-600" />
                 {isStudent
                   ? tx(language, 'My Published Results & Transcripts', 'আমার প্রকাশিত ফলাফল ও নম্বরপত্র')
                   : tabulationMode === 'roll'
                     ? 'Tabulation-1 (Roll Order)'
                     : 'Tabulation-2 (Merit Order)'}
+                {marksSyncing && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E7F3FF] border border-[#BFDBFE] text-[#1877F2] text-[11px] font-bold">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    {tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')}
+                  </span>
+                )}
               </h3>
               {!isStudent && (
                 <div className="flex items-center gap-2 flex-wrap mt-0.5">
@@ -3074,8 +3108,14 @@ export const ResultsPage: React.FC = () => {
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="text-base font-bold text-[#050505]">
+                <h3 className="text-base font-bold text-[#050505] flex items-center gap-2 flex-wrap">
                   {tx(language, 'Find Student Marksheet', 'শিক্ষার্থীর নম্বরপত্র খুঁজুন')}
+                  {marksSyncing && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E7F3FF] border border-[#BFDBFE] text-[#1877F2] text-[11px] font-bold">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      {tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')}
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-[#65676B] mt-0.5">
                   {tx(
@@ -3572,14 +3612,22 @@ export const ResultsPage: React.FC = () => {
         <div className="space-y-3">
           {/* Top Action Bar: Back to Student List + Direct External Browser PDF Links (Single & All-Class) */}
           <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3 flex items-center justify-between gap-2.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setActiveMarksheet(null)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4 shrink-0" />
-              {tx(language, 'Back to Student List', 'শিক্ষার্থী তালিকায় ফিরুন')}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setActiveMarksheet(null)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                {tx(language, 'Back to Student List', 'শিক্ষার্থী তালিকায় ফিরুন')}
+              </button>
+              {marksSyncing && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E7F3FF] border border-[#BFDBFE] text-[#1877F2] text-xs font-bold">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')}
+                </span>
+              )}
+            </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               {activeMarksheetDueBlock.blocked ? (

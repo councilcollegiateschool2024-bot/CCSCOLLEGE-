@@ -432,131 +432,20 @@ export async function recordExplicitDeletionLocally(entityIds: string | string[]
 }
 
 /**
- * One-time synchronous cleanup of all pre-existing student exam marks across
- * browser localStorage caches. Keeps students, classes, subjects, staff, fees,
- * and settings completely intact, and never wipes newly entered marks afterward.
+ * Non-destructive preservation guard: historical exam marks are NEVER wiped on
+ * app updates, reloads, or new device installs.
  */
 export function ensureInitialMarksWipedSync(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    if (window.localStorage.getItem(MARKS_WIPE_LS_KEY) === MARKS_WIPE_VERSION) {
-      return false;
-    }
-
-    const wipedResultIds = new Set<string>(getExplicitDeletedIdsSync());
-
-    // 1. Clear dedicated exam results cache
-    try {
-      const rawResults = window.localStorage.getItem(EXAM_RESULTS_LS_KEY);
-      if (rawResults) {
-        const parsed = JSON.parse(rawResults);
-        if (Array.isArray(parsed)) {
-          for (const r of parsed) {
-            if (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string') {
-              wipedResultIds.add((r as { id: string }).id);
-            }
-          }
-        }
-      }
-      window.localStorage.setItem(EXAM_RESULTS_LS_KEY, '[]');
-    } catch {
-      // Ignore parse/storage error
-    }
-
-    // 2. Strip results from snapshot & mobile local DB caches while keeping students/staff/classes/subjects intact
-    const snapshotKeys = [
-      FULL_SNAPSHOT_LS_KEY,
-      'ccs_local_school_db_v1',
-      'ccs_local_db_snapshot_v1',
-      'ccs_db_snapshot_v1',
-    ];
-    for (const key of snapshotKeys) {
-      try {
-        const raw = window.localStorage.getItem(key);
-        if (!raw) continue;
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-        if (Array.isArray(parsed.results)) {
-          for (const r of parsed.results) {
-            if (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string') {
-              wipedResultIds.add((r as { id: string }).id);
-            }
-          }
-        }
-        parsed.results = [];
-        parsed.marksWipeVersion = MARKS_WIPE_VERSION;
-        if (Array.isArray(parsed.deletedIds)) {
-          const mergedDeleted = Array.from(
-            new Set([
-              ...parsed.deletedIds.filter((x): x is string => typeof x === 'string'),
-              ...Array.from(wipedResultIds),
-            ])
-          ).slice(-1000);
-          parsed.deletedIds = mergedDeleted;
-        }
-        window.localStorage.setItem(key, JSON.stringify(parsed));
-      } catch {
-        // Ignore parse/storage error
-      }
-    }
-
-    if (wipedResultIds.size > 0) {
-      try {
-        window.localStorage.setItem(
-          DELETED_IDS_LS_KEY,
-          JSON.stringify(Array.from(wipedResultIds).slice(-1000))
-        );
-      } catch {
-        // Ignore storage quota error
-      }
-    }
-
-    window.localStorage.setItem(MARKS_WIPE_LS_KEY, MARKS_WIPE_VERSION);
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 /**
- * One-time asynchronous cleanup of pre-existing exam marks inside IndexedDB.
+ * Non-destructive preservation guard: IndexedDB exam marks are NEVER wiped on
+ * app updates, reloads, or new device installs.
  */
 export async function ensureInitialMarksWipedAsync(): Promise<boolean> {
-  ensureInitialMarksWipedSync();
-  try {
-    const doneVersion = await idbGet<string>(IDB_MARKS_WIPE_KEY);
-    if (doneVersion === MARKS_WIPE_VERSION) {
-      return false;
-    }
-
-    const wipedIds: string[] = [];
-    const existingResults = await getIndexedDbResults();
-    for (const r of existingResults) {
-      if (r?.id) wipedIds.push(r.id);
-    }
-    await idbSet(IDB_RESULTS_KEY, []);
-
-    const existingSnap = await getIndexedDbSchoolSnapshot();
-    if (existingSnap && typeof existingSnap === 'object') {
-      if (Array.isArray(existingSnap.results)) {
-        for (const r of existingSnap.results) {
-          if (r?.id) wipedIds.push(r.id);
-        }
-      }
-      await idbSet(IDB_SNAPSHOT_KEY, {
-        ...existingSnap,
-        results: [],
-      });
-    }
-
-    if (wipedIds.length > 0) {
-      await recordExplicitDeletionLocally(wipedIds);
-    }
-    await idbSet(IDB_MARKS_WIPE_KEY, MARKS_WIPE_VERSION);
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
 }
+
 
 
