@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Save,
   User,
+  X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
@@ -390,6 +391,8 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
           )
         : null;
 
+    const isClearingSavedMark = Boolean(savedSubjectMark && !hasInput);
+
     // Simulate updated student record & recalculate overall Grand Total, GPA, Failed Subjects & Merit Rank
     let projectedOverall: {
       totalMarks: number;
@@ -397,78 +400,100 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
       gpa: number;
       letterGrade: string;
       failedCount: number;
-      meritRank: number;
+      meritRank: number | null;
       totalPeers: number;
       previousMeritRank: number | null;
     } | null = null;
 
-    if (subjectEval) {
-      const updatedSubMark: SubjectMark = {
-        subjectCode: activeRule.code,
-        subject: activeRule.name,
-        fullMarks: activeRule.fullMarks,
-        passMarks: activeRule.passMarks,
-        writtenFull: activeRule.writtenMarks,
-        oralFull: activeRule.oralMarks,
-        practicalFull: activeRule.practicalMarks,
-        writtenMarks: showWritten ? wNum : 0,
-        oralMarks: showOral ? oNum : 0,
-        practicalMarks: showPractical ? pNum : 0,
-        obtainedMarks: totalObtained,
-        grade: subjectEval.grade,
-        gpa: subjectEval.gpa,
-      };
-
+    if (subjectEval || isClearingSavedMark) {
       const targetKey = normalizeSubjectKey(activeRule.name, activeRule.code);
       const baseSubjects = mergeSubjectMarksList(
         selectedStudentResult ? [selectedStudentResult.subjects] : [],
         markSystem.gradeScale
       );
-      const sIdx = baseSubjects.findIndex(
-        (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetKey
-      );
-      if (sIdx >= 0) baseSubjects[sIdx] = updatedSubMark;
-      else baseSubjects.push(updatedSubMark);
 
-      const overall = calculateOverallResult(baseSubjects, markSystem.gradeScale);
-      const simulatedRec: ExamResultRecord = {
-        id: selectedStudentResult?.id || `preview_${selectedStudent.id}`,
-        examName: resolvedExamName,
-        session: editYear || settings.academicSession,
-        className: editClass,
-        studentId: selectedStudent.id,
-        studentName: selectedStudent.fullName,
-        rollNumber: selectedStudent.rollNumber,
-        subjects: baseSubjects,
-        totalMarks: overall.totalMarks,
-        obtainedTotal: overall.obtainedTotal,
-        gpa: overall.gpa,
-        letterGrade: overall.letterGrade,
-        published: true,
-        enteredBy: selectedStudentResult?.enteredBy || '',
-        schoolId: 'ccs_main',
-      };
+      let nextSubjects: SubjectMark[];
+      if (isClearingSavedMark) {
+        nextSubjects = baseSubjects.filter(
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetKey
+        );
+      } else {
+        const updatedSubMark: SubjectMark = {
+          subjectCode: activeRule.code,
+          subject: activeRule.name,
+          fullMarks: activeRule.fullMarks,
+          passMarks: activeRule.passMarks,
+          writtenFull: activeRule.writtenMarks,
+          oralFull: activeRule.oralMarks,
+          practicalFull: activeRule.practicalMarks,
+          writtenMarks: showWritten ? wNum : 0,
+          oralMarks: showOral ? oNum : 0,
+          practicalMarks: showPractical ? pNum : 0,
+          obtainedMarks: totalObtained,
+          grade: subjectEval!.grade,
+          gpa: subjectEval!.gpa,
+        };
+        nextSubjects = [...baseSubjects];
+        const sIdx = nextSubjects.findIndex(
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetKey
+        );
+        if (sIdx >= 0) nextSubjects[sIdx] = updatedSubMark;
+        else nextSubjects.push(updatedSubMark);
+      }
 
       const peersWithoutSelf = classExamResults.filter(
         (rec) => rec.studentId !== selectedStudent.id
       );
-      const simulatedRanked = [...peersWithoutSelf, simulatedRec].sort(compareMeritRanking);
-      const newRankIdx = simulatedRanked.findIndex((rec) => rec.studentId === selectedStudent.id);
 
-      projectedOverall = {
-        totalMarks: overall.totalMarks,
-        obtainedTotal: overall.obtainedTotal,
-        gpa: overall.gpa,
-        letterGrade: overall.letterGrade,
-        failedCount: countFailedSubjects(simulatedRec),
-        meritRank: newRankIdx >= 0 ? newRankIdx + 1 : 1,
-        totalPeers: simulatedRanked.length,
-        previousMeritRank: currentMeritRankByStudentId.get(selectedStudent.id) ?? null,
-      };
+      if (nextSubjects.length === 0) {
+        projectedOverall = {
+          totalMarks: 0,
+          obtainedTotal: 0,
+          gpa: 0,
+          letterGrade: '—',
+          failedCount: 0,
+          meritRank: null,
+          totalPeers: peersWithoutSelf.length,
+          previousMeritRank: currentMeritRankByStudentId.get(selectedStudent.id) ?? null,
+        };
+      } else {
+        const overall = calculateOverallResult(nextSubjects, markSystem.gradeScale);
+        const simulatedRec: ExamResultRecord = {
+          id: selectedStudentResult?.id || `preview_${selectedStudent.id}`,
+          examName: resolvedExamName,
+          session: editYear || settings.academicSession,
+          className: editClass,
+          studentId: selectedStudent.id,
+          studentName: selectedStudent.fullName,
+          rollNumber: selectedStudent.rollNumber,
+          subjects: nextSubjects,
+          totalMarks: overall.totalMarks,
+          obtainedTotal: overall.obtainedTotal,
+          gpa: overall.gpa,
+          letterGrade: overall.letterGrade,
+          published: true,
+          enteredBy: selectedStudentResult?.enteredBy || '',
+          schoolId: 'ccs_main',
+        };
+        const simulatedRanked = [...peersWithoutSelf, simulatedRec].sort(compareMeritRanking);
+        const newRankIdx = simulatedRanked.findIndex((rec) => rec.studentId === selectedStudent.id);
+
+        projectedOverall = {
+          totalMarks: overall.totalMarks,
+          obtainedTotal: overall.obtainedTotal,
+          gpa: overall.gpa,
+          letterGrade: overall.letterGrade,
+          failedCount: countFailedSubjects(simulatedRec),
+          meritRank: newRankIdx >= 0 ? newRankIdx + 1 : 1,
+          totalPeers: simulatedRanked.length,
+          previousMeritRank: currentMeritRankByStudentId.get(selectedStudent.id) ?? null,
+        };
+      }
     }
 
     return {
       hasInput,
+      isClearingSavedMark,
       wNum,
       oNum,
       pNum,
@@ -489,6 +514,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     oralInput,
     practicalInput,
     resolvedExamName,
+    savedSubjectMark,
     selectedStudent,
     selectedStudentResult,
     settings.academicSession,
@@ -526,6 +552,13 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     setPracticalInput(showPractical ? String(savedSubjectMark.practicalMarks ?? 0) : '');
   };
 
+  const handleClearMarkInputs = () => {
+    setSavedFeedback(null);
+    setWrittenInput('');
+    setOralInput('');
+    setPracticalInput('');
+  };
+
   const handleSaveEditedMark = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isExamReady || !resolvedExamName || !editClass || !selectedStudent || !activeRule) {
@@ -539,7 +572,10 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
       );
       return;
     }
-    if (!livePreview || !livePreview.hasInput || !livePreview.subjectEval) {
+
+    const clearingNow = Boolean(livePreview?.isClearingSavedMark);
+
+    if (!clearingNow && (!livePreview || !livePreview.hasInput || !livePreview.subjectEval)) {
       pushToast(
         'error',
         livePreview?.errorMessage ||
@@ -551,13 +587,46 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
       );
       return;
     }
-    if (livePreview.errorMessage) {
+    if (livePreview?.errorMessage) {
       pushToast('error', livePreview.errorMessage);
       return;
     }
 
     setSaving(true);
     try {
+      if (clearingNow) {
+        await saveSubjectMarksBatch({
+          examName: resolvedExamName,
+          session: editYear || settings.academicSession,
+          className: editClass,
+          subjectCode: activeRule.code,
+          subject: activeRule.name,
+          fullMarks: activeRule.fullMarks,
+          passMarks: activeRule.passMarks,
+          writtenFull: activeRule.writtenMarks,
+          oralFull: activeRule.oralMarks,
+          practicalFull: activeRule.practicalMarks,
+          entries: [],
+          clearStudentIds: [selectedStudent.id],
+        });
+
+        onMarksUpdated?.({
+          examKey: editExamKey,
+          className: editClass,
+          tutorialDate: isTutorialExam ? editTutorialDate.trim() : '',
+          year: editYear,
+        });
+
+        setSavedFeedback(
+          tx(
+            language,
+            `Deleted ${activeRule.name} mark for Roll ${selectedStudent.rollNumber} (${selectedStudent.fullName}) — marked Absent / Not Attempted (Tabulation cell is now blank) ✓`,
+            `রোল ${fmtDigits(selectedStudent.rollNumber, 'bn')} (${selectedStudent.fullNameBn || selectedStudent.fullName})-এর ${activeRule.name} নম্বর মুছে ফেলা হয়েছে (ট্যাবুলেশনে ঘরটি ফাঁকা থাকবে) ✓`
+          )
+        );
+        return;
+      }
+
       await saveSubjectMarksBatch({
         examName: resolvedExamName,
         session: editYear || settings.academicSession,
@@ -574,12 +643,12 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
             studentId: selectedStudent.id,
             studentName: selectedStudent.fullName,
             rollNumber: selectedStudent.rollNumber,
-            writtenMarks: showWritten ? livePreview.wNum : 0,
-            oralMarks: showOral ? livePreview.oNum : 0,
-            practicalMarks: showPractical ? livePreview.pNum : 0,
-            obtainedMarks: Math.min(activeRule.fullMarks, livePreview.totalObtained),
-            grade: livePreview.subjectEval.grade,
-            gpa: livePreview.subjectEval.gpa,
+            writtenMarks: showWritten ? livePreview!.wNum : 0,
+            oralMarks: showOral ? livePreview!.oNum : 0,
+            practicalMarks: showPractical ? livePreview!.pNum : 0,
+            obtainedMarks: Math.min(activeRule.fullMarks, livePreview!.totalObtained),
+            grade: livePreview!.subjectEval!.grade,
+            gpa: livePreview!.subjectEval!.gpa,
           },
         ],
       });
@@ -591,13 +660,13 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
         year: editYear,
       });
 
-      const po = livePreview.projectedOverall;
+      const po = livePreview!.projectedOverall;
       setSavedFeedback(
-        po
+        po && po.meritRank !== null
           ? tx(
               language,
-              `Updated Roll ${selectedStudent.rollNumber} (${selectedStudent.fullName}) · ${activeRule.name}: ${livePreview.totalObtained}/${activeRule.fullMarks} (${livePreview.subjectEval.grade}) · Grand Total: ${po.obtainedTotal}/${po.totalMarks} · GPA ${po.gpa.toFixed(2)} (${po.letterGrade}) · Merit: ${formatOrdinalRank(po.meritRank, 'en')} ✓`,
-              `রোল ${fmtDigits(selectedStudent.rollNumber, 'bn')} (${selectedStudent.fullNameBn || selectedStudent.fullName}) · ${activeRule.name}: ${fmtDigits(livePreview.totalObtained, 'bn')}/${fmtDigits(activeRule.fullMarks, 'bn')} (${livePreview.subjectEval.grade}) · মোট: ${fmtDigits(po.obtainedTotal, 'bn')}/${fmtDigits(po.totalMarks, 'bn')} · GPA ${fmtDigits(po.gpa.toFixed(2), 'bn')} · মেধাক্রম: ${formatOrdinalRank(po.meritRank, 'bn')} ✓`
+              `Updated Roll ${selectedStudent.rollNumber} (${selectedStudent.fullName}) · ${activeRule.name}: ${livePreview!.totalObtained}/${activeRule.fullMarks} (${livePreview!.subjectEval!.grade}) · Grand Total: ${po.obtainedTotal}/${po.totalMarks} · GPA ${po.gpa.toFixed(2)} (${po.letterGrade}) · Merit: ${formatOrdinalRank(po.meritRank, 'en')} ✓`,
+              `রোল ${fmtDigits(selectedStudent.rollNumber, 'bn')} (${selectedStudent.fullNameBn || selectedStudent.fullName}) · ${activeRule.name}: ${fmtDigits(livePreview!.totalObtained, 'bn')}/${fmtDigits(activeRule.fullMarks, 'bn')} (${livePreview!.subjectEval!.grade}) · মোট: ${fmtDigits(po.obtainedTotal, 'bn')}/${fmtDigits(po.totalMarks, 'bn')} · GPA ${fmtDigits(po.gpa.toFixed(2), 'bn')} · মেধাক্রম: ${formatOrdinalRank(po.meritRank, 'bn')} ✓`
             )
           : tx(
               language,
@@ -1084,77 +1153,118 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
               </div>
             )}
 
-            {/* Live Automatic Recalculation Preview (Subject Grade/GP + Overall Grand Total, GPA, Failed Subjects & Merit Rank) */}
-            {livePreview?.subjectEval && livePreview.projectedOverall && !livePreview.errorMessage && (
-              <div className="rounded-xl bg-[#F7FAFF] border border-[#1877F2]/25 p-3.5 space-y-2.5">
-                <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#0B3B8C] flex items-center gap-1.5">
-                  <Award className="w-3.5 h-3.5" />
-                  {tx(
-                    language,
-                    'Live Recalculated Result Preview (Applied Everywhere on Save)',
-                    'লাইভ ফলাফল প্রিভিউ (সংরক্ষণের সাথে সাথে সর্বত্র হালনাগাদ হবে)'
-                  )}
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
-                    <p className="text-[10px] font-bold uppercase text-[#65676B]">
-                      {tx(language, 'Subject Grade & GP', 'বিষয়ের গ্রেড ও GP')}
-                    </p>
-                    <p
-                      className={`text-sm font-black font-mono-num mt-0.5 ${
-                        livePreview.subjectEval.grade === 'F' ? 'text-rose-600' : 'text-emerald-700'
-                      }`}
-                    >
-                      {fmtDigits(livePreview.totalObtained, language)}/
-                      {fmtDigits(activeRule.fullMarks, language)} · {livePreview.subjectEval.grade}{' '}
-                      ({livePreview.subjectEval.gpa.toFixed(2)})
-                    </p>
-                  </div>
+            {/* Live Automatic Recalculation Preview (Edit OR Clear/Delete Mark) */}
+            {(livePreview?.subjectEval || livePreview?.isClearingSavedMark) &&
+              livePreview?.projectedOverall &&
+              !livePreview.errorMessage && (
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    livePreview.isClearingSavedMark
+                      ? 'bg-amber-50/70 border-amber-300'
+                      : 'bg-[#F7FAFF] border-[#1877F2]/25'
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] font-extrabold uppercase tracking-wide flex items-center gap-1.5 ${
+                      livePreview.isClearingSavedMark ? 'text-amber-900' : 'text-[#0B3B8C]'
+                    }`}
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    {livePreview.isClearingSavedMark
+                      ? tx(
+                          language,
+                          'Mark Cleared (Absent / Not Attempted) — Subject Will Be Removed & Left Blank in Tabulation',
+                          'নম্বর মুছে ফেলা হয়েছে (অনুপস্থিত) — সংরক্ষণ করলে নম্বরটি ডাটাবেস থেকে মুছে যাবে ও ট্যাবুলেশনে ঘর ফাঁকা থাকবে'
+                        )
+                      : tx(
+                          language,
+                          'Live Recalculated Result Preview (Applied Everywhere on Save)',
+                          'লাইভ ফলাফল প্রিভিউ (সংরক্ষণের সাথে সাথে সর্বত্র হালনাগাদ হবে)'
+                        )}
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Subject Grade & GP', 'বিষয়ের গ্রেড ও GP')}
+                      </p>
+                      {livePreview.isClearingSavedMark ? (
+                        <p className="text-sm font-black text-amber-800 mt-0.5">
+                          {tx(language, 'Absent / Blank', 'অনুপস্থিত / ফাঁকা')}
+                        </p>
+                      ) : (
+                        <p
+                          className={`text-sm font-black font-mono-num mt-0.5 ${
+                            livePreview.subjectEval!.grade === 'F'
+                              ? 'text-rose-600'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {fmtDigits(livePreview.totalObtained, language)}/
+                          {fmtDigits(activeRule.fullMarks, language)} ·{' '}
+                          {livePreview.subjectEval!.grade} ({livePreview.subjectEval!.gpa.toFixed(2)})
+                        </p>
+                      )}
+                    </div>
 
-                  <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
-                    <p className="text-[10px] font-bold uppercase text-[#65676B]">
-                      {tx(language, 'Student Grand Total', 'মোট প্রাপ্ত নম্বর')}
-                    </p>
-                    <p className="text-sm font-black font-mono-num text-[#050505] mt-0.5">
-                      {fmtDigits(livePreview.projectedOverall.obtainedTotal, language)} /{' '}
-                      {fmtDigits(livePreview.projectedOverall.totalMarks, language)}
-                    </p>
-                  </div>
+                    <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Student Grand Total', 'মোট প্রাপ্ত নম্বর')}
+                      </p>
+                      <p className="text-sm font-black font-mono-num text-[#050505] mt-0.5">
+                        {livePreview.projectedOverall.totalMarks > 0
+                          ? `${fmtDigits(livePreview.projectedOverall.obtainedTotal, language)} / ${fmtDigits(livePreview.projectedOverall.totalMarks, language)}`
+                          : '—'}
+                      </p>
+                    </div>
 
-                  <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
-                    <p className="text-[10px] font-bold uppercase text-[#65676B]">
-                      {tx(language, 'Overall GPA & Failed', 'সর্বমোট GPA ও ফেল')}
-                    </p>
-                    <p
-                      className={`text-sm font-black font-mono-num mt-0.5 ${
-                        livePreview.projectedOverall.failedCount > 0
-                          ? 'text-rose-600'
-                          : 'text-emerald-700'
-                      }`}
-                    >
-                      GPA {livePreview.projectedOverall.gpa.toFixed(2)} (
-                      {livePreview.projectedOverall.letterGrade})
-                      {livePreview.projectedOverall.failedCount > 0
-                        ? ` · ${fmtDigits(livePreview.projectedOverall.failedCount, language)} ${tx(language, 'Fail', 'ফেল')}`
-                        : ` · ${tx(language, 'Pass', 'পাশ')}`}
-                    </p>
-                  </div>
+                    <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Overall GPA & Failed', 'সর্বমোট GPA ও ফেল')}
+                      </p>
+                      <p
+                        className={`text-sm font-black font-mono-num mt-0.5 ${
+                          livePreview.projectedOverall.totalMarks === 0
+                            ? 'text-[#65676B]'
+                            : livePreview.projectedOverall.failedCount > 0
+                              ? 'text-rose-600'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {livePreview.projectedOverall.totalMarks > 0 ? (
+                          <>
+                            GPA {livePreview.projectedOverall.gpa.toFixed(2)} (
+                            {livePreview.projectedOverall.letterGrade})
+                            {livePreview.projectedOverall.failedCount > 0
+                              ? ` · ${fmtDigits(livePreview.projectedOverall.failedCount, language)} ${tx(language, 'Fail', 'ফেল')}`
+                              : ` · ${tx(language, 'Pass', 'পাশ')}`}
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </p>
+                    </div>
 
-                  <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
-                    <p className="text-[10px] font-bold uppercase text-[#65676B]">
-                      {tx(language, 'Projected Merit Rank', 'নতুন মেধাক্রম')}
-                    </p>
-                    <p className="text-sm font-black font-mono-num text-[#1877F2] mt-0.5">
-                      {formatOrdinalRank(livePreview.projectedOverall.meritRank, language)}
-                      <span className="text-[11px] font-semibold text-[#65676B]">
-                        {' '}
-                        / {fmtDigits(livePreview.projectedOverall.totalPeers, language)}
-                      </span>
-                    </p>
+                    <div className="rounded-xl bg-white border border-[#E4E6EB] p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Projected Merit Rank', 'নতুন মেধাক্রম')}
+                      </p>
+                      <p className="text-sm font-black font-mono-num text-[#1877F2] mt-0.5">
+                        {livePreview.projectedOverall.meritRank !== null ? (
+                          <>
+                            {formatOrdinalRank(livePreview.projectedOverall.meritRank, language)}
+                            <span className="text-[11px] font-semibold text-[#65676B]">
+                              {' '}
+                              / {fmtDigits(livePreview.projectedOverall.totalPeers, language)}
+                            </span>
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </p>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
             {/* Saved Success Banner */}
             {savedFeedback && (
@@ -1166,34 +1276,58 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
 
             {/* Action Buttons */}
             <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1">
-              <button
-                type="button"
-                onClick={handleResetToSaved}
-                disabled={saving}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                {tx(language, 'Reset to Saved', 'পূর্বের নম্বরে ফিরুন')}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleResetToSaved}
+                  disabled={saving}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {tx(language, 'Reset to Saved', 'পূর্বের নম্বরে ফিরুন')}
+                </button>
+
+                {(savedSubjectMark || livePreview?.hasInput) && (
+                  <button
+                    type="button"
+                    onClick={handleClearMarkInputs}
+                    disabled={saving || !livePreview?.hasInput}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-45 text-[#E41E3F] border border-rose-200 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    {tx(language, 'Clear / Delete Mark (Absent)', 'নম্বর মুছুন (অনুপস্থিত)')}
+                  </button>
+                )}
+              </div>
 
               <button
                 type="submit"
                 disabled={
                   saving ||
-                  !livePreview?.hasInput ||
                   Boolean(livePreview?.errorMessage) ||
-                  !livePreview?.subjectEval
+                  (!livePreview?.isClearingSavedMark &&
+                    (!livePreview?.hasInput || !livePreview?.subjectEval))
                 }
-                className="min-h-[44px] px-5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+                className={`min-h-[44px] px-5 rounded-xl disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer ${
+                  livePreview?.isClearingSavedMark
+                    ? 'bg-[#E41E3F] hover:bg-rose-700'
+                    : 'bg-[#1877F2] hover:bg-[#166FE5]'
+                }`}
               >
                 {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
+                ) : livePreview?.isClearingSavedMark ? (
+                  <X className="w-4 h-4" />
                 ) : (
                   <Save className="w-4 h-4" />
                 )}
                 {saving
-                  ? tx(language, 'Saving Edited Mark...', 'সংরক্ষণ হচ্ছে...')
-                  : tx(language, 'Update / Save Edited Mark', 'সম্পাদিত নম্বর সংরক্ষণ করুন')}
+                  ? livePreview?.isClearingSavedMark
+                    ? tx(language, 'Deleting Mark...', 'নম্বর মুছে ফেলা হচ্ছে...')
+                    : tx(language, 'Saving Edited Mark...', 'সংরক্ষণ হচ্ছে...')
+                  : livePreview?.isClearingSavedMark
+                    ? tx(language, 'Delete Mark & Recalculate', 'নম্বর মুছে ফলাফল হালনাগাদ করুন')
+                    : tx(language, 'Update / Save Edited Mark', 'সম্পাদিত নম্বর সংরক্ষণ করুন')}
               </button>
             </div>
           </div>

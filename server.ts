@@ -10259,8 +10259,13 @@ function buildApiRouter(): express.Router {
             return;
           }
           const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
-          if (rawEntries.length === 0) {
-            res.status(400).json({ error: 'No student marks provided to save.' });
+          const rawClearIds = Array.isArray(payload.clearStudentIds)
+            ? payload.clearStudentIds
+                .map((id) => String(id || '').trim().slice(0, 128))
+                .filter(Boolean)
+            : [];
+          if (rawEntries.length === 0 && rawClearIds.length === 0) {
+            res.status(400).json({ error: 'No student marks provided to save or clear.' });
             return;
           }
 
@@ -10507,6 +10512,15 @@ function buildApiRouter(): express.Router {
             if (subIdx >= 0) existingSubjects[subIdx] = subjectEntry;
             else existingSubjects.push(subjectEntry);
 
+            const prevCleared =
+              existingIdx >= 0 && Array.isArray(dbState.results[existingIdx].clearedSubjectKeys)
+                ? (dbState.results[existingIdx].clearedSubjectKeys as string[]).filter(
+                    (k) =>
+                      String(k || '').trim().toLowerCase() !== resolvedSub.name.trim().toLowerCase() &&
+                      String(k || '').trim().toLowerCase() !== `code:${subjectCode.toLowerCase()}`
+                  )
+                : [];
+
             const summary = evalOverall(existingSubjects);
             const record = {
               id: existingIdx >= 0 ? String(dbState.results[existingIdx].id) : generateId('res'),
@@ -10517,6 +10531,7 @@ function buildApiRouter(): express.Router {
               studentName,
               rollNumber,
               subjects: existingSubjects.slice(0, 15),
+              ...(prevCleared.length > 0 ? { clearedSubjectKeys: prevCleared } : {}),
               totalMarks: summary.totalMarks,
               obtainedTotal: summary.obtainedTotal,
               gpa: summary.gpa,
@@ -10533,8 +10548,123 @@ function buildApiRouter(): express.Router {
             updatedRecords.push(record);
           }
 
+          // Delete/clear subject marks for students marked Absent / Not Attempted (never save as 0)
+          const deletedRecordIds: string[] = [];
+          let clearedCount = 0;
+          const savedStudentIdSet = new Set(
+            rawEntries.map((item) => String((item as Record<string, unknown>)?.studentId || '').trim())
+          );
+          const normClassKeyClear = (v: unknown) =>
+            String(v || '')
+              .trim()
+              .toLowerCase()
+              .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+              .replace(/\s+/g, ' ');
+          const normExamKeyClear = (v: unknown) => {
+            const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+            if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+            if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+            if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+            if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+            return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+          };
+          const extractYearKeyClear = (ex: unknown, sess: unknown) => {
+            const m1 = String(ex || '').match(/\b(20\d{2})\b/);
+            if (m1) return m1[1];
+            const m2 = String(sess || '').match(/\b(20\d{2})\b/);
+            if (m2) return m2[1];
+            return '';
+          };
+          const extractDateKeyClear = (ex: unknown) => {
+            const m = String(ex || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+            return m ? m[1] : '';
+          };
+          const clearCls = normClassKeyClear(requestedClass);
+          const clearEx = normExamKeyClear(examName);
+          const clearYr = extractYearKeyClear(examName, session);
+          const clearDt = clearEx === 'tutorial' ? extractDateKeyClear(examName) : '';
+          const clearSubKey = resolvedSub.name.trim().toLowerCase();
+
+          for (const stuId of rawClearIds.slice(0, 300)) {
+            if (!stuId || savedStudentIdSet.has(stuId)) continue;
+            const matchingIndices: number[] = [];
+            for (let i = 0; i < dbState.results.length; i += 1) {
+              const r = dbState.results[i];
+              if (r.studentId !== stuId) continue;
+              if (normClassKeyClear(r.className) !== clearCls) continue;
+              if (normExamKeyClear(r.examName) !== clearEx) continue;
+              if (clearYr) {
+                const rYr = extractYearKeyClear(r.examName, r.session);
+                if (rYr && rYr !== clearYr) continue;
+              }
+              if (clearEx === 'tutorial' && extractDateKeyClear(r.examName) !== clearDt) continue;
+              matchingIndices.push(i);
+            }
+            if (matchingIndices.length === 0) continue;
+
+            // Remove target subject across all matching result records for this student/exam
+            let touchedStudent = false;
+            const indicesToDelete: number[] = [];
+            for (const idx of matchingIndices) {
+              const existingRec = dbState.results[idx];
+              const existingSubs = Array.isArray(existingRec.subjects)
+                ? (existingRec.subjects as Array<Record<string, unknown>>)
+                : [];
+              const remainingSubs = existingSubs.filter(
+                (s) =>
+                  String(s.subject || '').trim().toLowerCase() !== clearSubKey &&
+                  (!subjectCode || String(s.subjectCode || '').trim() !== subjectCode)
+              );
+              if (remainingSubs.length === existingSubs.length) continue;
+              touchedStudent = true;
+              if (remainingSubs.length === 0) {
+                indicesToDelete.push(idx);
+                const recId = String(existingRec.id || '');
+                if (recId) {
+                  deletedRecordIds.push(recId);
+                  if (Array.isArray(dbState.deletedIds) && !dbState.deletedIds.includes(recId)) {
+                    dbState.deletedIds.push(recId);
+                  }
+                }
+              } else {
+                const summary = evalOverall(remainingSubs);
+                const prevCleared = Array.isArray(existingRec.clearedSubjectKeys)
+                  ? [...(existingRec.clearedSubjectKeys as string[])]
+                  : [];
+                const canonicalClearKey = subjectCode ? `code:${subjectCode.toLowerCase()}` : clearSubKey;
+                if (!prevCleared.includes(canonicalClearKey)) prevCleared.push(canonicalClearKey);
+                if (!prevCleared.includes(clearSubKey)) prevCleared.push(clearSubKey);
+                const updatedRec = {
+                  ...existingRec,
+                  subjects: remainingSubs,
+                  clearedSubjectKeys: prevCleared,
+                  totalMarks: summary.totalMarks,
+                  obtainedTotal: summary.obtainedTotal,
+                  gpa: summary.gpa,
+                  letterGrade: summary.letterGrade,
+                  updatedAt: nowIso,
+                };
+                dbState.results[idx] = updatedRec;
+                updatedRecords.push(updatedRec);
+              }
+            }
+            if (indicesToDelete.length > 0) {
+              for (let j = indicesToDelete.length - 1; j >= 0; j -= 1) {
+                dbState.results.splice(indicesToDelete[j], 1);
+              }
+            }
+            if (touchedStudent) clearedCount += 1;
+          }
+
           saveDb();
-          res.json({ ok: true, updatedCount: updatedRecords.length, records: updatedRecords });
+          res.json({
+            ok: true,
+            updatedCount: updatedRecords.length,
+            clearedCount,
+            deletedIds: deletedRecordIds,
+            records: updatedRecords,
+          });
           return;
         }
 

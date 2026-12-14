@@ -1915,8 +1915,61 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         else store.results.unshift(rec);
         updatedRecords.push(rec);
       }
+
+      const clearStudentIds = Array.isArray(payload.clearStudentIds)
+        ? (payload.clearStudentIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      const savedSet = new Set(entries.map((e) => String(e.studentId || '').trim()));
+      const deletedIds: string[] = [];
+      let clearedCount = 0;
+
+      for (const stuId of clearStudentIds) {
+        if (!stuId || savedSet.has(stuId)) continue;
+        const idx = store.results.findIndex(
+          (r) =>
+            r.studentId === stuId &&
+            norm(r.examName) === norm(examName) &&
+            norm(r.session) === norm(session)
+        );
+        if (idx < 0) continue;
+        const existing = store.results[idx];
+        const prevSubs = Array.isArray(existing.subjects) ? existing.subjects : [];
+        const remainingSubs = prevSubs.filter(
+          (s) =>
+            !(
+              (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
+              norm(s.subject) === norm(subjectName)
+            )
+        );
+        if (remainingSubs.length === prevSubs.length) continue;
+        clearedCount += 1;
+        if (remainingSubs.length === 0) {
+          deletedIds.push(existing.id);
+          store.results.splice(idx, 1);
+        } else {
+          const overall = calculateOverallResult(remainingSubs);
+          const rec: ExamResultRecord = {
+            ...existing,
+            subjects: remainingSubs,
+            totalMarks: overall.totalMarks,
+            obtainedTotal: overall.obtainedTotal,
+            gpa: overall.gpa,
+            letterGrade: overall.letterGrade,
+            updatedAt: now,
+          };
+          store.results[idx] = rec;
+          updatedRecords.push(rec);
+        }
+      }
+
       writeLocalStore(store);
-      return { ok: true, updatedCount: updatedRecords.length, records: updatedRecords } as unknown as T;
+      return {
+        ok: true,
+        updatedCount: updatedRecords.length,
+        clearedCount,
+        deletedIds,
+        records: updatedRecords,
+      } as unknown as T;
     }
 
     if (action === 'updateAdmission') {

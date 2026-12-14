@@ -285,6 +285,7 @@ export interface TabulationPrintCachePayload {
   className: string;
   examName: string;
   year: string;
+  order?: 'roll' | 'merit';
   classTeacherName?: string;
   subjectColumns: TabulationSubjectColumn[];
   rows: Array<{
@@ -349,6 +350,7 @@ export function buildTabulationPrintUrl(params: {
   className: string;
   examName: string;
   year: string;
+  order?: 'roll' | 'merit';
   subjectColumns?: TabulationSubjectColumn[];
   rows: Array<{
     id: string;
@@ -369,6 +371,7 @@ export function buildTabulationPrintUrl(params: {
   settings: SchoolSettings;
   classTeacherName?: string;
 }): string {
+  const resolvedOrder: 'roll' | 'merit' = params.order === 'roll' ? 'roll' : 'merit';
   const safeRids = params.rows
     .map((r) => String(r.id || '').trim())
     .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
@@ -437,6 +440,7 @@ export function buildTabulationPrintUrl(params: {
     className: params.className,
     examName: params.examName,
     year: params.year,
+    order: resolvedOrder,
     classTeacherName: params.classTeacherName || '',
     settings: compactSettingsForPrint(params.settings),
     subjectColumns: compactSubjectColumns,
@@ -461,6 +465,7 @@ export function buildTabulationPrintUrl(params: {
       class: params.className,
       exam: params.examName,
       year: params.year,
+      order: resolvedOrder,
       ...(safeRids.length > 0 ? { rids: safeRids.join(',') } : {}),
     },
     chosenPayload
@@ -759,7 +764,9 @@ export function parsePrintDocRouteFromSearch(search: string): ParsedPrintDocRout
     const copyRaw = (sp.get('copy') || '').trim().toLowerCase();
     const langRaw = (sp.get('lang') || '').trim().toLowerCase();
     const autoRaw = (sp.get('autoprint') || '1').trim().toLowerCase();
-    const orderRaw = (sp.get('order') || 'roll').trim().toLowerCase();
+    const rawOrderParam = (sp.get('order') || '').trim().toLowerCase();
+    const defaultOrder = rawType === 'tabulation' ? 'merit' : 'roll';
+    const orderRaw = rawOrderParam || defaultOrder;
     const genericId = (sp.get('id') || '').trim() || undefined;
     const explicitStudentId = (sp.get('studentId') || '').trim() || undefined;
     const rawRids = (sp.get('rids') || '').trim();

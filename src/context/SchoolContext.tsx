@@ -610,6 +610,7 @@ interface SchoolContextValue {
       grade: string;
       gpa: number;
     }>;
+    clearStudentIds?: string[];
   }) => Promise<number>;
   collectFee: (input: {
     studentId: string;
@@ -7621,7 +7622,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveSubjectMarksBatch: SchoolContextValue['saveSubjectMarksBatch'] = useCallback(
     async (input) => {
-      if (!authUser || input.entries.length === 0) return 0;
+      const clearIds = Array.isArray(input.clearStudentIds)
+        ? Array.from(
+            new Set(input.clearStudentIds.map((id) => String(id || '').trim()).filter(Boolean))
+          )
+        : [];
+      if (!authUser || (input.entries.length === 0 && clearIds.length === 0)) return 0;
       const cleanExam = input.examName.trim().slice(0, 120);
       const session = (input.session || settings.academicSession || '2026').slice(0, 32);
       const official = resolveOfficialSubject(input.subject, input.subjectCode);
@@ -7638,9 +7644,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       results.forEach((r) => updatedMap.set(r.id, r));
 
       const recordsToPersist: Array<{ record: ExamResultRecord; isUpdate: boolean }> = [];
+      const deletedRecordIds: string[] = [];
+      const savedStudentIdSet = new Set<string>();
       const nowIso = new Date().toISOString();
 
       for (const entry of input.entries) {
+        savedStudentIdSet.add(entry.studentId);
         // Match any existing record(s) for this student in the same normalized (class, exam, year) bucket
         const matchingRecords = results.filter(
           (r) =>
@@ -7673,6 +7682,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (sIdx >= 0) baseSubjects[sIdx] = subjectMark;
         else baseSubjects.push(subjectMark);
 
+        const remainingClearedKeys = (existing?.clearedSubjectKeys || []).filter(
+          (k) => String(k || '').trim().toLowerCase() !== targetSubjectKey
+        );
         const summary = calculateOverallResult(baseSubjects, markSystem.gradeScale);
         const id = existing?.id || generateSafeId('res');
         const nextRec: ExamResultRecord = {
@@ -7684,6 +7696,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentName: entry.studentName,
           rollNumber: entry.rollNumber,
           subjects: baseSubjects.slice(0, 15),
+          ...(remainingClearedKeys.length > 0 ? { clearedSubjectKeys: remainingClearedKeys } : {}),
           totalMarks: summary.totalMarks,
           obtainedTotal: summary.obtainedTotal,
           gpa: summary.gpa,
@@ -7697,15 +7710,66 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         recordsToPersist.push({ record: nextRec, isUpdate: Boolean(existing) });
       }
 
+      // Remove/clear subject marks for students marked Absent / Not Attempted (never save as 0)
+      let optimisticClearedCount = 0;
+      for (const stuId of clearIds) {
+        if (savedStudentIdSet.has(stuId)) continue;
+        const matchingRecords = results.filter(
+          (r) => r.studentId === stuId && isSameExamBucket(r, targetBucket, session)
+        );
+        if (matchingRecords.length === 0) continue;
+        const mergedSubjects = mergeSubjectMarksList(
+          matchingRecords.map((m) => m.subjects || []),
+          markSystem.gradeScale
+        );
+        const remainingSubjects = mergedSubjects.filter(
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetSubjectKey
+        );
+        if (remainingSubjects.length === mergedSubjects.length) continue;
+
+        optimisticClearedCount += 1;
+        if (remainingSubjects.length === 0) {
+          for (const rec of matchingRecords) {
+            updatedMap.delete(rec.id);
+            deletedRecordIds.push(rec.id);
+          }
+        } else {
+          const primaryRec = matchingRecords[0];
+          for (let i = 1; i < matchingRecords.length; i += 1) {
+            updatedMap.delete(matchingRecords[i].id);
+            deletedRecordIds.push(matchingRecords[i].id);
+          }
+          const summary = calculateOverallResult(remainingSubjects, markSystem.gradeScale);
+          const nextClearedKeys = Array.from(
+            new Set([...(primaryRec.clearedSubjectKeys || []), targetSubjectKey])
+          );
+          const nextRec: ExamResultRecord = {
+            ...primaryRec,
+            subjects: remainingSubjects.slice(0, 15),
+            clearedSubjectKeys: nextClearedKeys,
+            totalMarks: summary.totalMarks,
+            obtainedTotal: summary.obtainedTotal,
+            gpa: summary.gpa,
+            letterGrade: summary.letterGrade,
+            updatedAt: nowIso,
+          };
+          updatedMap.set(primaryRec.id, nextRec);
+          recordsToPersist.push({ record: nextRec, isUpdate: true });
+        }
+      }
+
       const optimisticList = Array.from(updatedMap.values());
 
-      const notifyBatchMarksSaved = (savedCount: number) => {
+      const notifyBatchMarksSaved = (savedCount: number, clearedCount: number) => {
         const actorName = (currentProfile?.fullName || authUser.displayName || 'Teacher').slice(0, 100);
+        const summaryParts: string[] = [];
+        if (savedCount > 0) summaryParts.push(`saved marks for ${savedCount} student(s)`);
+        if (clearedCount > 0) summaryParts.push(`cleared/removed ${clearedCount} absent mark(s)`);
         // Notify Admin, Headteacher & Teachers internally; NEVER notify Students/Guardians
         // until the Headteacher explicitly publishes/schedules the exam result.
         triggerNotification({
-          title: `Mark Entry Saved (Pending Publication): Class ${input.className} — ${official.name}`,
-          message: `${actorName} saved ${subjectCode} - ${official.name} marks for ${savedCount} student(s) in Class ${input.className} (${cleanExam}, ${session}). Results remain hidden from Students & Guardians until published by the Headteacher.`,
+          title: `Mark Entry Updated (Pending Publication): Class ${input.className} — ${official.name}`,
+          message: `${actorName} ${summaryParts.join(' and ')} in ${subjectCode} - ${official.name} for Class ${input.className} (${cleanExam}, ${session}).`,
           type: 'result',
           targetRoles: ['headteacher', 'admin', 'teacher'],
           actionTab: 'results',
@@ -7715,13 +7779,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
 
       if (isMobileMode) {
-        // Immediately reflect saved marks in shared React state + unified localStorage/IndexedDB cache
+        // Immediately reflect saved/cleared marks in shared React state + unified localStorage/IndexedDB cache
+        if (deletedRecordIds.length > 0) {
+          void recordExplicitDeletionLocally(deletedRecordIds);
+        }
         setResults(optimisticList);
         await persistResultsLocally(optimisticList);
 
         const res = await runSchoolActionApi<{
           ok: boolean;
           updatedCount: number;
+          clearedCount?: number;
+          deletedIds?: string[];
           records?: ExamResultRecord[];
         }>('saveSubjectMarksBatch', {
           examName: cleanExam,
@@ -7735,12 +7804,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           oralFull: input.oralFull,
           practicalFull: input.practicalFull,
           entries: input.entries,
+          ...(clearIds.length > 0 ? { clearStudentIds: clearIds } : {}),
         });
 
-        const mergedAfterServer =
-          Array.isArray(res.records) && res.records.length > 0
-            ? mergeExamResultLists(res.records, optimisticList, markSystem.gradeScale)
-            : optimisticList;
+        const serverDeletedIds = Array.isArray(res.deletedIds) ? res.deletedIds : [];
+        const allDeletedIds = Array.from(new Set([...deletedRecordIds, ...serverDeletedIds]));
+        if (allDeletedIds.length > 0) {
+          void recordExplicitDeletionLocally(allDeletedIds);
+        }
+
+        const postServerMap = new Map<string, ExamResultRecord>();
+        optimisticList.forEach((r) => {
+          if (!allDeletedIds.includes(r.id)) postServerMap.set(r.id, r);
+        });
+        if (Array.isArray(res.records)) {
+          res.records.forEach((r) => {
+            if (r?.id && !allDeletedIds.includes(r.id)) {
+              postServerMap.set(r.id, r);
+            }
+          });
+        }
+        const mergedAfterServer = Array.from(postServerMap.values());
         setResults(mergedAfterServer);
         await persistResultsLocally(mergedAfterServer);
 
@@ -7759,24 +7843,41 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           // Local state + storage already committed
         }
-        const savedCount = res.updatedCount || input.entries.length;
-        notifyBatchMarksSaved(savedCount);
-        pushToast(
-          'success',
-          `Saved successfully! ${subjectCode} - ${official.name} marks saved for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}.`
-        );
-        return savedCount;
+        const savedCount = input.entries.length;
+        const clearedCount = res.clearedCount ?? optimisticClearedCount;
+        notifyBatchMarksSaved(savedCount, clearedCount);
+        const toastMsg =
+          savedCount > 0 && clearedCount > 0
+            ? `Updated! Saved ${savedCount} and cleared ${clearedCount} mark(s) in ${subjectCode} - ${official.name}.`
+            : clearedCount > 0
+              ? `Cleared ${clearedCount} absent/unattempted mark${clearedCount > 1 ? 's' : ''} in ${subjectCode} - ${official.name}. Totals & GPA recalculated.`
+              : `Saved successfully! ${subjectCode} - ${official.name} marks saved for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}.`;
+        pushToast('success', toastMsg);
+        return savedCount + clearedCount;
       }
 
       // Firestore mode: update local state + cache immediately, then persist every student transcript
+      if (deletedRecordIds.length > 0) {
+        void recordExplicitDeletionLocally(deletedRecordIds);
+      }
       setResults(optimisticList);
       await persistResultsLocally(optimisticList);
+
+      for (const delId of deletedRecordIds) {
+        try {
+          await deleteDoc(doc(db, 'results', delId));
+          await deleteDoc(doc(db, 'marksheetSnapshots', delId)).catch(() => {});
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `results/${delId}`);
+        }
+      }
 
       for (const { record, isUpdate } of recordsToPersist) {
         try {
           if (isUpdate) {
             await updateDoc(doc(db, 'results', record.id), {
               subjects: record.subjects,
+              clearedSubjectKeys: record.clearedSubjectKeys || [],
               totalMarks: record.totalMarks,
               obtainedTotal: record.obtainedTotal,
               gpa: record.gpa,
@@ -7793,6 +7894,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               studentName: record.studentName,
               rollNumber: record.rollNumber,
               subjects: record.subjects,
+              clearedSubjectKeys: record.clearedSubjectKeys || [],
               totalMarks: record.totalMarks,
               obtainedTotal: record.obtainedTotal,
               gpa: record.gpa,
@@ -7885,12 +7987,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // Non-blocking snapshot sync
         }
       }
-      notifyBatchMarksSaved(recordsToPersist.length);
-      pushToast(
-        'success',
-        `Saved ${subjectCode} - ${official.name} marks for ${recordsToPersist.length} student${recordsToPersist.length > 1 ? 's' : ''} in Class ${input.className}`
-      );
-      return recordsToPersist.length;
+      const savedCount = input.entries.length;
+      const clearedCount = optimisticClearedCount;
+      notifyBatchMarksSaved(savedCount, clearedCount);
+      const toastMsg =
+        savedCount > 0 && clearedCount > 0
+          ? `Updated! Saved ${savedCount} and cleared ${clearedCount} mark(s) in ${subjectCode} - ${official.name}.`
+          : clearedCount > 0
+            ? `Cleared ${clearedCount} absent/unattempted mark${clearedCount > 1 ? 's' : ''} in ${subjectCode} - ${official.name}. Totals & GPA recalculated.`
+            : `Saved ${subjectCode} - ${official.name} marks for ${savedCount} student${savedCount > 1 ? 's' : ''} in Class ${input.className}`;
+      pushToast('success', toastMsg);
+      return savedCount + clearedCount;
     },
     [
       authUser,

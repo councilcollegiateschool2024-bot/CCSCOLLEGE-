@@ -1164,6 +1164,15 @@ async function captureElementInOffscreenA4(
       badge.style.paddingBottom = '6px';
     });
 
+  // Ensure table cells and headers inside tabulation/report pages never clip text during html2canvas capture
+  if (clonedEl.getAttribute('data-tabulation-page') === 'true') {
+    clonedEl
+      .querySelectorAll<HTMLElement>('table, thead, tbody, tr, th, td')
+      .forEach((cell) => {
+        cell.style.overflow = 'visible';
+      });
+  }
+
   offscreenHost.appendChild(clonedEl);
   document.body.appendChild(offscreenHost);
 
@@ -1177,7 +1186,24 @@ async function captureElementInOffscreenA4(
     // 3. Wait for browser layout & DOM paint before capturing so canvases are NEVER blank white
     await waitForDomPaint(settleMs);
 
-    // 4. Render with strict CORS-safe html2canvas options + Tailwind v4 CSS sanitizer on clone
+    // 4. Expand capture host width if a wide table exceeds targetWidth so right-side columns (Grand Total, GPA, Grade) never clip
+    const measuredScrollWidth = Math.max(
+      targetWidth,
+      Math.ceil(offscreenHost.scrollWidth),
+      Math.ceil(clonedEl.scrollWidth)
+    );
+    if (measuredScrollWidth > targetWidth) {
+      offscreenHost.style.width = `${measuredScrollWidth}px`;
+      offscreenHost.style.minWidth = `${measuredScrollWidth}px`;
+      offscreenHost.style.maxWidth = `${measuredScrollWidth}px`;
+      await waitForDomPaint(80);
+    }
+
+    // 5. Render with strict CORS-safe html2canvas options + Tailwind v4 CSS sanitizer on clone
+    const renderWidth = Math.max(
+      measuredScrollWidth,
+      Math.ceil(offscreenHost.getBoundingClientRect().width)
+    );
     const renderHeight = Math.max(
       Math.ceil(offscreenHost.getBoundingClientRect().height),
       offscreenHost.scrollHeight,
@@ -1190,9 +1216,9 @@ async function captureElementInOffscreenA4(
       logging: false,
       scale,
       backgroundColor: '#ffffff',
-      width: targetWidth,
+      width: renderWidth,
       height: renderHeight,
-      windowWidth: targetWidth,
+      windowWidth: renderWidth,
       windowHeight: renderHeight,
       scrollX: 0,
       scrollY: 0,

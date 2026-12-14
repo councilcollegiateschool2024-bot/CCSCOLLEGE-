@@ -818,6 +818,7 @@ export interface ExamResultRecord {
   studentName: string;
   rollNumber: string;
   subjects: SubjectMark[];
+  clearedSubjectKeys?: string[];
   totalMarks: number;
   obtainedTotal: number;
   gpa: number;

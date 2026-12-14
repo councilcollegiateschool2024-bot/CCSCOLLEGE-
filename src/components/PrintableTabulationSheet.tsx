@@ -50,6 +50,8 @@ interface SubjectSubColumnDef {
 }
 
 interface ResolvedGroupedSubjectColumn extends TabulationSubjectColumn {
+  displayName: string;
+  sourceKeys: string[];
   hasBreakdown: boolean;
   subColumns: SubjectSubColumnDef[];
   activeComponentCount: number;
@@ -67,6 +69,104 @@ export function formatEnglishOrdinal(rank: number): string {
   return `${n}th`;
 }
 
+function isReligionSubjectColumn(col: {
+  name?: string;
+  code?: string;
+  isReligion?: boolean;
+}): boolean {
+  if (col.isReligion) return true;
+  const nameLower = String(col.name || '').trim().toLowerCase();
+  const code = String(col.code || '').trim();
+  return (
+    code === '111' ||
+    code === '112' ||
+    code === '113' ||
+    code === '114' ||
+    nameLower.includes('islam') ||
+    nameLower.includes('hindu') ||
+    nameLower.includes('christian') ||
+    nameLower.includes('buddhist') ||
+    nameLower.includes('religion') ||
+    nameLower.includes('moral education')
+  );
+}
+
+function formatCompactTabulationHeader(name: string, isReligion?: boolean): string {
+  if (isReligion) return 'Religion';
+  const clean = String(name || '').trim();
+  const lower = clean.toLowerCase();
+  if (
+    lower === 'bangladesh and global studies' ||
+    lower === 'bangladesh & global studies' ||
+    lower.includes('bangladesh and global') ||
+    lower.includes('bangladesh & global')
+  ) {
+    return 'BGS';
+  }
+  if (
+    lower.includes('islam') ||
+    lower.includes('hindu') ||
+    lower.includes('religion') ||
+    lower.includes('moral education')
+  ) {
+    return 'Religion';
+  }
+  if (lower.includes('information and communication') || lower === 'ict') {
+    return 'ICT';
+  }
+  return clean;
+}
+
+/**
+ * Combines separate religion subjects (e.g. Islam and Moral Education + Hindu Religion)
+ * into a single Religion column so each student's respective religion mark displays in one slot.
+ */
+function mergeReligionColumns(
+  cols: TabulationSubjectColumn[]
+): Array<TabulationSubjectColumn & { sourceKeys: string[]; displayName: string }> {
+  const result: Array<TabulationSubjectColumn & { sourceKeys: string[]; displayName: string }> = [];
+  let combinedReligionCol:
+    | (TabulationSubjectColumn & { sourceKeys: string[]; displayName: string })
+    | null = null;
+
+  for (const col of cols) {
+    if (isReligionSubjectColumn(col)) {
+      if (!combinedReligionCol) {
+        combinedReligionCol = {
+          ...col,
+          key: '__combined_religion__',
+          name: 'Religion',
+          displayName: 'Religion',
+          isReligion: true,
+          sourceKeys: [col.key],
+        };
+        result.push(combinedReligionCol);
+      } else {
+        if (!combinedReligionCol.sourceKeys.includes(col.key)) {
+          combinedReligionCol.sourceKeys.push(col.key);
+        }
+        if ((Number(col.writtenFull) || 0) > (Number(combinedReligionCol.writtenFull) || 0)) {
+          combinedReligionCol.writtenFull = col.writtenFull;
+        }
+        if ((Number(col.oralFull) || 0) > (Number(combinedReligionCol.oralFull) || 0)) {
+          combinedReligionCol.oralFull = col.oralFull;
+        }
+        if ((Number(col.practicalFull) || 0) > (Number(combinedReligionCol.practicalFull) || 0)) {
+          combinedReligionCol.practicalFull = col.practicalFull;
+        }
+      }
+    } else {
+      result.push({
+        ...col,
+        displayName: formatCompactTabulationHeader(col.name, false),
+        sourceKeys: [col.key],
+      });
+    }
+  }
+
+  return result;
+}
+
 /**
  * Resolves dynamic subject columns strictly from each subject's configured mark distribution:
  * - If a subject has 2+ active mark divisions (e.g. Written + Oral, Written + Practical, or
@@ -74,7 +174,9 @@ export function formatEnglishOrdinal(rank: number): string {
  * - If a subject has NO mark divisions (single combined mark only — 0 or 1 active component),
  *   render ONLY a single standard column directly under the subject name (no sub-columns).
  */
-function buildSubjectSubColumns(col: TabulationSubjectColumn): ResolvedGroupedSubjectColumn {
+function buildSubjectSubColumns(
+  col: TabulationSubjectColumn & { sourceKeys: string[]; displayName: string }
+): ResolvedGroupedSubjectColumn {
   const wFull = Math.max(0, Number(col.writtenFull) || 0);
   const oFull = Math.max(0, Number(col.oralFull) || 0);
   const pFull = Math.max(0, Number(col.practicalFull) || 0);
@@ -178,6 +280,29 @@ function resolveTabulationCellText(
  */
 export const compareTabulationMeritDesc = compareMeritRanking;
 
+function parseNumericRoll(roll?: string | number | null): number {
+  const clean = String(roll ?? '').trim();
+  if (!clean) return Number.MAX_SAFE_INTEGER;
+  const match = clean.match(/\d+/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const num = Number(match[0]);
+  return Number.isFinite(num) ? num : Number.MAX_SAFE_INTEGER;
+}
+
+export function compareTabulationRollAsc(a: TabulationRowData, b: TabulationRowData): number {
+  const numA = parseNumericRoll(a.rollNumber);
+  const numB = parseNumericRoll(b.rollNumber);
+  if (numA !== numB) return numA - numB;
+  const strCmp = String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''), 'en', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (strCmp !== 0) return strCmp;
+  return String(a.studentName || '').localeCompare(String(b.studentName || ''), 'en', {
+    sensitivity: 'base',
+  });
+}
+
 export function sortTabulationRowsDescending<T extends TabulationRowData>(
   rows: T[]
 ): Array<RankedTabulationRow<T>> {
@@ -279,6 +404,7 @@ export interface PrintableTabulationSheetProps {
   classTeacherName?: string;
   classTeacherSignature?: string;
   headteacherSignature?: string;
+  sortMode?: 'roll' | 'merit';
   paginateForPrint?: boolean;
   rowsPerPage?: number;
   onOpenStudentProfile?: (studentId: string) => void;
@@ -300,12 +426,17 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   classTeacherName = '',
   classTeacherSignature = '',
   headteacherSignature = '',
+  sortMode = 'merit',
   paginateForPrint = false,
   rowsPerPage = TABULATION_ROWS_PER_PAGE,
   onOpenStudentProfile,
   onViewMarksheet,
 }) => {
-  const rankedRows = useMemo(() => sortTabulationRowsDescending(rows), [rows]);
+  const meritRankedRows = useMemo(() => sortTabulationRowsDescending(rows), [rows]);
+  const rankedRows = useMemo(
+    () => (sortMode === 'roll' ? [...meritRankedRows].sort(compareTabulationRollAsc) : meritRankedRows),
+    [meritRankedRows, sortMode]
+  );
 
   const resolvedColumns = useMemo<ResolvedGroupedSubjectColumn[]>(() => {
     let baseCols: TabulationSubjectColumn[];
@@ -374,7 +505,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       baseCols = getTabulationSubjectColumnsForClass(classNameLabel, undefined, rankedRows);
     }
 
-    return baseCols.map(buildSubjectSubColumns);
+    return mergeReligionColumns(baseCols).map(buildSubjectSubColumns);
   }, [classNameLabel, rankedRows, subjectColumns]);
 
   const hasAnyBreakdown = useMemo(
@@ -391,10 +522,10 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   const totalPages = Math.max(1, Math.ceil(rankedRows.length / perPage));
   const [activePageIndex, setActivePageIndex] = useState(0);
 
-  // Reset to Page 1 whenever class, exam, session, or list size changes
+  // Reset to Page 1 whenever class, exam, session, mode, or list size changes
   useEffect(() => {
     setActivePageIndex(0);
-  }, [classNameLabel, examName, session, rankedRows.length]);
+  }, [classNameLabel, examName, session, rankedRows.length, sortMode]);
 
   const safeActivePageIndex = Math.min(activePageIndex, totalPages - 1);
 
@@ -440,6 +571,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   const endNum = Math.min(totalStudents, (safeActivePageIndex + 1) * perPage);
   const isDenseLayout = totalSubColCount >= 16;
   const headerRowSpan = hasAnyBreakdown ? 2 : 1;
+  const showMeritColumn = sortMode !== 'roll';
 
   const renderPaginationBar = () => {
     if (paginateForPrint || totalPages <= 1) return null;
@@ -501,111 +633,109 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
         <section
           key={`tabulation-page-${pageIndex + 1}`}
           data-tabulation-page="true"
-          className={`tabulation-print-page bg-white text-[#0f172a] border border-slate-300 shadow-sm print:border-none print:shadow-none flex flex-col justify-between ${
+          className={`tabulation-print-page bg-white text-[#0f172a] border border-[#cbd5e1] shadow-sm print:border-none print:shadow-none flex flex-col justify-between overflow-visible ${
             paginateForPrint
-              ? 'w-[1122px] min-w-[1122px] max-w-[1122px] h-[794px] min-h-[794px] px-4 py-4'
+              ? 'w-[1122px] min-w-[1122px] max-w-[1122px] min-h-[794px] h-auto px-4 py-4'
               : isDenseLayout
-                ? 'w-full min-w-[1120px] px-3 sm:px-4 py-4 rounded-xl'
-                : 'w-full min-w-[920px] px-4 py-4 rounded-xl'
+                ? 'w-full min-w-[1060px] px-3 sm:px-4 py-4 rounded-xl'
+                : 'w-full min-w-[900px] px-4 py-4 rounded-xl'
           }`}
         >
-          <div>
+          <div className="overflow-visible">
             {/* Top Institutional Header (Included on Every A4 Landscape Page) */}
-            <div className="border-b-2 border-[#0f172a] pb-2 mb-2">
-              <div className="flex items-center justify-between text-[10.5px] font-bold text-[#1e293b] mb-0.5 font-mono-num">
+            <div className="border-b-2 border-[#0f172a] pb-2.5 mb-2.5 overflow-visible">
+              <div className="flex items-center justify-between text-[11px] font-bold text-[#1e293b] mb-1 font-mono-num leading-[1.25]">
                 <span>School Code: {resolvedSchoolCode}</span>
-                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-extrabold text-[#0f172a]">
+                <span className="inline-block px-2.5 py-0.5 rounded bg-[#f1f5f9] border border-[#cbd5e1] text-[10px] font-extrabold text-[#0f172a] leading-[1.25]">
                   Page {pageIndex + 1} of {totalPages}
                 </span>
                 <span>EMIS Code: {resolvedEmisCode}</span>
               </div>
 
-              <div className="flex items-center justify-center gap-2.5 text-center">
+              <div className="flex items-center justify-center gap-3 text-center">
                 <img
                   src={resolvedLogo}
                   alt="School Logo"
-                  className="w-10 h-10 rounded-full object-cover border border-slate-300 shrink-0 bg-white"
+                  className="w-11 h-11 rounded-full object-cover border border-[#cbd5e1] shrink-0 bg-white"
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
                   }}
                 />
                 <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#0f172a] leading-tight uppercase">
+                  <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#0f172a] leading-[1.25] uppercase">
                     {resolvedSchoolName}
                   </h2>
-                  <p className="text-[11px] font-semibold text-[#334155] mt-0.5">
+                  <p className="text-[11px] font-semibold text-[#334155] leading-[1.25] mt-0.5">
                     {resolvedAddress} | ESTD-{resolvedEstd}
                   </p>
-                  <div className="mt-1 inline-flex items-center gap-2 px-2.5 py-0.5 rounded bg-[#0f172a] text-white text-[9.5px] font-extrabold tracking-wider uppercase">
-                    Tabulation Sheet (Merit Order)
+                  <div className="mt-1.5 inline-block px-3 py-1 rounded-md bg-[#f8fafc] text-[#0f172a] border border-[#94a3b8] text-[10px] font-extrabold tracking-wider uppercase leading-[1.25]">
+                    {sortMode === 'roll'
+                      ? 'TABULATION SHEET - 1 (ROLL ORDER)'
+                      : 'TABULATION SHEET - 2 (MERIT ORDER)'}
                   </div>
                 </div>
               </div>
 
               {/* Exam Metadata & Summary Strip */}
-              <div className="mt-1.5 pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="mt-2 pt-2 border-t border-[#cbd5e1] flex flex-wrap items-center justify-between gap-2 text-[11px] leading-[1.25]">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 font-semibold text-[#0f172a]">
                   <span>
-                    <span className="text-slate-500 font-medium">Class:</span>{' '}
+                    <span className="text-[#64748b] font-medium">Class:</span>{' '}
                     <strong>{classNameLabel}</strong>
                   </span>
                   <span>
-                    <span className="text-slate-500 font-medium">Exam:</span>{' '}
+                    <span className="text-[#64748b] font-medium">Exam:</span>{' '}
                     <strong>{examName}</strong>
                   </span>
                   <span>
-                    <span className="text-slate-500 font-medium">Session:</span>{' '}
+                    <span className="text-[#64748b] font-medium">Session:</span>{' '}
                     <strong className="font-mono-num">{session}</strong>
                   </span>
                   <span>
-                    <span className="text-slate-500 font-medium">Subjects:</span>{' '}
+                    <span className="text-[#64748b] font-medium">Subjects:</span>{' '}
                     <strong className="font-mono-num">{resolvedColumns.length}</strong>
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold font-mono-num">
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold font-mono-num leading-[1.25]">
+                  <span className="inline-block px-2 py-0.5 rounded bg-[#f1f5f9] text-[#1e293b] border border-[#cbd5e1] leading-[1.25]">
                     Students: {totalStudents}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  <span className="inline-block px-2 py-0.5 rounded bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0] leading-[1.25]">
                     Pass: {passedCount}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                  <span className="inline-block px-2 py-0.5 rounded bg-[#fff1f2] text-[#be123c] border border-[#fecdd3] leading-[1.25]">
                     Fail: {failedCount}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                  <span className="inline-block px-2 py-0.5 rounded bg-[#fffbeb] text-[#92400e] border border-[#fde68a] leading-[1.25]">
                     Highest: {highestTotal}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Full Class-Specific Dynamic Subject Tabulation Table (10 Students Per Page) */}
-            <table className="w-full table-fixed border-collapse border border-slate-500 text-[#0f172a]">
+            {/* Full Class-Specific Dynamic Subject Tabulation Table (table-auto, 10 Students Per Page) */}
+            <table className="w-full table-auto border-collapse border border-[#cbd5e1] text-[#0f172a] overflow-visible">
               <thead>
                 {/* Row 1: Top Headers (Split subjects span their active sub-columns; single-mark subjects occupy 1 standard column) */}
-                <tr className="bg-slate-100 text-[#0f172a]">
+                <tr className="bg-[#f1f5f9] text-[#0f172a]">
+                  {showMeritColumn && (
+                    <th
+                      rowSpan={headerRowSpan}
+                      className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[44px]"
+                    >
+                      Merit
+                    </th>
+                  )}
                   <th
                     rowSpan={headerRowSpan}
-                    className={`border border-slate-400 border-r-slate-500 px-1 py-1.5 text-center font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[9px] w-[40px]' : 'text-[10px] w-[46px]'
-                    }`}
-                  >
-                    Merit
-                  </th>
-                  <th
-                    rowSpan={headerRowSpan}
-                    className={`border border-slate-400 border-r-slate-500 px-0.5 py-1.5 text-center font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[9px] w-[32px]' : 'text-[10px] w-[36px]'
-                    }`}
+                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[36px]"
                   >
                     Roll
                   </th>
                   <th
                     rowSpan={headerRowSpan}
-                    className={`border border-slate-400 border-r-slate-500 px-1.5 py-1.5 text-left font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[9.5px] w-[124px]' : 'text-[10px] w-[144px]'
-                    }`}
+                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-2 py-2 text-left font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[136px]"
                   >
                     Student Name
                   </th>
@@ -614,58 +744,42 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       <th
                         key={col.key}
                         colSpan={col.subColumns.length}
-                        className={`border border-slate-400 border-r-slate-500 px-0.5 py-1 text-center font-extrabold align-middle break-words ${
-                          isDenseLayout
-                            ? 'text-[8.5px] leading-[1.1]'
-                            : 'text-[9.5px] leading-[1.15]'
-                        }`}
+                        className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-1.5 text-center font-extrabold text-[9.5px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle"
                       >
-                        {col.name}
+                        {col.displayName}
                       </th>
                     ) : (
                       <th
                         key={col.key}
                         rowSpan={headerRowSpan}
-                        className={`border border-slate-400 border-r-slate-500 px-1 py-1.5 text-center font-extrabold align-middle break-words ${
-                          isDenseLayout
-                            ? 'text-[8.5px] leading-[1.15]'
-                            : 'text-[9.5px] leading-[1.15]'
-                        } ${
-                          totalSubColCount >= 12 && col.name.length >= 18 ? 'w-[74px]' : ''
-                        }`}
+                        className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[9.5px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[52px]"
                       >
-                        {col.name}
+                        {col.displayName}
                       </th>
                     )
                   )}
                   <th
                     rowSpan={headerRowSpan}
-                    className={`border border-slate-400 border-r-slate-500 px-0.5 py-1.5 text-center font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[8.5px] w-[48px]' : 'text-[9.5px] w-[56px]'
-                    }`}
+                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[54px]"
                   >
                     Grand Total
                   </th>
                   <th
                     rowSpan={headerRowSpan}
-                    className={`border border-slate-400 px-0.5 py-1.5 text-center font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[8.5px] w-[36px]' : 'text-[9.5px] w-[42px]'
-                    }`}
+                    className="border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[40px]"
                   >
                     GPA
                   </th>
                   <th
                     rowSpan={headerRowSpan}
-                    className={`border border-slate-400 px-0.5 py-1.5 text-center font-extrabold leading-tight ${
-                      isDenseLayout ? 'text-[8.5px] w-[36px]' : 'text-[9.5px] w-[42px]'
-                    }`}
+                    className="border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[42px]"
                   >
                     Grade
                   </th>
                   {onViewMarksheet && !paginateForPrint && (
                     <th
                       rowSpan={headerRowSpan}
-                      className="no-print border border-slate-400 px-1 py-1.5 text-center font-extrabold text-[9.5px] leading-tight w-[48px]"
+                      className="no-print border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal overflow-visible align-middle min-w-[48px]"
                     >
                       View
                     </th>
@@ -674,7 +788,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
                 {/* Row 2: Rendered ONLY when at least one subject has configured mark divisions (Wr / Oral / Prac / Tot) */}
                 {hasAnyBreakdown && (
-                  <tr className="bg-slate-50 text-[#1e293b]">
+                  <tr className="bg-[#f8fafc] text-[#1e293b]">
                     {resolvedColumns
                       .filter((col) => col.hasBreakdown)
                       .map((col) =>
@@ -684,13 +798,13 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           return (
                             <th
                               key={`${col.key}-${subCol.key}`}
-                              className={`border border-slate-400 px-0.5 py-0.5 text-center leading-none whitespace-nowrap ${
-                                isLastInGroup ? 'border-r-slate-500' : ''
+                              className={`border border-[#cbd5e1] px-1 py-1 text-center text-[9px] leading-[1.25] whitespace-nowrap overflow-visible align-middle min-w-[30px] ${
+                                isLastInGroup ? 'border-r-[#94a3b8]' : ''
                               } ${
                                 isTotalCol
-                                  ? 'bg-slate-200/75 font-extrabold text-[#0f172a]'
-                                  : 'font-bold text-slate-600'
-                              } ${isDenseLayout ? 'text-[7.5px]' : 'text-[8.5px]'}`}
+                                  ? 'bg-[#e2e8f0] font-extrabold text-[#0f172a]'
+                                  : 'font-bold text-[#475569]'
+                              }`}
                             >
                               {subCol.label}
                             </th>
@@ -702,63 +816,67 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
               </thead>
 
               <tbody>
-                {pageRows.map((row) => {
+                {pageRows.map((row, rowIdx) => {
                   // Index this student's attempted subject marks by canonical subject key
                   const markByColKey = new Map<string, SubjectMark>();
+                  let religionMarkFallback: SubjectMark | undefined;
                   for (const sub of row.subjects || []) {
                     if (!isAttemptedSubjectMark(sub)) continue;
                     const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
                     if (key) markByColKey.set(key, sub);
+                    if (
+                      !religionMarkFallback &&
+                      isReligionSubjectColumn({
+                        name: sub.subject,
+                        code: sub.subjectCode,
+                      })
+                    ) {
+                      religionMarkFallback = sub;
+                    }
                   }
 
                   const meritLabel =
                     row.meritPosition !== null ? formatEnglishOrdinal(row.meritPosition) : '';
                   const meritBadgeClass =
                     row.meritPosition === 1
-                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      ? 'bg-[#fef3c7] text-[#78350f] border-[#fcd34d]'
                       : row.meritPosition === 2
-                        ? 'bg-slate-200 text-slate-900 border-slate-300'
+                        ? 'bg-[#e2e8f0] text-[#0f172a] border-[#cbd5e1]'
                         : row.meritPosition === 3
-                          ? 'bg-orange-100 text-orange-900 border-orange-300'
-                          : 'bg-blue-50 text-[#1877F2] border-blue-200';
+                          ? 'bg-[#ffedd5] text-[#9a3412] border-[#fdba74]'
+                          : 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]';
+
+                  const rowBgClass = rowIdx % 2 === 1 ? 'bg-[#f8fafc]' : 'bg-white';
 
                   return (
                     <tr
                       key={row.id || `${row.studentId}-${row.rollNumber}`}
-                      className="even:bg-slate-50/60 hover:bg-blue-50/40"
+                      className={`${rowBgClass} hover:bg-[#eff6ff]`}
                     >
-                      <td className="border border-slate-300 border-r-slate-500 px-0.5 py-1.5 text-center font-mono-num font-extrabold whitespace-nowrap">
-                        {meritLabel ? (
-                          <span
-                            className={`inline-block px-1 py-0.5 rounded border font-extrabold leading-none ${
-                              isDenseLayout ? 'text-[9px]' : 'text-[10px]'
-                            } ${meritBadgeClass}`}
-                          >
-                            {meritLabel}
-                          </span>
-                        ) : (
-                          ''
-                        )}
-                      </td>
+                      {showMeritColumn && (
+                        <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-extrabold whitespace-nowrap leading-[1.25] align-middle">
+                          {meritLabel ? (
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded border font-extrabold text-[9.5px] leading-[1.25] ${meritBadgeClass}`}
+                            >
+                              {meritLabel}
+                            </span>
+                          ) : (
+                            ''
+                          )}
+                        </td>
+                      )}
 
-                      <td
-                        className={`border border-slate-300 border-r-slate-500 px-0.5 py-1.5 text-center font-mono-num font-bold whitespace-nowrap ${
-                          isDenseLayout ? 'text-[9.5px]' : 'text-[10.5px]'
-                        }`}
-                      >
+                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-bold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
                         {row.rollNumber}
                       </td>
 
-                      <td
-                        className={`border border-slate-300 border-r-slate-500 px-1.5 py-1.5 font-bold leading-tight text-[#0f172a] break-words ${
-                          isDenseLayout ? 'text-[9.5px]' : 'text-[10.5px]'
-                        }`}
-                      >
+                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-2 py-1.5 font-bold text-[10.5px] leading-[1.25] text-[#0f172a] whitespace-normal break-words align-middle">
                         {onOpenStudentProfile && !paginateForPrint ? (
                           <button
                             type="button"
                             onClick={() => onOpenStudentProfile(row.studentId)}
-                            className="text-left font-bold text-[#0f172a] hover:text-[#1877F2] hover:underline cursor-pointer"
+                            className="text-left font-bold text-[#0f172a] hover:text-[#1877F2] hover:underline cursor-pointer leading-[1.25]"
                           >
                             {row.studentName}
                           </button>
@@ -768,7 +886,17 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       </td>
 
                       {resolvedColumns.map((col) => {
-                        const sub = markByColKey.get(col.key);
+                        let sub: SubjectMark | undefined;
+                        for (const srcKey of col.sourceKeys) {
+                          const found = markByColKey.get(srcKey);
+                          if (found) {
+                            sub = found;
+                            break;
+                          }
+                        }
+                        if (!sub && col.isReligion) {
+                          sub = religionMarkFallback;
+                        }
                         const attempted = Boolean(sub && isAttemptedSubjectMark(sub));
                         const failedSub = attempted && sub ? isSubjectFailed(sub) : false;
 
@@ -779,13 +907,11 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           return (
                             <td
                               key={col.key}
-                              className={`border border-slate-300 border-r-slate-500 px-0.5 py-1.5 text-center font-mono-num whitespace-nowrap ${
-                                isDenseLayout ? 'text-[10px]' : 'text-[10.5px]'
-                              } ${
+                              className={`border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num text-[10.5px] leading-[1.25] whitespace-nowrap align-middle ${
                                 cellText === ''
                                   ? ''
                                   : failedSub
-                                    ? 'text-[#E41E3F] font-extrabold bg-rose-50/70'
+                                    ? 'text-[#E41E3F] font-extrabold bg-[#fff1f2]'
                                     : 'text-[#0f172a] font-bold'
                               }`}
                             >
@@ -804,15 +930,15 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           return (
                             <td
                               key={`${col.key}-${subCol.key}`}
-                              className={`border border-slate-300 px-0.5 py-1.5 text-center font-mono-num whitespace-nowrap ${
-                                isLastInGroup ? 'border-r-slate-500' : ''
-                              } ${isDenseLayout ? 'text-[9.5px]' : 'text-[10.5px]'} ${
+                              className={`border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num text-[10px] leading-[1.25] whitespace-nowrap align-middle ${
+                                isLastInGroup ? 'border-r-[#94a3b8]' : ''
+                              } ${
                                 cellText === ''
                                   ? ''
                                   : isTotalCol
                                     ? failedSub
-                                      ? 'text-[#E41E3F] font-extrabold bg-rose-50/70'
-                                      : 'text-[#0f172a] font-extrabold bg-slate-100/75'
+                                      ? 'text-[#E41E3F] font-extrabold bg-[#fff1f2]'
+                                      : 'text-[#0f172a] font-extrabold bg-[#f1f5f9]'
                                     : failedSub
                                       ? 'text-[#E41E3F] font-semibold'
                                       : 'text-[#1e293b] font-medium'
@@ -824,16 +950,12 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         });
                       })}
 
-                      <td
-                        className={`border border-slate-300 border-r-slate-500 px-0.5 py-1.5 text-center font-mono-num font-extrabold whitespace-nowrap ${
-                          isDenseLayout ? 'text-[9.5px]' : 'text-[10.5px]'
-                        }`}
-                      >
+                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-extrabold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
                         {row.attemptedCount > 0 ? (
                           <>
                             <span>{row.obtainedTotal}</span>
                             {row.totalMarks > 0 && (
-                              <span className="block text-[8px] font-semibold text-slate-500 leading-none mt-0.5">
+                              <span className="block text-[8.5px] font-semibold text-[#64748b] leading-[1.15]">
                                 /{row.totalMarks}
                               </span>
                             )}
@@ -843,23 +965,17 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         )}
                       </td>
 
-                      <td
-                        className={`border border-slate-300 px-0.5 py-1.5 text-center font-mono-num font-bold whitespace-nowrap ${
-                          isDenseLayout ? 'text-[9.5px]' : 'text-[10.5px]'
-                        }`}
-                      >
+                      <td className="border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num font-bold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
                         {row.attemptedCount > 0 ? Number(row.gpa || 0).toFixed(2) : ''}
                       </td>
 
-                      <td className="border border-slate-300 px-0.5 py-1.5 text-center font-mono-num whitespace-nowrap">
+                      <td className="border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num whitespace-nowrap leading-[1.25] align-middle">
                         {row.attemptedCount > 0 ? (
                           <span
-                            className={`inline-block px-1 py-0.5 rounded font-extrabold leading-none ${
-                              isDenseLayout ? 'text-[9px]' : 'text-[10px]'
-                            } ${
+                            className={`inline-block px-1.5 py-0.5 rounded font-extrabold text-[10px] leading-[1.25] ${
                               row.passed
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-rose-50 text-[#E41E3F]'
+                                ? 'bg-[#ecfdf5] text-[#047857]'
+                                : 'bg-[#fff1f2] text-[#E41E3F]'
                             }`}
                           >
                             {row.letterGrade}
@@ -870,7 +986,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       </td>
 
                       {onViewMarksheet && !paginateForPrint && (
-                        <td className="no-print border border-slate-300 px-1 py-1 text-center whitespace-nowrap">
+                        <td className="no-print border border-[#cbd5e1] px-1 py-1 text-center whitespace-nowrap align-middle">
                           <button
                             type="button"
                             onClick={() => onViewMarksheet(row.id)}

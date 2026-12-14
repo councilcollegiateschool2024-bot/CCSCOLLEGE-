@@ -241,6 +241,7 @@ export const ResultsPage: React.FC = () => {
   const [tabClass, setTabClass] = useState<string>(
     linkedStudent?.className || CLASS_LIST[0]
   );
+  const [tabulationMode, setTabulationMode] = useState<'roll' | 'merit'>('roll');
 
   // Step-by-Step Marksheet Search & Selection Workflow State
   const [msYear, setMsYear] = useState<string>(defaultEducationYear);
@@ -639,11 +640,12 @@ export const ResultsPage: React.FC = () => {
         practical: '',
         hasExisting: false,
       };
-      const hasAnyInput =
-        draft.hasExisting ||
+      const hasTypedInput =
         (showWritten && draft.written.trim() !== '') ||
         (showOral && draft.oral.trim() !== '') ||
         (showPractical && draft.practical.trim() !== '');
+      const hasAnyInput = hasTypedInput;
+      const isMarkedCleared = Boolean(draft.hasExisting && !hasTypedInput);
 
       const wNum = showWritten ? parseMarkInput(draft.written) : 0;
       const oNum = showOral ? parseMarkInput(draft.oral) : 0;
@@ -694,6 +696,7 @@ export const ResultsPage: React.FC = () => {
         student: stu,
         draft,
         hasAnyInput,
+        isMarkedCleared,
         writtenVal: safeW,
         oralVal: safeO,
         practicalVal: safeP,
@@ -723,15 +726,17 @@ export const ResultsPage: React.FC = () => {
     let passed = 0;
     let failed = 0;
     let errors = 0;
+    let cleared = 0;
     for (const row of evaluatedRows) {
       if (row.hasError) errors += 1;
+      if (row.isMarkedCleared) cleared += 1;
       if (row.hasAnyInput) {
         entered += 1;
         if (row.passed === true) passed += 1;
         else if (row.passed === false) failed += 1;
       }
     }
-    return { entered, passed, failed, errors };
+    return { entered, passed, failed, errors, cleared };
   }, [evaluatedRows]);
 
   const updateStudentField = (
@@ -752,6 +757,27 @@ export const ResultsPage: React.FC = () => {
         [studentId]: {
           ...current,
           [field]: value,
+        },
+      };
+    });
+  };
+
+  const clearStudentMark = (studentId: string) => {
+    setSavedBanner(null);
+    setStudentDrafts((prev) => {
+      const current = prev[studentId] || {
+        written: '',
+        oral: '',
+        practical: '',
+        hasExisting: false,
+      };
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          written: '',
+          oral: '',
+          practical: '',
         },
       };
     });
@@ -847,13 +873,17 @@ export const ResultsPage: React.FC = () => {
         gpa: r.gradeInfo!.gpa,
       }));
 
-    if (entriesToSave.length === 0) {
+    const clearStudentIds = evaluatedRows
+      .filter((r) => r.isMarkedCleared)
+      .map((r) => r.student.id);
+
+    if (entriesToSave.length === 0 && clearStudentIds.length === 0) {
       pushToast(
         'info',
         tx(
           language,
-          'Enter marks for at least one student before saving.',
-          'সংরক্ষণের আগে অন্তত একজন শিক্ষার্থীর নম্বর লিখুন।'
+          'Enter or clear marks for at least one student before saving.',
+          'সংরক্ষণের আগে অন্তত একজন শিক্ষার্থীর নম্বর লিখুন বা মুছে ফেলুন।'
         )
       );
       return;
@@ -873,7 +903,7 @@ export const ResultsPage: React.FC = () => {
         setRuleDirty(false);
       }
 
-      const savedCount = await saveSubjectMarksBatch({
+      const totalUpdated = await saveSubjectMarksBatch({
         examName: selectedExamName,
         session: educationYear || settings.academicSession,
         className: selectedClass,
@@ -885,19 +915,34 @@ export const ResultsPage: React.FC = () => {
         oralFull: activeRule.oralMarks,
         practicalFull: activeRule.practicalMarks,
         entries: entriesToSave,
+        clearStudentIds,
       });
 
-      // Immediately sync Tabulation Sheet & MarkSheet filters so newly saved marks appear instantly
+      // Immediately sync Tabulation Sheet & MarkSheet filters so newly saved/cleared marks appear instantly
       setTabExamKey(selectedExamKey);
       setTabClass(selectedClass);
       setTabTutorialDate(isTutorialExam ? tutorialExamDate.trim() : '');
 
+      const clearedCount = clearStudentIds.length;
+      const savedOnlyCount = entriesToSave.length;
       setSavedBanner(
-        tx(
-          language,
-          `Saved ${activeRule.code} - ${activeRule.name} marks for ${savedCount} student${savedCount > 1 ? 's' : ''} ✓`,
-          `${fmtDigits(activeRule.code, 'bn')} - ${activeRule.name} বিষয়ের নম্বর ${fmtDigits(savedCount, 'bn')} জন শিক্ষার্থীর জন্য সংরক্ষিত হয়েছে ✓`
-        )
+        clearedCount > 0 && savedOnlyCount > 0
+          ? tx(
+              language,
+              `Saved ${savedOnlyCount} & cleared ${clearedCount} absent mark(s) for ${activeRule.code} - ${activeRule.name} ✓`,
+              `${fmtDigits(activeRule.code, 'bn')} - ${activeRule.name}: ${fmtDigits(savedOnlyCount, 'bn')}টি সংরক্ষিত ও ${fmtDigits(clearedCount, 'bn')}টি অনুপস্থিত নম্বর মুছে ফেলা হয়েছে ✓`
+            )
+          : clearedCount > 0
+            ? tx(
+                language,
+                `Cleared ${clearedCount} absent/unattempted mark${clearedCount > 1 ? 's' : ''} for ${activeRule.code} - ${activeRule.name} ✓`,
+                `${fmtDigits(activeRule.code, 'bn')} - ${activeRule.name}: ${fmtDigits(clearedCount, 'bn')} জন শিক্ষার্থীর নম্বর মুছে ফেলা হয়েছে ✓`
+              )
+            : tx(
+                language,
+                `Saved ${activeRule.code} - ${activeRule.name} marks for ${totalUpdated} student${totalUpdated > 1 ? 's' : ''} ✓`,
+                `${fmtDigits(activeRule.code, 'bn')} - ${activeRule.name} বিষয়ের নম্বর ${fmtDigits(totalUpdated, 'bn')} জন শিক্ষার্থীর জন্য সংরক্ষিত হয়েছে ✓`
+              )
       );
     } catch (err) {
       pushToast(
@@ -1435,6 +1480,7 @@ export const ResultsPage: React.FC = () => {
           ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
           : tabExamName,
       year: educationYear || defaultEducationYear,
+      order: tabulationMode,
       subjectColumns: tabulationSubjects,
       rows: classResults,
       settings,
@@ -1452,6 +1498,7 @@ export const ResultsPage: React.FC = () => {
     tabExamName,
     tabTutorialDate,
     tabulationClassTeacher?.name,
+    tabulationMode,
     tabulationSubjects,
   ]);
 
@@ -1464,6 +1511,7 @@ export const ResultsPage: React.FC = () => {
           ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
           : tabExamName,
       year: educationYear || defaultEducationYear,
+      order: tabulationMode,
       classTeacherName: tabulationClassTeacher?.name || '',
       subjectColumns: tabulationSubjects,
       rows: classResults,
@@ -2265,6 +2313,9 @@ export const ResultsPage: React.FC = () => {
                         <th className="px-2 py-2.5 text-center w-24">
                           {tx(language, 'Grade', 'গ্রেড')}
                         </th>
+                        <th className="px-2 py-2.5 text-center w-16">
+                          {tx(language, 'Clear', 'মুছুন')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E6EB]">
@@ -2434,6 +2485,10 @@ export const ResultsPage: React.FC = () => {
                                 <span className="inline-block px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-[#E41E3F]">
                                   {tx(language, 'Invalid', 'অবৈধ')}
                                 </span>
+                              ) : row.isMarkedCleared ? (
+                                <span className="inline-block px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                  {tx(language, 'Absent / Cleared', 'অনুপস্থিত / মুছবে')}
+                                </span>
                               ) : row.hasAnyInput && row.passed !== null ? (
                                 <span
                                   className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-extrabold ${
@@ -2462,6 +2517,30 @@ export const ResultsPage: React.FC = () => {
                                 >
                                   {row.gradeInfo.grade} (
                                   {fmtDigits(row.gradeInfo.gpa.toFixed(1), language)})
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[#CED0D4]">—</span>
+                              )}
+                            </td>
+
+                            <td className="px-2 py-2 text-center align-middle">
+                              {row.hasAnyInput ? (
+                                <button
+                                  type="button"
+                                  onClick={() => clearStudentMark(row.student.id)}
+                                  title={tx(
+                                    language,
+                                    'Clear / Delete Mark (Absent / Not Attempted)',
+                                    'নম্বর মুছুন (অনুপস্থিত / পরীক্ষায় অংশ নেয়নি)'
+                                  )}
+                                  aria-label={`Clear mark for ${row.student.fullName}`}
+                                  className="w-7 h-7 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[#E41E3F] inline-flex items-center justify-center transition-colors cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              ) : row.isMarkedCleared ? (
+                                <span className="text-[10px] font-bold text-amber-700">
+                                  {tx(language, 'Cleared', 'মুছেছে')}
                                 </span>
                               ) : (
                                 <span className="text-xs text-[#CED0D4]">—</span>
@@ -2497,6 +2576,14 @@ export const ResultsPage: React.FC = () => {
                       {fmtDigits(entrySummary.failed, language)}
                     </strong>
                   </span>
+                  {entrySummary.cleared > 0 && (
+                    <span className="text-amber-700">
+                      {tx(language, 'Cleared (Absent):', 'মুছে ফেলা হবে:')}{' '}
+                      <strong className="font-mono-num">
+                        {fmtDigits(entrySummary.cleared, language)}
+                      </strong>
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {entrySummary.errors > 0 && (
@@ -2544,7 +2631,7 @@ export const ResultsPage: React.FC = () => {
                   (isTutorialExam && !step4Validation.valid) ||
                   classStudents.length === 0 ||
                   entrySummary.errors > 0 ||
-                  entrySummary.entered === 0
+                  (entrySummary.entered === 0 && entrySummary.cleared === 0)
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
               >
@@ -2628,12 +2715,40 @@ export const ResultsPage: React.FC = () => {
                   ))}
                 </select>
               )}
+              <div
+                role="group"
+                aria-label="Select Tabulation Sheet Mode"
+                className="inline-flex items-center p-1 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setTabulationMode('roll')}
+                  className={`h-8 px-3 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                    tabulationMode === 'roll'
+                      ? 'bg-[#1877F2] text-white shadow-xs'
+                      : 'text-[#050505] hover:bg-white/70'
+                  }`}
+                >
+                  Tabulation-1 (Roll Order)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabulationMode('merit')}
+                  className={`h-8 px-3 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                    tabulationMode === 'merit'
+                      ? 'bg-[#1877F2] text-white shadow-xs'
+                      : 'text-[#050505] hover:bg-white/70'
+                  }`}
+                >
+                  Tabulation-2 (Merit Order)
+                </button>
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Tabulation Sheet — Strictly Sorted in Descending Merit Order (Highest to Lowest Total Marks) */}
+      {/* Tabulation Sheet — Supports Tabulation-1 (Roll Order) & Tabulation-2 (Merit Order) */}
       {mode === 'tabulation' && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
           <div className="no-print px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-3">
@@ -2642,7 +2757,9 @@ export const ResultsPage: React.FC = () => {
                 <FileSpreadsheet className="w-4 h-4 text-amber-600" />
                 {isStudent
                   ? tx(language, 'My Published Results & Transcripts', 'আমার প্রকাশিত ফলাফল ও নম্বরপত্র')
-                  : 'Tabulation Sheet (Descending Merit Order)'}
+                  : tabulationMode === 'roll'
+                    ? 'Tabulation-1 (Roll Order)'
+                    : 'Tabulation-2 (Merit Order)'}
               </h3>
               {!isStudent && (
                 <div className="flex items-center gap-2 flex-wrap mt-0.5">
@@ -2713,7 +2830,11 @@ export const ResultsPage: React.FC = () => {
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm no-underline transition-colors"
                   >
                     <Download className="w-4 h-4 shrink-0" />
-                    <span>Download Tabulation Sheet (PDF)</span>
+                    <span>
+                      {tabulationMode === 'roll'
+                        ? 'Download Tabulation-1 (PDF)'
+                        : 'Download Tabulation-2 (PDF)'}
+                    </span>
                     <ExternalLink className="w-3.5 h-3.5 opacity-85 shrink-0" />
                   </a>
                 )}
@@ -2816,6 +2937,7 @@ export const ResultsPage: React.FC = () => {
                 classTeacherName={tabulationClassTeacher?.name || ''}
                 classTeacherSignature={tabulationClassTeacher?.signatureDataUrl || ''}
                 headteacherSignature={settings.headteacherSignature || ''}
+                sortMode={tabulationMode}
                 onOpenStudentProfile={(studentId) =>
                   openEntityProfile({ kind: 'student', studentId })
                 }

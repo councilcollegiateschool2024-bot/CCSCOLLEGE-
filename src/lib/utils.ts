@@ -1730,15 +1730,30 @@ export function mergeExamResultLists(
       const incomingTs = toEpochMs(item.updatedAt || item.createdAt);
       const older = incomingTs >= existingTs ? existing : item;
       const newer = incomingTs >= existingTs ? item : existing;
+      const newerClearedSet = new Set(
+        (newer.clearedSubjectKeys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const olderFilteredSubjects =
+        newerClearedSet.size > 0
+          ? (older.subjects || []).filter(
+              (s) => !newerClearedSet.has(normalizeSubjectKey(s.subject, s.subjectCode))
+            )
+          : older.subjects || [];
       const mergedSubjects = mergeSubjectMarksList(
-        [older.subjects || [], newer.subjects || []],
+        [olderFilteredSubjects, newer.subjects || []],
         gradeScale
       );
       const summary = calculateOverallResult(mergedSubjects, gradeScale);
+      const remainingClearedKeys = Array.from(newerClearedSet).filter(
+        (k) => !mergedSubjects.some((s) => normalizeSubjectKey(s.subject, s.subjectCode) === k)
+      );
       byId.set(item.id, {
         ...older,
         ...newer,
         subjects: mergedSubjects,
+        ...(remainingClearedKeys.length > 0
+          ? { clearedSubjectKeys: remainingClearedKeys }
+          : { clearedSubjectKeys: undefined }),
         totalMarks: summary.totalMarks,
         obtainedTotal: summary.obtainedTotal,
         gpa: summary.gpa,

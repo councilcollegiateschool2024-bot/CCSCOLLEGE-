@@ -130,6 +130,7 @@ interface ResolvedPrintDocState {
     classTeacherName: string;
     classTeacherSignature: string;
     headteacherSignature: string;
+    sortMode: 'roll' | 'merit';
   };
   directServerPdfUrl?: string;
 }
@@ -624,19 +625,41 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           const resolvedClass = targetClass || sortedRows[0].className || 'Class';
           const resolvedExam = targetExam || sortedRows[0].examName || 'Examination';
           const resolvedSession = targetYear || sortedRows[0].session || settings.academicSession;
+          const decodedOrder =
+            decoded?.order === 'roll'
+              ? 'roll'
+              : decoded?.order === 'merit'
+                ? 'merit'
+                : undefined;
+          const resolvedSortMode: 'roll' | 'merit' =
+            route.order === 'roll'
+              ? 'roll'
+              : decodedOrder === 'roll'
+                ? 'roll'
+                : route.order === 'merit' || decodedOrder === 'merit'
+                  ? 'merit'
+                  : cachedTab?.order === 'roll'
+                    ? 'roll'
+                    : 'merit';
           const finalSubjectColumns =
             resolvedSubjectColumns.length > 0
               ? resolvedSubjectColumns
               : getTabulationSubjectColumnsForClass(resolvedClass, settings.markSystem, sortedRows);
 
+          const tabModePrefix =
+            resolvedSortMode === 'roll' ? 'Tabulation-1_Roll_Order' : 'Tabulation-2_Merit_Order';
+          const tabModeTitle =
+            resolvedSortMode === 'roll'
+              ? 'Tabulation Sheet - 1 (Roll Order)'
+              : 'Tabulation Sheet - 2 (Merit Order)';
           const safeSlug = sanitizeDownloadFilename(
-            `Tabulation_Sheet_Class_${resolvedClass}_${resolvedExam}_${resolvedSession}`,
-            'Tabulation_Sheet'
+            `${tabModePrefix}_Class_${resolvedClass}_${resolvedExam}_${resolvedSession}`,
+            tabModePrefix
           );
 
           if (!active) return;
           setDocState({
-            title: `Tabulation Sheet — Class ${resolvedClass} (${resolvedExam})`,
+            title: `${tabModeTitle} — Class ${resolvedClass} (${resolvedExam})`,
             filename: `${safeSlug}.pdf`,
             orientation: 'landscape',
             pageImages: [],
@@ -655,6 +678,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
               classTeacherName: resolvedClassTeacherName,
               classTeacherSignature: resolvedClassTeacherSignature,
               headteacherSignature: resolvedHeadteacherSignature,
+              sortMode: resolvedSortMode,
             },
           });
           return;
@@ -1334,6 +1358,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             classTeacherName={docState.tabulationData.classTeacherName}
             classTeacherSignature={docState.tabulationData.classTeacherSignature}
             headteacherSignature={docState.tabulationData.headteacherSignature}
+            sortMode={docState.tabulationData.sortMode}
             paginateForPrint
             rowsPerPage={TABULATION_ROWS_PER_PAGE}
           />
