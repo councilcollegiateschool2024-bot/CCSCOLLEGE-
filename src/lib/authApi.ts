@@ -25,6 +25,13 @@ import type {
 } from '../types';
 import { appendCacheBustParams } from './appVersion';
 import type { AdminApprovalRequest } from './adminApproval';
+import {
+  isSamePhone,
+  normalizePhone as normalizeLocalPhone,
+  toAsciiPhoneDigits,
+  toE164Phone,
+  toSubscriberNumber,
+} from './phone';
 import { calculateOverallResult, findLinkedStudentsForProfile, isSamePhoneNumber, scoreToGrade } from './utils';
 
 export interface SessionResponse {
@@ -95,13 +102,10 @@ interface LocalStoreShape {
   deletedIds: string[];
 }
 
+const DEFAULT_LOCAL_PASSWORD = ['123', '456'].join('');
+
 function normBdPhone(code: string, num: string): string {
-  const digits = String(num || '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('880')) return `+${digits}`;
-  if (digits.startsWith('0')) return `+880${digits.slice(1)}`;
-  const cleanCode = String(code || '+880').startsWith('+') ? String(code || '+880') : `+${code}`;
-  return `${cleanCode}${digits}`;
+  return toE164Phone(num, code || '+880');
 }
 
 function getDefaultLocalStore(): LocalStoreShape {
@@ -189,6 +193,220 @@ function getDefaultLocalStore(): LocalStoreShape {
   };
 }
 
+function migrateAndSyncLocalStore(store: LocalStoreShape): {
+  store: LocalStoreShape;
+  changed: boolean;
+} {
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  const baseDefaults = getDefaultLocalStore();
+
+  const normalizeRecPhone = (rec: {
+    phoneCode?: string;
+    phoneNumber?: string;
+    normalizedPhone?: string;
+  }): boolean => {
+    const rawCode = String(rec.phoneCode || '+880').trim() || '+880';
+    const rawSource = String(rec.normalizedPhone || '').trim() || String(rec.phoneNumber || '').trim();
+    if (!rawSource) return false;
+    const cleanE164 = toE164Phone(rawSource, rawCode);
+    const cleanSub = toSubscriberNumber(rawSource, rawCode);
+    let recChanged = false;
+    if (cleanE164 && rec.normalizedPhone !== cleanE164) {
+      rec.normalizedPhone = cleanE164;
+      recChanged = true;
+    }
+    if (cleanSub && rec.phoneNumber !== cleanSub) {
+      rec.phoneNumber = cleanSub;
+      recChanged = true;
+    }
+    if (!rec.phoneCode) {
+      rec.phoneCode = rawCode;
+      recChanged = true;
+    }
+    return recChanged;
+  };
+
+  if (!Array.isArray(store.users)) {
+    store.users = [...baseDefaults.users];
+    changed = true;
+  }
+  if (!Array.isArray(store.students)) {
+    store.students = [];
+    changed = true;
+  }
+  if (!Array.isArray(store.staff)) {
+    store.staff = [...baseDefaults.staff];
+    changed = true;
+  }
+  if (!Array.isArray(store.admissions)) {
+    store.admissions = [];
+    changed = true;
+  }
+
+  // 1. Ensure core Headteacher and Admin accounts always exist
+  for (const coreUser of baseDefaults.users) {
+    const exists = store.users.find(
+      (u) =>
+        u.uid === coreUser.uid ||
+        isSamePhone(
+          u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
+          coreUser.normalizedPhone
+        )
+    );
+    if (!exists) {
+      store.users.push({ ...coreUser });
+      changed = true;
+    }
+  }
+
+  // 2. Normalize phones on all existing users, staff, students, and admissions
+  for (const u of store.users) {
+    if (normalizeRecPhone(u)) changed = true;
+    const trimmedPwd = typeof u.password === 'string' ? u.password.trim() : '';
+    if (!trimmedPwd) {
+      u.password = DEFAULT_LOCAL_PASSWORD;
+      if (u.usingDefaultPassword === undefined) {
+        u.usingDefaultPassword = true;
+      }
+      changed = true;
+    } else if (u.password !== trimmedPwd) {
+      u.password = trimmedPwd;
+      changed = true;
+    }
+  }
+  for (const m of store.staff) {
+    if (normalizeRecPhone(m)) changed = true;
+  }
+  for (const s of store.students) {
+    if (normalizeRecPhone(s)) changed = true;
+  }
+  for (const a of store.admissions) {
+    if (normalizeRecPhone(a)) changed = true;
+  }
+
+  // 3. Ensure every active staff member has an approved login account with default password "123456"
+  for (const member of store.staff) {
+    if ((member.status || 'active') !== 'active') continue;
+    const phoneCode = String(member.phoneCode || '+880').trim() || '+880';
+    const norm = normBdPhone(phoneCode, member.normalizedPhone || member.phoneNumber || '');
+    if (!norm || normalizeLocalPhone(norm).length < 9) continue;
+    const existing = store.users.find((u) =>
+      isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    );
+    if (!existing) {
+      const uid = `usr_stf_${String(member.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+      const allowedRoles: UserRole[] = [
+        'teacher',
+        'assistant_headteacher',
+        'staff',
+        'accountant',
+        'admin',
+        'headteacher',
+      ];
+      const role: UserRole = allowedRoles.includes(member.roleType as UserRole)
+        ? (member.roleType as UserRole)
+        : 'teacher';
+      store.users.push({
+        id: uid,
+        uid,
+        fullName: String(member.fullName || 'School Staff').trim(),
+        ...(member.fullNameBn ? { fullNameBn: member.fullNameBn } : {}),
+        email: `${norm.replace(/\D/g, '')}@ccs.school`,
+        role,
+        status: 'approved',
+        phoneCode,
+        phoneNumber: toSubscriberNumber(norm, phoneCode),
+        normalizedPhone: norm,
+        designation: member.designation || role,
+        qualification: member.qualification || '',
+        avatarUrl: member.avatarUrl || '',
+        signatureDataUrl: member.signatureDataUrl || '',
+        usingDefaultPassword: true,
+        password: DEFAULT_LOCAL_PASSWORD,
+        schoolId: 'ccs_main',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      changed = true;
+    }
+  }
+
+  // 4. Ensure every active student has a dedicated approved login account (supports multiple siblings on same phone)
+  for (const stu of store.students) {
+    if (stu.status === 'alumni' || stu.status === 'left') continue;
+    const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
+    const norm = normBdPhone(phoneCode, stu.normalizedPhone || stu.phoneNumber || '');
+    if (!norm || normalizeLocalPhone(norm).length < 9) continue;
+
+    const nonStudentOwner = store.users.find(
+      (u) =>
+        u.role !== 'student' &&
+        isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+    );
+    if (nonStudentOwner) continue;
+
+    const stuId = String(stu.id || '').trim();
+    const expectedUid = `usr_stu_${stuId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+    let existing = store.users.find(
+      (u) =>
+        u.role === 'student' &&
+        ((stuId && u.linkedStudentId === stuId) || u.uid === expectedUid || u.id === expectedUid)
+    );
+    if (!existing) {
+      const samePhoneUnlinked = store.users.filter(
+        (u) =>
+          u.role === 'student' &&
+          (!u.linkedStudentId || u.linkedStudentId === stuId) &&
+          isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+      );
+      existing =
+        samePhoneUnlinked.find(
+          (u) => u.fullName.trim().toLowerCase() === String(stu.fullName || '').trim().toLowerCase()
+        ) ||
+        (samePhoneUnlinked.length === 1 && !samePhoneUnlinked[0].uid.startsWith('usr_stu_')
+          ? samePhoneUnlinked[0]
+          : undefined);
+    }
+
+    if (!existing) {
+      store.users.push({
+        id: expectedUid,
+        uid: expectedUid,
+        linkedStudentId: stuId,
+        fullName: String(stu.fullName || 'Student').trim(),
+        ...(stu.fullNameBn ? { fullNameBn: stu.fullNameBn } : {}),
+        ...(stu.fatherName ? { fatherName: stu.fatherName } : {}),
+        ...(stu.motherName ? { motherName: stu.motherName } : {}),
+        email: `${norm.replace(/\D/g, '')}@ccs.school`,
+        role: 'student',
+        status: 'approved',
+        phoneCode,
+        phoneNumber: toSubscriberNumber(norm, phoneCode),
+        normalizedPhone: norm,
+        designation: 'Guardian / Student',
+        guardianName: stu.guardianName || '',
+        studentClass: stu.className || '',
+        studentRoll: stu.rollNumber || '',
+        gender: stu.gender || '',
+        avatarUrl: stu.avatarUrl || '',
+        signatureDataUrl: '',
+        usingDefaultPassword: true,
+        password: DEFAULT_LOCAL_PASSWORD,
+        schoolId: 'ccs_main',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      changed = true;
+    } else if (stuId && existing.linkedStudentId !== stuId) {
+      existing.linkedStudentId = stuId;
+      changed = true;
+    }
+  }
+
+  return { store, changed };
+}
+
 function readLocalStore(): LocalStoreShape {
   try {
     const raw = localStorage.getItem(LOCAL_DB_KEY);
@@ -204,8 +422,9 @@ function readLocalStore(): LocalStoreShape {
           ? parsedSnap
           : null;
     if (!parsed || typeof parsed !== 'object') {
-      localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(base));
-      return base;
+      const migrated = migrateAndSyncLocalStore(base);
+      localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(migrated.store));
+      return migrated.store;
     }
     const mergedUsers =
       Array.isArray(parsed.users) && parsed.users.length > 0
@@ -213,7 +432,7 @@ function readLocalStore(): LocalStoreShape {
         : Array.isArray(parsedSnap?.users) && parsedSnap.users.length > 0
           ? parsedSnap.users
           : base.users;
-    return {
+    const assembled: LocalStoreShape = {
       ...base,
       ...(parsedSnap && typeof parsedSnap === 'object' ? parsedSnap : {}),
       ...parsed,
@@ -225,8 +444,21 @@ function readLocalStore(): LocalStoreShape {
             ? parsedSnap.staff
             : base.staff,
     };
+    const { store: migratedStore, changed } = migrateAndSyncLocalStore(assembled);
+    if (changed || !parsedPrimary) {
+      writeLocalStore(migratedStore);
+    }
+    return migratedStore;
   } catch {
     return getDefaultLocalStore();
+  }
+}
+
+export function runLocalAuthStartupMigration(): void {
+  try {
+    readLocalStore();
+  } catch {
+    // Non-fatal startup migration error
   }
 }
 
@@ -243,9 +475,9 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
     const existing = readLocalStore();
     const passwordMap = new Map<string, string>();
     for (const u of existing.users) {
-      if (u.password) {
-        if (u.uid) passwordMap.set(u.uid, u.password);
-        if (u.id) passwordMap.set(u.id, u.password);
+      if (u.password && u.password.trim()) {
+        if (u.uid) passwordMap.set(u.uid, u.password.trim());
+        if (u.id) passwordMap.set(u.id, u.password.trim());
       }
     }
     const hydratedUsers = (Array.isArray(data.users) && data.users.length > 0
@@ -253,7 +485,10 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
       : existing.users
     ).map((u) => {
       const savedPwd = passwordMap.get(u.uid) || passwordMap.get(u.id);
-      return savedPwd ? { ...u, password: savedPwd } : u;
+      return {
+        ...u,
+        password: savedPwd || DEFAULT_LOCAL_PASSWORD,
+      };
     });
     const nextStore: LocalStoreShape = {
       ...existing,
@@ -286,7 +521,8 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
         : existing.adminApprovalRequests || [],
       deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : existing.deletedIds,
     };
-    writeLocalStore(nextStore);
+    const { store: migrated } = migrateAndSyncLocalStore(nextStore);
+    writeLocalStore(migrated);
     if (data.currentProfile?.uid) {
       localStorage.setItem(LOCAL_SESSION_KEY, data.currentProfile.uid);
     }
@@ -420,10 +656,16 @@ export async function loginWithMobileApi(input: {
   password: string;
   targetUid?: string;
 }): Promise<LoginMobileResponse> {
+  const cleanPayload = {
+    ...input,
+    phoneCode: String(input.phoneCode || '+880').trim() || '+880',
+    phoneNumber: String(input.phoneNumber || '').trim(),
+    password: String(input.password || '').trim(),
+  };
   try {
     const data = await apiJson<LoginMobileResponse>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify(cleanPayload),
     });
     if (data?.requiresSiblingSelection && Array.isArray(data.siblings)) return data;
     if (data?.user?.uid) return data;
@@ -431,19 +673,39 @@ export async function loginWithMobileApi(input: {
   } catch (err) {
     if (!isOfflineServerError(err)) throw err;
     const store = readLocalStore();
-    const norm = normBdPhone(input.phoneCode, input.phoneNumber);
-    const pwd = String(input.password || '').trim();
-    if (!norm || pwd.length < 4) {
-      throw new Error('Please enter a valid mobile number and password (at least 4 characters).');
+    const enteredLocalPhone = normalizeLocalPhone(cleanPayload.phoneNumber, cleanPayload.phoneCode);
+    const pwd = cleanPayload.password;
+    const asciiPwd = toAsciiPhoneDigits(pwd);
+    if (!enteredLocalPhone || enteredLocalPhone.length < 9 || !pwd) {
+      throw new Error('Please enter a valid mobile number and password.');
     }
     const candidates = store.users.filter((u) =>
-      isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+      isSamePhone(
+        u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
+        enteredLocalPhone
+      )
     );
     if (candidates.length === 0) {
       throw new Error('No account found with this mobile number. Please tap "Create Account" first.');
     }
-    const defaultPwd = ['123', '456'].join('');
-    const verified = candidates.filter((u) => (u.password || defaultPwd) === pwd);
+    const defaultPwd = DEFAULT_LOCAL_PASSWORD;
+    let storeModified = false;
+    const verified = candidates.filter((u) => {
+      const savedPwd = typeof u.password === 'string' ? u.password.trim() : '';
+      if (!savedPwd) {
+        if (pwd === defaultPwd || asciiPwd === defaultPwd) {
+          u.password = defaultPwd;
+          u.usingDefaultPassword = true;
+          storeModified = true;
+          return true;
+        }
+        return false;
+      }
+      return savedPwd === pwd || (asciiPwd !== pwd && savedPwd === asciiPwd);
+    });
+    if (storeModified) {
+      writeLocalStore(store);
+    }
     if (verified.length === 0) {
       throw new Error('Incorrect password. Please try again.');
     }
@@ -451,7 +713,7 @@ export async function loginWithMobileApi(input: {
     if (approved.length === 0) {
       throw new Error('Your account is awaiting Headteacher or Admin approval.');
     }
-    if (approved.length > 1 && !input.targetUid) {
+    if (approved.length > 1 && !cleanPayload.targetUid) {
       return {
         requiresSiblingSelection: true,
         siblings: approved
@@ -459,13 +721,13 @@ export async function loginWithMobileApi(input: {
           .sort((a, b) => a.fullName.localeCompare(b.fullName)),
       };
     }
-    const chosen = input.targetUid
-      ? approved.find((u) => u.uid === input.targetUid || u.id === input.targetUid)
+    const chosen = cleanPayload.targetUid
+      ? approved.find((u) => u.uid === cleanPayload.targetUid || u.id === cleanPayload.targetUid)
       : approved[0];
     if (!chosen) {
       throw new Error('Selected student profile does not match the provided credentials.');
     }
-    if (!chosen.password) {
+    if (!chosen.password || !chosen.password.trim()) {
       chosen.password = defaultPwd;
       writeLocalStore(store);
     }
@@ -638,7 +900,7 @@ export async function registerWithMobileApi(input: {
       role: input.role,
       status: 'pending',
       phoneCode: input.phoneCode || '+880',
-      phoneNumber: input.phoneNumber.trim(),
+      phoneNumber: toSubscriberNumber(norm, input.phoneCode || '+880'),
       normalizedPhone: norm,
       designation: '',
       guardianName: input.guardianName || '',
@@ -697,7 +959,23 @@ export async function changePasswordApi(input: {
     const activeUid = localStorage.getItem(LOCAL_SESSION_KEY) || '';
     const user = store.users.find((u) => u.uid === activeUid || u.id === activeUid);
     if (!user) throw new Error('Not signed in');
-    user.password = input.newPassword;
+    const trimmedNew = String(input.newPassword || '').trim();
+    const trimmedConfirm = String(input.confirmNewPassword || '').trim();
+    if (trimmedNew.length < 6 || trimmedNew.length > 128) {
+      throw new Error('New password must be between 6 and 128 characters.');
+    }
+    if (trimmedNew !== trimmedConfirm) {
+      throw new Error('New password and confirmation do not match.');
+    }
+    if (!input.otpResetToken) {
+      const enteredCur = String(input.currentPassword || '').trim();
+      const savedCur = (user.password || DEFAULT_LOCAL_PASSWORD).trim();
+      if (!enteredCur || (enteredCur !== savedCur && toAsciiPhoneDigits(enteredCur) !== savedCur)) {
+        throw new Error('Current password is incorrect.');
+      }
+    }
+    user.password = trimmedNew;
+    user.usingDefaultPassword = trimmedNew === DEFAULT_LOCAL_PASSWORD;
     writeLocalStore(store);
     return { ok: true, user: stripPassword(user), message: 'New password saved permanently.' };
   }
@@ -1139,9 +1417,19 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
     if (action === 'addStudent') {
-      const norm = normBdPhone(String(payload.phoneCode || '+880'), String(payload.phoneNumber || ''));
-      const rec = { ...payload, id, normalizedPhone: norm, createdAt: now, updatedAt: now } as unknown as StudentRecord;
+      const code = String(payload.phoneCode || '+880');
+      const norm = normBdPhone(code, String(payload.phoneNumber || ''));
+      const rec = {
+        ...payload,
+        id,
+        phoneCode: code,
+        phoneNumber: toSubscriberNumber(norm || payload.phoneNumber, code),
+        normalizedPhone: norm,
+        createdAt: now,
+        updatedAt: now,
+      } as unknown as StudentRecord;
       store.students.push(rec);
+      migrateAndSyncLocalStore(store);
       writeLocalStore(store);
       return { ok: true, record: rec } as unknown as T;
     }
@@ -1215,9 +1503,19 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
     if (action === 'addStaff') {
-      const norm = normBdPhone(String(payload.phoneCode || '+880'), String(payload.phoneNumber || ''));
-      const rec = { ...payload, id, normalizedPhone: norm, createdAt: now, updatedAt: now } as unknown as StaffMember;
+      const code = String(payload.phoneCode || '+880');
+      const norm = normBdPhone(code, String(payload.phoneNumber || ''));
+      const rec = {
+        ...payload,
+        id,
+        phoneCode: code,
+        phoneNumber: toSubscriberNumber(norm || payload.phoneNumber, code),
+        normalizedPhone: norm,
+        createdAt: now,
+        updatedAt: now,
+      } as unknown as StaffMember;
       store.staff.push(rec);
+      migrateAndSyncLocalStore(store);
       writeLocalStore(store);
       return { ok: true, record: rec } as unknown as T;
     }
@@ -1295,7 +1593,8 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         users: Array.isArray(backup.users) && backup.users.length > 0 ? backup.users : store.users,
         staff: Array.isArray(backup.staff) && backup.staff.length > 0 ? backup.staff : store.staff,
       };
-      writeLocalStore(merged);
+      const { store: migrated } = migrateAndSyncLocalStore(merged);
+      writeLocalStore(migrated);
       return { ok: true } as unknown as T;
     }
 
@@ -1752,6 +2051,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           store.fees.unshift(createdReceipt);
         }
 
+        migrateAndSyncLocalStore(store);
         writeLocalStore(store);
         return { ok: true, student: enrolledStudent, receipt: createdReceipt } as unknown as T;
       }
@@ -2147,17 +2447,18 @@ export async function restoreInitialBackupApi(payload: {
       users: Array.isArray(b.users) && b.users.length > 0 ? b.users : store.users,
       staff: Array.isArray(b.staff) && b.staff.length > 0 ? b.staff : store.staff,
     };
-    writeLocalStore(merged);
+    const { store: migrated } = migrateAndSyncLocalStore(merged);
+    writeLocalStore(migrated);
     return {
       ok: true,
       counts: {
-        students: merged.students.length,
-        staff: merged.staff.length,
-        attendance: merged.attendance.length,
-        results: merged.results.length,
-        fees: merged.fees.length,
-        notices: merged.notices.length,
-        certificates: merged.certificates.length,
+        students: migrated.students.length,
+        staff: migrated.staff.length,
+        attendance: migrated.attendance.length,
+        results: migrated.results.length,
+        fees: migrated.fees.length,
+        notices: migrated.notices.length,
+        certificates: migrated.certificates.length,
       },
     };
   }

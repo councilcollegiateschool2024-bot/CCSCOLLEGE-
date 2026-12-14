@@ -4,6 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  isSamePhone,
+  normalizePhone,
+  toAsciiPhoneDigits,
+  toE164Phone,
+  toSubscriberNumber,
+} from './src/lib/phone.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -380,6 +387,7 @@ interface StoredUser {
   signatureDataUrl: string;
   passwordSalt?: string;
   passwordHash?: string;
+  password?: string;
   isProtected?: boolean;
   usingDefaultPassword?: boolean;
   schoolId: string;
@@ -928,71 +936,23 @@ function generateId(prefix: string): string {
 }
 
 function normalizePhoneServer(phoneCode: string, phoneNumber: string): string {
-  const rawInput = String(phoneNumber || '').trim();
-  if (!rawInput) return '';
-
-  const cleanCode = String(phoneCode || '+880').replace(/[^\d+]/g, '');
-  const codeDigits = cleanCode.replace(/\D/g, '') || '880';
-  const codePart = `+${codeDigits}`;
-
-  if (rawInput.startsWith('+')) {
-    const allDigits = rawInput.replace(/\D/g, '');
-    if (!allDigits) return '';
-    if (allDigits.startsWith('8800') && allDigits.length >= 14) {
-      return `+880${allDigits.slice(4)}`;
-    }
-    return `+${allDigits}`;
-  }
-
-  let digitsOnly = rawInput.replace(/\D/g, '');
-  if (!digitsOnly) return '';
-  if (digitsOnly.startsWith('00') && digitsOnly.length > 10) {
-    digitsOnly = digitsOnly.slice(2);
-  }
-  if (digitsOnly.startsWith(codeDigits) && digitsOnly.length >= codeDigits.length + 8) {
-    const subscriber = digitsOnly.slice(codeDigits.length).replace(/^0+/, '');
-    if (!subscriber) return '';
-    return `${codePart}${subscriber}`;
-  }
-  const subscriber = digitsOnly.replace(/^0+/, '');
-  if (!subscriber) return '';
-  return `${codePart}${subscriber}`;
+  return toE164Phone(phoneNumber, phoneCode);
 }
 
 function canonicalPhoneKeyServer(rawOrCode: unknown, phoneNumber?: unknown): string {
-  const input =
-    phoneNumber !== undefined
-      ? normalizePhoneServer(String(rawOrCode || '+880'), String(phoneNumber || ''))
-      : String(rawOrCode || '').trim();
-  let digits = input.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00') && digits.length > 10) {
-    digits = digits.slice(2);
+  if (phoneNumber !== undefined) {
+    return normalizePhone(phoneNumber, rawOrCode);
   }
-  if (digits.startsWith('8800') && digits.length === 14 && digits[4] === '1') {
-    return `880${digits.slice(4)}`;
-  }
-  if (digits.startsWith('8801') && digits.length === 13) {
-    return digits;
-  }
-  if (digits.startsWith('01') && digits.length === 11 && /^01[3-9]\d{8}$/.test(digits)) {
-    return `880${digits.slice(1)}`;
-  }
-  if (digits.startsWith('1') && digits.length === 10 && /^1[3-9]\d{8}$/.test(digits)) {
-    return `880${digits}`;
-  }
-  return digits;
+  return normalizePhone(rawOrCode);
 }
 
 function isSamePhoneServer(a?: unknown, b?: unknown): boolean {
-  const ka = canonicalPhoneKeyServer(a ?? '');
-  const kb = canonicalPhoneKeyServer(b ?? '');
-  return Boolean(ka && kb && ka === kb);
+  return isSamePhone(a, b);
 }
 
 function phoneToRegistryId(normalizedPhone: string): string {
   const key = canonicalPhoneKeyServer(normalizedPhone);
-  return `p_${key || normalizedPhone.replace(/\D/g, '')}`;
+  return `p_${key || toAsciiPhoneDigits(normalizedPhone).replace(/\D/g, '')}`;
 }
 
 function hashPassword(password: string): { salt: string; hash: string } {
@@ -1017,8 +977,8 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-function sanitizeUser(u: StoredUser): Omit<StoredUser, 'passwordHash' | 'passwordSalt'> {
-  const { passwordHash: _h, passwordSalt: _s, ...safe } = u;
+function sanitizeUser(u: StoredUser): Omit<StoredUser, 'passwordHash' | 'passwordSalt' | 'password'> {
+  const { passwordHash: _h, passwordSalt: _s, password: _p, ...safe } = u;
   return safe;
 }
 
@@ -1443,7 +1403,12 @@ function ensurePermanentCoreAccounts(state: SchoolDbState): boolean {
 
   for (const spec of INITIAL_CORE_ACCOUNTS) {
     const existing = state.users.find(
-      (u) => u.uid === spec.uid || u.normalizedPhone === spec.normalizedPhone
+      (u) =>
+        u.uid === spec.uid ||
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          spec.normalizedPhone
+        )
     );
 
     if (!existing) {
@@ -1507,7 +1472,12 @@ function ensurePermanentCoreAccounts(state: SchoolDbState): boolean {
     }
 
     const activeAccount = state.users.find(
-      (u) => u.uid === spec.uid || u.normalizedPhone === spec.normalizedPhone
+      (u) =>
+        u.uid === spec.uid ||
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          spec.normalizedPhone
+        )
     );
     const activePhone = activeAccount?.normalizedPhone || spec.normalizedPhone;
     const regId = phoneToRegistryId(activePhone);
@@ -1849,17 +1819,66 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
   let modified = false;
   const defaultPwd = getStandardDefaultPassword();
 
+  // 0. Startup & runtime migration: normalize all stored phone numbers across users, staff, students, and admissions
+  const normalizeRecordPhoneFields = (rec: Record<string, unknown>): boolean => {
+    const rawCode = String(rec.phoneCode || '+880').trim() || '+880';
+    const rawSource = String(rec.normalizedPhone || '').trim() || String(rec.phoneNumber || '').trim();
+    if (!rawSource) return false;
+    const cleanE164 = normalizePhoneServer(rawCode, rawSource);
+    const cleanSub = toSubscriberNumber(rawSource, rawCode);
+    let recChanged = false;
+    if (cleanE164 && rec.normalizedPhone !== cleanE164) {
+      rec.normalizedPhone = cleanE164;
+      recChanged = true;
+    }
+    if (cleanSub && rec.phoneNumber !== cleanSub) {
+      rec.phoneNumber = cleanSub;
+      recChanged = true;
+    }
+    if (!rec.phoneCode) {
+      rec.phoneCode = rawCode;
+      recChanged = true;
+    }
+    return recChanged;
+  };
+
+  for (const u of state.users) {
+    if (normalizeRecordPhoneFields(u as unknown as Record<string, unknown>)) {
+      modified = true;
+    }
+  }
+  for (const member of state.staff) {
+    if (normalizeRecordPhoneFields(member)) {
+      modified = true;
+    }
+  }
+  for (const stu of state.students) {
+    if (normalizeRecordPhoneFields(stu)) {
+      modified = true;
+    }
+  }
+  for (const adm of state.admissions) {
+    if (normalizeRecordPhoneFields(adm)) {
+      modified = true;
+    }
+  }
+
   // 1. Sync active Teachers & Staff directory records -> login accounts
   for (const member of state.staff) {
     const status = String(member.status || 'active');
     if (status !== 'active') continue;
-    const rawNorm = String(member.normalizedPhone || '').trim();
     const phoneCode = String(member.phoneCode || '+880').trim() || '+880';
     const rawLocal = String(member.phoneNumber || '').trim();
-    const norm = rawNorm || normalizePhoneServer(phoneCode, rawLocal);
+    const rawNorm = String(member.normalizedPhone || '').trim();
+    const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
     if (!norm || norm.length < 10) continue;
 
-    const existing = state.users.find((u) => isSamePhoneServer(u.normalizedPhone, norm));
+    const existing = state.users.find((u) =>
+      isSamePhoneServer(
+        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+        norm
+      )
+    );
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
       const roleRaw = String(member.roleType || 'teacher');
@@ -1868,9 +1887,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         ? (roleRaw as UserRole)
         : 'teacher';
       const uid = `usr_stf_${String(member.id || generateId('m')).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
-      const cleanLocal = norm.startsWith(phoneCode)
-        ? norm.slice(phoneCode.length)
-        : rawLocal.replace(/\D/g, '').replace(/^0+/, '');
+      const cleanLocal = toSubscriberNumber(norm, phoneCode);
       state.users.push({
         id: uid,
         uid,
@@ -1916,15 +1933,20 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
   for (const stu of state.students) {
     const status = String(stu.status || 'active');
     if (status === 'alumni' || status === 'left') continue;
-    const rawNorm = String(stu.normalizedPhone || '').trim();
     const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
     const rawLocal = String(stu.phoneNumber || '').trim();
-    const norm = rawNorm || normalizePhoneServer(phoneCode, rawLocal);
+    const rawNorm = String(stu.normalizedPhone || '').trim();
+    const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
     if (!norm || norm.length < 10) continue;
 
     // Never collide with a non-student account (Teacher/Admin/Headteacher) holding this number
     const nonStudentOwner = state.users.find(
-      (u) => u.role !== 'student' && isSamePhoneServer(u.normalizedPhone, norm)
+      (u) =>
+        u.role !== 'student' &&
+        isSamePhoneServer(
+          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+          norm
+        )
     );
     if (nonStudentOwner) continue;
 
@@ -1933,9 +1955,7 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
       const uid = safeStudentUidForId(stuId || generateId('s'));
-      const cleanLocal = norm.startsWith(phoneCode)
-        ? norm.slice(phoneCode.length)
-        : rawLocal.replace(/\D/g, '').replace(/^0+/, '');
+      const cleanLocal = toSubscriberNumber(norm, phoneCode);
       state.users.push({
         id: uid,
         uid,
@@ -1988,13 +2008,19 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     }
   }
 
-  // 3. Ensure any approved existing user missing password hash receives default password (never overwrites custom)
+  // 3. Ensure EVERY existing user missing a password hash receives default password 123456 (never overwrites custom)
   for (const u of state.users) {
+    const legacyPlain = typeof u.password === 'string' ? u.password.trim() : '';
     if (!u.passwordHash || !u.passwordSalt) {
-      const { salt, hash } = hashPassword(defaultPwd);
+      const effectivePwd = legacyPlain || defaultPwd;
+      const { salt, hash } = hashPassword(effectivePwd);
       u.passwordSalt = salt;
       u.passwordHash = hash;
-      u.usingDefaultPassword = true;
+      u.usingDefaultPassword = effectivePwd === defaultPwd;
+      modified = true;
+    }
+    if ('password' in u) {
+      delete u.password;
       modified = true;
     }
   }
@@ -3553,7 +3579,8 @@ function buildApiRouter(): express.Router {
       const existingByPhone = new Map<string, StoredUser>();
       for (const u of dbState.users) {
         existingByUid.set(u.uid, u);
-        if (u.normalizedPhone) existingByPhone.set(u.normalizedPhone, u);
+        const key = canonicalPhoneKeyServer(u.normalizedPhone || u.phoneNumber);
+        if (key) existingByPhone.set(key, u);
       }
       const nextUsers: StoredUser[] = [];
       const addedUids = new Set<string>();
@@ -3562,23 +3589,28 @@ function buildApiRouter(): express.Router {
         const u = rawU as Record<string, unknown>;
         const uid = String(u.uid || u.id || '').trim();
         if (!uid || addedUids.has(uid)) continue;
-        const normPhone = String(u.normalizedPhone || '').trim();
-        const prev = existingByUid.get(uid) || (normPhone ? existingByPhone.get(normPhone) : undefined);
-        const fallbackCred = prev
+        const phoneKey = canonicalPhoneKeyServer(
+          String(u.normalizedPhone || '').trim() ||
+            normalizePhoneServer(String(u.phoneCode || '+880'), String(u.phoneNumber || ''))
+        );
+        const prev = existingByUid.get(uid) || (phoneKey ? existingByPhone.get(phoneKey) : undefined);
+        const legacyPlain = typeof u.password === 'string' ? u.password.trim() : '';
+        const fallbackCred = prev?.passwordHash && prev?.passwordSalt
           ? {
               passwordHash: prev.passwordHash,
               passwordSalt: prev.passwordSalt,
               usingDefaultPassword: prev.usingDefaultPassword,
             }
           : (() => {
-              const defHash = hashPassword(getStandardDefaultPassword());
+              const pwdToHash = legacyPlain || getStandardDefaultPassword();
+              const defHash = hashPassword(pwdToHash);
               return {
                 passwordHash: defHash.hash,
                 passwordSalt: defHash.salt,
-                usingDefaultPassword: true,
+                usingDefaultPassword: pwdToHash === getStandardDefaultPassword(),
               };
             })();
-        nextUsers.push({
+        const restoredUser: StoredUser = {
           ...(prev || {}),
           ...(u as unknown as StoredUser),
           id: uid,
@@ -3596,7 +3628,9 @@ function buildApiRouter(): express.Router {
             typeof u.usingDefaultPassword === 'boolean'
               ? u.usingDefaultPassword
               : fallbackCred.usingDefaultPassword,
-        });
+        };
+        delete restoredUser.password;
+        nextUsers.push(restoredUser);
         addedUids.add(uid);
       }
       // Preserve any existing approved headteacher/admin account if absent from backup
@@ -3924,7 +3958,8 @@ function buildApiRouter(): express.Router {
       return;
     }
     const defaultStdPwd = getStandardDefaultPassword();
-    const effectivePassword = password.trim() ? password : defaultStdPwd;
+    const trimmedPassword = password.trim();
+    const effectivePassword = trimmedPassword || defaultStdPwd;
     if (effectivePassword.length < 6 || effectivePassword.length > 128) {
       res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
       return;
@@ -4141,18 +4176,21 @@ function buildApiRouter(): express.Router {
   router.post('/auth/login', (req: Request, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const phoneCode = String(body.phoneCode || '+880').trim().slice(0, 10);
-    const phoneNumber = String(body.phoneNumber || '').trim().slice(0, 30);
-    const password = String(body.password || '');
+    const rawPhoneInput = String(body.phoneNumber ?? body.phone ?? '').trim().slice(0, 32);
+    const rawPassword = String(body.password || '');
+    const password = rawPassword.trim();
+    const asciiPassword = toAsciiPhoneDigits(password);
     const targetUid = String(body.targetUid || '').trim().slice(0, 128);
 
-    const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
-    const rateKey = `login_${req.ip || 'local'}_${normalizedPhone}`;
+    const localNormalizedPhone = normalizePhone(rawPhoneInput, phoneCode);
+    const normalizedPhone = normalizePhoneServer(phoneCode, rawPhoneInput);
+    const rateKey = `login_${req.ip || 'local'}_${localNormalizedPhone || normalizedPhone}`;
     if (!checkRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
       return;
     }
 
-    if (!normalizedPhone || normalizedPhone.length < 10) {
+    if (!localNormalizedPhone || localNormalizedPhone.length < 9) {
       res.status(400).json({ error: 'Please enter a valid mobile number.' });
       return;
     }
@@ -4161,20 +4199,49 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    // Auto-sync any active Student, Teacher, or Staff directory record before login lookup
+    // Auto-sync & normalize all active Student, Teacher, Headteacher, Admin, and Staff accounts before login lookup
+    let dbModified = ensurePermanentCoreAccounts(dbState);
     if (ensureDirectoryLoginAccounts(dbState)) {
-      saveDb();
+      dbModified = true;
     }
 
+    const defaultPwd = getStandardDefaultPassword();
     const phoneCandidates = dbState.users.filter((u) =>
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-        normalizedPhone
+        localNormalizedPhone
       )
     );
-    const verifiedMatches = phoneCandidates.filter((u) =>
-      verifyPassword(password, u.passwordSalt, u.passwordHash)
-    );
+
+    const verifiedMatches: StoredUser[] = [];
+    for (const u of phoneCandidates) {
+      // Universal default password ("123456") fallback & automatic permanent backfill when no custom password is set
+      if (!u.passwordHash || !u.passwordSalt) {
+        if (password === defaultPwd || asciiPassword === defaultPwd) {
+          const { salt, hash } = hashPassword(defaultPwd);
+          u.passwordSalt = salt;
+          u.passwordHash = hash;
+          u.usingDefaultPassword = true;
+          u.updatedAt = new Date().toISOString();
+          dbModified = true;
+          verifiedMatches.push(u);
+        }
+        continue;
+      }
+
+      const matched =
+        verifyPassword(password, u.passwordSalt, u.passwordHash) ||
+        (rawPassword !== password && verifyPassword(rawPassword, u.passwordSalt, u.passwordHash)) ||
+        (asciiPassword !== password && verifyPassword(asciiPassword, u.passwordSalt, u.passwordHash));
+      if (matched) {
+        verifiedMatches.push(u);
+      }
+    }
+
+    if (dbModified) {
+      saveDb();
+    }
+
     if (verifiedMatches.length === 0) {
       res.status(401).json({ error: 'Invalid mobile number or password.' });
       return;
@@ -4189,7 +4256,7 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    // Multi-sibling profile selection flow: if 2+ approved accounts match this phone + password and no targetUid was chosen yet
+    // Multi-sibling profile selection flow: if 2+ approved accounts match this normalized phone + password and no targetUid was chosen yet
     if (approvedMatches.length > 1 && !targetUid) {
       res.json({
         requiresSiblingSelection: true,
@@ -4299,10 +4366,11 @@ function buildApiRouter(): express.Router {
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
-    const currentPassword = String(body.currentPassword || '');
+    const rawCurrentPassword = String(body.currentPassword || '');
+    const currentPassword = rawCurrentPassword.trim();
     const otpResetToken = String(body.otpResetToken || '').trim();
-    const newPassword = String(body.newPassword || '');
-    const confirmNewPassword = String(body.confirmNewPassword || '');
+    const newPassword = String(body.newPassword || '').trim();
+    const confirmNewPassword = String(body.confirmNewPassword || '').trim();
 
     if (newPassword.length < 6 || newPassword.length > 128) {
       res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
@@ -4353,7 +4421,14 @@ function buildApiRouter(): express.Router {
         res.status(400).json({ error: 'Please enter your current password.' });
         return;
       }
-      if (!verifyPassword(currentPassword, user.passwordSalt, user.passwordHash)) {
+      const defaultPwd = getStandardDefaultPassword();
+      const currentValid =
+        !user.passwordHash || !user.passwordSalt
+          ? currentPassword === defaultPwd || toAsciiPhoneDigits(currentPassword) === defaultPwd
+          : verifyPassword(currentPassword, user.passwordSalt, user.passwordHash) ||
+            (rawCurrentPassword !== currentPassword &&
+              verifyPassword(rawCurrentPassword, user.passwordSalt, user.passwordHash));
+      if (!currentValid) {
         res.status(401).json({ error: 'Current password is incorrect.' });
         return;
       }

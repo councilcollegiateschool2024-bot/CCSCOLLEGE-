@@ -24,6 +24,14 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types';
+import {
+  isSamePhone,
+  normalizePhone as normalizeLocalPhone,
+  toAsciiPhoneDigits,
+  toE164Phone,
+} from './phone';
+
+export { normalizeLocalPhone };
 
 const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
   ? import.meta.env.BASE_URL || '/'
@@ -499,79 +507,23 @@ export function generateSafeId(prefix: string): string {
 }
 
 export function normalizePhone(phoneCode: string, phoneNumber: string): string {
-  const rawInput = (phoneNumber || '').trim();
-  if (!rawInput) return '';
-
-  const cleanCode = (phoneCode || '+880').replace(/[^\d+]/g, '');
-  const codeDigits = cleanCode.replace(/\D/g, '') || '880';
-  const codePart = `+${codeDigits}`;
-
-  // If user typed an explicit international prefix starting with '+'
-  if (rawInput.startsWith('+')) {
-    const allDigits = rawInput.replace(/\D/g, '');
-    if (!allDigits) return '';
-    // Handle Bangladesh +880017... -> +88017...
-    if (allDigits.startsWith('8800') && allDigits.length >= 14) {
-      return `+880${allDigits.slice(4)}`;
-    }
-    return `+${allDigits}`;
-  }
-
-  let digitsOnly = rawInput.replace(/\D/g, '');
-  if (!digitsOnly) return '';
-
-  // Handle 00880... international dialing prefix
-  if (digitsOnly.startsWith('00') && digitsOnly.length > 10) {
-    digitsOnly = digitsOnly.slice(2);
-  }
-
-  // If user typed country code digits directly (e.g. 88017... or 880017...)
-  if (digitsOnly.startsWith(codeDigits) && digitsOnly.length >= codeDigits.length + 8) {
-    const subscriber = digitsOnly.slice(codeDigits.length).replace(/^0+/, '');
-    if (!subscriber) return '';
-    return `${codePart}${subscriber}`;
-  }
-
-  // Strip leading trunk zeros (e.g. 017... -> 17...)
-  const subscriber = digitsOnly.replace(/^0+/, '');
-  if (!subscriber) return '';
-  return `${codePart}${subscriber}`;
+  return toE164Phone(phoneNumber, phoneCode);
 }
 
 /**
- * Canonical digits-only comparison key for mobile numbers so that
+ * Canonical 11-digit local comparison key for mobile numbers so that
  * "01353162972", "1353162972", "8801353162972", "+8801353162972",
- * and "+88001353162972" all resolve to the exact same key ("8801353162972").
+ * and "+88001353162972" all resolve to the exact same key ("01353162972").
  */
 export function canonicalPhoneKey(rawOrCode: string, phoneNumber?: string): string {
-  const input =
-    phoneNumber !== undefined
-      ? normalizePhone(rawOrCode, phoneNumber)
-      : String(rawOrCode || '').trim();
-  let digits = input.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00') && digits.length > 10) {
-    digits = digits.slice(2);
+  if (phoneNumber !== undefined) {
+    return normalizeLocalPhone(phoneNumber, rawOrCode);
   }
-  if (digits.startsWith('8800') && digits.length === 14 && digits[4] === '1') {
-    return `880${digits.slice(4)}`;
-  }
-  if (digits.startsWith('8801') && digits.length === 13) {
-    return digits;
-  }
-  if (digits.startsWith('01') && digits.length === 11 && /^01[3-9]\d{8}$/.test(digits)) {
-    return `880${digits.slice(1)}`;
-  }
-  if (digits.startsWith('1') && digits.length === 10 && /^1[3-9]\d{8}$/.test(digits)) {
-    return `880${digits}`;
-  }
-  return digits;
+  return normalizeLocalPhone(rawOrCode);
 }
 
 export function isSamePhoneNumber(a?: string | null, b?: string | null): boolean {
-  const ka = canonicalPhoneKey(a || '');
-  const kb = canonicalPhoneKey(b || '');
-  return Boolean(ka && kb && ka === kb);
+  return isSamePhone(a, b);
 }
 
 const SORTED_COUNTRY_CODES = [...COUNTRY_CODES].sort(
@@ -580,6 +532,7 @@ const SORTED_COUNTRY_CODES = [...COUNTRY_CODES].sort(
 
 /**
  * Smart mobile input parser for typing & pasting:
+ * - Converts Bangla digits to ASCII digits
  * - Auto-detects & selects country code from pasted +880..., 00880..., +91..., etc.
  * - Strips spaces, hyphens, parentheses, redundant country code prefixes, and leading trunk zero (017... -> 17...)
  */
@@ -587,7 +540,7 @@ export function parseSmartPhoneInput(
   rawValue: string,
   currentCode: string
 ): { phoneCode: string; phoneNumber: string } {
-  const trimmed = (rawValue || '').trim();
+  const trimmed = toAsciiPhoneDigits(rawValue || '').trim();
   if (!trimmed) {
     return { phoneCode: currentCode, phoneNumber: '' };
   }

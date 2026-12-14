@@ -409,8 +409,8 @@ const PortalShell: React.FC = () => {
     try {
       await loginWithMobile({
         phoneCode,
-        phoneNumber,
-        password,
+        phoneNumber: phoneNumber.trim(),
+        password: password.trim(),
         targetUid: sibling.uid,
       });
       setPendingSiblingChoices(null);
@@ -431,7 +431,11 @@ const PortalShell: React.FC = () => {
 
     if (authMode === 'login') {
       try {
-        const res = await loginWithMobile({ phoneCode, phoneNumber, password });
+        const res = await loginWithMobile({
+          phoneCode,
+          phoneNumber: phoneNumber.trim(),
+          password: password.trim(),
+        });
         if (res.requiresSiblingSelection && Array.isArray(res.siblings) && res.siblings.length > 1) {
           setPendingSiblingChoices(res.siblings);
           return;

@@ -150,6 +150,7 @@ import {
   logoutApi,
   registerWithMobileApi,
   restoreInitialBackupApi,
+  runLocalAuthStartupMigration,
   runSchoolActionApi,
   switchSiblingAccountApi,
   syncCredentialsApi,
@@ -1462,6 +1463,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (active && idbResults.length > 0) {
           setResults((prev) => (prev.length > 0 ? prev : idbResults));
         }
+        runLocalAuthStartupMigration();
         let res = await fetchSession();
         if (!active) return;
 
