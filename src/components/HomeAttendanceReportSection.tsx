@@ -1715,11 +1715,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                   type="text"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Search student by name or roll...',
-                    'নাম বা রোল দিয়ে শিক্ষার্থী খুঁজুন...'
-                  )}
+                  placeholder=""
                   className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-semibold text-[#050505] placeholder:text-[#8A8D91] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
@@ -1850,11 +1846,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                   type="text"
                   value={absentSearch}
                   onChange={(e) => setAbsentSearch(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Filter absent list by name, class, roll, or mobile...',
-                    'নাম, শ্রেণি, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন...'
-                  )}
+                  placeholder=""
                   className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-xs sm:text-sm font-semibold text-[#050505] placeholder:text-[#8A8D91] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>

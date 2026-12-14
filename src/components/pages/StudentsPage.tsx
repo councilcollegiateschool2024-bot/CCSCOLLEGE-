@@ -754,11 +754,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   type="text"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Search name, roll, guardian, mobile...',
-                    'নাম, রোল, অভিভাবক বা মোবাইল দিয়ে খুঁজুন...'
-                  )}
+                  placeholder=""
                   className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>

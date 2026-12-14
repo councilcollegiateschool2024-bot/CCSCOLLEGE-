@@ -285,11 +285,7 @@ export const TeacherSalarySettingsSection: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={tx(
-              language,
-              'Search active teacher by name or phone...',
-              'নাম বা মোবাইল নম্বর দিয়ে সক্রিয় শিক্ষক খুঁজুন...'
-            )}
+            placeholder=""
             className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-[#F7F8FA] focus:bg-white text-xs text-slate-800 focus:outline-none focus:border-[#1877F2]"
           />
         </div>
@@ -396,7 +392,7 @@ export const TeacherSalarySettingsSection: React.FC = () => {
                             },
                           }))
                         }
-                        placeholder="e.g. 12000"
+                        placeholder=""
                         className="w-full h-9 px-2.5 rounded-lg border border-[#CED0D4] bg-white disabled:bg-slate-100 disabled:text-slate-500 text-xs font-extrabold font-mono-num text-slate-900 focus:outline-none focus:border-[#1877F2]"
                       />
                     </div>

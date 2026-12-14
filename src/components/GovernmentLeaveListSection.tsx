@@ -591,11 +591,7 @@ export const GovernmentLeaveListSection: React.FC<GovernmentLeaveListSectionProp
                 maxLength={140}
                 value={titleInput}
                 onChange={(e) => setTitleInput(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'e.g. Eid-ul-Fitr, Independence Day, Winter Vacation...',
-                  'যেমন: ঈদ-উল-ফিতর, স্বাধীনতা দিবস, শীতকালীন ছুটি...'
-                )}
+                placeholder=""
                 className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2] focus:bg-white"
               />
             </div>
@@ -659,11 +655,7 @@ export const GovernmentLeaveListSection: React.FC<GovernmentLeaveListSectionProp
                 maxLength={240}
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'e.g. Subject to moon sighting, School notice #12',
-                  'যেমন: চাঁদ দেখার উপর নির্ভরশীল'
-                )}
+                placeholder=""
                 className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2] focus:bg-white"
               />
             </div>
@@ -741,7 +733,7 @@ export const GovernmentLeaveListSection: React.FC<GovernmentLeaveListSectionProp
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder={tx(language, 'Search holiday or date...', 'ছুটির নাম বা তারিখ খুঁজুন...')}
+              placeholder=""
               className="w-full h-9 pl-9 pr-3 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
             />
           </div>

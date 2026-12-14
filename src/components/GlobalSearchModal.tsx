@@ -320,11 +320,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 type="text"
                 value={queryText}
                 onChange={(e) => setQueryText(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'Search student, roll, teacher, guardian, mobile (+880/01...), or class...',
-                  'শিক্ষার্থী, রোল, শিক্ষক, অভিভাবক, মোবাইল (01...) বা শ্রেণি অনুসন্ধান করুন...'
-                )}
+                placeholder=""
                 className="w-full h-11 pl-10 pr-10 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />
               {queryText && (

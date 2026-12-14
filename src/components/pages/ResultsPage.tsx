@@ -2310,7 +2310,7 @@ export const ResultsPage: React.FC = () => {
                                   type="number"
                                   min={0}
                                   max={activeRule.fullMarks}
-                                  placeholder="—"
+                                  placeholder=""
                                   aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Obtained Mark', 'প্রাপ্ত নম্বর')}`}
                                   value={row.draft[singleField]}
                                   onChange={(e) =>
@@ -2336,7 +2336,7 @@ export const ResultsPage: React.FC = () => {
                                       type="number"
                                       min={0}
                                       max={activeRule.writtenMarks}
-                                      placeholder="—"
+                                      placeholder=""
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Written Mark', 'লিখিত নম্বর')}`}
                                       value={row.draft.written}
                                       onChange={(e) =>
@@ -2361,7 +2361,7 @@ export const ResultsPage: React.FC = () => {
                                       type="number"
                                       min={0}
                                       max={activeRule.oralMarks}
-                                      placeholder="—"
+                                      placeholder=""
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Oral Mark', 'মৌখিক নম্বর')}`}
                                       value={row.draft.oral}
                                       onChange={(e) =>
@@ -2386,7 +2386,7 @@ export const ResultsPage: React.FC = () => {
                                       type="number"
                                       min={0}
                                       max={activeRule.practicalMarks}
-                                      placeholder="—"
+                                      placeholder=""
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Practical Marks', 'ব্যবহারিক নম্বর')}`}
                                       value={row.draft.practical}
                                       onChange={(e) =>
@@ -3117,11 +3117,7 @@ export const ResultsPage: React.FC = () => {
                   value={msSearchQuery}
                   disabled={!msYear || (!isStudent && !msClass) || !msExamKey}
                   onChange={(e) => setMsSearchQuery(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Search student by name or roll...',
-                    'শিক্ষার্থীর নাম বা রোল দিয়ে খুঁজুন...'
-                  )}
+                  placeholder=""
                   className="w-full h-11 pl-10 pr-9 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm text-[#050505] placeholder:text-[#65676B] disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#1877F2]/30"
                 />
                 {msSearchQuery && (

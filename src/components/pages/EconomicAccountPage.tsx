@@ -1,12 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Timestamp } from 'firebase/firestore';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   Building2,
   Calculator,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronRight,
   Clock,
+  Copy,
   Download,
   Eye,
   FileText,
@@ -38,13 +43,16 @@ import {
   getLocalizedHeadteacherName,
   getTodayISO,
   isStudentEnrolledInYear,
+  normalizeLocalDateISO,
+  toLocalDateISO,
 } from '../../lib/utils';
 import { fmtDigits, localizeClassName, tx } from '../../lib/i18n';
+import { renderEconomicMoneyReceiptToPngDataUrl } from '../../lib/documentExport';
 import {
-  downloadDataUrl,
-  renderEconomicMoneyReceiptToPngDataUrl,
-} from '../../lib/documentExport';
-import { downloadPDF, isAndroidWebView, isCapacitorNative } from '../../lib/universalDownload';
+  copyTextToClipboard,
+  downloadDualCopyMoneyReceiptPdf,
+  formatMoneyReceiptCopyText,
+} from '../../lib/moneyReceiptExport';
 import { UniversalDocumentPreviewModal } from '../UniversalDocumentPreviewModal';
 import { ConfirmModal } from '../ConfirmModal';
 import { ADMIN_APPROVAL_ALERT_MESSAGES } from '../../lib/adminApproval';
@@ -55,6 +63,12 @@ import {
   type TeacherAccountSalarySummary,
 } from '../../lib/salaryUtils';
 import {
+  buildSalaryVoucherNo,
+  downloadDualCopySalaryVoucherPdf,
+  formatSalaryVoucherCopyText,
+  type TeacherSalaryVoucherData,
+} from '../../lib/salaryVoucherExport';
+import {
   CLASS_LIST,
   type EconomicMoneyReceiptData,
   type EconomicReceiptItem,
@@ -64,6 +78,44 @@ import {
   type StaffMember,
   type StudentRecord,
 } from '../../types';
+
+function extractRecordDateISO(raw?: Timestamp | string | null): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.includes('T')) {
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        return toLocalDateISO(parsed);
+      }
+    }
+    const direct = normalizeLocalDateISO(trimmed);
+    if (direct) return direct;
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return toLocalDateISO(parsed);
+    }
+    return '';
+  }
+  if (typeof raw === 'object' && typeof (raw as { toDate?: () => Date }).toDate === 'function') {
+    try {
+      const d = (raw as { toDate: () => Date }).toDate();
+      if (d && !Number.isNaN(d.getTime())) return toLocalDateISO(d);
+    } catch {
+      return '';
+    }
+  }
+  if (
+    typeof raw === 'object' &&
+    'seconds' in raw &&
+    typeof (raw as { seconds?: number }).seconds === 'number'
+  ) {
+    const d = new Date((raw as { seconds: number }).seconds * 1000);
+    if (!Number.isNaN(d.getTime())) return toLocalDateISO(d);
+  }
+  return '';
+}
 
 const CALENDAR_MONTH_OPTIONS: Array<{ index: number; en: string; bn: string }> = [
   { index: 1, en: 'January', bn: 'জানুয়ারি' },
@@ -80,7 +132,30 @@ const CALENDAR_MONTH_OPTIONS: Array<{ index: number; en: string; bn: string }> =
   { index: 12, en: 'December', bn: 'ডিসেম্বর' },
 ];
 
-type EconomicCategory = 'student_fee' | 'school_expenses' | 'left_due_archive';
+type EconomicCategory = '' | 'student_fee' | 'teacher_salary' | 'school_expenses' | 'left_due_archive';
+
+function getFeeTypeOptions(eduYear: string): Array<{ value: string; labelEn: string; labelBn: string }> {
+  const cleanYear = eduYear || '2026';
+  return [
+    {
+      value: `Due Payment (${cleanYear})`,
+      labelEn: `Due Payment (${cleanYear})`,
+      labelBn: `বকেয়া পরিশোধ (${fmtDigits(cleanYear, 'bn')}) — Due Payment (${cleanYear})`,
+    },
+    { value: 'Monthly Tuition Fee', labelEn: 'Monthly Tuition Fee', labelBn: 'মাসিক টিউশন ফি (Monthly Tuition Fee)' },
+    { value: 'Exam Fee', labelEn: 'Exam Fee', labelBn: 'পরীক্ষার ফি (Exam Fee)' },
+    { value: 'Session Fee', labelEn: 'Session Fee', labelBn: 'সেশন ফি (Session Fee)' },
+    { value: 'Admission Fee', labelEn: 'Admission Fee', labelBn: 'ভর্তি ফি (Admission Fee)' },
+    { value: 'Other Fee', labelEn: 'Other Fee', labelBn: 'অন্যান্য ফি (Other Fee)' },
+  ];
+}
+
+const SALARY_PAYMENT_TYPE_OPTIONS: Array<{ value: string; labelEn: string; labelBn: string }> = [
+  { value: 'Due Salary Payment', labelEn: 'Due Salary Payment', labelBn: 'বকেয়া বেতন পরিশোধ (Due Salary Payment)' },
+  { value: 'Monthly Salary', labelEn: 'Monthly Salary', labelBn: 'মাসিক বেতন (Monthly Salary)' },
+  { value: 'Advance Salary', labelEn: 'Advance Salary', labelBn: 'অগ্রিম বেতন (Advance Salary)' },
+  { value: 'Bonus / Other', labelEn: 'Bonus / Other', labelBn: 'বোনাস / অন্যান্য (Bonus / Other)' },
+];
 
 const PAYMENT_METHODS: Array<FeeReceiptRecord['paymentMethod']> = [
   'Cash',
@@ -127,6 +202,7 @@ export const EconomicAccountPage: React.FC = () => {
     updateFee,
     submitAdminApprovalRequest,
     addSchoolExpense,
+    recordTeacherSalary,
     markStaffResigned,
     reactivateResignedStaff,
     updateStudent,
@@ -136,7 +212,7 @@ export const EconomicAccountPage: React.FC = () => {
   } = useSchool();
 
   const isStrictAdmin = effectiveRole === 'admin';
-  const canCollectStudentFee = effectiveRole === 'headteacher';
+  const canCollectStudentFee = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const canRequestDelete = effectiveRole === 'headteacher';
   const canManageLeftArchive = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const canManageTeacherSalary = effectiveRole === 'headteacher';
@@ -161,28 +237,40 @@ export const EconomicAccountPage: React.FC = () => {
     };
   }, []);
 
-  // Main category selector ("Student Fee" | "School Expenses")
-  const [selectedCategory, setSelectedCategory] = useState<EconomicCategory>('student_fee');
+  // Main category selector ("" = Economic Account Home -> opens dedicated full-screen category page)
+  const [selectedCategory, setSelectedCategory] = useState<EconomicCategory>('');
 
   // --- Student Fee state ---
   const [selectedClass, setSelectedClass] = useState<string>('All');
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [selectedEduYear, setSelectedEduYear] = useState<string>(defaultEduYear);
-  const [feeMonthLabel, setFeeMonthLabel] = useState<string>(() =>
-    getCurrentMonthLabel(defaultEduYear)
+  const [feeTypeSelect, setFeeTypeSelect] = useState<string>(() =>
+    Number(defaultEduYear) <= 2026 ? `Due Payment (${defaultEduYear})` : 'Monthly Tuition Fee'
   );
+  const [feeMonthLabel, setFeeMonthLabel] = useState<string>(() =>
+    Number(defaultEduYear) <= 2026
+      ? `${defaultEduYear} Due`
+      : getCurrentMonthLabel(defaultEduYear)
+  );
+  const [payableAmountInput, setPayableAmountInput] = useState<string>('');
+  const [discountAmountInput, setDiscountAmountInput] = useState<string>('');
+  const [collectedAmountInput, setCollectedAmountInput] = useState<string>('');
   const [feePaymentMethod, setFeePaymentMethod] =
     useState<FeeReceiptRecord['paymentMethod']>('Cash');
   const [feeNote, setFeeNote] = useState<string>('');
-
-  // 5 explicit fee input boxes
-  const [monthlyFeeInput, setMonthlyFeeInput] = useState<string>('');
-  const [examFeeInput, setExamFeeInput] = useState<string>('');
-  const [sessionFeeInput, setSessionFeeInput] = useState<string>('');
-  const [admissionFeeInput, setAdmissionFeeInput] = useState<string>('');
-  const [othersFeeInput, setOthersFeeInput] = useState<string>('');
   const [savingFee, setSavingFee] = useState<boolean>(false);
+  const [pendingCollectFeeConfirm, setPendingCollectFeeConfirm] = useState<{
+    student: StudentRecord;
+    feeType: string;
+    month: string;
+    session: string;
+    payableAmount: number;
+    discountApplied: number;
+    collectedAmount: number;
+    paymentMethod: FeeReceiptRecord['paymentMethod'];
+    notes: string;
+  } | null>(null);
 
   // Add Previous / Custom Due Fee (৳) — Headteacher only, deletion requires Admin Approval
   const [customDueAmount, setCustomDueAmount] = useState<string>('');
@@ -200,11 +288,18 @@ export const EconomicAccountPage: React.FC = () => {
   } | null>(null);
   const [requestingDueDelete, setRequestingDueDelete] = useState<boolean>(false);
 
-  // Money Receipt (Received Copy) modal & export preview
+  // Money Receipt (Received Copy) modal, inline issued card, clipboard & dual-copy PDF download state
   const [activeReceipt, setActiveReceipt] = useState<EconomicMoneyReceiptData | null>(null);
+  const [latestIssuedReceipt, setLatestIssuedReceipt] = useState<EconomicMoneyReceiptData | null>(
+    null
+  );
   const [receiptPngUrl, setReceiptPngUrl] = useState<string | null>(null);
   const [generatingReceiptImg, setGeneratingReceiptImg] = useState<boolean>(false);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
+  const [copiedReceiptKey, setCopiedReceiptKey] = useState<string | null>(null);
   const [universalPreviewOpen, setUniversalPreviewOpen] = useState<boolean>(false);
+  const userEditedFeeFormRef = useRef<boolean>(false);
+  const latestReceiptCardRef = useRef<HTMLElement | null>(null);
 
   // Money Receipt History Search + Edit / Delete Approval Flow
   const [receiptHistorySearch, setReceiptHistorySearch] = useState<string>('');
@@ -236,7 +331,7 @@ export const EconomicAccountPage: React.FC = () => {
   const [processingReceiptAction, setProcessingReceiptAction] = useState<boolean>(false);
 
   // --- School Expenses state ---
-  const [expenseType, setExpenseType] = useState<SchoolExpenseCategory>('teacher_salary');
+  const [expenseType, setExpenseType] = useState<'' | SchoolExpenseCategory>('');
   const [expenseStaffId, setExpenseStaffId] = useState<string>('');
   const [expensePeriodMonth, setExpensePeriodMonth] = useState<string>(getCurrentMonthISO);
   const [expenseTitle, setExpenseTitle] = useState<string>('');
@@ -257,7 +352,9 @@ export const EconomicAccountPage: React.FC = () => {
   } | null>(null);
   const [requestingExpenseDelete, setRequestingExpenseDelete] = useState<boolean>(false);
 
-  // --- Teacher Individual Salary Dashboard & Resignation state ---
+  // --- Teacher Individual Salary Dashboard, Year Rules, Due & Receipt state ---
+  const [salaryReturnTo, setSalaryReturnTo] = useState<'home' | 'school_expenses'>('home');
+  const [selectedSalaryEduYear, setSelectedSalaryEduYear] = useState<string>(defaultEduYear);
   const [teacherSalarySearch, setTeacherSalarySearch] = useState<string>('');
   const [selectedSalaryStaffId, setSelectedSalaryStaffId] = useState<string>('');
   const [resignFormOpen, setResignFormOpen] = useState<boolean>(false);
@@ -266,6 +363,45 @@ export const EconomicAccountPage: React.FC = () => {
   const [savingResignation, setSavingResignation] = useState<boolean>(false);
   const [confirmReactivateTeacher, setConfirmReactivateTeacher] = useState<StaffMember | null>(null);
   const [reactivatingTeacherBusy, setReactivatingTeacherBusy] = useState<boolean>(false);
+
+  // Add Previous / Custom Due Salary (৳) — Headteacher only
+  const [customTeacherDueAmount, setCustomTeacherDueAmount] = useState<string>('');
+  const [customTeacherDueNote, setCustomTeacherDueNote] = useState<string>('');
+  const [savingTeacherCustomDue, setSavingTeacherCustomDue] = useState<boolean>(false);
+
+  // Clean Teacher Salary Payment Form + Receipt state
+  const [salaryPaymentType, setSalaryPaymentType] = useState<string>(() =>
+    Number(defaultEduYear) <= 2026 ? 'Due Salary Payment' : 'Monthly Salary'
+  );
+  const [salaryMonthLabel, setSalaryMonthLabel] = useState<string>(() =>
+    Number(defaultEduYear) <= 2026
+      ? `${defaultEduYear} Due`
+      : getCurrentMonthLabel(defaultEduYear)
+  );
+  const [salaryPayableInput, setSalaryPayableInput] = useState<string>('');
+  const [salaryPaidInput, setSalaryPaidInput] = useState<string>('');
+  const [salaryPayDate, setSalaryPayDate] = useState<string>(getTodayISO);
+  const [salaryPayMethod, setSalaryPayMethod] =
+    useState<SchoolExpenseRecord['paymentMethod']>('Cash');
+  const [salaryPayNote, setSalaryPayNote] = useState<string>('');
+  const [savingSalaryPayment, setSavingSalaryPayment] = useState<boolean>(false);
+  const [pendingSalaryPayConfirm, setPendingSalaryPayConfirm] = useState<{
+    teacher: StaffMember;
+    paymentType: string;
+    month: string;
+    session: string;
+    payableAmount: number;
+    paidAmount: number;
+    paymentDate: string;
+    paymentMethod: SchoolExpenseRecord['paymentMethod'];
+    notes: string;
+  } | null>(null);
+  const [latestSalaryVoucher, setLatestSalaryVoucher] =
+    useState<TeacherSalaryVoucherData | null>(null);
+  const [copiedVoucherKey, setCopiedVoucherKey] = useState<string | null>(null);
+  const [downloadingVoucherId, setDownloadingVoucherId] = useState<string | null>(null);
+  const userEditedSalaryFormRef = useRef<boolean>(false);
+  const latestSalaryVoucherCardRef = useRef<HTMLElement | null>(null);
 
   // --- Left / Due Archive state ---
   const [leftArchiveSearch, setLeftArchiveSearch] = useState<string>('');
@@ -475,8 +611,8 @@ export const EconomicAccountPage: React.FC = () => {
         'error',
         tx(
           language,
-          'Only the Headteacher (Md Sohel Rana) is authorized to collect student fees.',
-          'শুধুমাত্র প্রধান শিক্ষক (মোঃ সোহেল রানা) শিক্ষার্থীর ফি আদায় করতে পারবেন।'
+          'Only Admin or Headteacher is authorized to collect student fees.',
+          'শুধুমাত্র অ্যাডমিন বা প্রধান শিক্ষক শিক্ষার্থীর ফি আদায় করতে পারবেন।'
         )
       );
       return;
@@ -589,6 +725,95 @@ export const EconomicAccountPage: React.FC = () => {
     }
   };
 
+  // Real-time Student Fee Collection Summary (Daily, Monthly, Selected Education Year)
+  const studentFeeCollectionStats = useMemo(() => {
+    void calendarMonthKey;
+    const todayISO = getTodayISO();
+    const monthISO = calendarMonthKey || todayISO.slice(0, 7);
+    let daily = 0;
+    let dailyCount = 0;
+    let monthly = 0;
+    let monthlyCount = 0;
+    let yearly = 0;
+    let yearlyCount = 0;
+
+    for (const f of fees) {
+      const amt = Math.max(0, Number(f.amount) || 0);
+      if (amt <= 0) continue;
+      const recDate = extractRecordDateISO(f.createdAt);
+      if (recDate === todayISO) {
+        daily += amt;
+        dailyCount += 1;
+      }
+      if (recDate && recDate.slice(0, 7) === monthISO) {
+        monthly += amt;
+        monthlyCount += 1;
+      }
+      const recYear = f.session
+        ? extractEducationYear(f.session)
+        : recDate
+          ? recDate.slice(0, 4)
+          : defaultEduYear;
+      if (recYear === selectedEduYear) {
+        yearly += amt;
+        yearlyCount += 1;
+      }
+    }
+
+    return {
+      daily,
+      dailyCount,
+      monthly,
+      monthlyCount,
+      yearly,
+      yearlyCount,
+      todayISO,
+      monthISO,
+    };
+  }, [calendarMonthKey, defaultEduYear, fees, selectedEduYear]);
+
+  // Cached per-student fee summary for the selected Education Year (shared by Class-Wise Due & Student List)
+  const studentSummaryMap = useMemo(() => {
+    void calendarMonthKey;
+    const map = new Map<string, ReturnType<typeof calculateStudentFeeSummary>>();
+    for (const stu of activeStudents) {
+      if (!isStudentEnrolledInYear(stu, selectedEduYear, settings.academicSession)) continue;
+      map.set(stu.id, calculateStudentFeeSummary(stu, fees, settings, selectedEduYear));
+    }
+    return map;
+  }, [activeStudents, calendarMonthKey, fees, selectedEduYear, settings]);
+
+  // Class-Wise Due Summary across every class (Play -> Five) + Overall School Total Due
+  const classWiseDueSummary = useMemo(() => {
+    const rows = CLASS_LIST.map((cls) => {
+      const classStudents = activeStudents.filter(
+        (s) =>
+          s.className === cls &&
+          isStudentEnrolledInYear(s, selectedEduYear, settings.academicSession)
+      );
+      let totalDue = 0;
+      let dueStudentCount = 0;
+      for (const stu of classStudents) {
+        const sum = studentSummaryMap.get(stu.id);
+        const dueAmt = sum ? Math.max(0, Math.round(sum.accruedDueAmount)) : 0;
+        if (dueAmt > 0) {
+          totalDue += dueAmt;
+          dueStudentCount += 1;
+        }
+      }
+      return {
+        className: cls,
+        studentCount: classStudents.length,
+        dueStudentCount,
+        totalDue,
+      };
+    });
+    const totalOverallDue = rows.reduce((sum, r) => sum + r.totalDue, 0);
+    const totalStudentsWithDue = rows.reduce((sum, r) => sum + r.dueStudentCount, 0);
+    const totalEnrolledStudents = rows.reduce((sum, r) => sum + r.studentCount, 0);
+    return { rows, totalOverallDue, totalStudentsWithDue, totalEnrolledStudents };
+  }, [activeStudents, selectedEduYear, settings.academicSession, studentSummaryMap]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     return activeStudents.filter((s) => {
@@ -612,16 +837,104 @@ export const EconomicAccountPage: React.FC = () => {
   const selectedStudentSummary = useMemo(() => {
     if (!selectedStudent) return null;
     void calendarMonthKey;
-    return calculateStudentFeeSummary(selectedStudent, fees, settings, selectedEduYear);
-  }, [calendarMonthKey, fees, selectedEduYear, selectedStudent, settings]);
+    return (
+      studentSummaryMap.get(selectedStudent.id) ||
+      calculateStudentFeeSummary(selectedStudent, fees, settings, selectedEduYear)
+    );
+  }, [calendarMonthKey, fees, selectedEduYear, selectedStudent, settings, studentSummaryMap]);
 
   const studentRecentReceipts = useMemo(() => {
     if (!selectedStudent) return [];
     return fees
       .filter((f) => f.studentId === selectedStudent.id)
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-      .slice(0, 20);
+      .slice(0, 40);
   }, [fees, selectedStudent]);
+
+  const handleBackToEconomicHome = () => {
+    setSelectedCategory('');
+    setSelectedStudentId('');
+    setLatestIssuedReceipt(null);
+    setSelectedSalaryStaffId('');
+    setLatestSalaryVoucher(null);
+    setExpenseType('');
+    setSalaryReturnTo('home');
+    userEditedSalaryFormRef.current = false;
+    setResignFormOpen(false);
+    setCollectingLeftStudentId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackFromTeacherSalaryDashboard = () => {
+    setSelectedSalaryStaffId('');
+    setLatestSalaryVoucher(null);
+    userEditedSalaryFormRef.current = false;
+    setResignFormOpen(false);
+    setExpenseType('');
+    if (salaryReturnTo === 'school_expenses') {
+      setSelectedCategory('school_expenses');
+      setSalaryReturnTo('home');
+    } else {
+      setSelectedCategory('');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenStudentFeePage = (studentId: string) => {
+    userEditedFeeFormRef.current = false;
+    setSelectedStudentId(studentId);
+    setLatestIssuedReceipt(null);
+    const defaultType =
+      Number(selectedEduYear) <= 2026
+        ? `Due Payment (${selectedEduYear})`
+        : 'Monthly Tuition Fee';
+    setFeeTypeSelect(defaultType);
+    setFeeMonthLabel(
+      Number(selectedEduYear) <= 2026
+        ? `${selectedEduYear} Due`
+        : getCurrentMonthLabel(selectedEduYear)
+    );
+    const stuObj = activeStudents.find((s) => s.id === studentId);
+    const summaryForStu =
+      studentSummaryMap.get(studentId) ||
+      (stuObj ? calculateStudentFeeSummary(stuObj, fees, settings, selectedEduYear) : null);
+    const remainingDueAmt = summaryForStu ? Math.max(0, Math.round(summaryForStu.accruedDueAmount)) : 0;
+    setPayableAmountInput(remainingDueAmt > 0 ? String(remainingDueAmt) : '');
+    setDiscountAmountInput('');
+    setCollectedAmountInput(remainingDueAmt > 0 ? String(remainingDueAmt) : '');
+    setFeePaymentMethod('Cash');
+    setFeeNote('');
+    setCustomDueAmount('');
+    setCustomDueNote('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Auto-prefill Payable Amount & Collected Amount whenever a student account opens or their due balance updates (unless user manually edited)
+  useEffect(() => {
+    if (selectedCategory !== 'student_fee' || !selectedStudent || !selectedStudentSummary) return;
+    if (userEditedFeeFormRef.current) return;
+    const activeDue = Math.max(0, Math.round(selectedStudentSummary.accruedDueAmount));
+    const currentDiscount = Math.max(0, Math.round(Number(discountAmountInput) || 0));
+    if (activeDue > 0) {
+      setPayableAmountInput(String(activeDue));
+      setCollectedAmountInput(String(Math.max(0, activeDue - currentDiscount)));
+    } else {
+      setPayableAmountInput('');
+      setCollectedAmountInput('');
+    }
+  }, [
+    selectedCategory,
+    selectedStudent?.id,
+    selectedEduYear,
+    selectedStudentSummary?.accruedDueAmount,
+  ]);
+
+  const handleBackToStudentFeeDashboard = () => {
+    userEditedFeeFormRef.current = false;
+    setSelectedStudentId('');
+    setLatestIssuedReceipt(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   // Track pending Admin Approval requests for Money Receipt edits/deletions
   const pendingReceiptApprovals = useMemo(() => {
@@ -688,6 +1001,16 @@ export const EconomicAccountPage: React.FC = () => {
         note: customDueNote.trim().slice(0, 160),
         educationYear: selectedEduYear,
       });
+      const projectedDue = Math.max(
+        0,
+        Math.round((selectedStudentSummary?.accruedDueAmount || 0) + cleanAmt)
+      );
+      userEditedFeeFormRef.current = false;
+      if (projectedDue > 0) {
+        setPayableAmountInput(String(projectedDue));
+        setDiscountAmountInput('');
+        setCollectedAmountInput(String(projectedDue));
+      }
       setCustomDueAmount('');
       setCustomDueNote('');
     } catch (err) {
@@ -865,48 +1188,40 @@ export const EconomicAccountPage: React.FC = () => {
     return Number.isFinite(n) && n > 0 ? Math.min(1000000, n) : 0;
   };
 
-  const enteredFeeItems: EconomicReceiptItem[] = useMemo(() => {
-    const list: EconomicReceiptItem[] = [];
-    const monthly = parseFeeVal(monthlyFeeInput);
-    const exam = parseFeeVal(examFeeInput);
-    const session = parseFeeVal(sessionFeeInput);
-    const admission = parseFeeVal(admissionFeeInput);
-    const others = parseFeeVal(othersFeeInput);
+  const parsedPayableAmount = parseFeeVal(payableAmountInput);
+  const parsedDiscountAmount = parseFeeVal(discountAmountInput);
+  const parsedCollectedAmount = parseFeeVal(collectedAmountInput);
+  const effectiveSummaryPayable =
+    parsedPayableAmount > 0
+      ? parsedPayableAmount
+      : parsedCollectedAmount + parsedDiscountAmount;
 
-    if (monthly > 0) {
-      list.push({
-        label: 'Monthly Fee',
-        amount: monthly,
-        month: feeMonthLabel || getCurrentMonthLabel(selectedEduYear),
-      });
+  const handlePayableAmountChange = (val: string) => {
+    userEditedFeeFormRef.current = true;
+    setPayableAmountInput(val);
+    if (!val.trim()) {
+      setCollectedAmountInput('');
+      return;
     }
-    if (exam > 0) {
-      list.push({ label: 'Exam Fee', amount: exam, month: selectedEduYear });
-    }
-    if (session > 0) {
-      list.push({ label: 'Session Fee', amount: session, month: selectedEduYear });
-    }
-    if (admission > 0) {
-      list.push({ label: 'Admission Fee', amount: admission, month: selectedEduYear });
-    }
-    if (others > 0) {
-      list.push({ label: 'Others Fee', amount: others, month: selectedEduYear });
-    }
-    return list;
-  }, [
-    admissionFeeInput,
-    examFeeInput,
-    feeMonthLabel,
-    monthlyFeeInput,
-    othersFeeInput,
-    selectedEduYear,
-    sessionFeeInput,
-  ]);
+    const p = parseFeeVal(val);
+    const d = parseFeeVal(discountAmountInput);
+    setCollectedAmountInput(String(Math.max(0, p - d)));
+  };
 
-  const enteredFeeSubtotal = useMemo(
-    () => enteredFeeItems.reduce((sum, i) => sum + i.amount, 0),
-    [enteredFeeItems]
-  );
+  const handleDiscountAmountChange = (val: string) => {
+    userEditedFeeFormRef.current = true;
+    setDiscountAmountInput(val);
+    if (payableAmountInput.trim()) {
+      const p = parseFeeVal(payableAmountInput);
+      const d = parseFeeVal(val);
+      setCollectedAmountInput(String(Math.max(0, p - d)));
+    }
+  };
+
+  const handleCollectedAmountChange = (val: string) => {
+    userEditedFeeFormRef.current = true;
+    setCollectedAmountInput(val);
+  };
 
   const openReceiptModalWithImage = async (receiptData: EconomicMoneyReceiptData) => {
     setActiveReceipt(receiptData);
@@ -927,111 +1242,139 @@ export const EconomicAccountPage: React.FC = () => {
     }
   };
 
-  const handleSaveFeeAndMakeReceipt = async (e: React.FormEvent) => {
+  const handleRequestFeeCollectionConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canCollectStudentFee) {
       pushToast(
         'error',
         tx(
           language,
-          'Only the Headteacher (Md Sohel Rana) is authorized to collect student fees.',
-          'শুধুমাত্র প্রধান শিক্ষক (মোঃ সোহেল রানা) শিক্ষার্থীর ফি আদায় করতে পারবেন।'
+          'Only Admin or Headteacher is authorized to collect student fees.',
+          'শুধুমাত্র অ্যাডমিন বা প্রধান শিক্ষক শিক্ষার্থীর ফি আদায় করতে পারবেন।'
         )
       );
       return;
     }
     if (!selectedStudent || !selectedStudentSummary) {
-      pushToast('error', tx(language, 'Please select a student first.', 'অনুগ্রহ করে প্রথমে একজন শিক্ষার্থী নির্বাচন করুন।'));
+      pushToast(
+        'error',
+        tx(language, 'Please select a student first.', 'অনুগ্রহ করে প্রথমে একজন শিক্ষার্থী নির্বাচন করুন।')
+      );
       return;
     }
-    if (enteredFeeItems.length === 0 || enteredFeeSubtotal <= 0) {
+    const collectedAmt = parsedCollectedAmount;
+    if (collectedAmt <= 0) {
       pushToast(
         'error',
         tx(
           language,
-          'Please enter an amount in at least one fee box.',
-          'অনুগ্রহ করে কমপক্ষে একটি ফির ঘরে টাকার পরিমাণ লিখুন।'
+          'Please enter a valid Paid / Collected Amount greater than 0.',
+          'অনুগ্রহ করে ০-এর বেশি সঠিক আদায়কৃত টাকার পরিমাণ লিখুন।'
         )
       );
       return;
     }
 
+    const payableAmt =
+      parsedPayableAmount > 0 ? parsedPayableAmount : collectedAmt + parsedDiscountAmount;
+
+    setPendingCollectFeeConfirm({
+      student: selectedStudent,
+      feeType: feeTypeSelect || `Due Payment (${selectedEduYear})`,
+      month: feeMonthLabel || `${selectedEduYear} Due`,
+      session: selectedEduYear,
+      payableAmount: payableAmt,
+      discountApplied: parsedDiscountAmount,
+      collectedAmount: collectedAmt,
+      paymentMethod: feePaymentMethod,
+      notes: feeNote.trim(),
+    });
+  };
+
+  const handleConfirmSaveFeeCollection = async () => {
+    if (!pendingCollectFeeConfirm || !canCollectStudentFee || savingFee) return;
+    const req = pendingCollectFeeConfirm;
     setSavingFee(true);
     try {
-      const previousDue = selectedStudentSummary.remainingYearlyBalance;
-      const createdReceipts: FeeReceiptRecord[] = [];
+      const preSummary = calculateStudentFeeSummary(req.student, fees, settings, req.session);
+      const previousDue = Math.max(0, Math.round(preSummary.accruedDueAmount));
 
-      for (const item of enteredFeeItems) {
-        const rec = await collectFee({
-          studentId: selectedStudent.id,
-          studentName: selectedStudent.fullName,
-          className: selectedStudent.className,
-          rollNumber: selectedStudent.rollNumber || '',
-          feeType: item.label,
-          month: item.month || selectedEduYear,
-          session: selectedEduYear,
-          amount: item.amount,
-          paymentMethod: feePaymentMethod,
-          notes: feeNote.trim(),
-        });
-        createdReceipts.push(rec);
-      }
+      const created = await collectFee({
+        studentId: req.student.id,
+        studentName: req.student.fullName,
+        className: req.student.className,
+        rollNumber: req.student.rollNumber || '',
+        feeType: req.feeType,
+        month: req.month,
+        session: req.session,
+        amount: req.collectedAmount,
+        ...(req.discountApplied > 0
+          ? {
+              discountApplied: req.discountApplied,
+              discountNote: `Discount / Waiver ৳${req.discountApplied}`,
+            }
+          : {}),
+        paymentMethod: req.paymentMethod,
+        notes: req.notes,
+      });
 
-      // Compute fresh yearly summary immediately including just-saved records
-      const mergedFeesForReceipt = [
-        ...createdReceipts,
-        ...fees.filter((f) => !createdReceipts.some((c) => c.id === f.id)),
-      ];
+      const mergedFeesForReceipt = [created, ...fees.filter((f) => f.id !== created.id)];
       const updatedSummary = calculateStudentFeeSummary(
-        selectedStudent,
+        req.student,
         mergedFeesForReceipt,
         settings,
-        selectedEduYear
+        req.session
       );
 
-      const primaryReceiptNo =
-        createdReceipts.length === 1
-          ? createdReceipts[0].receiptNo
-          : `${createdReceipts[0]?.receiptNo || `CCS-${new Date().getFullYear()}`}${
-              createdReceipts.length > 1 ? ` (+${createdReceipts.length - 1})` : ''
-            }`;
-
       const receiptPayload: EconomicMoneyReceiptData = {
-        receiptNo: primaryReceiptNo,
-        receiptId: createdReceipts[0]?.id,
+        receiptNo: created.receiptNo,
+        receiptId: created.id,
         date: getTodayISO(),
-        studentId: selectedStudent.id,
-        studentName: selectedStudent.fullName,
-        studentNameBn: selectedStudent.fullNameBn,
-        className: selectedStudent.className,
-        rollNumber: selectedStudent.rollNumber || '',
-        session: selectedEduYear,
-        paymentMethod: feePaymentMethod,
-        items: enteredFeeItems,
-        totalPaid: enteredFeeSubtotal,
+        studentId: req.student.id,
+        studentName: req.student.fullName,
+        studentNameBn: req.student.fullNameBn,
+        className: req.student.className,
+        rollNumber: req.student.rollNumber || '',
+        session: req.session,
+        paymentMethod: req.paymentMethod,
+        items: [
+          {
+            label: req.feeType,
+            amount: req.collectedAmount,
+            month: req.month,
+          },
+        ],
+        totalPaid: req.collectedAmount,
+        payableAmount: req.payableAmount,
+        discountApplied: req.discountApplied,
         cumulativeTotalPaid: updatedSummary.totalPaid,
         totalPayable: updatedSummary.yearlyTotal,
         previousDue,
-        remainingDue: updatedSummary.remainingYearlyBalance,
+        remainingDue: updatedSummary.accruedDueAmount,
         accruedPayable: updatedSummary.accruedPayable,
         accruedDueAmount: updatedSummary.accruedDueAmount,
         advanceAmount: updatedSummary.advanceAmount,
         balanceStatus: updatedSummary.balanceStatus,
         elapsedMonths: updatedSummary.elapsedMonths,
-        notes: feeNote.trim(),
+        notes: req.notes,
         collectedByName:
-          createdReceipts[0]?.collectedByName || currentProfile?.fullName || 'Headteacher Office',
+          created.collectedByName ||
+          currentProfile?.fullName ||
+          (isStrictAdmin ? 'Admin' : 'Md. Sohel Rana'),
       };
 
-      // Clear the 5 input fields
-      setMonthlyFeeInput('');
-      setExamFeeInput('');
-      setSessionFeeInput('');
-      setAdmissionFeeInput('');
-      setOthersFeeInput('');
+      const nextRemainingDue = Math.max(0, Math.round(updatedSummary.accruedDueAmount));
+      userEditedFeeFormRef.current = false;
+      setPendingCollectFeeConfirm(null);
+      setLatestIssuedReceipt(receiptPayload);
+      setPayableAmountInput(nextRemainingDue > 0 ? String(nextRemainingDue) : '');
+      setDiscountAmountInput('');
+      setCollectedAmountInput(nextRemainingDue > 0 ? String(nextRemainingDue) : '');
       setFeeNote('');
 
-      await openReceiptModalWithImage(receiptPayload);
+      window.requestAnimationFrame(() => {
+        latestReceiptCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
     } catch (err) {
       pushToast(
         'error',
@@ -1044,7 +1387,7 @@ export const EconomicAccountPage: React.FC = () => {
     }
   };
 
-  const handleOpenPastReceipt = async (r: FeeReceiptRecord) => {
+  const buildReceiptPayloadFromRecord = (r: FeeReceiptRecord): EconomicMoneyReceiptData => {
     const matchedStudent =
       students.find((s) => s.id === r.studentId) ||
       (selectedStudent && selectedStudent.id === r.studentId ? selectedStudent : null);
@@ -1054,14 +1397,15 @@ export const EconomicAccountPage: React.FC = () => {
       : null;
 
     const currentAmt = Math.round(Number(r.amount) || 0);
+    const discountApplied = Math.max(0, Math.round(Number(r.discountApplied) || 0));
     const yearlyTotal = summary ? summary.yearlyTotal : currentAmt;
     const cumulativePaid = summary ? summary.totalPaid : currentAmt;
-    const remainingDue = summary ? summary.remainingYearlyBalance : 0;
+    const remainingDue = summary ? summary.accruedDueAmount : 0;
 
-    const payload: EconomicMoneyReceiptData = {
+    return {
       receiptNo: r.receiptNo,
       receiptId: r.id,
-      date: typeof r.createdAt === 'string' ? r.createdAt : getTodayISO(),
+      date: typeof r.createdAt === 'string' ? r.createdAt : extractRecordDateISO(r.createdAt) || getTodayISO(),
       studentId: r.studentId,
       studentName: r.studentName || matchedStudent?.fullName || '',
       studentNameBn: matchedStudent?.fullNameBn,
@@ -1077,6 +1421,8 @@ export const EconomicAccountPage: React.FC = () => {
         },
       ],
       totalPaid: currentAmt,
+      payableAmount: currentAmt + discountApplied,
+      discountApplied,
       cumulativeTotalPaid: cumulativePaid,
       totalPayable: yearlyTotal,
       previousDue: remainingDue + currentAmt,
@@ -1091,65 +1437,78 @@ export const EconomicAccountPage: React.FC = () => {
           }
         : {}),
       notes: r.notes || '',
-      collectedByName: r.collectedByName || 'Headteacher Office',
+      collectedByName: r.collectedByName || 'Md. Sohel Rana',
     };
+  };
+
+  const handleOpenPastReceipt = async (r: FeeReceiptRecord) => {
+    const payload = buildReceiptPayloadFromRecord(r);
     await openReceiptModalWithImage(payload);
+  };
+
+  const handleCopyReceiptData = async (receiptData: EconomicMoneyReceiptData, key: string) => {
+    const text = formatMoneyReceiptCopyText(receiptData, settings);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedReceiptKey(key);
+      window.setTimeout(() => {
+        setCopiedReceiptKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+      pushToast('success', tx(language, 'Receipt Copied!', 'রসিদ কপি হয়েছে!'));
+    } else {
+      pushToast(
+        'error',
+        tx(language, 'Could not copy receipt text.', 'রসিদের তথ্য কপি করা যায়নি।')
+      );
+    }
+  };
+
+  const handleCopyReceiptRecord = async (r: FeeReceiptRecord) => {
+    const payload = buildReceiptPayloadFromRecord(r);
+    await handleCopyReceiptData(payload, r.id);
+  };
+
+  const handleDownloadDualCopyPdf = async (
+    receiptData: EconomicMoneyReceiptData,
+    trackingId: string
+  ) => {
+    if (downloadingReceiptId) return;
+    setDownloadingReceiptId(trackingId);
+    try {
+      await downloadDualCopyMoneyReceiptPdf({
+        receipt: receiptData,
+        settings,
+        schoolLogoUrl,
+        language,
+      });
+      pushToast(
+        'success',
+        tx(
+          language,
+          'Money Receipt PDF downloaded (Office Copy & Student Copy)!',
+          'মানি রসিদ PDF ডাউনলোড হয়েছে (অফিস কপি ও শিক্ষার্থী কপি)!'
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not generate Money Receipt PDF.', 'মানি রসিদ PDF তৈরি করা যায়নি।')
+      );
+    } finally {
+      setDownloadingReceiptId(null);
+    }
   };
 
   const handleDownloadReceiptPdf = async () => {
     if (!activeReceipt) return;
-    let imgUrl = receiptPngUrl;
-    if (!imgUrl) {
-      setGeneratingReceiptImg(true);
-      try {
-        imgUrl = await renderEconomicMoneyReceiptToPngDataUrl({
-          receipt: activeReceipt,
-          settings,
-          schoolLogoUrl,
-          language,
-        });
-        setReceiptPngUrl(imgUrl || null);
-      } finally {
-        setGeneratingReceiptImg(false);
-      }
-    }
-    if (!imgUrl) {
-      pushToast('error', tx(language, 'Receipt image could not be generated.', 'রসিদের ছবি তৈরি করা যায়নি।'));
-      return;
-    }
-
-    const safeFileName = `Money_Receipt_${activeReceipt.studentName.replace(/[^a-zA-Z0-9]+/g, '_')}_${activeReceipt.receiptNo.replace(/[^a-zA-Z0-9-]+/g, '')}.pdf`;
-
-    if (isCapacitorNative() || isAndroidWebView()) {
-      setUniversalPreviewOpen(true);
-      return;
-    }
-
-    try {
-      await downloadPDF(
-        { imageDataUrl: imgUrl, orientation: 'portrait' },
-        safeFileName,
-        { dialogTitle: tx(language, 'Money Receipt (Received Copy)', 'মানি রসিদ (রিসিভড কপি)') }
-      );
-      pushToast('success', tx(language, 'Money Receipt PDF downloaded!', 'মানি রসিদ PDF ডাউনলোড হয়েছে!'));
-    } catch {
-      setUniversalPreviewOpen(true);
-    }
+    await handleDownloadDualCopyPdf(activeReceipt, activeReceipt.receiptId || activeReceipt.receiptNo);
   };
 
-  const handleDownloadReceiptPng = async () => {
-    if (!activeReceipt || !receiptPngUrl) return;
-    const safeFileName = `Money_Receipt_${activeReceipt.studentName.replace(/[^a-zA-Z0-9]+/g, '_')}_${activeReceipt.receiptNo.replace(/[^a-zA-Z0-9-]+/g, '')}.png`;
-    if (isCapacitorNative() || isAndroidWebView()) {
-      setUniversalPreviewOpen(true);
-      return;
-    }
-    try {
-      await downloadDataUrl(receiptPngUrl, safeFileName);
-      pushToast('success', tx(language, 'Receipt image downloaded!', 'রসিদের ছবি ডাউনলোড হয়েছে!'));
-    } catch {
-      setUniversalPreviewOpen(true);
-    }
+  const handleDownloadReceiptRecordPdf = async (r: FeeReceiptRecord) => {
+    const payload = buildReceiptPayloadFromRecord(r);
+    await handleDownloadDualCopyPdf(payload, r.id);
   };
 
   // =========================================================================
@@ -1175,7 +1534,7 @@ export const EconomicAccountPage: React.FC = () => {
     [staff]
   );
 
-  // Automatic Monthly Teacher Salary Due / Paid (Clear) / Advance & Resignation Settlement summaries
+  // Year-Based Teacher Salary Summary (2026 Manual Due Only; 2027+ Monthly Through Dec, Frozen at Resignation)
   const teacherAccountSummaryMap = useMemo(() => {
     void calendarMonthKey;
     const map = new Map<string, TeacherAccountSalarySummary>();
@@ -1187,13 +1546,13 @@ export const EconomicAccountPage: React.FC = () => {
           member,
           schoolExpenses,
           teacherSalaries,
-          settings.academicSession,
+          selectedSalaryEduYear,
           now
         )
       );
     }
     return map;
-  }, [salaryStaffList, calendarMonthKey, schoolExpenses, settings.academicSession, teacherSalaries]);
+  }, [salaryStaffList, calendarMonthKey, schoolExpenses, selectedSalaryEduYear, teacherSalaries]);
 
   const filteredSalaryStaff = useMemo(() => {
     const q = teacherSalarySearch.trim().toLowerCase();
@@ -1207,6 +1566,171 @@ export const EconomicAccountPage: React.FC = () => {
     );
   }, [salaryStaffList, teacherSalarySearch]);
 
+  // Real-time Teacher Salary Payout Summary (Daily, Monthly, Yearly for Selected Education Year)
+  const teacherSalaryDashboardStats = useMemo(() => {
+    void calendarMonthKey;
+    const todayISO = getTodayISO();
+    const fallbackMonthISO = calendarMonthKey || todayISO.slice(0, 7);
+    const targetYear = selectedSalaryEduYear || fallbackMonthISO.slice(0, 4);
+    const selectedMonthISO = `${targetYear}-${fallbackMonthISO.slice(5, 7)}`;
+
+    const selectedMonthNum = Number(selectedMonthISO.slice(5, 7)) || 1;
+    const selectedMonthEn =
+      CALENDAR_MONTH_OPTIONS.find((m) => m.index === selectedMonthNum)?.en.toLowerCase() || '';
+
+    let daily = 0;
+    let dailyCount = 0;
+    let selectedMonthPaid = 0;
+    let selectedMonthCount = 0;
+    let yearly = 0;
+    let yearlyCount = 0;
+
+    const addSalaryEntry = (rawDate: string, rawPeriod: string | undefined, amount: number) => {
+      if (amount <= 0) return;
+      const d = normalizeLocalDateISO(rawDate);
+      const periodLower = String(rawPeriod || '').toLowerCase();
+      if (d && d === todayISO) {
+        daily += amount;
+        dailyCount += 1;
+      }
+      const matchesSelectedMonth =
+        (d && d.slice(0, 7) === selectedMonthISO) ||
+        periodLower.includes(selectedMonthISO) ||
+        (selectedMonthEn &&
+          periodLower.includes(selectedMonthEn) &&
+          periodLower.includes(targetYear));
+      if (matchesSelectedMonth) {
+        selectedMonthPaid += amount;
+        selectedMonthCount += 1;
+      }
+      const periodYear = String(rawPeriod || '').match(/\b(20\d{2})\b/)?.[1];
+      const dateYear = d ? d.slice(0, 4) : '';
+      if ((periodYear || dateYear) === targetYear) {
+        yearly += amount;
+        yearlyCount += 1;
+      }
+    };
+
+    for (const exp of schoolExpenses) {
+      if (exp.category !== 'teacher_salary') continue;
+      const d = exp.expenseDate || extractRecordDateISO(exp.createdAt);
+      addSalaryEntry(d, exp.periodMonth, Math.max(0, Number(exp.amount) || 0));
+    }
+    for (const sal of unlinkedSalaryPayouts) {
+      const d = sal.paymentDate || extractRecordDateISO(sal.createdAt);
+      addSalaryEntry(
+        d,
+        sal.salaryMonth !== 'previous' ? sal.salaryMonth : undefined,
+        Math.max(0, Number(sal.amount) || 0)
+      );
+    }
+
+    const activeTeachers = salaryStaffList.filter(
+      (m) => !m.resignationDate && m.status !== 'inactive'
+    );
+    const totalTeachersMonthlySalary = activeTeachers.reduce(
+      (sum, m) => sum + Math.max(0, Math.round(Number(m.monthlySalary) || 0)),
+      0
+    );
+
+    return {
+      daily,
+      dailyCount,
+      monthly: selectedMonthPaid,
+      monthlyCount: selectedMonthCount,
+      yearly,
+      yearlyCount,
+      totalTeachersMonthlySalary,
+      activeTeachersCount: activeTeachers.length,
+      todayISO,
+      monthISO: selectedMonthISO,
+      yearStr: targetYear,
+    };
+  }, [
+    calendarMonthKey,
+    salaryStaffList,
+    schoolExpenses,
+    selectedSalaryEduYear,
+    unlinkedSalaryPayouts,
+  ]);
+
+  // Real-time Expense & Salary Payout Summary (Daily, Monthly, Yearly)
+  const schoolExpenseSummaryStats = useMemo(() => {
+    void calendarMonthKey;
+    const todayISO = getTodayISO();
+    const monthISO = calendarMonthKey || todayISO.slice(0, 7);
+    const yearStr = monthISO.slice(0, 4);
+
+    let daily = 0;
+    let dailyCount = 0;
+    let monthly = 0;
+    let monthlyCount = 0;
+    let yearly = 0;
+    let yearlyCount = 0;
+
+    const addEntry = (rawDate: string, amount: number) => {
+      if (amount <= 0) return;
+      const d = normalizeLocalDateISO(rawDate);
+      if (!d) return;
+      if (d === todayISO) {
+        daily += amount;
+        dailyCount += 1;
+      }
+      if (d.slice(0, 7) === monthISO) {
+        monthly += amount;
+        monthlyCount += 1;
+      }
+      if (d.slice(0, 4) === yearStr) {
+        yearly += amount;
+        yearlyCount += 1;
+      }
+    };
+
+    for (const exp of schoolExpenses) {
+      const d = exp.expenseDate || extractRecordDateISO(exp.createdAt);
+      addEntry(d, Math.max(0, Number(exp.amount) || 0));
+    }
+    for (const sal of unlinkedSalaryPayouts) {
+      const d = sal.paymentDate || extractRecordDateISO(sal.createdAt);
+      addEntry(d, Math.max(0, Number(sal.amount) || 0));
+    }
+
+    return {
+      daily,
+      dailyCount,
+      monthly,
+      monthlyCount,
+      yearly,
+      yearlyCount,
+      todayISO,
+      monthISO,
+      yearStr,
+    };
+  }, [calendarMonthKey, schoolExpenses, unlinkedSalaryPayouts]);
+
+  // Teacher-Wise Due Summary across all active Teachers + Total Pending Teacher Salary Due
+  const teacherWiseDueSummary = useMemo(() => {
+    const activeRows = salaryStaffList
+      .filter((m) => !m.resignationDate && m.status !== 'inactive')
+      .map((member) => {
+        const summary = teacherAccountSummaryMap.get(member.id);
+        return {
+          member,
+          summary,
+          dueAmount: summary ? Math.max(0, Math.round(summary.dueAmount)) : 0,
+          advanceAmount: summary ? Math.max(0, Math.round(summary.advanceAmount)) : 0,
+          status: summary?.status || 'no_due_added',
+        };
+      });
+    const totalPendingDue = activeRows.reduce((sum, r) => sum + r.dueAmount, 0);
+    const teachersWithDue = activeRows.filter((r) => r.dueAmount > 0).length;
+    return {
+      rows: activeRows,
+      totalPendingDue,
+      teachersWithDue,
+    };
+  }, [salaryStaffList, teacherAccountSummaryMap]);
+
   const selectedSalaryTeacher: StaffMember | null = useMemo(
     () => salaryStaffList.find((m) => m.id === selectedSalaryStaffId) || null,
     [salaryStaffList, selectedSalaryStaffId]
@@ -1217,20 +1741,418 @@ export const EconomicAccountPage: React.FC = () => {
     return teacherAccountSummaryMap.get(selectedSalaryTeacher.id) || null;
   }, [selectedSalaryTeacher, teacherAccountSummaryMap]);
 
-  const handleSelectSalaryTeacherCard = (member: StaffMember) => {
+  // Itemized Salary Payment History for the currently opened Teacher Salary Account Page
+  const selectedTeacherPayments = useMemo(() => {
+    if (!selectedSalaryTeacher) return [];
+    const targetName = selectedSalaryTeacher.fullName.trim().toLowerCase();
+    const direct = schoolExpenses
+      .filter(
+        (e) =>
+          e.category === 'teacher_salary' &&
+          (e.staffId === selectedSalaryTeacher.id ||
+            (!e.staffId && (e.recipientName || '').trim().toLowerCase() === targetName))
+      )
+      .map((e) => ({
+        id: e.id,
+        category: e.category,
+        title: e.title,
+        periodMonth: e.periodMonth || '',
+        expenseDate: e.expenseDate || extractRecordDateISO(e.createdAt),
+        amount: Math.max(0, Number(e.amount) || 0),
+        paymentMethod: (e.paymentMethod || 'Cash') as SchoolExpenseRecord['paymentMethod'],
+        notes: e.notes || '',
+        recordedByName: e.recordedByName || 'Md. Sohel Rana',
+        source: 'economic' as const,
+      }));
+
+    const legacy = unlinkedSalaryPayouts
+      .filter((s) => s.staffId === selectedSalaryTeacher.id)
+      .map((s) => ({
+        id: `sal-${s.id}`,
+        category: 'teacher_salary' as const,
+        title:
+          s.type === 'due_payment'
+            ? `Due Salary Payment - ${s.staffName}`
+            : s.type === 'advance'
+              ? `Advance Salary - ${s.staffName}`
+              : `Monthly Salary - ${s.staffName}`,
+        periodMonth: s.salaryMonth === 'previous' ? '2026 Due' : s.salaryMonth || '',
+        expenseDate: s.paymentDate || extractRecordDateISO(s.createdAt),
+        amount: Math.max(0, Number(s.amount) || 0),
+        paymentMethod: (s.paymentMethod || 'Cash') as SchoolExpenseRecord['paymentMethod'],
+        notes: s.notes || '',
+        recordedByName: s.recordedByName || 'Md. Sohel Rana',
+        source: 'salary_ledger' as const,
+      }));
+
+    return [...direct, ...legacy].sort((a, b) =>
+      String(b.expenseDate || '').localeCompare(String(a.expenseDate || ''))
+    );
+  }, [schoolExpenses, selectedSalaryTeacher, unlinkedSalaryPayouts]);
+
+  const parsedSalaryPayable = parseFeeVal(salaryPayableInput);
+  const parsedSalaryPaid = parseFeeVal(salaryPaidInput);
+  const effectiveSalarySummaryPayable =
+    parsedSalaryPayable > 0 ? parsedSalaryPayable : parsedSalaryPaid;
+
+  const handleSalaryPayableChange = (val: string) => {
+    userEditedSalaryFormRef.current = true;
+    setSalaryPayableInput(val);
+    if (!val.trim()) {
+      setSalaryPaidInput('');
+      return;
+    }
+    setSalaryPaidInput(String(parseFeeVal(val)));
+  };
+
+  const handleSalaryPaidChange = (val: string) => {
+    userEditedSalaryFormRef.current = true;
+    setSalaryPaidInput(val);
+  };
+
+  const handleOpenTeacherSalaryPage = (member: StaffMember) => {
+    userEditedSalaryFormRef.current = false;
+    setSelectedCategory('teacher_salary');
     setSelectedSalaryStaffId(member.id);
+    setLatestSalaryVoucher(null);
     setResignFormOpen(false);
     setResignDateInput(getTodayISO());
     setResignReasonInput('');
-    setExpenseStaffId(member.id);
-    setExpenseTitle(`Teacher Salary - ${member.fullName}`);
-    const summary = teacherAccountSummaryMap.get(member.id);
-    if (!expenseAmount) {
-      if (summary && summary.dueAmount > 0) {
-        setExpenseAmount(String(Math.round(summary.dueAmount)));
-      } else if (!member.resignationDate && member.monthlySalary && member.monthlySalary > 0) {
-        setExpenseAmount(String(Math.round(member.monthlySalary)));
+    setCustomTeacherDueAmount('');
+    setCustomTeacherDueNote('');
+    const defaultType =
+      Number(selectedSalaryEduYear) <= 2026 ? 'Due Salary Payment' : 'Monthly Salary';
+    setSalaryPaymentType(defaultType);
+    setSalaryMonthLabel(
+      Number(selectedSalaryEduYear) <= 2026
+        ? `${selectedSalaryEduYear} Due`
+        : getCurrentMonthLabel(selectedSalaryEduYear)
+    );
+    const summaryForTeacher =
+      teacherAccountSummaryMap.get(member.id) ||
+      calculateTeacherAccountSummary(
+        member,
+        schoolExpenses,
+        teacherSalaries,
+        selectedSalaryEduYear,
+        new Date()
+      );
+    const dueAmt = Math.max(0, Math.round(summaryForTeacher.dueAmount));
+    const monthlyAmt = Math.max(0, Math.round(Number(member.monthlySalary) || 0));
+    const prefillAmt = dueAmt > 0 ? dueAmt : monthlyAmt;
+    setSalaryPayableInput(prefillAmt > 0 ? String(prefillAmt) : '');
+    setSalaryPaidInput(prefillAmt > 0 ? String(prefillAmt) : '');
+    setSalaryPayDate(getTodayISO());
+    setSalaryPayMethod('Cash');
+    setSalaryPayNote('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Auto-prefill Salary Payable & Paid Amount whenever a teacher account opens or due balance updates (unless manually edited)
+  useEffect(() => {
+    if (
+      selectedCategory !== 'teacher_salary' ||
+      !selectedSalaryTeacher ||
+      !selectedTeacherAccountSummary
+    ) {
+      return;
+    }
+    if (userEditedSalaryFormRef.current) return;
+    const activeDue = Math.max(0, Math.round(selectedTeacherAccountSummary.dueAmount));
+    const monthlyAmt = Math.max(0, Math.round(Number(selectedSalaryTeacher.monthlySalary) || 0));
+    const prefillAmt = activeDue > 0 ? activeDue : monthlyAmt;
+    if (prefillAmt > 0) {
+      setSalaryPayableInput(String(prefillAmt));
+      setSalaryPaidInput(String(prefillAmt));
+    } else {
+      setSalaryPayableInput('');
+      setSalaryPaidInput('');
+    }
+  }, [
+    selectedCategory,
+    selectedSalaryTeacher?.id,
+    selectedSalaryTeacher?.monthlySalary,
+    selectedSalaryEduYear,
+    selectedTeacherAccountSummary?.dueAmount,
+  ]);
+
+  const handleBackToTeacherSalaryDashboard = () => {
+    userEditedSalaryFormRef.current = false;
+    setSelectedSalaryStaffId('');
+    setLatestSalaryVoucher(null);
+    setResignFormOpen(false);
+    setSalaryPayableInput('');
+    setSalaryPaidInput('');
+    setSalaryPayDate(getTodayISO());
+    setSalaryPayNote('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAddTeacherCustomDue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSalaryTeacher || !canManageTeacherSalary) return;
+    const cleanAmt = Math.round(Number(customTeacherDueAmount) || 0);
+    if (cleanAmt <= 0) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Please enter a valid due salary amount greater than 0.',
+          'অনুগ্রহ করে ০-এর বেশি সঠিক বকেয়া বেতনের পরিমাণ লিখুন।'
+        )
+      );
+      return;
+    }
+    setSavingTeacherCustomDue(true);
+    try {
+      await recordTeacherSalary({
+        staffId: selectedSalaryTeacher.id,
+        type: 'due_entry',
+        salaryMonth: `${selectedSalaryEduYear}-01`,
+        amount: cleanAmt,
+        paymentMethod: 'Cash',
+        paymentDate: getTodayISO(),
+        notes: customTeacherDueNote.trim().slice(0, 200),
+      });
+      const projectedDue = Math.max(
+        0,
+        Math.round((selectedTeacherAccountSummary?.dueAmount || 0) + cleanAmt)
+      );
+      userEditedSalaryFormRef.current = false;
+      if (projectedDue > 0) {
+        setSalaryPayableInput(String(projectedDue));
+        setSalaryPaidInput(String(projectedDue));
       }
+      setCustomTeacherDueAmount('');
+      setCustomTeacherDueNote('');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not add due salary.', 'বকেয়া বেতন যোগ করা যায়নি।')
+      );
+    } finally {
+      setSavingTeacherCustomDue(false);
+    }
+  };
+
+  const handleRequestSalaryPaymentConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageTeacherSalary) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Only the Headteacher is authorized to record teacher salary payments.',
+          'শুধুমাত্র প্রধান শিক্ষক শিক্ষকদের বেতন প্রদান সংরক্ষণ করতে পারবেন।'
+        )
+      );
+      return;
+    }
+    if (!selectedSalaryTeacher || !selectedTeacherAccountSummary) return;
+    const paidAmt = parsedSalaryPaid;
+    if (paidAmt <= 0) {
+      pushToast(
+        'error',
+        tx(
+          language,
+          'Please enter a valid Paid Amount greater than 0.',
+          'অনুগ্রহ করে ০-এর বেশি সঠিক পরিশোধিত পরিমাণ লিখুন।'
+        )
+      );
+      return;
+    }
+    const payableAmt = parsedSalaryPayable > 0 ? parsedSalaryPayable : paidAmt;
+    setPendingSalaryPayConfirm({
+      teacher: selectedSalaryTeacher,
+      paymentType: salaryPaymentType || 'Due Salary Payment',
+      month: salaryMonthLabel || `${selectedSalaryEduYear} Due`,
+      session: selectedSalaryEduYear,
+      payableAmount: payableAmt,
+      paidAmount: paidAmt,
+      paymentDate: salaryPayDate || getTodayISO(),
+      paymentMethod: salaryPayMethod,
+      notes: salaryPayNote.trim(),
+    });
+  };
+
+  const handleConfirmSaveSalaryPayment = async () => {
+    if (!pendingSalaryPayConfirm || !canManageTeacherSalary || savingSalaryPayment) return;
+    const req = pendingSalaryPayConfirm;
+    setSavingSalaryPayment(true);
+    try {
+      const paymentDateISO = req.paymentDate || getTodayISO();
+      const created = await addSchoolExpense({
+        category: 'teacher_salary',
+        title: `${req.paymentType} - ${req.teacher.fullName}`,
+        recipientName: req.teacher.fullName,
+        staffId: req.teacher.id,
+        periodMonth: req.month,
+        expenseDate: paymentDateISO,
+        amount: req.paidAmount,
+        paymentMethod: req.paymentMethod,
+        notes: req.notes,
+      });
+
+      const mergedExpenses = [created, ...schoolExpenses.filter((e) => e.id !== created.id)];
+      const updatedSummary = calculateTeacherAccountSummary(
+        req.teacher,
+        mergedExpenses,
+        teacherSalaries,
+        req.session,
+        new Date()
+      );
+      const salaryCountInYear =
+        mergedExpenses.filter(
+          (e) =>
+            e.category === 'teacher_salary' &&
+            (String(e.periodMonth || '').includes(req.session) ||
+              String(e.expenseDate || '').startsWith(req.session))
+        ).length || 1;
+      const voucherNo = buildSalaryVoucherNo(req.session, salaryCountInYear);
+
+      const voucherPayload: TeacherSalaryVoucherData = {
+        voucherNo,
+        voucherId: created.id,
+        date: paymentDateISO,
+        staffId: req.teacher.id,
+        staffName: req.teacher.fullName,
+        staffNameBn: req.teacher.fullNameBn,
+        designation: req.teacher.designation || 'Teacher',
+        session: req.session,
+        paymentType: req.paymentType,
+        month: req.month,
+        payableAmount: req.payableAmount,
+        paidAmount: req.paidAmount,
+        totalPayable: updatedSummary.totalPayable,
+        cumulativeTotalPaid: updatedSummary.totalPaid,
+        remainingDue: updatedSummary.dueAmount,
+        advanceAmount: updatedSummary.advanceAmount,
+        paymentMethod: req.paymentMethod,
+        notes: req.notes,
+        paidByName: created.recordedByName || currentProfile?.fullName || 'Md. Sohel Rana',
+      };
+
+      const nextRemainingDue = Math.max(0, Math.round(updatedSummary.dueAmount));
+      userEditedSalaryFormRef.current = false;
+      setPendingSalaryPayConfirm(null);
+      setLatestSalaryVoucher(voucherPayload);
+      setSalaryPayableInput(nextRemainingDue > 0 ? String(nextRemainingDue) : '');
+      setSalaryPaidInput(nextRemainingDue > 0 ? String(nextRemainingDue) : '');
+      setSalaryPayDate(getTodayISO());
+      setSalaryPayNote('');
+
+      window.requestAnimationFrame(() => {
+        latestSalaryVoucherCardRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not save teacher salary payment.', 'শিক্ষকের বেতন প্রদান সংরক্ষণ করা যায়নি।')
+      );
+    } finally {
+      setSavingSalaryPayment(false);
+    }
+  };
+
+  const buildVoucherFromPaymentRow = (
+    row: (typeof selectedTeacherPayments)[number],
+    indexFromBottom: number
+  ): TeacherSalaryVoucherData | null => {
+    if (!selectedSalaryTeacher) return null;
+    const rowYear =
+      String(row.periodMonth || '').match(/\b(20\d{2})\b/)?.[1] ||
+      String(row.expenseDate || '').match(/\b(20\d{2})\b/)?.[1] ||
+      selectedSalaryEduYear;
+    const summaryForRowYear =
+      rowYear === selectedSalaryEduYear && selectedTeacherAccountSummary
+        ? selectedTeacherAccountSummary
+        : calculateTeacherAccountSummary(
+            selectedSalaryTeacher,
+            schoolExpenses,
+            teacherSalaries,
+            rowYear,
+            new Date()
+          );
+    const cleanedType = row.title.includes(' - ')
+      ? row.title.split(' - ')[0].trim()
+      : row.title || 'Salary Payment';
+    return {
+      voucherNo: buildSalaryVoucherNo(rowYear, indexFromBottom > 0 ? indexFromBottom : row.id),
+      voucherId: row.id,
+      date: row.expenseDate || getTodayISO(),
+      staffId: selectedSalaryTeacher.id,
+      staffName: selectedSalaryTeacher.fullName,
+      staffNameBn: selectedSalaryTeacher.fullNameBn,
+      designation: selectedSalaryTeacher.designation || 'Teacher',
+      session: rowYear,
+      paymentType: cleanedType,
+      month: row.periodMonth || `${rowYear} Due`,
+      payableAmount: Math.round(row.amount),
+      paidAmount: Math.round(row.amount),
+      totalPayable: summaryForRowYear.totalPayable,
+      cumulativeTotalPaid: summaryForRowYear.totalPaid,
+      remainingDue: summaryForRowYear.dueAmount,
+      advanceAmount: summaryForRowYear.advanceAmount,
+      paymentMethod: row.paymentMethod,
+      notes: row.notes,
+      paidByName: row.recordedByName || 'Md. Sohel Rana',
+    };
+  };
+
+  const handleCopySalaryVoucher = async (voucher: TeacherSalaryVoucherData, key: string) => {
+    const text = formatSalaryVoucherCopyText(voucher, settings);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedVoucherKey(key);
+      window.setTimeout(() => {
+        setCopiedVoucherKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+      pushToast('success', tx(language, 'Copied!', 'কপি হয়েছে!'));
+    } else {
+      pushToast(
+        'error',
+        tx(language, 'Could not copy salary receipt text.', 'বেতন রসিদের তথ্য কপি করা যায়নি।')
+      );
+    }
+  };
+
+  const handleDownloadSalaryVoucherPdf = async (
+    voucher: TeacherSalaryVoucherData,
+    trackingId: string
+  ) => {
+    if (downloadingVoucherId) return;
+    setDownloadingVoucherId(trackingId);
+    try {
+      await downloadDualCopySalaryVoucherPdf({
+        voucher,
+        settings,
+        schoolLogoUrl,
+        language,
+      });
+      pushToast(
+        'success',
+        tx(
+          language,
+          'Salary Payment Receipt PDF downloaded (Office Copy & Teacher Copy)!',
+          'বেতন রসিদ PDF ডাউনলোড হয়েছে (অফিস কপি ও শিক্ষক কপি)!'
+        )
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not generate Salary Receipt PDF.', 'বেতন রসিদ PDF তৈরি করা যায়নি।')
+      );
+    } finally {
+      setDownloadingVoucherId(null);
     }
   };
 
@@ -1281,10 +2203,13 @@ export const EconomicAccountPage: React.FC = () => {
 
   const handleSelectExpenseStaff = (id: string) => {
     setExpenseStaffId(id);
-    setSelectedSalaryStaffId(id);
     const found = salaryStaffList.find((s) => s.id === id);
     if (found) {
-      setExpenseTitle(`Teacher Salary - ${found.fullName}`);
+      setExpenseTitle(
+        found.resignationDate
+          ? `Final Salary Settlement - ${found.fullName}`
+          : `Teacher Salary - ${found.fullName}`
+      );
       const summary = teacherAccountSummaryMap.get(found.id);
       if (!expenseAmount) {
         if (summary && summary.dueAmount > 0) {
@@ -1298,7 +2223,19 @@ export const EconomicAccountPage: React.FC = () => {
 
   const handleSaveSchoolExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (expenseType === 'teacher_salary' && !canManageTeacherSalary) {
+    const isTeacherDetailMode = Boolean(selectedSalaryTeacher);
+    if (!isTeacherDetailMode && !expenseType) {
+      pushToast(
+        'error',
+        tx(language, 'Please select an Expense Type first.', 'অনুগ্রহ করে প্রথমে খরচের ধরন নির্বাচন করুন।')
+      );
+      return;
+    }
+    const activeCategory: SchoolExpenseCategory = isTeacherDetailMode
+      ? 'teacher_salary'
+      : (expenseType as SchoolExpenseCategory);
+
+    if (activeCategory === 'teacher_salary' && !canManageTeacherSalary) {
       pushToast(
         'error',
         tx(
@@ -1316,30 +2253,30 @@ export const EconomicAccountPage: React.FC = () => {
     }
 
     const selectedTeacher =
-      expenseType === 'teacher_salary'
-        ? salaryStaffList.find((s) => s.id === expenseStaffId)
+      activeCategory === 'teacher_salary'
+        ? selectedSalaryTeacher || salaryStaffList.find((s) => s.id === expenseStaffId)
         : undefined;
 
     const computedTitle =
       expenseTitle.trim() ||
-      (expenseType === 'teacher_salary'
+      (activeCategory === 'teacher_salary'
         ? selectedTeacher
           ? selectedTeacher.resignationDate
             ? `Final Salary Settlement - ${selectedTeacher.fullName}`
             : `Teacher Salary - ${selectedTeacher.fullName}`
           : 'Teacher Salary'
-        : expenseType === 'school_rent'
+        : activeCategory === 'school_rent'
           ? 'School Rent'
           : 'Voucher Expense');
 
     setSavingExpense(true);
     try {
       await addSchoolExpense({
-        category: expenseType,
+        category: activeCategory,
         title: computedTitle,
         recipientName: selectedTeacher?.fullName || '',
         staffId: selectedTeacher?.id || '',
-        periodMonth: expenseType === 'teacher_salary' ? expensePeriodMonth : '',
+        periodMonth: activeCategory === 'teacher_salary' ? expensePeriodMonth : '',
         expenseDate: expenseDate || getTodayISO(),
         amount: cleanAmt,
         paymentMethod: expenseMethod,
@@ -1348,9 +2285,18 @@ export const EconomicAccountPage: React.FC = () => {
 
       setExpenseAmount('');
       setExpenseNotes('');
-      setExpenseTitle('');
-      if (expenseType === 'teacher_salary') {
-        setExpenseStaffId('');
+      if (isTeacherDetailMode && selectedTeacher) {
+        setExpenseStaffId(selectedTeacher.id);
+        setExpenseTitle(
+          selectedTeacher.resignationDate
+            ? `Final Salary Settlement - ${selectedTeacher.fullName}`
+            : `Teacher Salary - ${selectedTeacher.fullName}`
+        );
+      } else {
+        setExpenseTitle('');
+        if (activeCategory === 'teacher_salary') {
+          setExpenseStaffId('');
+        }
       }
     } catch (err) {
       pushToast(
@@ -1488,7 +2434,11 @@ export const EconomicAccountPage: React.FC = () => {
     };
   };
 
-  const htDisplayName = getLocalizedHeadteacherName(settings) || 'Md Sohel Rana';
+  const rawHtName = (getLocalizedHeadteacherName(settings) || '').trim();
+  const htDisplayName =
+    !rawHtName || rawHtName.toLowerCase() === 'md sohel rana' || rawHtName.toLowerCase() === 'md. sohel rana'
+      ? 'Md. Sohel Rana'
+      : rawHtName;
 
   if (effectiveRole !== 'headteacher' && effectiveRole !== 'admin') {
     return (
@@ -1510,178 +2460,450 @@ export const EconomicAccountPage: React.FC = () => {
     );
   }
 
+  const isEconomicHome = selectedCategory === '';
+  const isStudentFeeDetailOpen =
+    selectedCategory === 'student_fee' && Boolean(selectedStudent && selectedStudentSummary);
+  const isTeacherSalaryDetailOpen =
+    selectedCategory === 'teacher_salary' &&
+    Boolean(selectedSalaryTeacher && selectedTeacherAccountSummary);
+
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* =====================================================================
-          1. TOP NET BALANCE DASHBOARD (REAL-TIME EXECUTIVE SUMMARY)
+          1. ECONOMIC ACCOUNT HOME (ONLY Net Balance + Select Category Dropdown)
          ===================================================================== */}
-      <section className="no-print rounded-2xl bg-gradient-to-br from-[#0B3B8C] via-[#0F47A6] to-[#082C6A] text-white p-4 sm:p-5 shadow-md">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
-              <Calculator className="w-5 h-5 text-amber-300" />
-            </div>
-            <div>
-              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight">
-                {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব (Economic Account)')}
-              </h1>
-              <p className="text-xs text-blue-100/90">
-                {tx(
-                  language,
-                  'Real-time Student Fee Income, School Expenses & Net Balance',
-                  'শিক্ষার্থীর ফি আয়, স্কুল খরচ ও নিট হিসাবের তাৎক্ষণিক ড্যাশবোর্ড'
-                )}
-              </p>
-            </div>
-          </div>
-          <span className="text-[11px] font-bold bg-white/15 border border-white/20 px-2.5 py-1 rounded-lg">
-            {tx(language, 'Session', 'সেশন')}: {fmtDigits(settings.academicSession, language)}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {/* Total Student Fee Collected */}
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-xs font-semibold text-emerald-200">
-                {tx(language, 'Total Student Fee Collected', 'মোট শিক্ষার্থী ফি আদায়')}
+      {isEconomicHome && (
+        <>
+          <section className="no-print rounded-2xl bg-gradient-to-br from-[#0B3B8C] via-[#0F47A6] to-[#082C6A] text-white p-4 sm:p-5 shadow-md">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                  <Calculator className="w-5 h-5 text-amber-300" />
+                </div>
+                <div>
+                  <h1 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight">
+                    {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব (Economic Account)')}
+                  </h1>
+                  <p className="text-xs text-blue-100/90">
+                    {tx(
+                      language,
+                      'Real-time Student Fee Income, School Expenses & Net Balance',
+                      'শিক্ষার্থীর ফি আয়, স্কুল খরচ ও নিট হিসাবের তাৎক্ষণিক ড্যাশবোর্ড'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-semibold text-blue-100 tabular-nums">
+                {tx(language, 'Session', 'সেশন')}: {fmtDigits(settings.academicSession, language)}
               </span>
-              <TrendingUp className="w-4 h-4 text-emerald-300 shrink-0" />
             </div>
-            <p className="text-2xl font-extrabold tracking-tight text-white">
-              ৳{fmtDigits(Math.round(totalFeeCollected).toLocaleString(), language)}
-            </p>
-            <p className="text-[11px] text-blue-100/80 mt-0.5">
-              {fmtDigits(fees.length, language)}{' '}
-              {tx(language, 'fee receipts recorded', 'টি ফি রসিদ সংরক্ষিত')}
-            </p>
-          </div>
 
-          {/* Total School Expenses */}
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-xs font-semibold text-rose-200">
-                {tx(language, 'Total School Expenses', 'মোট স্কুল খরচ')}
-              </span>
-              <TrendingDown className="w-4 h-4 text-rose-300 shrink-0" />
-            </div>
-            <p className="text-2xl font-extrabold tracking-tight text-white">
-              ৳{fmtDigits(Math.round(totalSchoolExpenses).toLocaleString(), language)}
-            </p>
-            <p className="text-[11px] text-blue-100/80 mt-0.5">
-              {tx(language, 'Salary', 'বেতন')}: ৳
-              {fmtDigits(Math.round(expenseBreakdown.teacherSalary).toLocaleString(), language)} ·{' '}
-              {tx(language, 'Voucher', 'ভাউচার')}: ৳
-              {fmtDigits(Math.round(expenseBreakdown.voucher).toLocaleString(), language)} ·{' '}
-              {tx(language, 'Rent', 'ভাড়া')}: ৳
-              {fmtDigits(Math.round(expenseBreakdown.schoolRent).toLocaleString(), language)}
-            </p>
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Total Student Fee Collected */}
+              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-xs font-semibold text-emerald-200">
+                    {tx(language, 'Total Student Fee Collected', 'মোট শিক্ষার্থী ফি আদায়')}
+                  </span>
+                  <TrendingUp className="w-4 h-4 text-emerald-300 shrink-0" />
+                </div>
+                <p className="text-2xl font-extrabold tracking-tight text-white tabular-nums">
+                  ৳{fmtDigits(Math.round(totalFeeCollected).toLocaleString(), language)}
+                </p>
+                <p className="text-[11px] text-blue-100/80 mt-0.5 tabular-nums">
+                  {fmtDigits(fees.length, language)}{' '}
+                  {tx(language, 'fee receipts recorded', 'টি ফি রসিদ সংরক্ষিত')}
+                </p>
+              </div>
 
-          {/* Total Net Balance / নিট হিসাব */}
-          <div
-            className={`rounded-xl border p-3.5 backdrop-blur-sm ${
-              totalNetBalance >= 0
-                ? 'bg-emerald-500/20 border-emerald-300/40'
-                : 'bg-rose-500/25 border-rose-300/40'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-xs font-bold text-amber-200">
-                {tx(language, 'Total Net Balance / নিট হিসাব', 'মোট নিট হিসাব (Net Balance)')}
-              </span>
-              <Wallet className="w-4 h-4 text-amber-300 shrink-0" />
-            </div>
-            <p className="text-2xl font-extrabold tracking-tight text-white">
-              {totalNetBalance < 0 ? '−' : ''}৳
-              {fmtDigits(Math.abs(Math.round(totalNetBalance)).toLocaleString(), language)}
-            </p>
-            <p className="text-[11px] text-white/85 mt-0.5">
-              {tx(language, 'Total Fee Collected − Total Expenses', 'মোট ফি আদায় − মোট স্কুল খরচ')}
-            </p>
-          </div>
-        </div>
-      </section>
+              {/* Total School Expenses */}
+              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-xs font-semibold text-rose-200">
+                    {tx(language, 'Total School Expenses', 'মোট স্কুল খরচ')}
+                  </span>
+                  <TrendingDown className="w-4 h-4 text-rose-300 shrink-0" />
+                </div>
+                <p className="text-2xl font-extrabold tracking-tight text-white tabular-nums">
+                  ৳{fmtDigits(Math.round(totalSchoolExpenses).toLocaleString(), language)}
+                </p>
+                <p className="text-[11px] text-blue-100/80 mt-0.5 tabular-nums">
+                  {tx(language, 'Salary', 'বেতন')}: ৳
+                  {fmtDigits(Math.round(expenseBreakdown.teacherSalary).toLocaleString(), language)} ·{' '}
+                  {tx(language, 'Voucher', 'ভাউচার')}: ৳
+                  {fmtDigits(Math.round(expenseBreakdown.voucher).toLocaleString(), language)} ·{' '}
+                  {tx(language, 'Rent', 'ভাড়া')}: ৳
+                  {fmtDigits(Math.round(expenseBreakdown.schoolRent).toLocaleString(), language)}
+                </p>
+              </div>
 
-      {/* =====================================================================
-          2. MAIN CATEGORY DROPDOWN ("Select Category")
-         ===================================================================== */}
-      <section className="no-print bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                selectedCategory === 'left_due_archive'
-                  ? 'bg-rose-50 text-rose-700'
-                  : 'bg-blue-50 text-[#0B3B8C]'
-              }`}
-            >
-              {selectedCategory === 'student_fee' ? (
-                <Receipt className="w-5 h-5" />
-              ) : selectedCategory === 'school_expenses' ? (
-                <Building2 className="w-5 h-5" />
-              ) : (
-                <Archive className="w-5 h-5" />
-              )}
-            </div>
-            <div>
-              <label
-                htmlFor="economic-category-select"
-                className="block text-sm font-bold text-slate-900"
+              {/* Total Net Balance / নিট হিসাব */}
+              <div
+                className={`rounded-xl border p-3.5 backdrop-blur-sm ${
+                  totalNetBalance >= 0
+                    ? 'bg-emerald-500/20 border-emerald-300/40'
+                    : 'bg-rose-500/25 border-rose-300/40'
+                }`}
               >
-                {tx(language, 'Select Category', 'ক্যাটাগরি নির্বাচন করুন (Select Category)')}
-              </label>
-              <p className="text-xs text-slate-500">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-xs font-bold text-amber-200">
+                    {tx(language, 'Total Net Balance / নিট হিসাব', 'মোট নিট হিসাব (Net Balance)')}
+                  </span>
+                  <Wallet className="w-4 h-4 text-amber-300 shrink-0" />
+                </div>
+                <p className="text-2xl font-extrabold tracking-tight text-white tabular-nums">
+                  {totalNetBalance < 0 ? '−' : ''}৳
+                  {fmtDigits(Math.abs(Math.round(totalNetBalance)).toLocaleString(), language)}
+                </p>
+                <p className="text-[11px] text-white/85 mt-0.5">
+                  {tx(language, 'Total Fee Collected − Total Expenses', 'মোট ফি আদায় − মোট স্কুল খরচ')}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. MAIN CATEGORY DROPDOWN ("Select Category") */}
+          <section className="no-print bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#0B3B8C] flex items-center justify-center shrink-0">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <label
+                    htmlFor="economic-category-select"
+                    className="block text-sm font-bold text-slate-900"
+                  >
+                    {tx(language, 'Select Category', 'ক্যাটাগরি নির্বাচন করুন')}
+                  </label>
+                  <p className="text-xs text-slate-500">
+                    {tx(
+                      language,
+                      'Choose Student Fee, Teacher Salary, School Expenses, or Left / Due Archive to open its dedicated page.',
+                      'বিস্তারিত পেজ খুলতে শিক্ষার্থী ফি, শিক্ষক বেতন, স্কুল খরচ অথবা স্কুল ত্যাগ বকেয়া আর্কাইভ নির্বাচন করুন।'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <select
+                id="economic-category-select"
+                value={selectedCategory}
+                onChange={(e) => {
+                  const next = e.target.value as EconomicCategory;
+                  setSelectedCategory(next);
+                  setSelectedStudentId('');
+                  setSelectedSalaryStaffId('');
+                  setLatestSalaryVoucher(null);
+                  setExpenseType('');
+                  setSalaryReturnTo('home');
+                  userEditedSalaryFormRef.current = false;
+                  setResignFormOpen(false);
+                  setCollectingLeftStudentId(null);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="w-full sm:w-80 px-3.5 py-2.5 rounded-xl border-2 border-[#0B3B8C]/30 bg-blue-50/40 text-sm font-bold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
+              >
+                <option value="">
+                  {tx(language, '-- Select Category --', '-- ক্যাটাগরি নির্বাচন করুন --')}
+                </option>
+                <option value="student_fee">
+                  {tx(language, 'Student Fee', 'Student Fee (শিক্ষার্থী ফি)')}
+                </option>
+                <option value="teacher_salary">
+                  {tx(language, 'Teacher Salary', 'Teacher Salary (শিক্ষক বেতন)')}
+                </option>
+                <option value="school_expenses">
+                  {tx(language, 'School Expenses', 'School Expenses (স্কুল খরচ)')}
+                </option>
+                <option value="left_due_archive">
+                  {tx(
+                    language,
+                    `Left / Due Archive (${leftArchiveStats.withUnpaidDue} unpaid / ${leftArchiveStats.totalLeft} left)`,
+                    `Left / Due Archive (${fmtDigits(leftArchiveStats.withUnpaidDue, 'bn')} বকেয়া / ${fmtDigits(leftArchiveStats.totalLeft, 'bn')} জন)`
+                  )}
+                </option>
+              </select>
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* =====================================================================
+          3A. STUDENT FEE DEDICATED FULL-SCREEN PAGE (← Back to Economic Account)
+         ===================================================================== */}
+      {selectedCategory === 'student_fee' && !isStudentFeeDetailOpen && (
+        <div className="no-print space-y-4">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToEconomicHome}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back', 'পিছনে')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {tx(language, 'Student Fee', 'শিক্ষার্থী ফি (Student Fee)')}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব')}
+                </p>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              <select
+                aria-label={tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
+                value={selectedEduYear}
+                onChange={(e) => {
+                  const yr = e.target.value;
+                  setSelectedEduYear(yr);
+                  setFeeTypeSelect(
+                    Number(yr) <= 2026 ? 'Added Due Payment' : 'Monthly Tuition Fee'
+                  );
+                  setFeeMonthLabel(
+                    Number(yr) <= 2026 ? `${yr} Due` : getCurrentMonthLabel(yr)
+                  );
+                }}
+                className="px-2.5 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs sm:text-sm font-bold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
+              >
+                {educationYearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {fmtDigits(yr, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </header>
+
+          {/* A. Collection Summary Cards (Top) */}
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {/* Daily Collection */}
+            <div className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-600">
+                  {tx(language, 'Daily Collection', 'দৈনিক আদায় (Daily Collection)')}
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                  {formatDateDMY(studentFeeCollectionStats.todayISO, language)}
+                </span>
+              </div>
+              <p className="text-2xl font-extrabold text-emerald-700 mt-1.5 tabular-nums">
+                ৳{fmtDigits(Math.round(studentFeeCollectionStats.daily).toLocaleString(), language)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {fmtDigits(studentFeeCollectionStats.dailyCount, language)}{' '}
+                {tx(language, 'receipt(s) collected today', 'টি রসিদ আজ আদায় হয়েছে')}
+              </p>
+            </div>
+
+            {/* Monthly Collection */}
+            <div className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-600">
+                  {tx(language, 'Monthly Collection', 'মাসিক আদায় (Monthly Collection)')}
+                </span>
+                <span className="text-[11px] font-semibold text-[#0B3B8C] tabular-nums">
+                  {formatYYYYMM(studentFeeCollectionStats.monthISO, language)}
+                </span>
+              </div>
+              <p className="text-2xl font-extrabold text-[#0B3B8C] mt-1.5 tabular-nums">
+                ৳{fmtDigits(Math.round(studentFeeCollectionStats.monthly).toLocaleString(), language)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {fmtDigits(studentFeeCollectionStats.monthlyCount, language)}{' '}
+                {tx(language, 'receipt(s) this month', 'টি রসিদ চলতি মাসে আদায় হয়েছে')}
+              </p>
+            </div>
+
+            {/* Yearly Collection */}
+            <div className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-600">
+                  {tx(language, 'Yearly Collection', 'বাৎসরিক আদায় (Yearly Collection)')}
+                </span>
+                <span className="text-[11px] font-semibold text-slate-700 tabular-nums">
+                  {tx(language, 'Year', 'শিক্ষাবর্ষ')} {fmtDigits(selectedEduYear, language)}
+                </span>
+              </div>
+              <p className="text-2xl font-extrabold text-slate-900 mt-1.5 tabular-nums">
+                ৳{fmtDigits(Math.round(studentFeeCollectionStats.yearly).toLocaleString(), language)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {fmtDigits(studentFeeCollectionStats.yearlyCount, language)}{' '}
                 {tx(
                   language,
-                  'Choose Student Fee, School Expenses, or Left / Due Archive',
-                  'শিক্ষার্থীর ফি আদায়, স্কুল খরচ অথবা স্কুল ত্যাগ বকেয়া আর্কাইভ নির্বাচন করুন'
+                  `receipt(s) in Education Year ${selectedEduYear}`,
+                  `টি রসিদ ${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষে আদায় হয়েছে`
                 )}
               </p>
             </div>
-          </div>
+          </section>
 
-          <select
-            id="economic-category-select"
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value as EconomicCategory)}
-            className="w-full sm:w-72 px-3.5 py-2.5 rounded-xl border-2 border-[#0B3B8C]/30 bg-blue-50/40 text-sm font-bold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
-          >
-            <option value="student_fee">
-              {tx(language, 'Student Fee', 'Student Fee (শিক্ষার্থী ফি)')}
-            </option>
-            <option value="school_expenses">
-              {tx(language, 'School Expenses', 'School Expenses (স্কুল খরচ)')}
-            </option>
-            <option value="left_due_archive">
-              {tx(
-                language,
-                `Left / Due Archive (${leftArchiveStats.withUnpaidDue} unpaid / ${leftArchiveStats.totalLeft} left)`,
-                `Left / Due Archive (${fmtDigits(leftArchiveStats.withUnpaidDue, 'bn')} বকেয়া / ${fmtDigits(leftArchiveStats.totalLeft, 'bn')} জন)`
-              )}
-            </option>
-          </select>
-        </div>
-      </section>
+          {/* B. Class-Wise Due Summary Card (Right Below Collection Cards) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] shadow-xs overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {tx(
+                    language,
+                    `Class-Wise Pending Due Summary (${selectedEduYear})`,
+                    `শ্রেণিভিত্তিক বকেয়া সারসংক্ষেপ (${fmtDigits(selectedEduYear, 'bn')})`
+                  )}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {Number(selectedEduYear) <= 2026
+                    ? tx(
+                        language,
+                        '2026 displays pending balances from manually added due entries. Tap any class to filter students.',
+                        '২০২৬ সালে হাতে যোগ করা বকেয়া এন্ট্রির হিসাব প্রদর্শিত হচ্ছে। শিক্ষার্থী ফিল্টার করতে যেকোনো শ্রেণিতে ক্লিক করুন।'
+                      )
+                    : tx(
+                        language,
+                        `Cumulative pending dues through December ${selectedEduYear}. Tap any class to filter students.`,
+                        `${fmtDigits(selectedEduYear, 'bn')} সালের ডিসেম্বর পর্যন্ত শ্রেণিভিত্তিক বকেয়া। ফিল্টার করতে যেকোনো শ্রেণিতে ক্লিক করুন।`
+                      )}
+                </p>
+              </div>
+              <div className="text-left sm:text-right">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {tx(language, 'Total School Pending Due', 'স্কুলের মোট বকেয়া')}
+                </p>
+                <p
+                  className={`text-lg sm:text-xl font-extrabold tabular-nums ${
+                    classWiseDueSummary.totalOverallDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  ৳{fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}
+                </p>
+              </div>
+            </div>
 
-      {/* =====================================================================
-          3. STUDENT FEE PANEL
-         ===================================================================== */}
-      {selectedCategory === 'student_fee' && (
-        <div className="no-print space-y-4">
-          {/* Class Dropdown + Student Name Search Box */}
-          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-sm space-y-3">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                    <th className="py-2.5 px-4 text-left">{tx(language, 'Class', 'শ্রেণি')}</th>
+                    <th className="py-2.5 px-4 text-right tabular-nums">
+                      {tx(language, 'Students', 'শিক্ষার্থী')}
+                    </th>
+                    <th className="py-2.5 px-4 text-right tabular-nums">
+                      {tx(language, 'With Due', 'বকেয়াসহ')}
+                    </th>
+                    <th className="py-2.5 px-4 text-right tabular-nums">
+                      {tx(language, 'Pending Due (৳)', 'মোট বকেয়া (৳)')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {classWiseDueSummary.rows.map((row) => {
+                    const isClassActive = selectedClass === row.className;
+                    return (
+                      <tr
+                        key={row.className}
+                        onClick={() =>
+                          setSelectedClass((prev) => (prev === row.className ? 'All' : row.className))
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isClassActive ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="py-2.5 px-4 font-bold text-slate-900">
+                          <span className="inline-flex items-center gap-2">
+                            <span>{localizeClassName(row.className, language)}</span>
+                            {isClassActive && (
+                              <span className="text-[11px] font-semibold text-[#0B3B8C]">
+                                · {tx(language, 'Filtered', 'ফিল্টারকৃত')}
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
+                          {fmtDigits(row.studentCount, language)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
+                          {fmtDigits(row.dueStudentCount, language)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-extrabold tabular-nums ${
+                            row.totalDue > 0 ? 'text-rose-700' : 'text-slate-500'
+                          }`}
+                        >
+                          ৳{fmtDigits(row.totalDue.toLocaleString(), language)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-slate-900">
+                    <td className="py-3 px-4">
+                      {tx(language, 'Total Overall School Due', 'সর্বমোট স্কুল বকেয়া')}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums">
+                      {fmtDigits(classWiseDueSummary.totalEnrolledStudents, language)}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums">
+                      {fmtDigits(classWiseDueSummary.totalStudentsWithDue, language)}
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right text-base tabular-nums ${
+                        classWiseDueSummary.totalOverallDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      ৳{fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </section>
+
+          {/* C. Filter & Student List (Below Class-Wise Due Summary) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              {/* Class Dropdown */}
-              <div className="sm:col-span-4">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {tx(language, 'Class', 'শ্রেণি নির্বাচন করুন')}
+              {/* Education Year */}
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="sf-edu-year-select"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
+                  {tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
                 </label>
                 <select
-                  value={selectedClass}
+                  id="sf-edu-year-select"
+                  value={selectedEduYear}
                   onChange={(e) => {
-                    setSelectedClass(e.target.value);
+                    const yr = e.target.value;
+                    setSelectedEduYear(yr);
+                    setFeeMonthLabel(getCurrentMonthLabel(yr));
                   }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                >
+                  {educationYearOptions.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {fmtDigits(yr, language)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Class Dropdown */}
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="sf-class-select"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
+                  {tx(language, 'Class', 'শ্রেণি')}
+                </label>
+                <select
+                  id="sf-class-select"
+                  value={selectedClass}
+                  onChange={(e) => setSelectedClass(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
                 >
                   <option value="All">{tx(language, 'All Classes', 'সকল শ্রেণি')}</option>
@@ -1693,22 +2915,22 @@ export const EconomicAccountPage: React.FC = () => {
                 </select>
               </div>
 
-              {/* Student Name Search Box */}
-              <div className="sm:col-span-5">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+              {/* Search Student Name */}
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="sf-student-search"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
                   {tx(language, 'Search Student Name', 'শিক্ষার্থীর নাম খুঁজুন')}
                 </label>
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    id="sf-student-search"
                     type="text"
                     value={studentSearch}
                     onChange={(e) => setStudentSearch(e.target.value)}
-                    placeholder={tx(
-                      language,
-                      'Type student name or roll number...',
-                      'শিক্ষার্থীর নাম বা রোল নম্বর লিখুন...'
-                    )}
+                    placeholder=""
                     className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
                   />
                   {studentSearch && (
@@ -1723,124 +2945,98 @@ export const EconomicAccountPage: React.FC = () => {
                   )}
                 </div>
               </div>
-
-              {/* Education Year */}
-              <div className="sm:col-span-3">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
-                </label>
-                <select
-                  value={selectedEduYear}
-                  onChange={(e) => {
-                    const yr = e.target.value;
-                    setSelectedEduYear(yr);
-                    setFeeMonthLabel(getCurrentMonthLabel(yr));
-                    if (
-                      selectedStudent &&
-                      !isStudentEnrolledInYear(selectedStudent, yr, settings.academicSession)
-                    ) {
-                      setSelectedStudentId('');
-                    }
-                  }}
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                >
-                  {educationYearOptions.map((yr) => (
-                    <option key={yr} value={yr}>
-                      {fmtDigits(yr, language)}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
 
             {/* Matching Students List */}
-            <div className="border-t border-slate-100 pt-3">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-[#0B3B8C]" />
-                  {tx(language, 'Select a Student', 'শিক্ষার্থী নির্বাচন করুন')} (
-                  {tx(language, 'Session', 'সেশন')} {fmtDigits(selectedEduYear, language)} ·{' '}
-                  {fmtDigits(filteredStudents.length, language)})
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-700">
+                  {tx(language, 'Students', 'শিক্ষার্থী তালিকা')} ·{' '}
+                  {selectedClass === 'All'
+                    ? tx(language, 'All Classes', 'সকল শ্রেণি')
+                    : localizeClassName(selectedClass, language)}{' '}
+                  · {fmtDigits(selectedEduYear, language)} ({fmtDigits(filteredStudents.length, language)})
                 </span>
-                {selectedStudent && (
+                {selectedClass !== 'All' && (
                   <button
                     type="button"
-                    onClick={() => setSelectedStudentId('')}
-                    className="text-xs font-semibold text-[#0B3B8C] hover:underline"
+                    onClick={() => setSelectedClass('All')}
+                    className="text-xs font-bold text-[#0B3B8C] hover:underline"
                   >
-                    {tx(language, 'Clear selection', 'নির্বাচন বাতিল')}
+                    {tx(language, 'Show All Classes', 'সকল শ্রেণি দেখুন')}
                   </button>
                 )}
               </div>
 
               {filteredStudents.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
                   {tx(
                     language,
-                    `No students found for Session ${selectedEduYear} in this class/search.`,
-                    `সেশন ${fmtDigits(selectedEduYear, language)}-এ এই শ্রেণি বা অনুসন্ধানে কোনো শিক্ষার্থী পাওয়া যায়নি।`
+                    `No students found for Education Year ${selectedEduYear} in this filter.`,
+                    `${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষে এই ফিল্টারে কোনো শিক্ষার্থী পাওয়া যায়নি।`
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
                   {filteredStudents.map((stu) => {
-                    const isSelected = stu.id === selectedStudentId;
-                    const quickSummary = calculateStudentFeeSummary(
-                      stu,
-                      fees,
-                      settings,
-                      selectedEduYear
-                    );
+                    const quickSummary =
+                      studentSummaryMap.get(stu.id) ||
+                      calculateStudentFeeSummary(stu, fees, settings, selectedEduYear);
                     return (
                       <button
                         key={stu.id}
                         type="button"
-                        onClick={() => setSelectedStudentId(stu.id)}
-                        className={`text-left rounded-xl border px-3 py-2.5 transition-all flex items-center justify-between gap-2 ${
-                          isSelected
-                            ? 'border-[#0B3B8C] bg-blue-50/80 ring-2 ring-[#0B3B8C]/20'
-                            : 'border-slate-200 bg-white hover:border-[#0B3B8C]/40 hover:bg-slate-50'
-                        }`}
+                        onClick={() => handleOpenStudentFeePage(stu.id)}
+                        className="w-full text-left px-3.5 sm:px-4 py-3 bg-white hover:bg-blue-50/40 transition-colors flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
                           <p className="text-sm font-bold text-slate-900 truncate">
                             {stu.fullName}
+                            {stu.fullNameBn ? (
+                              <span className="font-medium text-slate-500 ml-1.5 text-xs">
+                                ({stu.fullNameBn})
+                              </span>
+                            ) : null}
                           </p>
-                          <p className="text-[11px] text-slate-500 truncate">
+                          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                             {localizeClassName(stu.className, language)} ·{' '}
                             {tx(language, 'Roll', 'রোল')}{' '}
                             {stu.rollNumber ? fmtDigits(stu.rollNumber, language) : '—'}
                           </p>
                         </div>
-                        <span
-                          className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-md border ${
-                            quickSummary.balanceStatus === 'due'
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : quickSummary.balanceStatus === 'advance'
-                                ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                : quickSummary.balanceStatus === 'no_due_added'
-                                  ? 'bg-slate-100 text-slate-600 border-slate-200'
-                                  : quickSummary.balanceStatus === 'not_set'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          }`}
-                        >
-                          {quickSummary.balanceStatus === 'due'
-                            ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
-                                Math.round(quickSummary.accruedDueAmount).toLocaleString(),
-                                language
-                              )}`
-                            : quickSummary.balanceStatus === 'advance'
-                              ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                                  Math.round(quickSummary.advanceAmount).toLocaleString(),
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span
+                            className={`text-xs font-extrabold tabular-nums whitespace-nowrap ${
+                              quickSummary.balanceStatus === 'due'
+                                ? 'text-rose-700'
+                                : quickSummary.balanceStatus === 'advance'
+                                  ? 'text-blue-700'
+                                  : quickSummary.balanceStatus === 'no_due_added'
+                                    ? 'text-slate-500'
+                                    : quickSummary.balanceStatus === 'not_set'
+                                      ? 'text-amber-800'
+                                      : 'text-emerald-700'
+                            }`}
+                          >
+                            {quickSummary.balanceStatus === 'due'
+                              ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
+                                  Math.round(quickSummary.accruedDueAmount).toLocaleString(),
                                   language
                                 )}`
-                              : quickSummary.balanceStatus === 'no_due_added'
-                                ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
-                                : quickSummary.balanceStatus === 'not_set'
-                                  ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
-                                  : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
-                        </span>
+                              : quickSummary.balanceStatus === 'advance'
+                                ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                                    Math.round(quickSummary.advanceAmount).toLocaleString(),
+                                    language
+                                  )}`
+                                : quickSummary.balanceStatus === 'no_due_added'
+                                  ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                  : quickSummary.balanceStatus === 'not_set'
+                                    ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        </div>
                       </button>
                     );
                   })}
@@ -1849,931 +3045,11 @@ export const EconomicAccountPage: React.FC = () => {
             </div>
           </section>
 
-          {/* Selected Student Total Fee Summary + 5 Fee Input Boxes */}
-          {selectedStudent && selectedStudentSummary && (
-            <section className="bg-white rounded-2xl border-2 border-[#0B3B8C]/20 p-4 sm:p-5 shadow-sm space-y-4">
-              {/* Student Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-full bg-[#0B3B8C] text-white font-extrabold text-base flex items-center justify-center shrink-0 overflow-hidden">
-                    {selectedStudent.avatarUrl ? (
-                      <img
-                        src={selectedStudent.avatarUrl}
-                        alt={selectedStudent.fullName}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      selectedStudent.fullName.charAt(0).toUpperCase()
-                    )}
-                  </div>
-                  <div>
-                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
-                      {selectedStudent.fullName}
-                    </h2>
-                    <p className="text-xs text-slate-600">
-                      {localizeClassName(selectedStudent.className, language)} ·{' '}
-                      {tx(language, 'Roll', 'রোল')}:{' '}
-                      {selectedStudent.rollNumber
-                        ? fmtDigits(selectedStudent.rollNumber, language)
-                        : '—'}{' '}
-                      · {tx(language, 'Year', 'শিক্ষাবর্ষ')}:{' '}
-                      {fmtDigits(selectedEduYear, language)}
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-[#0B3B8C]">
-                  <UserCheck className="w-3.5 h-3.5" />
-                  {tx(language, 'Fee Account Active', 'ফি হিসাব সক্রিয়')}
-                </span>
-              </div>
-
-              {/* Academic-Year Student Fee Summary (2026: Manual Added Due Only | 2027+: Auto Monthly Through December) */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                <div
-                  className={`rounded-xl border p-3 text-center ${
-                    selectedStudentSummary.isManualDueOnlyYear
-                      ? 'bg-slate-50 border-slate-200'
-                      : selectedStudentSummary.isMonthlyFeeConfigured
-                        ? 'bg-blue-50/70 border-blue-200'
-                        : 'bg-amber-50/80 border-amber-200'
-                  }`}
-                >
-                  <p className="text-[11px] font-semibold text-slate-600">
-                    {selectedStudentSummary.isManualDueOnlyYear
-                      ? tx(language, `${selectedEduYear} Fee Mode`, `${fmtDigits(selectedEduYear, 'bn')} ফি মোড`)
-                      : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
-                  </p>
-                  {selectedStudentSummary.isManualDueOnlyYear ? (
-                    <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-1">
-                      {tx(language, 'Manual Due Only', 'শুধু যোগকৃত বকেয়া')}
-                    </p>
-                  ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
-                    <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 font-mono-num">
-                      ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        /{tx(language, 'mo', 'মাস')}
-                      </span>
-                    </p>
-                  ) : (
-                    <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
-                      {tx(language, 'Not Set', 'নির্ধারিত নয়')}
-                    </p>
-                  )}
-                  <p className="text-[10px] text-slate-500 mt-0.5">
-                    {selectedStudentSummary.isManualDueOnlyYear
-                      ? tx(language, 'Auto monthly starts Jan 2027', 'স্বয়ংক্রিয় মাসিক শুরু জানু ২০২৭')
-                      : selectedStudentSummary.isMonthlyFeeConfigured
-                        ? tx(
-                            language,
-                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
-                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
-                          )
-                        : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
-                  <p className="text-[11px] font-semibold text-slate-600">
-                    {selectedStudentSummary.isManualDueOnlyYear
-                      ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
-                      : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
-                  </p>
-                  <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 font-mono-num">
-                    ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
-                  </p>
-                  {selectedStudentSummary.isManualDueOnlyYear ? (
-                    <p className="text-[10px] text-slate-500 mt-0.5">
-                      {tx(
-                        language,
-                        `${fmtDigits(selectedStudentSummary.extraDueRows.length, language)} added due entry(s)`,
-                        `${fmtDigits(selectedStudentSummary.extraDueRows.length, 'bn')}টি বকেয়া এন্ট্রি`
-                      )}
-                    </p>
-                  ) : selectedStudentSummary.carriedForward2026Due > 0 ? (
-                    <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                      {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
-                      {fmtDigits(Math.round(selectedStudentSummary.carriedForward2026Due).toLocaleString(), language)}
-                    </p>
-                  ) : selectedStudentSummary.extraDuesTotal > 0 ? (
-                    <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                      {tx(language, 'Incl. Added Due', 'যোগকৃত বকেয়াসহ')} ৳
-                      {fmtDigits(Math.round(selectedStudentSummary.extraDuesTotal).toLocaleString(), language)}
-                    </p>
-                  ) : (
-                    <p className="text-[10px] text-slate-500 mt-0.5">
-                      {tx(
-                        language,
-                        `Jan – Dec ${selectedEduYear}`,
-                        `জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')}`
-                      )}
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
-                  <p className="text-[11px] font-semibold text-emerald-700">
-                    {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
-                  </p>
-                  <p className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5 font-mono-num">
-                    ৳{fmtDigits(Math.round(selectedStudentSummary.totalPaid).toLocaleString(), language)}
-                  </p>
-                  <p className="text-[10px] text-emerald-700/80 mt-0.5">
-                    {tx(
-                      language,
-                      `${fmtDigits(selectedStudentSummary.receiptCount, language)} receipt(s)`,
-                      `${fmtDigits(selectedStudentSummary.receiptCount, 'bn')}টি রসিদ`
-                    )}
-                  </p>
-                </div>
-
-                <div
-                  className={`rounded-xl border p-3 text-center ${
-                    selectedStudentSummary.balanceStatus === 'due'
-                      ? 'bg-rose-50 border-rose-200'
-                      : selectedStudentSummary.balanceStatus === 'advance'
-                        ? 'bg-blue-50 border-blue-200'
-                        : selectedStudentSummary.balanceStatus === 'no_due_added'
-                          ? 'bg-slate-50 border-slate-200'
-                          : selectedStudentSummary.balanceStatus === 'not_set'
-                            ? 'bg-amber-50 border-amber-200'
-                            : 'bg-emerald-50 border-emerald-200'
-                  }`}
-                >
-                  <p
-                    className={`text-[11px] font-semibold ${
-                      selectedStudentSummary.balanceStatus === 'due'
-                        ? 'text-rose-700'
-                        : selectedStudentSummary.balanceStatus === 'advance'
-                          ? 'text-blue-700'
-                          : selectedStudentSummary.balanceStatus === 'no_due_added'
-                            ? 'text-slate-600'
-                            : selectedStudentSummary.balanceStatus === 'not_set'
-                              ? 'text-amber-800'
-                              : 'text-emerald-700'
-                    }`}
-                  >
-                    {selectedStudentSummary.balanceStatus === 'advance'
-                      ? tx(language, 'Advance Credit', 'অগ্রিম জমা')
-                      : selectedStudentSummary.isManualDueOnlyYear
-                        ? tx(language, 'Due Balance', 'বকেয়া স্থিতি')
-                        : tx(language, 'Due (Up to Dec)', 'বাকি (ডিসেম্বর পর্যন্ত)')}
-                  </p>
-                  <p
-                    className={`text-base sm:text-xl font-extrabold mt-0.5 font-mono-num ${
-                      selectedStudentSummary.balanceStatus === 'due'
-                        ? 'text-rose-700'
-                        : selectedStudentSummary.balanceStatus === 'advance'
-                          ? 'text-blue-700'
-                          : selectedStudentSummary.balanceStatus === 'no_due_added'
-                            ? 'text-slate-600'
-                            : selectedStudentSummary.balanceStatus === 'not_set'
-                              ? 'text-amber-800'
-                              : 'text-emerald-700'
-                    }`}
-                  >
-                    {selectedStudentSummary.balanceStatus === 'not_set' ||
-                    selectedStudentSummary.balanceStatus === 'no_due_added'
-                      ? '—'
-                      : selectedStudentSummary.balanceStatus === 'advance'
-                        ? `৳${fmtDigits(Math.round(selectedStudentSummary.advanceAmount).toLocaleString(), language)}`
-                        : `৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`}
-                  </p>
-                  <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
-                    {selectedStudentSummary.balanceStatus === 'no_due_added'
-                      ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
-                      : selectedStudentSummary.balanceStatus === 'not_set'
-                        ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
-                        : selectedStudentSummary.balanceStatus === 'paid'
-                          ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
-                          : selectedStudentSummary.balanceStatus === 'advance'
-                            ? tx(language, 'Overpaid / Advance', 'অগ্রিম ব্যালেন্স')
-                            : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
-                  </p>
-                </div>
-              </div>
-
-              {/* Current Balance Status Banner (2026: Manual Due Only | 2027+: Auto Monthly Through December) */}
-              <div
-                className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  selectedStudentSummary.balanceStatus === 'due'
-                    ? 'bg-rose-50/75 border-rose-200'
-                    : selectedStudentSummary.balanceStatus === 'advance'
-                      ? 'bg-blue-50/80 border-blue-200'
-                      : selectedStudentSummary.balanceStatus === 'no_due_added'
-                        ? 'bg-slate-50 border-slate-200'
-                        : selectedStudentSummary.balanceStatus === 'not_set'
-                          ? 'bg-amber-50/85 border-amber-200'
-                          : 'bg-emerald-50/80 border-emerald-200'
-                }`}
-              >
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                      {selectedStudentSummary.isManualDueOnlyYear
-                        ? tx(
-                            language,
-                            `${selectedEduYear} Account Status (Manual Added Due Only)`,
-                            `${fmtDigits(selectedEduYear, 'bn')} হিসাব অবস্থা (শুধু যোগকৃত বকেয়া)`
-                          )
-                        : tx(
-                            language,
-                            `Current Balance Status (Up to December · ${fmtDigits(selectedStudentSummary.elapsedMonths, language)} mo)`,
-                            `বর্তমান হিসাব অবস্থা (ডিসেম্বর পর্যন্ত · ${fmtDigits(selectedStudentSummary.elapsedMonths, 'bn')} মাস)`
-                          )}
-                    </span>
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-extrabold border ${
-                        selectedStudentSummary.balanceStatus === 'due'
-                          ? 'bg-rose-600 text-white border-rose-700'
-                          : selectedStudentSummary.balanceStatus === 'advance'
-                            ? 'bg-blue-600 text-white border-blue-700'
-                            : selectedStudentSummary.balanceStatus === 'no_due_added'
-                              ? 'bg-slate-200 text-slate-700 border-slate-300'
-                              : selectedStudentSummary.balanceStatus === 'not_set'
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                : 'bg-emerald-600 text-white border-emerald-700'
-                      }`}
-                    >
-                      {selectedStudentSummary.balanceStatus === 'due'
-                        ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
-                            Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
-                            language
-                          )}`
-                        : selectedStudentSummary.balanceStatus === 'advance'
-                          ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                              Math.round(selectedStudentSummary.advanceAmount).toLocaleString(),
-                              language
-                            )}`
-                          : selectedStudentSummary.balanceStatus === 'no_due_added'
-                            ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
-                            : selectedStudentSummary.balanceStatus === 'not_set'
-                              ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                              : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600">
-                    {selectedStudentSummary.balanceStatus === 'no_due_added' ? (
-                      tx(
-                        language,
-                        'Year 2026 uses manually added due fees only (no automatic monthly tuition). Use "Add Previous / Custom Due Fee (৳)" below to add a 2026 due entry.',
-                        '২০২৬ শিক্ষাবর্ষে শুধুমাত্র হাতে যোগ করা বকেয়া ফি প্রযোজ্য (কোনো স্বয়ংক্রিয় মাসিক বেতন নেই)। ২০২৬ সালের বকেয়া যোগ করতে নিচের "বকেয়া ফি যোগ করুন" অপশন ব্যবহার করুন।'
-                      )
-                    ) : selectedStudentSummary.balanceStatus === 'not_set' ? (
-                      tx(
-                        language,
-                        'Monthly tuition fee has not been configured yet for this student or class. Set a class or custom monthly fee rate to begin tracking dues through December.',
-                        'এই শিক্ষার্থী বা শ্রেণির মাসিক বেতন এখনো নির্ধারণ করা হয়নি। ডিসেম্বর পর্যন্ত বকেয়া হিসাব শুরু করতে মাসিক ফি নির্ধারণ করুন।'
-                      )
-                    ) : (
-                      <>
-                        {selectedStudentSummary.isManualDueOnlyYear
-                          ? tx(
-                              language,
-                              `2026 Total Payable (Added Dues)`,
-                              `২০২৬ মোট প্রদেয় (যোগকৃত বকেয়া)`
-                            )
-                          : tx(
-                              language,
-                              `Total Payable (Jan – Dec ${selectedEduYear})`,
-                              `মোট প্রদেয় (জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')})`
-                            )}
-                        :{' '}
-                        <span className="font-extrabold text-slate-900">
-                          ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
-                        </span>{' '}
-                        · {tx(language, 'Total Paid', 'মোট পরিশোধ')}:{' '}
-                        <span className="font-extrabold text-emerald-700">
-                          ৳{fmtDigits(Math.round(selectedStudentSummary.totalPaid).toLocaleString(), language)}
-                        </span>
-                      </>
-                    )}
-                  </p>
-                  {selectedStudentSummary.balanceStatus !== 'not_set' &&
-                    selectedStudentSummary.balanceStatus !== 'no_due_added' && (
-                      <p className="text-[11px] text-slate-500">
-                        {selectedStudentSummary.isManualDueOnlyYear
-                          ? tx(
-                              language,
-                              'Calculated strictly from manually added 2026 due entries (automatic monthly tuition starts from January 2027).',
-                              '২০২৬ সালের হাতে যোগ করা বকেয়া এন্ট্রি থেকে হিসাব করা হয়েছে (স্বয়ংক্রিয় মাসিক বেতন জানুয়ারি ২০২৭ থেকে শুরু হবে)।'
-                            )
-                          : selectedStudentSummary.balanceStatus === 'advance'
-                            ? tx(
-                                language,
-                                'Total collected exceeds the full-year payable through December; excess amount is recorded as Advance.',
-                                'ডিসেম্বর পর্যন্ত মোট প্রদেয় ফি-এর চেয়ে বেশি জমা হয়েছে; অতিরিক্ত অংশ অগ্রিম হিসেবে সংরক্ষিত আছে।'
-                              )
-                            : selectedStudentSummary.balanceStatus === 'paid'
-                              ? tx(
-                                  language,
-                                  'Full academic year obligation through December is completely paid.',
-                                  'ডিসেম্বর পর্যন্ত সম্পূর্ণ শিক্ষাবর্ষের ফি পরিশোধ হয়েছে।'
-                                )
-                              : tx(
-                                  language,
-                                  selectedStudentSummary.carriedForward2026Due > 0
-                                    ? `Includes Jan–Dec monthly tuition, applicable fees & ৳${selectedStudentSummary.carriedForward2026Due.toLocaleString()} carried forward from 2026.`
-                                    : 'Calculated cumulatively across all billable months through December plus applicable exams, admission & other fees.',
-                                  selectedStudentSummary.carriedForward2026Due > 0
-                                    ? `জানুয়ারি–ডিসেম্বর মাসিক বেতন, প্রযোজ্য ফি এবং ২০২৬ সালের বকেয়া জের ৳${fmtDigits(selectedStudentSummary.carriedForward2026Due.toLocaleString(), 'bn')} সহ হিসাব করা হয়েছে।`
-                                    : 'জানুয়ারি থেকে ডিসেম্বর পর্যন্ত সকল প্রযোজ্য মাসের বেতন ও অন্যান্য ফি মিলিয়ে স্বয়ংক্রিয়ভাবে হিসাব করা হয়েছে।'
-                                )}
-                      </p>
-                    )}
-                </div>
-
-                <div className="sm:text-right shrink-0">
-                  <p className="text-[11px] font-semibold text-slate-500">
-                    {selectedStudentSummary.isManualDueOnlyYear
-                      ? tx(language, 'Monthly Tuition (2026)', 'মাসিক বেতন (২০২৬)')
-                      : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
-                  </p>
-                  {selectedStudentSummary.isManualDueOnlyYear ? (
-                    <p className="text-sm font-extrabold text-slate-700">
-                      {tx(language, 'Disabled (Manual Due)', 'প্রযোজ্য নয় (শুধু বকেয়া)')}
-                    </p>
-                  ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
-                    <p className="text-sm font-extrabold text-slate-900">
-                      ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
-                      <span className="text-xs font-semibold text-slate-500">
-                        /{tx(language, 'month', 'মাস')}
-                      </span>
-                    </p>
-                  ) : (
-                    <p className="text-sm font-extrabold text-amber-800">
-                      {tx(language, 'Not Set', 'নির্ধারিত নয়')}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* 5 Explicit Fee Input Boxes Form — Strictly Headteacher Only; Admin View-Only */}
-              {canCollectStudentFee ? (
-              <form onSubmit={handleSaveFeeAndMakeReceipt} className="space-y-4">
-                <div>
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2.5">
-                    {tx(language, 'Enter Fee Amounts (৳)', 'ফি এর পরিমাণ লিখুন (৳)')}
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                    {/* 1. Monthly Fee */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                      <label
-                        htmlFor="eco-monthly-fee"
-                        className="block text-xs font-bold text-slate-800 mb-1"
-                      >
-                        {tx(language, 'Monthly Fee', 'মাসিক ফি (Monthly Fee)')}
-                      </label>
-                      <input
-                        id="eco-monthly-fee"
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        step="1"
-                        inputMode="numeric"
-                        value={monthlyFeeInput}
-                        onChange={(e) => setMonthlyFeeInput(e.target.value)}
-                        placeholder={`৳${selectedStudentSummary.applicableMonthlyFee || 0}`}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                      />
-                    </div>
-
-                    {/* 2. Exam Fee */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                      <label
-                        htmlFor="eco-exam-fee"
-                        className="block text-xs font-bold text-slate-800 mb-1"
-                      >
-                        {tx(language, 'Exam Fee', 'পরীক্ষার ফি (Exam Fee)')}
-                      </label>
-                      <input
-                        id="eco-exam-fee"
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        step="1"
-                        inputMode="numeric"
-                        value={examFeeInput}
-                        onChange={(e) => setExamFeeInput(e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                      />
-                    </div>
-
-                    {/* 3. Session Fee */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                      <label
-                        htmlFor="eco-session-fee"
-                        className="block text-xs font-bold text-slate-800 mb-1"
-                      >
-                        {tx(language, 'Session Fee', 'সেশন ফি (Session Fee)')}
-                      </label>
-                      <input
-                        id="eco-session-fee"
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        step="1"
-                        inputMode="numeric"
-                        value={sessionFeeInput}
-                        onChange={(e) => setSessionFeeInput(e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                      />
-                    </div>
-
-                    {/* 4. Admission Fee */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                      <label
-                        htmlFor="eco-admission-fee"
-                        className="block text-xs font-bold text-slate-800 mb-1"
-                      >
-                        {tx(language, 'Admission Fee', 'ভর্তি ফি (Admission Fee)')}
-                      </label>
-                      <input
-                        id="eco-admission-fee"
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        step="1"
-                        inputMode="numeric"
-                        value={admissionFeeInput}
-                        onChange={(e) => setAdmissionFeeInput(e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                      />
-                    </div>
-
-                    {/* 5. Others Fee */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                      <label
-                        htmlFor="eco-others-fee"
-                        className="block text-xs font-bold text-slate-800 mb-1"
-                      >
-                        {tx(language, 'Others Fee', 'অন্যান্য ফি (Others Fee)')}
-                      </label>
-                      <input
-                        id="eco-others-fee"
-                        type="number"
-                        min={0}
-                        max={1000000}
-                        step="1"
-                        inputMode="numeric"
-                        value={othersFeeInput}
-                        onChange={(e) => setOthersFeeInput(e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Secondary options: Month, Payment Method, Note */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {tx(language, 'Month (for Monthly Fee)', 'মাস (মাসিক ফির জন্য)')}
-                    </label>
-                    <select
-                      value={feeMonthLabel}
-                      onChange={(e) => setFeeMonthLabel(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                    >
-                      {CALENDAR_MONTH_OPTIONS.map((m) => {
-                        const val = `${m.en} ${selectedEduYear}`;
-                        return (
-                          <option key={m.index} value={val}>
-                            {language === 'bn'
-                              ? `${m.bn} ${fmtDigits(selectedEduYear, 'bn')}`
-                              : val}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
-                    </label>
-                    <select
-                      value={feePaymentMethod}
-                      onChange={(e) =>
-                        setFeePaymentMethod(e.target.value as FeeReceiptRecord['paymentMethod'])
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                    >
-                      {PAYMENT_METHODS.map((pm) => (
-                        <option key={pm} value={pm}>
-                          {pm}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {tx(language, 'Note (Optional)', 'মন্তব্য (ঐচ্ছিক)')}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={200}
-                      value={feeNote}
-                      onChange={(e) => setFeeNote(e.target.value)}
-                      placeholder={tx(language, 'e.g. Received in cash', 'যেমন: নগদে প্রাপ্ত')}
-                      className="w-full px-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                    />
-                  </div>
-                </div>
-
-                {/* Live Subtotal + Primary Submit CTA */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                  <div className="flex items-center gap-3">
-                    <div>
-                      <p className="text-xs font-semibold text-slate-500">
-                        {tx(language, 'Total Receiving Now', 'এখন মোট গ্রহণ')}
-                      </p>
-                      <p className="text-xl font-extrabold text-emerald-700">
-                        ৳{fmtDigits(enteredFeeSubtotal.toLocaleString(), language)}
-                      </p>
-                    </div>
-                    {enteredFeeSubtotal > 0 && (
-                      <div className="pl-3 border-l border-slate-200">
-                        <p className="text-[11px] font-semibold text-slate-500">
-                          {tx(language, 'Est. Remaining Due', 'সম্ভাব্য অবশিষ্ট বাকি')}
-                        </p>
-                        <p className="text-sm font-extrabold text-slate-800">
-                          ৳
-                          {fmtDigits(
-                            Math.max(
-                              0,
-                              selectedStudentSummary.remainingYearlyBalance - enteredFeeSubtotal
-                            ).toLocaleString(),
-                            language
-                          )}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={savingFee || enteredFeeSubtotal <= 0}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-sm transition-colors"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    {savingFee
-                      ? tx(language, 'Saving Payment...', 'সংরক্ষণ হচ্ছে...')
-                      : tx(language, 'Save & Make Received Copy', 'সেভ ও রিসিভড কপি তৈরি করুন')}
-                  </button>
-                </div>
-              </form>
-              ) : (
-                <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-4 flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                    {isStrictAdmin ? <Eye className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs sm:text-sm font-extrabold text-amber-950">
-                      {isStrictAdmin
-                        ? tx(
-                            language,
-                            'View-Only Mode for Fee Collection (Headteacher Restricted)',
-                            'ফি আদায়ের জন্য শুধুমাত্র দেখার অনুমতি (প্রধান শিক্ষকের জন্য সংরক্ষিত)'
-                          )
-                        : tx(
-                            language,
-                            'Fee Collection Restricted to Headteacher',
-                            'ফি আদায় শুধুমাত্র প্রধান শিক্ষকের জন্য সংরক্ষিত'
-                          )}
-                    </p>
-                    <p className="text-xs text-amber-900/90">
-                      {isStrictAdmin
-                        ? tx(
-                            language,
-                            `Collecting new student fees is strictly restricted to the Headteacher (${htDisplayName}). As Admin, you can review all dashboards, student fee histories, Money Receipts, and approve edit/delete requests.`,
-                            `নতুন শিক্ষার্থী ফি আদায় শুধুমাত্র প্রধান শিক্ষক (${htDisplayName})-এর জন্য সংরক্ষিত। অ্যাডমিন হিসেবে আপনি সকল ড্যাশবোর্ড, ফি ইতিহাস ও মানি রসিদ দেখতে পারবেন এবং এডিট/ডিলিট অনুমোদন দিতে পারবেন।`
-                          )
-                        : tx(
-                            language,
-                            `Only the Headteacher (${htDisplayName}) is authorized to enter and collect student fees.`,
-                            `শুধুমাত্র প্রধান শিক্ষক (${htDisplayName}) শিক্ষার্থীর ফি আদায় করতে পারবেন।`
-                          )}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Add Previous / Custom Due Fee (৳) — Headteacher Only (Admin Read-Only), Delete Requires Admin Approval */}
-              {(canCollectStudentFee || selectedStudentSummary.extraDueRows.length > 0) && (
-                <div className="pt-3 border-t border-slate-100 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 flex items-center justify-center shrink-0">
-                        <PlusCircle className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
-                          {tx(
-                            language,
-                            'Add Previous / Custom Due Fee (৳)',
-                            'পূর্ববর্তী / কাস্টম বকেয়া ফি যোগ করুন (৳)'
-                          )}
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          {selectedStudentSummary.extraDuesTotal > 0
-                            ? tx(
-                                language,
-                                `Added (${selectedEduYear}): ৳${selectedStudentSummary.extraDuesTotal.toLocaleString()} · Paid: ৳${selectedStudentSummary.extraDuesPaid.toLocaleString()} · Remaining Due: ৳${selectedStudentSummary.extraDuesDue.toLocaleString()}`,
-                                `যোগকৃত (${fmtDigits(selectedEduYear, 'bn')}): ৳${fmtDigits(selectedStudentSummary.extraDuesTotal.toLocaleString(), 'bn')} · পরিশোধ: ৳${fmtDigits(selectedStudentSummary.extraDuesPaid.toLocaleString(), 'bn')} · অবশিষ্ট বকেয়া: ৳${fmtDigits(selectedStudentSummary.extraDuesDue.toLocaleString(), 'bn')}`
-                              )
-                            : tx(
-                                language,
-                                `Saved under ${selectedStudent.fullName} for Education Year ${selectedEduYear} and added to Total Payable & Due Balance immediately.`,
-                                `${selectedStudent.fullNameBn || selectedStudent.fullName}-এর ${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষের হিসাবে স্থায়ীভাবে যুক্ত হবে এবং মোট প্রদেয় ও বকেয়ায় তাৎক্ষণিক যোগ হবে।`
-                              )}
-                        </p>
-                      </div>
-                    </div>
-                    {isStrictAdmin ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg">
-                        <Eye className="w-3 h-3" />
-                        {tx(language, 'Read-Only (Headteacher Adds)', 'শুধুমাত্র দেখার জন্য (প্রধান শিক্ষক যোগ করেন)')}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                        <ShieldAlert className="w-3 h-3" />
-                        {tx(language, 'Delete requires Admin Approval', 'ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক')}
-                      </span>
-                    )}
-                  </div>
-
-                  {canCollectStudentFee && (
-                    <form
-                      onSubmit={handleAddStudentCustomDue}
-                      className="rounded-xl bg-rose-50/50 border border-rose-200/80 p-3"
-                    >
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                        <div className="sm:col-span-4">
-                          <label
-                            htmlFor="eco-custom-due-amount"
-                            className="block text-xs font-bold text-slate-700 mb-1"
-                          >
-                            {tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
-                          </label>
-                          <input
-                            id="eco-custom-due-amount"
-                            type="number"
-                            required
-                            min={1}
-                            max={1000000}
-                            step="1"
-                            inputMode="numeric"
-                            placeholder=""
-                            value={customDueAmount}
-                            onChange={(e) => setCustomDueAmount(e.target.value)}
-                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-bold font-mono-num text-slate-900 focus:outline-none focus:border-rose-500"
-                          />
-                        </div>
-                        <div className="sm:col-span-5">
-                          <label
-                            htmlFor="eco-custom-due-note"
-                            className="block text-xs font-bold text-slate-700 mb-1"
-                          >
-                            {tx(language, 'Reason / Note (Optional)', 'কারণ / বিবরণ (ঐচ্ছিক)')}
-                          </label>
-                          <input
-                            id="eco-custom-due-note"
-                            type="text"
-                            maxLength={160}
-                            placeholder=""
-                            value={customDueNote}
-                            onChange={(e) => setCustomDueNote(e.target.value)}
-                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-rose-500"
-                          />
-                        </div>
-                        <div className="sm:col-span-3">
-                          <button
-                            type="submit"
-                            disabled={savingCustomDue || !(Number(customDueAmount) > 0)}
-                            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold shadow-sm transition-colors min-h-[38px]"
-                          >
-                            <PlusCircle className="w-4 h-4" />
-                            {savingCustomDue
-                              ? tx(language, 'Adding...', 'যোগ হচ্ছে...')
-                              : tx(language, 'Add Due Fee', 'বকেয়া ফি যোগ করুন')}
-                          </button>
-                        </div>
-                      </div>
-                    </form>
-                  )}
-
-                  {/* Itemized Log of Added Due Entries (Date, Amount, Note) */}
-                  {selectedStudentSummary.extraDueRows.length > 0 && (
-                    <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
-                      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-                        <span>
-                          {tx(
-                            language,
-                            `Added Due Fee Log (${selectedEduYear})`,
-                            `যোগকৃত বকেয়া ফি তালিকা (${fmtDigits(selectedEduYear, 'bn')})`
-                          )}
-                        </span>
-                        <span>
-                          {fmtDigits(selectedStudentSummary.extraDueRows.length, language)}{' '}
-                          {tx(language, 'entry(s)', 'টি এন্ট্রি')}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-slate-100">
-                        {selectedStudentSummary.extraDueRows.map((row) => {
-                          const isPendingDelete = pendingDueDeleteIds.has(row.id);
-                          return (
-                            <div
-                              key={row.id}
-                              className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-bold text-slate-900">{row.note}</span>
-                                  <span
-                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                      row.status === 'paid'
-                                        ? 'bg-emerald-50 text-emerald-700'
-                                        : row.status === 'partial'
-                                          ? 'bg-amber-50 text-amber-800'
-                                          : 'bg-rose-50 text-rose-700'
-                                    }`}
-                                  >
-                                    {row.status === 'paid'
-                                      ? tx(language, 'Paid', 'পরিশোধিত')
-                                      : row.status === 'partial'
-                                        ? tx(language, 'Partial', 'আংশিক')
-                                        : tx(language, 'Due', 'বকেয়া')}
-                                  </span>
-                                  {isPendingDelete && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                                      <Clock className="w-2.5 h-2.5" />
-                                      {tx(language, 'Pending Admin Approval', 'অ্যাডমিন অনুমোদনের অপেক্ষায়')}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-500">
-                                  {tx(language, 'Date:', 'তারিখ:')}{' '}
-                                  <span className="font-semibold text-slate-700">
-                                    {row.addedAt ? formatDateDMY(row.addedAt, language) : '—'}
-                                  </span>
-                                  {row.addedByName ? ` · ${row.addedByName}` : ''}
-                                  {row.paid > 0
-                                    ? ` · ${tx(language, 'Paid:', 'পরিশোধ:')} ৳${fmtDigits(row.paid.toLocaleString(), language)}`
-                                    : ''}
-                                </p>
-                              </div>
-
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div className="text-right">
-                                  <p className="text-sm font-extrabold font-mono-num text-rose-700">
-                                    ৳{fmtDigits(row.amount.toLocaleString(), language)}
-                                  </p>
-                                  {row.due !== row.amount && (
-                                    <p className="text-[10px] font-semibold text-slate-500 font-mono-num">
-                                      {tx(language, 'Due:', 'বাকি:')}{' '}
-                                      ৳{fmtDigits(row.due.toLocaleString(), language)}
-                                    </p>
-                                  )}
-                                </div>
-                                {canRequestDelete && (
-                                  <button
-                                    type="button"
-                                    disabled={isPendingDelete}
-                                    onClick={() =>
-                                      setPendingDueDeleteConfirm({
-                                        studentId: selectedStudent.id,
-                                        studentName: selectedStudent.fullName,
-                                        className: selectedStudent.className,
-                                        dueId: row.id,
-                                        amount: row.amount,
-                                        note: row.note,
-                                        educationYear: row.educationYear || selectedEduYear,
-                                        addedAt: row.addedAt,
-                                      })
-                                    }
-                                    title={tx(
-                                      language,
-                                      'Request Delete (Admin Approval Required)',
-                                      'ডিলিট অনুরোধ পাঠান (অ্যাডমিন অনুমোদন আবশ্যক)'
-                                    )}
-                                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 disabled:opacity-40 disabled:cursor-not-allowed"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Recent Receipts for this Student */}
-              {studentRecentReceipts.length > 0 && (
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <h4 className="text-xs font-bold text-slate-700">
-                      {tx(language, 'Money Receipts for This Student', 'এই শিক্ষার্থীর মানি রসিদসমূহ')} (
-                      {fmtDigits(studentRecentReceipts.length, language)})
-                    </h4>
-                    {!isStrictAdmin && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                        <ShieldAlert className="w-3 h-3" />
-                        {tx(
-                          language,
-                          'Edit/Delete requires Admin Approval',
-                          'এডিট/ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক'
-                        )}
-                      </span>
-                    )}
-                  </div>
-                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                    {studentRecentReceipts.map((r) => {
-                      const pendingReqType = pendingReceiptApprovals.get(r.id);
-                      return (
-                        <div
-                          key={r.id}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 bg-white text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="font-bold text-slate-800 truncate">
-                                {r.feeType}{' '}
-                                <span className="font-normal text-slate-500">
-                                  ({r.month || r.session})
-                                </span>
-                              </p>
-                              {pendingReqType && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                                  <Clock className="w-3 h-3" />
-                                  {pendingReqType === 'DELETE_FEE_RECEIPT'
-                                    ? tx(language, 'Delete Pending Admin', 'ডিলিট অনুমোদন অপেক্ষমাণ')
-                                    : tx(language, 'Edit Pending Admin', 'এডিট অনুমোদন অপেক্ষমাণ')}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-500">
-                              {r.receiptNo} · {formatDateDMY(r.createdAt, language)} ·{' '}
-                              {r.paymentMethod}
-                            </p>
-                          </div>
-                          <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
-                            <span className="font-extrabold text-emerald-700 mr-1">
-                              ৳{fmtDigits(Math.round(Number(r.amount) || 0).toLocaleString(), language)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenPastReceipt(r)}
-                              className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] font-bold text-[11px]"
-                            >
-                              {tx(language, 'Receipt', 'রসিদ')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditReceiptModal(r)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px]"
-                              title={tx(language, 'Edit Receipt', 'রসিদ এডিট করুন')}
-                            >
-                              <Pencil className="w-3 h-3" />
-                              {tx(language, 'Edit', 'এডিট')}
-                            </button>
-                            {canRequestDelete && pendingReqType !== 'DELETE_FEE_RECEIPT' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPendingReceiptConfirm({ mode: 'delete', receipt: r })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px]"
-                                title={tx(language, 'Request Delete Receipt', 'রসিদ ডিলিট অনুরোধ')}
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                {tx(language, 'Delete', 'ডিলিট')}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </section>
-          )}
-
           {/* All Money Receipts / Fee Transaction History */}
-          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                  <Receipt className="w-4 h-4 text-[#0B3B8C]" />
+                <h3 className="text-base font-extrabold text-slate-900">
                   {tx(language, 'Money Receipt / Fee History', 'মানি রসিদ ও ফি লেনদেনের ইতিহাস')} (
                   {fmtDigits(filteredAllReceipts.length, language)})
                 </h3>
@@ -2791,19 +3067,24 @@ export const EconomicAccountPage: React.FC = () => {
                       )}
                 </p>
               </div>
-              <div className="relative w-full sm:w-64">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={receiptHistorySearch}
-                  onChange={(e) => setReceiptHistorySearch(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Search receipt no, student...',
-                    'রসিদ নম্বর বা শিক্ষার্থীর নাম খুঁজুন...'
-                  )}
-                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                />
+              <div className="w-full sm:w-64">
+                <label
+                  htmlFor="sf-receipt-history-search"
+                  className="block text-[11px] font-bold text-slate-600 mb-1"
+                >
+                  {tx(language, 'Search Receipts', 'রসিদ খুঁজুন')}
+                </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="sf-receipt-history-search"
+                    type="text"
+                    value={receiptHistorySearch}
+                    onChange={(e) => setReceiptHistorySearch(e.target.value)}
+                    placeholder=""
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                  />
+                </div>
               </div>
             </div>
 
@@ -2822,9 +3103,10 @@ export const EconomicAccountPage: React.FC = () => {
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-extrabold text-[#0B3B8C] bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                          <span className="text-[11px] font-extrabold text-[#0B3B8C] tabular-nums">
                             {r.receiptNo}
                           </span>
+                          <span className="text-slate-300">·</span>
                           <p className="text-sm font-bold text-slate-900 truncate">
                             {r.studentName}
                           </p>
@@ -2832,8 +3114,8 @@ export const EconomicAccountPage: React.FC = () => {
                             ({localizeClassName(r.className, language)})
                           </span>
                           {pendingReqType && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                              <Clock className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800">
+                              · <Clock className="w-3 h-3" />
                               {pendingReqType === 'DELETE_FEE_RECEIPT'
                                 ? tx(language, 'Delete Pending Admin', 'ডিলিট অনুমোদন অপেক্ষমাণ')
                                 : tx(language, 'Edit Pending Admin', 'এডিট অনুমোদন অপেক্ষমাণ')}
@@ -2844,24 +3126,52 @@ export const EconomicAccountPage: React.FC = () => {
                           <span className="font-semibold text-slate-800">{r.feeType}</span>
                           {r.month ? ` · ${r.month}` : ''} · {formatDateDMY(r.createdAt, language)}{' '}
                           · {r.paymentMethod}
+                          {r.collectedByName
+                            ? ` · ${tx(language, 'Collected By', 'সংগ্রহকারী')}: ${r.collectedByName}`
+                            : ''}
                         </p>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
-                        <span className="text-sm font-extrabold text-emerald-700 mr-1.5">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0">
+                        <span className="text-sm font-extrabold text-emerald-700 mr-1.5 tabular-nums">
                           ৳{fmtDigits(Math.round(Number(r.amount) || 0).toLocaleString(), language)}
                         </span>
                         <button
                           type="button"
-                          onClick={() => void handleOpenPastReceipt(r)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] font-bold text-[11px]"
+                          onClick={() => void handleCopyReceiptRecord(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] whitespace-nowrap"
                         >
-                          {tx(language, 'Receipt', 'রসিদ')}
+                          {copiedReceiptKey === r.id ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copiedReceiptKey === r.id
+                            ? tx(language, 'Receipt Copied!', 'কপি হয়েছে!')
+                            : tx(language, 'Copy Receipt', 'কপি')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingReceiptId === r.id}
+                          onClick={() => void handleDownloadReceiptRecordPdf(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 font-bold text-[11px] whitespace-nowrap"
+                        >
+                          <Download className="w-3 h-3" />
+                          {downloadingReceiptId === r.id
+                            ? tx(language, 'PDF...', 'তৈরি হচ্ছে...')
+                            : tx(language, 'Download PDF', 'ডাউনলোড PDF')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenPastReceipt(r)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] font-bold text-[11px] whitespace-nowrap"
+                        >
+                          {tx(language, 'View', 'দেখুন')}
                         </button>
                         <button
                           type="button"
                           onClick={() => openEditReceiptModal(r)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px] whitespace-nowrap"
                         >
                           <Pencil className="w-3 h-3" />
                           {tx(language, 'Edit', 'এডিট')}
@@ -2870,7 +3180,7 @@ export const EconomicAccountPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setPendingReceiptConfirm({ mode: 'delete', receipt: r })}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px]"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] whitespace-nowrap"
                           >
                             <Trash2 className="w-3 h-3" />
                             {tx(language, 'Delete', 'ডিলিট')}
@@ -2887,115 +3197,1481 @@ export const EconomicAccountPage: React.FC = () => {
       )}
 
       {/* =====================================================================
-          4. SCHOOL EXPENSES PANEL
+          3B. DEDICATED FULL-SCREEN STUDENT FEE ACCOUNT PAGE (← Back to Student Fee)
          ===================================================================== */}
-      {selectedCategory === 'school_expenses' && (
-        <div className="no-print space-y-4">
-          {/* Individual Teacher Monthly Salary Setup, Resignation Settlement & Automatic Due / Paid / Advance Dashboard */}
-          {expenseType === 'teacher_salary' && (
-            <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-sm space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div>
-                  <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                    <Users className="w-4 h-4 text-[#0B3B8C]" />
-                    {tx(
-                      language,
-                      'Teacher Monthly Salary Summary & Ledger',
-                      'শিক্ষক মাসিক বেতন সারসংক্ষেপ ও লেজার'
-                    )}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {tx(
-                      language,
-                      `Live summary up to ${formatYYYYMM(calendarMonthKey, language)}. To set or edit monthly salary rates & start months, go to Menu → Settings → Teacher Salary Settings.`,
-                      `${formatYYYYMM(calendarMonthKey, 'bn')} পর্যন্ত লাইভ হিসাব। মাসিক বেতনের হার ও শুরুর মাস নির্ধারণ বা পরিবর্তন করতে মেনু → সেটিংস → শিক্ষক বেতন সেটিংস ব্যবহার করুন।`
-                    )}
+      {isStudentFeeDetailOpen && selectedStudent && selectedStudentSummary && (
+        <div className="no-print space-y-4 pb-28">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToStudentFeeDashboard}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back to Student Fee', 'ফিরে যান')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {selectedStudent.fullName}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                  {localizeClassName(selectedStudent.className, language)} ·{' '}
+                  {tx(language, 'Roll', 'রোল')}{' '}
+                  {selectedStudent.rollNumber ? fmtDigits(selectedStudent.rollNumber, language) : '—'}
+                </p>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              <select
+                aria-label={tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
+                value={selectedEduYear}
+                onChange={(e) => {
+                  const yr = e.target.value;
+                  userEditedFeeFormRef.current = false;
+                  setSelectedEduYear(yr);
+                  setFeeTypeSelect(
+                    Number(yr) <= 2026 ? `Due Payment (${yr})` : 'Monthly Tuition Fee'
+                  );
+                  setFeeMonthLabel(
+                    Number(yr) <= 2026 ? `${yr} Due` : getCurrentMonthLabel(yr)
+                  );
+                  if (selectedStudent) {
+                    const yrSummary = calculateStudentFeeSummary(selectedStudent, fees, settings, yr);
+                    const yrDue = Math.max(0, Math.round(yrSummary.accruedDueAmount));
+                    setPayableAmountInput(yrDue > 0 ? String(yrDue) : '');
+                    setDiscountAmountInput('');
+                    setCollectedAmountInput(yrDue > 0 ? String(yrDue) : '');
+                  }
+                }}
+                className="px-2.5 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs sm:text-sm font-bold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
+              >
+                {educationYearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {fmtDigits(yr, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </header>
+
+          {/* Student Fee Summary & Balance Card */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-full bg-[#0B3B8C] text-white font-extrabold text-base flex items-center justify-center shrink-0 overflow-hidden">
+                  {selectedStudent.avatarUrl ? (
+                    <img
+                      src={selectedStudent.avatarUrl}
+                      alt={selectedStudent.fullName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    selectedStudent.fullName.charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+                    {selectedStudent.fullName}
+                    {selectedStudent.fullNameBn ? (
+                      <span className="text-sm font-semibold text-slate-500 ml-1.5">
+                        ({selectedStudent.fullNameBn})
+                      </span>
+                    ) : null}
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    {localizeClassName(selectedStudent.className, language)} ·{' '}
+                    {tx(language, 'Roll', 'রোল')}:{' '}
+                    {selectedStudent.rollNumber
+                      ? fmtDigits(selectedStudent.rollNumber, language)
+                      : '—'}{' '}
+                    · {tx(language, 'Year', 'শিক্ষাবর্ষ')}: {fmtDigits(selectedEduYear, language)}
                   </p>
                 </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  openEntityProfile({ kind: 'student', studentId: selectedStudent.id })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                {tx(language, 'View Profile', 'প্রোফাইল দেখুন')}
+              </button>
+            </div>
 
-                <div className="relative w-full sm:w-60">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={teacherSalarySearch}
-                    onChange={(e) => setTeacherSalarySearch(e.target.value)}
-                    placeholder={tx(language, 'Search teacher name...', 'শিক্ষকের নাম খুঁজুন...')}
-                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  />
-                </div>
+            {/* 4-Card Summary (2026 Manual Due Only | 2027+ Auto Monthly Through December) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              <div
+                className={`rounded-xl border p-3 text-center ${
+                  selectedStudentSummary.isManualDueOnlyYear
+                    ? 'bg-slate-50 border-slate-200'
+                    : selectedStudentSummary.isMonthlyFeeConfigured
+                      ? 'bg-blue-50/70 border-blue-200'
+                      : 'bg-amber-50/80 border-amber-200'
+                }`}
+              >
+                <p className="text-[11px] font-semibold text-slate-600">
+                  {selectedStudentSummary.isManualDueOnlyYear
+                    ? tx(language, `${selectedEduYear} Fee Mode`, `${fmtDigits(selectedEduYear, 'bn')} ফি মোড`)
+                    : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
+                </p>
+                {selectedStudentSummary.isManualDueOnlyYear ? (
+                  <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-1">
+                    {tx(language, 'Manual Due Only', 'শুধু যোগকৃত বকেয়া')}
+                  </p>
+                ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
+                  <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                    ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      /{tx(language, 'mo', 'মাস')}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
+                    {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                  </p>
+                )}
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  {selectedStudentSummary.isManualDueOnlyYear
+                    ? tx(language, 'Auto monthly starts Jan 2027', 'স্বয়ংক্রিয় মাসিক শুরু জানু ২০২৭')
+                    : selectedStudentSummary.isMonthlyFeeConfigured
+                      ? tx(
+                          language,
+                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
+                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                        )
+                      : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
+                </p>
               </div>
 
-              {/* Headteacher-Only Read-Only Banner for Admin / Other Viewers */}
-              {!canManageTeacherSalary && (
-                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
-                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-extrabold">
-                      {tx(language, 'Read-Only Teacher Salary View', 'শুধুমাত্র দেখার অনুমতি (Read-Only)')}
-                    </p>
-                    <p className="text-[11px] text-amber-800 mt-0.5">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                <p className="text-[11px] font-semibold text-slate-600">
+                  {selectedStudentSummary.isManualDueOnlyYear
+                    ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
+                    : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                  ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
+                </p>
+                {selectedStudentSummary.isManualDueOnlyYear ? (
+                  <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                    {tx(
+                      language,
+                      `${fmtDigits(selectedStudentSummary.extraDueRows.length, language)} added due entry(s)`,
+                      `${fmtDigits(selectedStudentSummary.extraDueRows.length, 'bn')}টি বকেয়া এন্ট্রি`
+                    )}
+                  </p>
+                ) : selectedStudentSummary.carriedForward2026Due > 0 ? (
+                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
+                    {fmtDigits(Math.round(selectedStudentSummary.carriedForward2026Due).toLocaleString(), language)}
+                  </p>
+                ) : selectedStudentSummary.extraDuesTotal > 0 ? (
+                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Incl. Added Due', 'যোগকৃত বকেয়াসহ')} ৳
+                    {fmtDigits(Math.round(selectedStudentSummary.extraDuesTotal).toLocaleString(), language)}
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {tx(
+                      language,
+                      `Jan – Dec ${selectedEduYear}`,
+                      `জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')}`
+                    )}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
+                <p className="text-[11px] font-semibold text-emerald-700">
+                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                  ৳{fmtDigits(Math.round(selectedStudentSummary.totalPaid).toLocaleString(), language)}
+                </p>
+                <p className="text-[10px] text-emerald-700/80 mt-0.5 tabular-nums">
+                  {tx(
+                    language,
+                    `${fmtDigits(selectedStudentSummary.receiptCount, language)} receipt(s)`,
+                    `${fmtDigits(selectedStudentSummary.receiptCount, 'bn')}টি রসিদ`
+                  )}
+                </p>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3 text-center ${
+                  selectedStudentSummary.balanceStatus === 'due'
+                    ? 'bg-rose-50 border-rose-200'
+                    : selectedStudentSummary.balanceStatus === 'advance'
+                      ? 'bg-blue-50 border-blue-200'
+                      : selectedStudentSummary.balanceStatus === 'no_due_added'
+                        ? 'bg-slate-50 border-slate-200'
+                        : selectedStudentSummary.balanceStatus === 'not_set'
+                          ? 'bg-amber-50 border-amber-200'
+                          : 'bg-emerald-50 border-emerald-200'
+                }`}
+              >
+                <p
+                  className={`text-[11px] font-semibold ${
+                    selectedStudentSummary.balanceStatus === 'due'
+                      ? 'text-rose-700'
+                      : selectedStudentSummary.balanceStatus === 'advance'
+                        ? 'text-blue-700'
+                        : selectedStudentSummary.balanceStatus === 'no_due_added'
+                          ? 'text-slate-600'
+                          : selectedStudentSummary.balanceStatus === 'not_set'
+                            ? 'text-amber-800'
+                            : 'text-emerald-700'
+                  }`}
+                >
+                  {selectedStudentSummary.balanceStatus === 'advance'
+                    ? tx(language, 'Advance Credit', 'অগ্রিম জমা')
+                    : selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, 'Due Balance', 'বকেয়া স্থিতি')
+                      : tx(language, 'Due (Up to Dec)', 'বাকি (ডিসেম্বর পর্যন্ত)')}
+                </p>
+                <p
+                  className={`text-base sm:text-xl font-extrabold mt-0.5 tabular-nums ${
+                    selectedStudentSummary.balanceStatus === 'due'
+                      ? 'text-rose-700'
+                      : selectedStudentSummary.balanceStatus === 'advance'
+                        ? 'text-blue-700'
+                        : selectedStudentSummary.balanceStatus === 'no_due_added'
+                          ? 'text-slate-600'
+                          : selectedStudentSummary.balanceStatus === 'not_set'
+                            ? 'text-amber-800'
+                            : 'text-emerald-700'
+                  }`}
+                >
+                  {selectedStudentSummary.balanceStatus === 'not_set' ||
+                  selectedStudentSummary.balanceStatus === 'no_due_added'
+                    ? '—'
+                    : selectedStudentSummary.balanceStatus === 'advance'
+                      ? `৳${fmtDigits(Math.round(selectedStudentSummary.advanceAmount).toLocaleString(), language)}`
+                      : `৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`}
+                </p>
+                <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
+                  {selectedStudentSummary.balanceStatus === 'no_due_added'
+                    ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                    : selectedStudentSummary.balanceStatus === 'not_set'
+                      ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                      : selectedStudentSummary.balanceStatus === 'paid'
+                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                        : selectedStudentSummary.balanceStatus === 'advance'
+                          ? tx(language, 'Overpaid / Advance', 'অগ্রিম ব্যালেন্স')
+                          : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
+                </p>
+              </div>
+            </div>
+
+            {/* Balance Status Banner */}
+            <div
+              className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                selectedStudentSummary.balanceStatus === 'due'
+                  ? 'bg-rose-50/75 border-rose-200'
+                  : selectedStudentSummary.balanceStatus === 'advance'
+                    ? 'bg-blue-50/80 border-blue-200'
+                    : selectedStudentSummary.balanceStatus === 'no_due_added'
+                      ? 'bg-slate-50 border-slate-200'
+                      : selectedStudentSummary.balanceStatus === 'not_set'
+                        ? 'bg-amber-50/85 border-amber-200'
+                        : 'bg-emerald-50/80 border-emerald-200'
+              }`}
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold text-slate-700">
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(
+                          language,
+                          `${selectedEduYear} Account Status (Manual Added Due Only)`,
+                          `${fmtDigits(selectedEduYear, 'bn')} হিসাব অবস্থা (শুধু যোগকৃত বকেয়া)`
+                        )
+                      : tx(
+                          language,
+                          `Current Balance Status (Up to December · ${fmtDigits(selectedStudentSummary.elapsedMonths, language)} mo)`,
+                          `বর্তমান হিসাব অবস্থা (ডিসেম্বর পর্যন্ত · ${fmtDigits(selectedStudentSummary.elapsedMonths, 'bn')} মাস)`
+                        )}
+                  </span>
+                  <span
+                    className={`text-xs font-extrabold tabular-nums ${
+                      selectedStudentSummary.balanceStatus === 'due'
+                        ? 'text-rose-700'
+                        : selectedStudentSummary.balanceStatus === 'advance'
+                          ? 'text-blue-700'
+                          : selectedStudentSummary.balanceStatus === 'no_due_added'
+                            ? 'text-slate-600'
+                            : selectedStudentSummary.balanceStatus === 'not_set'
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
+                    }`}
+                  >
+                    ·{' '}
+                    {selectedStudentSummary.balanceStatus === 'due'
+                      ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
+                          Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
+                          language
+                        )}`
+                      : selectedStudentSummary.balanceStatus === 'advance'
+                        ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                            Math.round(selectedStudentSummary.advanceAmount).toLocaleString(),
+                            language
+                          )}`
+                        : selectedStudentSummary.balanceStatus === 'no_due_added'
+                          ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
+                          : selectedStudentSummary.balanceStatus === 'not_set'
+                            ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
+                            : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {selectedStudentSummary.balanceStatus === 'no_due_added'
+                    ? tx(
+                        language,
+                        'Year 2026 uses manually added due fees only (no automatic monthly tuition). Use "Add Previous / Custom Due Fee (৳)" below to add a 2026 due entry.',
+                        '২০২৬ শিক্ষাবর্ষে শুধুমাত্র হাতে যোগ করা বকেয়া ফি প্রযোজ্য (কোনো স্বয়ংক্রিয় মাসিক বেতন নেই)। ২০২৬ সালের বকেয়া যোগ করতে নিচের "বকেয়া ফি যোগ করুন" অপশন ব্যবহার করুন।'
+                      )
+                    : selectedStudentSummary.balanceStatus === 'not_set'
+                      ? tx(
+                          language,
+                          'Monthly tuition fee has not been configured yet for this student or class. Set a class or custom monthly fee rate to begin tracking dues through December.',
+                          'এই শিক্ষার্থী বা শ্রেণির মাসিক বেতন এখনো নির্ধারণ করা হয়নি। ডিসেম্বর পর্যন্ত বকেয়া হিসাব শুরু করতে মাসিক ফি নির্ধারণ করুন।'
+                        )
+                      : selectedStudentSummary.isManualDueOnlyYear
+                        ? tx(
+                            language,
+                            'Calculated strictly from manually added 2026 due entries (automatic monthly tuition starts from January 2027).',
+                            '২০২৬ সালের হাতে যোগ করা বকেয়া এন্ট্রি থেকে হিসাব করা হয়েছে (স্বয়ংক্রিয় মাসিক বেতন জানুয়ারি ২০২৭ থেকে শুরু হবে)।'
+                          )
+                        : selectedStudentSummary.carriedForward2026Due > 0
+                          ? tx(
+                              language,
+                              `Includes Jan–Dec monthly tuition, applicable fees & ৳${selectedStudentSummary.carriedForward2026Due.toLocaleString()} carried forward from 2026.`,
+                              `জানুয়ারি–ডিসেম্বর মাসিক বেতন, প্রযোজ্য ফি এবং ২০২৬ সালের বকেয়া জের ৳${fmtDigits(selectedStudentSummary.carriedForward2026Due.toLocaleString(), 'bn')} সহ হিসাব করা হয়েছে।`
+                            )
+                          : tx(
+                              language,
+                              'Calculated cumulatively across all billable months through December plus applicable exams, admission & other fees.',
+                              'জানুয়ারি থেকে ডিসেম্বর পর্যন্ত সকল প্রযোজ্য মাসের বেতন ও অন্যান্য ফি মিলিয়ে স্বয়ংক্রিয়ভাবে হিসাব করা হয়েছে।'
+                            )}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Add Previous / Custom Due Fee (৳) — Admin & Headteacher */}
+          {(canCollectStudentFee || selectedStudentSummary.extraDueRows.length > 0) && (
+            <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                    {tx(
+                      language,
+                      'Add Previous / Custom Due Fee (৳)',
+                      'পূর্ববর্তী / কাস্টম বকেয়া ফি যোগ করুন (৳)'
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {selectedStudentSummary.extraDuesTotal > 0
+                      ? tx(
+                          language,
+                          `Added (${selectedEduYear}): ৳${selectedStudentSummary.extraDuesTotal.toLocaleString()} · Paid: ৳${selectedStudentSummary.extraDuesPaid.toLocaleString()} · Remaining Due: ৳${selectedStudentSummary.extraDuesDue.toLocaleString()}`,
+                          `যোগকৃত (${fmtDigits(selectedEduYear, 'bn')}): ৳${fmtDigits(selectedStudentSummary.extraDuesTotal.toLocaleString(), 'bn')} · পরিশোধ: ৳${fmtDigits(selectedStudentSummary.extraDuesPaid.toLocaleString(), 'bn')} · অবশিষ্ট বকেয়া: ৳${fmtDigits(selectedStudentSummary.extraDuesDue.toLocaleString(), 'bn')}`
+                        )
+                      : tx(
+                          language,
+                          `Saved under ${selectedStudent.fullName} for Education Year ${selectedEduYear} and added to Total Payable & Due Balance immediately.`,
+                          `${selectedStudent.fullNameBn || selectedStudent.fullName}-এর ${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষের হিসাবে স্থায়ীভাবে যুক্ত হবে এবং মোট প্রদেয় ও বকেয়ায় তাৎক্ষণিক যোগ হবে।`
+                        )}
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-slate-500">
+                  {isStrictAdmin
+                    ? tx(language, 'Admin & Headteacher Access', 'অ্যাডমিন ও প্রধান শিক্ষক অনুমতি')
+                    : tx(language, 'Delete requires Admin Approval', 'ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক')}
+                </span>
+              </div>
+
+              {canCollectStudentFee && (
+                <form
+                  onSubmit={handleAddStudentCustomDue}
+                  className="rounded-xl bg-rose-50/50 border border-rose-200/80 p-3.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="eco-custom-due-amount"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Due Amount (৳)', 'বকেয়া পরিমাণ (৳)')}
+                      </label>
+                      <input
+                        id="eco-custom-due-amount"
+                        type="number"
+                        required
+                        min={1}
+                        max={1000000}
+                        step="1"
+                        inputMode="numeric"
+                        placeholder=""
+                        value={customDueAmount}
+                        onChange={(e) => setCustomDueAmount(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="eco-custom-due-note"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Reason / Note (Optional)', 'কারণ / বিবরণ (ঐচ্ছিক)')}
+                      </label>
+                      <input
+                        id="eco-custom-due-note"
+                        type="text"
+                        maxLength={160}
+                        placeholder=""
+                        value={customDueNote}
+                        onChange={(e) => setCustomDueNote(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="submit"
+                        disabled={savingCustomDue || !(Number(customDueAmount) > 0)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors whitespace-nowrap"
+                      >
+                        <PlusCircle className="w-4 h-4" />
+                        {savingCustomDue
+                          ? tx(language, 'Adding...', 'যোগ হচ্ছে...')
+                          : tx(language, 'Add Due Fee', 'বকেয়া ফি যোগ করুন')}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Itemized Log of Added Due Entries */}
+              {selectedStudentSummary.extraDueRows.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-600">
+                    <span>
                       {tx(
                         language,
-                        'Setting or editing monthly salaries, adding due salaries, marking teacher resignations, and recording teacher salary payments are restricted strictly to the Headteacher.',
-                        'মাসিক বেতন নির্ধারণ বা পরিবর্তন, বকেয়া যোগ, পদত্যাগের তারিখ সংরক্ষণ এবং শিক্ষক বেতন প্রদান শুধুমাত্র প্রধান শিক্ষকের জন্য সংরক্ষিত।'
+                        `Added Due Fee Log (${selectedEduYear})`,
+                        `যোগকৃত বকেয়া ফি তালিকা (${fmtDigits(selectedEduYear, 'bn')})`
                       )}
-                    </p>
+                    </span>
+                    <span className="tabular-nums">
+                      {fmtDigits(selectedStudentSummary.extraDueRows.length, language)}{' '}
+                      {tx(language, 'entry(s)', 'টি এন্ট্রি')}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {selectedStudentSummary.extraDueRows.map((row) => {
+                      const isPendingDelete = pendingDueDeleteIds.has(row.id);
+                      return (
+                        <div
+                          key={row.id}
+                          className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-900">{row.note}</span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={`font-bold ${
+                                  row.status === 'paid'
+                                    ? 'text-emerald-700'
+                                    : row.status === 'partial'
+                                      ? 'text-amber-700'
+                                      : 'text-rose-700'
+                                }`}
+                              >
+                                {row.status === 'paid'
+                                  ? tx(language, 'Paid', 'পরিশোধিত')
+                                  : row.status === 'partial'
+                                    ? tx(language, 'Partial', 'আংশিক')
+                                    : tx(language, 'Due', 'বকেয়া')}
+                              </span>
+                              {isPendingDelete && (
+                                <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                                  · <Clock className="w-3 h-3" />
+                                  {tx(language, 'Pending Admin Approval', 'অ্যাডমিন অনুমোদনের অপেক্ষায়')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {tx(language, 'Date:', 'তারিখ:')}{' '}
+                              <span className="font-semibold text-slate-700">
+                                {row.addedAt ? formatDateDMY(row.addedAt, language) : '—'}
+                              </span>
+                              {row.addedByName ? ` · ${row.addedByName}` : ''}
+                              {row.paid > 0
+                                ? ` · ${tx(language, 'Paid:', 'পরিশোধ:')} ৳${fmtDigits(row.paid.toLocaleString(), language)}`
+                                : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="text-right tabular-nums">
+                              <p className="text-sm font-extrabold text-rose-700">
+                                ৳{fmtDigits(row.amount.toLocaleString(), language)}
+                              </p>
+                              {row.due !== row.amount && (
+                                <p className="text-[10px] font-semibold text-slate-500">
+                                  {tx(language, 'Due:', 'বাকি:')}{' '}
+                                  ৳{fmtDigits(row.due.toLocaleString(), language)}
+                                </p>
+                              )}
+                            </div>
+                            {canRequestDelete && (
+                              <button
+                                type="button"
+                                disabled={isPendingDelete}
+                                onClick={() =>
+                                  setPendingDueDeleteConfirm({
+                                    studentId: selectedStudent.id,
+                                    studentName: selectedStudent.fullName,
+                                    className: selectedStudent.className,
+                                    dueId: row.id,
+                                    amount: row.amount,
+                                    note: row.note,
+                                    educationYear: row.educationYear || selectedEduYear,
+                                    addedAt: row.addedAt,
+                                  })
+                                }
+                                title={tx(
+                                  language,
+                                  'Request Delete (Admin Approval Required)',
+                                  'ডিলিট অনুরোধ পাঠান (অ্যাডমিন অনুমোদন আবশ্যক)'
+                                )}
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
+            </section>
+          )}
 
-              {/* Teacher Selector Grid with Live Status & Resigned Badges */}
-              {filteredSalaryStaff.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-                  {tx(language, 'No teachers found.', 'কোনো শিক্ষক পাওয়া যায়নি।')}
+          {/* Collect Fee / Generate Money Receipt Form — Admin & Headteacher */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {tx(language, 'Fee Collection & Money Receipt', 'ফি আদায় ও মানি রসিদ তৈরি')}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {tx(
+                    language,
+                    'Collect fee payment and issue an official Money Receipt (Office Copy & Student Copy).',
+                    'ফি আদায় সংরক্ষণ করুন এবং অফিস কপি ও শিক্ষার্থী কপিসহ মানি রসিদ তৈরি করুন।'
+                  )}
+                </p>
+              </div>
+              {canCollectStudentFee && selectedStudentSummary.accruedDueAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    userEditedFeeFormRef.current = false;
+                    const dueVal = String(Math.round(selectedStudentSummary.accruedDueAmount));
+                    setPayableAmountInput(dueVal);
+                    setDiscountAmountInput('');
+                    setCollectedAmountInput(dueVal);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] border border-blue-200 text-xs font-extrabold tabular-nums whitespace-nowrap"
+                >
+                  {tx(language, 'Fill Current Due', 'চলতি বকেয়া বসান')} (৳
+                  {fmtDigits(
+                    Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
+                    language
+                  )}
+                  )
+                </button>
+              )}
+            </div>
+
+            {canCollectStudentFee ? (
+              <form onSubmit={handleRequestFeeCollectionConfirm} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Fee Type / Purpose */}
+                  <div>
+                    <label
+                      htmlFor="eco-fee-type-select"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Fee Type / Purpose', 'ফির ধরন / উদ্দেশ্য')} *
+                    </label>
+                    <select
+                      id="eco-fee-type-select"
+                      value={feeTypeSelect}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setFeeTypeSelect(nextType);
+                        if (nextType.toLowerCase().includes('due payment')) {
+                          setFeeMonthLabel(`${selectedEduYear} Due`);
+                        } else if (nextType === 'Monthly Tuition Fee') {
+                          setFeeMonthLabel(getCurrentMonthLabel(selectedEduYear));
+                        } else {
+                          setFeeMonthLabel(`Session ${selectedEduYear}`);
+                        }
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-bold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      {getFeeTypeOptions(selectedEduYear).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {language === 'bn' ? opt.labelBn : opt.labelEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Month / Session */}
+                  <div>
+                    <label
+                      htmlFor="eco-fee-month-select"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Month / Session', 'মাস / সেশন')} *
+                    </label>
+                    <select
+                      id="eco-fee-month-select"
+                      value={feeMonthLabel}
+                      onChange={(e) => setFeeMonthLabel(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      <option value={`${selectedEduYear} Due`}>
+                        {language === 'bn'
+                          ? `${fmtDigits(selectedEduYear, 'bn')} বকেয়া (${selectedEduYear} Due)`
+                          : `${selectedEduYear} Due`}
+                      </option>
+                      <option value={`Session ${selectedEduYear}`}>
+                        {language === 'bn'
+                          ? `সেশন ${fmtDigits(selectedEduYear, 'bn')}`
+                          : `Session ${selectedEduYear}`}
+                      </option>
+                      {CALENDAR_MONTH_OPTIONS.map((m) => {
+                        const val = `${m.en} ${selectedEduYear}`;
+                        return (
+                          <option key={m.index} value={val}>
+                            {language === 'bn'
+                              ? `${m.bn} ${fmtDigits(selectedEduYear, 'bn')}`
+                              : val}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
-                  {filteredSalaryStaff.map((member) => {
-                    const summary = teacherAccountSummaryMap.get(member.id);
-                    const isSelected = member.id === selectedSalaryStaffId;
-                    const status = summary?.status || 'not_configured';
-                    const isResigned = Boolean(summary?.isResigned);
-                    return (
-                      <button
-                        key={member.id}
-                        type="button"
-                        onClick={() => handleSelectSalaryTeacherCard(member)}
-                        className={`text-left rounded-xl border px-3 py-2.5 transition-all flex items-center justify-between gap-2 ${
-                          isSelected
-                            ? 'border-[#0B3B8C] bg-blue-50/80 ring-2 ring-[#0B3B8C]/20'
-                            : isResigned
-                              ? 'border-rose-200/80 bg-rose-50/30 hover:border-rose-300'
-                              : 'border-slate-200 bg-white hover:border-[#0B3B8C]/40 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p className="text-sm font-bold text-slate-900 truncate">
-                              {member.fullName}
-                            </p>
-                            {isResigned && summary?.resignationDate && (
-                              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
-                                {tx(language, 'Resigned', 'পদত্যাগ')}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {summary && summary.hasConfiguredSalary
-                              ? `৳${fmtDigits(summary.monthlyRate.toLocaleString(), language)}/${tx(language, 'mo', 'মাস')} · ${tx(language, 'From', 'শুরু')} ${formatYYYYMM(summary.startYearMonth, language)}`
-                              : tx(language, 'Salary not configured', 'বেতন নির্ধারিত নয়')}
-                          </p>
-                        </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Payable Amount (৳) */}
+                  <div>
+                    <label
+                      htmlFor="eco-payable-amount"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payable Amount (৳)', 'প্রদেয় পরিমাণ (৳)')}
+                    </label>
+                    <input
+                      id="eco-payable-amount"
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step="1"
+                      inputMode="numeric"
+                      value={payableAmountInput}
+                      onChange={(e) => handlePayableAmountChange(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
+
+                  {/* Discount / Waiver (৳) (Optional) */}
+                  <div>
+                    <label
+                      htmlFor="eco-discount-amount"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Discount / Waiver (৳) (Optional)', 'ছাড় / মওকুফ (৳) (ঐচ্ছিক)')}
+                    </label>
+                    <input
+                      id="eco-discount-amount"
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step="1"
+                      inputMode="numeric"
+                      value={discountAmountInput}
+                      onChange={(e) => handleDiscountAmountChange(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
+
+                  {/* Collected / Paid Amount (৳) */}
+                  <div>
+                    <label
+                      htmlFor="eco-collected-amount"
+                      className="block text-xs font-bold text-emerald-800 mb-1"
+                    >
+                      {tx(language, 'Collected / Paid Amount (৳)', 'আদায়কৃত / পরিশোধিত পরিমাণ (৳)')} *
+                    </label>
+                    <input
+                      id="eco-collected-amount"
+                      type="number"
+                      required
+                      min={1}
+                      max={1000000}
+                      step="1"
+                      inputMode="numeric"
+                      value={collectedAmountInput}
+                      onChange={(e) => handleCollectedAmountChange(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-emerald-400 bg-emerald-50/30 text-sm font-extrabold tabular-nums text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Payment Method */}
+                  <div>
+                    <label
+                      htmlFor="eco-payment-method"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
+                    </label>
+                    <select
+                      id="eco-payment-method"
+                      value={feePaymentMethod}
+                      onChange={(e) =>
+                        setFeePaymentMethod(e.target.value as FeeReceiptRecord['paymentMethod'])
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      {PAYMENT_METHODS.map((pm) => (
+                        <option key={pm} value={pm}>
+                          {pm}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Note / Remarks */}
+                  <div>
+                    <label
+                      htmlFor="eco-fee-note"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Note / Remarks (Optional)', 'মন্তব্য / নোট (ঐচ্ছিক)')}
+                    </label>
+                    <input
+                      id="eco-fee-note"
+                      type="text"
+                      maxLength={200}
+                      value={feeNote}
+                      onChange={(e) => setFeeNote(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Summary Row + Full-Width Stacked Primary Submit Button */}
+                <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 sm:p-3.5 grid grid-cols-3 gap-2 sm:gap-4 items-center">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {tx(language, 'Total Payable', 'মোট প্রদেয়')}
+                      </p>
+                      <p className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                        ৳{fmtDigits(effectiveSummaryPayable.toLocaleString(), language)}
+                      </p>
+                    </div>
+                    <div className="border-l border-slate-200 pl-2.5 sm:pl-4">
+                      <p className="text-[11px] font-semibold text-amber-700">
+                        {tx(language, 'Discount', 'ছাড়')}
+                      </p>
+                      <p className="text-sm sm:text-base font-extrabold text-amber-800 tabular-nums mt-0.5">
+                        ৳{fmtDigits(parsedDiscountAmount.toLocaleString(), language)}
+                      </p>
+                    </div>
+                    <div className="border-l border-emerald-200 pl-2.5 sm:pl-4">
+                      <p className="text-[11px] font-bold text-emerald-700">
+                        {tx(language, 'Net Collected', 'নিট আদায়')}
+                      </p>
+                      <p className="text-base sm:text-lg font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                        ৳{fmtDigits(parsedCollectedAmount.toLocaleString(), language)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {selectedStudentSummary.accruedDueAmount > 0 && parsedCollectedAmount > 0 && (
+                    <div className="flex items-center justify-between text-xs px-1 text-slate-600 tabular-nums">
+                      <span>
+                        {tx(language, 'Net Collected:', 'নিট আদায়:')}{' '}
+                        <strong className="text-emerald-700">
+                          ৳{fmtDigits(parsedCollectedAmount.toLocaleString(), language)}
+                        </strong>
+                      </span>
+                      <span>
+                        {tx(language, 'Est. Remaining Due:', 'সম্ভাব্য অবশিষ্ট বাকি:')}{' '}
+                        <strong className="text-slate-900">
+                          ৳
+                          {fmtDigits(
+                            Math.max(
+                              0,
+                              selectedStudentSummary.accruedDueAmount -
+                                (parsedCollectedAmount + parsedDiscountAmount)
+                            ).toLocaleString(),
+                            language
+                          )}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingFee || parsedCollectedAmount <= 0}
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm sm:text-base shadow-sm transition-colors"
+                  >
+                    <CheckCircle2 className="w-5 h-5 shrink-0" />
+                    {savingFee
+                      ? tx(language, 'Saving Payment...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(language, 'Collect Fee & Generate Receipt', 'ফি আদায় ও মানি রসিদ তৈরি করুন')}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-4 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-950">
+                    {tx(
+                      language,
+                      'Fee Collection Restricted to Admin & Headteacher',
+                      'ফি আদায় শুধুমাত্র অ্যাডমিন ও প্রধান শিক্ষকের জন্য সংরক্ষিত'
+                    )}
+                  </p>
+                  <p className="text-xs text-amber-900/90">
+                    {tx(
+                      language,
+                      'Only Admin and Headteacher accounts can record student fee collections and issue official Money Receipts.',
+                      'শুধুমাত্র অ্যাডমিন ও প্রধান শিক্ষক শিক্ষার্থীর ফি আদায় ও মানি রসিদ তৈরি করতে পারবেন।'
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Prominent Newly Issued Money Receipt Card (Right Below Form) */}
+          {latestIssuedReceipt && latestIssuedReceipt.studentId === selectedStudent.id && (
+            <section
+              ref={latestReceiptCardRef}
+              className="bg-emerald-50/70 rounded-2xl border-2 border-emerald-400 p-4 sm:p-5 shadow-sm space-y-3.5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-emerald-200">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <Receipt className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold uppercase tracking-wide text-emerald-800">
+                      {tx(language, 'Money Receipt Generated', 'মানি রসিদ তৈরি হয়েছে')} ·{' '}
+                      <span className="tabular-nums">{latestIssuedReceipt.receiptNo}</span>
+                    </p>
+                    <p className="text-sm font-extrabold text-[#0B3B8C] leading-tight">
+                      Council Collegiate School and College
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      Council Bazar, Ranishankail, Thakurgaon | ESTD-2024
+                    </p>
+                  </div>
+                </div>
+                <div className="text-left sm:text-right text-[11px] font-bold text-slate-600 tabular-nums">
+                  <p>
+                    School Code: {settings.schoolCode || '491957'} · EMIS Code:{' '}
+                    {settings.emisCode || '0070240143'}
+                  </p>
+                  <p className="text-slate-500 font-semibold">
+                    {tx(language, 'Date:', 'তারিখ:')}{' '}
+                    {formatDateDMY(latestIssuedReceipt.date, language)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Student', 'শিক্ষার্থী')}
+                  </span>
+                  <span className="font-extrabold text-slate-900 block truncate">
+                    {latestIssuedReceipt.studentName}
+                  </span>
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    {localizeClassName(latestIssuedReceipt.className, language)} · Roll{' '}
+                    {latestIssuedReceipt.rollNumber || '—'}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Paid Amount', 'পরিশোধিত টাকা')}
+                  </span>
+                  <span className="text-base font-extrabold text-emerald-700 tabular-nums">
+                    ৳{fmtDigits(Math.round(latestIssuedReceipt.totalPaid).toLocaleString(), language)}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block">
+                    {latestIssuedReceipt.paymentMethod}
+                    {Number(latestIssuedReceipt.discountApplied) > 0
+                      ? ` · ${tx(language, 'Waiver', 'ছাড়')} ৳${fmtDigits(
+                          Math.round(Number(latestIssuedReceipt.discountApplied)).toLocaleString(),
+                          language
+                        )}`
+                      : ''}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                  </span>
+                  <span
+                    className={`text-base font-extrabold tabular-nums ${
+                      (latestIssuedReceipt.accruedDueAmount ?? latestIssuedReceipt.remainingDue) > 0
+                        ? 'text-rose-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    ৳
+                    {fmtDigits(
+                      Math.round(
+                        latestIssuedReceipt.accruedDueAmount ?? latestIssuedReceipt.remainingDue
+                      ).toLocaleString(),
+                      language
+                    )}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block">
+                    {latestIssuedReceipt.items[0]?.label || 'Fee Payment'}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Collected By', 'সংগ্রহকারী')}
+                  </span>
+                  <span className="font-extrabold text-slate-900 block truncate">
+                    {latestIssuedReceipt.collectedByName || htDisplayName}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block">
+                    {tx(language, 'Headteacher:', 'প্রধান শিক্ষক:')} {htDisplayName}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyReceiptData(
+                      latestIssuedReceipt,
+                      `inline-${latestIssuedReceipt.receiptNo}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors"
+                >
+                  {copiedReceiptKey === `inline-${latestIssuedReceipt.receiptNo}` ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  {copiedReceiptKey === `inline-${latestIssuedReceipt.receiptNo}`
+                    ? tx(language, 'Receipt Copied!', 'রসিদ কপি হয়েছে!')
+                    : tx(language, 'Copy Receipt', 'রসিদ কপি করুন')}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    downloadingReceiptId ===
+                    (latestIssuedReceipt.receiptId || latestIssuedReceipt.receiptNo)
+                  }
+                  onClick={() =>
+                    void handleDownloadDualCopyPdf(
+                      latestIssuedReceipt,
+                      latestIssuedReceipt.receiptId || latestIssuedReceipt.receiptNo
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  {downloadingReceiptId ===
+                  (latestIssuedReceipt.receiptId || latestIssuedReceipt.receiptNo)
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download Receipt (PDF)', 'রসিদ ডাউনলোড (PDF)')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openReceiptModalWithImage(latestIssuedReceipt)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition-colors"
+                >
+                  <Eye className="w-4 h-4" />
+                  {tx(language, 'Preview Office & Student Copy', 'অফিস ও শিক্ষার্থী কপি দেখুন')}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Itemized Money Receipts History for This Student */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {tx(language, 'Money Receipts for This Student', 'এই শিক্ষার্থীর মানি রসিদসমূহ')} (
+                {fmtDigits(studentRecentReceipts.length, language)})
+              </h3>
+              {!isStrictAdmin && (
+                <span className="text-xs font-semibold text-amber-700">
+                  {tx(
+                    language,
+                    'Edit/Delete requires Admin Approval',
+                    'এডিট/ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক'
+                  )}
+                </span>
+              )}
+            </div>
+
+            {studentRecentReceipts.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                {tx(
+                  language,
+                  'No fee receipts recorded for this student yet.',
+                  'এই শিক্ষার্থীর কোনো মানি রসিদ এখনো সংরক্ষিত নেই।'
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {studentRecentReceipts.map((r) => {
+                  const pendingReqType = pendingReceiptApprovals.get(r.id);
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-3 bg-white text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold text-slate-900 truncate">
+                            {r.feeType}{' '}
+                            <span className="font-normal text-slate-500">
+                              ({r.month || r.session})
+                            </span>
+                          </p>
+                          {pendingReqType && (
+                            <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                              · <Clock className="w-3 h-3" />
+                              {pendingReqType === 'DELETE_FEE_RECEIPT'
+                                ? tx(language, 'Delete Pending Admin', 'ডিলিট অনুমোদন অপেক্ষমাণ')
+                                : tx(language, 'Edit Pending Admin', 'এডিট অনুমোদন অপেক্ষমাণ')}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          {r.receiptNo} · {formatDateDMY(r.createdAt, language)} · {r.paymentMethod}
+                          {Number(r.discountApplied) > 0
+                            ? ` · ${tx(language, 'Discount', 'ছাড়')}: ৳${fmtDigits(
+                                Math.round(Number(r.discountApplied)).toLocaleString(),
+                                language
+                              )}`
+                            : ''}
+                          {r.collectedByName
+                            ? ` · ${tx(language, 'Collected By', 'সংগ্রহকারী')}: ${r.collectedByName}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0">
+                        <span className="font-extrabold text-emerald-700 mr-1.5 text-sm tabular-nums">
+                          ৳{fmtDigits(Math.round(Number(r.amount) || 0).toLocaleString(), language)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyReceiptRecord(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] whitespace-nowrap"
+                        >
+                          {copiedReceiptKey === r.id ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copiedReceiptKey === r.id
+                            ? tx(language, 'Receipt Copied!', 'কপি হয়েছে!')
+                            : tx(language, 'Copy Receipt', 'কপি')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingReceiptId === r.id}
+                          onClick={() => void handleDownloadReceiptRecordPdf(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 font-bold text-[11px] whitespace-nowrap"
+                        >
+                          <Download className="w-3 h-3" />
+                          {downloadingReceiptId === r.id
+                            ? tx(language, 'PDF...', 'তৈরি হচ্ছে...')
+                            : tx(language, 'Download PDF', 'ডাউনলোড PDF')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenPastReceipt(r)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] font-bold text-[11px] whitespace-nowrap"
+                        >
+                          {tx(language, 'View', 'দেখুন')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditReceiptModal(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px] whitespace-nowrap"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          {tx(language, 'Edit', 'এডিট')}
+                        </button>
+                        {canRequestDelete && pendingReqType !== 'DELETE_FEE_RECEIPT' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingReceiptConfirm({ mode: 'delete', receipt: r })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            {tx(language, 'Delete', 'ডিলিট')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* =====================================================================
+          4A. TEACHER SALARY DEDICATED FULL-SCREEN DASHBOARD (← Back)
+         ===================================================================== */}
+      {selectedCategory === 'teacher_salary' && !isTeacherSalaryDetailOpen && (
+        <div className="no-print space-y-4 pb-28">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackFromTeacherSalaryDashboard}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back', 'পিছনে')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {tx(language, 'Teacher Salary Dashboard', 'শিক্ষক বেতন ড্যাশবোর্ড')}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {salaryReturnTo === 'school_expenses'
+                    ? tx(language, 'School Expenses', 'স্কুল খরচ')
+                    : tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব')}{' '}
+                  · {formatYYYYMM(teacherSalaryDashboardStats.monthISO, language)}
+                </p>
+              </div>
+            </div>
+          </header>
+
+          {/* A. Top Summary Cards (Total Teachers' Monthly Salary, Total Salary Paid, Remaining Salary Due) */}
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white rounded-2xl border border-blue-200 p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B3B8C]">
+                {tx(language, "Total Teachers' Monthly Salary", 'সকল শিক্ষকের মোট মাসিক বেতন')}
+              </p>
+              <p className="text-2xl font-extrabold text-[#0B3B8C] mt-1 tabular-nums">
+                ৳
+                {fmtDigits(
+                  Math.round(teacherSalaryDashboardStats.totalTeachersMonthlySalary).toLocaleString(),
+                  language
+                )}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {fmtDigits(teacherSalaryDashboardStats.activeTeachersCount, language)}{' '}
+                {tx(language, 'active teacher(s)', 'জন সক্রিয় শিক্ষক')} ·{' '}
+                {formatYYYYMM(teacherSalaryDashboardStats.monthISO, language)}
+              </p>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                {tx(language, 'Total Salary Paid', 'মোট বেতন প্রদান')}
+              </p>
+              <p className="text-2xl font-extrabold text-emerald-800 mt-1 tabular-nums">
+                ৳
+                {fmtDigits(
+                  Math.round(teacherSalaryDashboardStats.yearly).toLocaleString(),
+                  language
+                )}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatYYYYMM(teacherSalaryDashboardStats.monthISO, language)}:{' '}
+                <span className="font-bold text-emerald-700">
+                  ৳{fmtDigits(Math.round(teacherSalaryDashboardStats.monthly).toLocaleString(), language)}
+                </span>{' '}
+                · {tx(language, 'Year', 'বর্ষ')} {fmtDigits(teacherSalaryDashboardStats.yearStr, language)} (
+                {fmtDigits(teacherSalaryDashboardStats.yearlyCount, language)}{' '}
+                {tx(language, 'receipt(s)', 'টি রসিদ')})
+              </p>
+            </div>
+
+            <div
+              className={`bg-white rounded-2xl border p-4 shadow-xs ${
+                teacherWiseDueSummary.totalPendingDue > 0
+                  ? 'border-rose-200'
+                  : 'border-emerald-200'
+              }`}
+            >
+              <p
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  teacherWiseDueSummary.totalPendingDue > 0
+                    ? 'text-rose-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                {tx(language, 'Remaining Salary Due', 'অবশিষ্ট বকেয়া বেতন')}
+              </p>
+              <p
+                className={`text-2xl font-extrabold mt-1 tabular-nums ${
+                  teacherWiseDueSummary.totalPendingDue > 0
+                    ? 'text-rose-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                ৳
+                {fmtDigits(
+                  Math.round(teacherWiseDueSummary.totalPendingDue).toLocaleString(),
+                  language
+                )}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {fmtDigits(teacherWiseDueSummary.teachersWithDue, language)} /{' '}
+                {fmtDigits(teacherWiseDueSummary.rows.length, language)}{' '}
+                {tx(language, 'teacher(s) with due', 'জনের বকেয়া রয়েছে')}
+              </p>
+            </div>
+          </section>
+
+          {/* Headteacher-Only Notice for Admin / Read-Only Viewers */}
+          {!canManageTeacherSalary && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">
+                  {tx(language, 'Read-Only Teacher Salary View', 'শুধুমাত্র দেখার অনুমতি (Read-Only)')}
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  {tx(
+                    language,
+                    'Adding due salaries, marking teacher resignations, and recording teacher salary payments are restricted strictly to the Headteacher.',
+                    'বকেয়া বেতন যোগ, পদত্যাগ চিহ্নিত করা এবং শিক্ষক বেতন প্রদান শুধুমাত্র প্রধান শিক্ষকের জন্য সংরক্ষিত।'
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* B. Clean "Select Teacher" Dropdown Card (Immediately Opens Teacher Salary Payment Receipt Page) */}
+          <section className="bg-white rounded-2xl border-2 border-[#0B3B8C]/20 p-4 sm:p-5 shadow-xs space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 text-[#0B3B8C] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <label
+                  htmlFor="eco-salary-select-teacher"
+                  className="block text-sm sm:text-base font-extrabold text-slate-900"
+                >
+                  {tx(language, 'Select Teacher', 'শিক্ষক নির্বাচন করুন')}
+                </label>
+                <p className="text-xs text-slate-500">
+                  {tx(
+                    language,
+                    'Select a teacher to open their individual Salary Payment Receipt page.',
+                    'শিক্ষকের ব্যক্তিগত বেতন প্রদান ও রসিদ পেজ খুলতে তালিকা থেকে নাম নির্বাচন করুন।'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <select
+              id="eco-salary-select-teacher"
+              value={selectedSalaryStaffId}
+              onChange={(e) => {
+                const staffId = e.target.value;
+                if (!staffId) return;
+                const member = salaryStaffList.find((m) => m.id === staffId);
+                if (member) {
+                  handleOpenTeacherSalaryPage(member);
+                }
+              }}
+              className="w-full px-3.5 py-3 rounded-xl border-2 border-[#0B3B8C]/30 bg-blue-50/30 text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+            >
+              <option value="">
+                {tx(language, '-- Select a Teacher --', '-- শিক্ষক নির্বাচন করুন --')}
+              </option>
+              {salaryStaffList.map((member) => {
+                const summary = teacherAccountSummaryMap.get(member.id);
+                const monthlyRate = Math.max(0, Math.round(Number(member.monthlySalary) || 0));
+                const statusTag =
+                  summary?.status === 'due'
+                    ? `${tx(language, 'Due', 'বাকি')}: ৳${Math.round(summary.dueAmount).toLocaleString()}`
+                    : summary?.status === 'advance'
+                      ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${Math.round(summary.advanceAmount).toLocaleString()}`
+                      : summary?.status === 'paid'
+                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত')
+                        : summary?.status === 'no_due_added'
+                          ? tx(language, 'No Due Added', 'বকেয়া নেই')
+                          : tx(language, 'Rate Not Set', 'বেতন নির্ধারিত নয়');
+                const monthlyTag =
+                  monthlyRate > 0 ? `৳${monthlyRate.toLocaleString()}/${tx(language, 'mo', 'মাস')}` : '';
+                const resignedTag = member.resignationDate
+                  ? ` [${tx(language, 'Resigned', 'পদত্যাগ')}]`
+                  : '';
+                return (
+                  <option key={member.id} value={member.id}>
+                    {member.fullName}
+                    {member.designation ? ` (${member.designation})` : ''}
+                    {resignedTag}
+                    {monthlyTag ? ` — ${monthlyTag}` : ''} · {statusTag}
+                  </option>
+                );
+              })}
+            </select>
+          </section>
+
+          {/* C. Searchable Teachers Salary Status List (Tap Any Teacher to Open Salary Receipt Page) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {tx(language, 'Teachers Salary Overview', 'শিক্ষকদের বেতন তালিকা')} (
+                  {fmtDigits(filteredSalaryStaff.length, language)})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {Number(selectedSalaryEduYear) <= 2026
+                    ? tx(
+                        language,
+                        `${selectedSalaryEduYear} uses manually added due salaries only (automatic monthly salary starts Jan 2027).`,
+                        `${fmtDigits(selectedSalaryEduYear, 'bn')} শিক্ষাবর্ষে শুধুমাত্র যোগকৃত বকেয়া বেতন হিসাব হয় (স্বয়ংক্রিয় মাসিক বেতন শুরু জানুয়ারি ২০২৭)।`
+                      )
+                    : tx(
+                        language,
+                        `Monthly salary status for ${selectedSalaryEduYear} (through December or Resignation Date).`,
+                        `${fmtDigits(selectedSalaryEduYear, 'bn')} শিক্ষাবর্ষের মাসিক বেতন অবস্থা (ডিসেম্বর অথবা পদত্যাগের তারিখ পর্যন্ত)।`
+                      )}
+                </p>
+              </div>
+
+              <div className="w-full sm:w-64">
+                <label
+                  htmlFor="eco-teacher-search"
+                  className="block text-[11px] font-bold text-slate-600 mb-1"
+                >
+                  {tx(language, 'Search Teacher Name', 'শিক্ষকের নাম খুঁজুন')}
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="eco-teacher-search"
+                    type="text"
+                    value={teacherSalarySearch}
+                    onChange={(e) => setTeacherSalarySearch(e.target.value)}
+                    placeholder=""
+                    className="w-full pl-9 pr-8 py-2 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                  />
+                  {teacherSalarySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setTeacherSalarySearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700"
+                      aria-label="Clear teacher search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {filteredSalaryStaff.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">
+                {tx(language, 'No matching teachers found.', 'কোনো শিক্ষক পাওয়া যায়নি।')}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {filteredSalaryStaff.map((member) => {
+                  const summary = teacherAccountSummaryMap.get(member.id);
+                  const status = summary?.status || 'no_due_added';
+                  const isResigned = Boolean(summary?.isResigned);
+                  const monthlyRate = Math.max(0, Math.round(Number(member.monthlySalary) || 0));
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      onClick={() => handleOpenTeacherSalaryPage(member)}
+                      className={`w-full text-left px-3.5 py-3 transition-colors flex items-center justify-between gap-3 ${
+                        isResigned ? 'bg-rose-50/30 hover:bg-rose-50/60' : 'bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {member.fullName}
+                          </p>
+                          {isResigned && summary?.resignationDate && (
+                            <span className="text-[11px] font-bold text-rose-700">
+                              · {tx(language, 'Resigned', 'পদত্যাগ')}{' '}
+                              {formatDateDMY(summary.resignationDate, language)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 truncate mt-0.5 tabular-nums">
+                          {member.designation || tx(language, 'Teacher', 'শিক্ষক')} ·{' '}
+                          {monthlyRate > 0
+                            ? `${tx(language, 'Monthly', 'মাসিক')}: ৳${fmtDigits(monthlyRate.toLocaleString(), language)}`
+                            : tx(language, 'Monthly salary not set', 'মাসিক বেতন নির্ধারিত নয়')}
+                          {summary && summary.totalPaid > 0
+                            ? ` · ${tx(language, 'Paid', 'পরিশোধিত')}: ৳${fmtDigits(Math.round(summary.totalPaid).toLocaleString(), language)}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                          className={`text-xs sm:text-sm font-extrabold tabular-nums whitespace-nowrap ${
                             status === 'due'
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              ? 'text-rose-700'
                               : status === 'advance'
-                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                ? 'text-blue-700'
                                 : status === 'paid'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  ? 'text-emerald-700'
+                                  : status === 'no_due_added'
+                                    ? 'text-slate-600'
+                                    : 'text-amber-700'
                           }`}
                         >
                           {status === 'due'
@@ -3011,843 +4687,309 @@ export const EconomicAccountPage: React.FC = () => {
                               : status === 'paid'
                                 ? isResigned
                                   ? tx(language, 'Settled', 'নিষ্পন্ন')
-                                  : tx(language, 'Paid (Clear)', 'পরিশোধিত')
-                                : tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                                  : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                                : status === 'no_due_added'
+                                  ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                  : tx(language, 'Salary Not Set', 'বেতন নির্ধারিত নয়')}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Selected Teacher Salary Summary Dashboard */}
-              {selectedSalaryTeacher && selectedTeacherAccountSummary && (
-                <div className="rounded-2xl border-2 border-[#0B3B8C]/20 bg-slate-50/60 p-4 space-y-4">
-                  {/* Header Row: Teacher Name, Start Month, Resignation Badge & Resign / Restore Action */}
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-slate-200">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-extrabold text-slate-900">
-                          {selectedSalaryTeacher.fullName}
-                        </h3>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          {selectedSalaryTeacher.designation || tx(language, 'Teacher', 'শিক্ষক')}
-                        </span>
-                        {selectedTeacherAccountSummary.isResigned &&
-                          selectedTeacherAccountSummary.resignationDate && (
-                            <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300">
-                              {tx(language, 'Resigned on', 'পদত্যাগের তারিখ')}{' '}
-                              {formatDateDMY(selectedTeacherAccountSummary.resignationDate, language)}
-                            </span>
-                          )}
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
                       </div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {selectedTeacherAccountSummary.hasConfiguredSalary ? (
-                          selectedTeacherAccountSummary.isResigned &&
-                          selectedTeacherAccountSummary.resignationDate ? (
-                            <>
-                              {tx(language, 'Salary Started:', 'বেতন শুরু:')}{' '}
-                              <strong>
-                                {formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, language)}
-                              </strong>{' '}
-                              · {tx(language, 'Frozen on:', 'স্থগিত তারিখ:')}{' '}
-                              <strong>
-                                {formatDateDMY(selectedTeacherAccountSummary.resignationDate, language)}
-                              </strong>{' '}
-                              ({fmtDigits(selectedTeacherAccountSummary.elapsedMonths, language)}{' '}
-                              {tx(language, 'month(s)', 'মাস')})
-                            </>
-                          ) : (
-                            <>
-                              {tx(language, 'Salary Started:', 'বেতন শুরু:')}{' '}
-                              <strong>
-                                {formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, language)}
-                              </strong>{' '}
-                              –{' '}
-                              {formatYYYYMM(selectedTeacherAccountSummary.currentYearMonth, language)} (
-                              {fmtDigits(selectedTeacherAccountSummary.elapsedMonths, language)}{' '}
-                              {tx(language, 'month(s)', 'মাস')})
-                            </>
-                          )
-                        ) : (
-                          tx(
-                            language,
-                            'Monthly salary not configured yet. Set rate & start month in Menu → Settings → Teacher Salary Settings.',
-                            'মাসিক বেতন এখনো নির্ধারিত হয়নি। মেনু → সেটিংস → শিক্ষক বেতন সেটিংস থেকে হার ও শুরুর মাস নির্ধারণ করুন।'
-                          )
-                        )}
-                      </p>
-                    </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
-                    {/* Headteacher-Only Resign / Restore Button */}
-                    {canManageTeacherSalary && (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {!selectedTeacherAccountSummary.isResigned ? (
-                          !(
-                            selectedSalaryTeacher.roleType === 'headteacher' &&
-                            activeHeadteacherCount <= 1
-                          ) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResignFormOpen((prev) => !prev);
-                                setResignDateInput(getTodayISO());
-                                setResignReasonInput('');
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold transition-colors"
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                              {tx(language, 'Mark as Resigned', 'পদত্যাগ চিহ্নিত করুন')}
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmReactivateTeacher(selectedSalaryTeacher)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold transition-colors"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            {tx(language, 'Restore to Active', 'পুনরায় সক্রিয় করুন')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+      {/* =====================================================================
+          4C. SCHOOL EXPENSES DEDICATED FULL-SCREEN PAGE (← Back)
+         ===================================================================== */}
+      {selectedCategory === 'school_expenses' && (
+        <div className="no-print space-y-4 pb-28">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToEconomicHome}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back', 'পিছনে')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {tx(language, 'School Expenses', 'স্কুল খরচ (School Expenses)')}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setExpenseType('');
+                setSalaryReturnTo('school_expenses');
+                setSelectedCategory('teacher_salary');
+                setSelectedSalaryStaffId('');
+                setLatestSalaryVoucher(null);
+                userEditedSalaryFormRef.current = false;
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] border border-blue-200 text-xs font-extrabold whitespace-nowrap shrink-0"
+            >
+              {tx(language, 'Teacher Salary →', 'শিক্ষক বেতন →')}
+            </button>
+          </header>
 
-                  {/* Inline Teacher Resignation Date Form (Headteacher Only) */}
-                  {canManageTeacherSalary &&
-                    resignFormOpen &&
-                    !selectedTeacherAccountSummary.isResigned && (
-                      <form
-                        onSubmit={handleConfirmTeacherResignation}
-                        className="rounded-xl bg-rose-50 border-2 border-rose-200 p-3.5 space-y-2.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
-                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                              {tx(
-                                language,
-                                `Mark ${selectedSalaryTeacher.fullName} as Resigned`,
-                                `${selectedSalaryTeacher.fullName}-কে পদত্যাগ হিসেবে চিহ্নিত করুন`
-                              )}
-                            </p>
-                            <p className="text-[11px] text-rose-700 mt-0.5">
-                              {tx(
-                                language,
-                                'Automatic monthly salary addition will freeze strictly after the Resignation Date, and Final Salary Settlement will be calculated automatically.',
-                                'পদত্যাগের তারিখের পর স্বয়ংক্রিয় মাসিক বেতন যোগ হওয়া বন্ধ হয়ে যাবে এবং চূড়ান্ত বেতন নিষ্পত্তি স্বয়ংক্রিয়ভাবে হিসাব হবে।'
-                              )}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setResignFormOpen(false)}
-                            className="p-1 rounded-lg hover:bg-rose-100 text-rose-700"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
+          {/* Expense Summary Cards (Top: Daily, Monthly, Yearly) */}
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white rounded-2xl border border-rose-200 p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                {tx(language, 'Daily Expenses', 'দৈনিক খরচ')}
+              </p>
+              <p className="text-2xl font-extrabold text-rose-800 mt-1 tabular-nums">
+                ৳{fmtDigits(Math.round(schoolExpenseSummaryStats.daily).toLocaleString(), language)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatDateDMY(schoolExpenseSummaryStats.todayISO, language)} ·{' '}
+                {fmtDigits(schoolExpenseSummaryStats.dailyCount, language)}{' '}
+                {tx(language, 'entry(s)', 'টি এন্ট্রি')}
+              </p>
+            </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                          <div className="sm:col-span-4">
-                            <label
-                              htmlFor="teacher-resign-date-input"
-                              className="block text-[11px] font-bold text-rose-900 mb-1"
-                            >
-                              {tx(language, 'Resignation Date *', 'পদত্যাগের তারিখ *')}
-                            </label>
-                            <input
-                              id="teacher-resign-date-input"
-                              type="date"
-                              required
-                              value={resignDateInput}
-                              onChange={(e) => setResignDateInput(e.target.value)}
-                              className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-rose-600"
-                            />
-                          </div>
-                          <div className="sm:col-span-5">
-                            <label
-                              htmlFor="teacher-resign-reason-input"
-                              className="block text-[11px] font-bold text-rose-900 mb-1"
-                            >
-                              {tx(language, 'Note / Reason (optional)', 'কারণ / নোট (ঐচ্ছিক)')}
-                            </label>
-                            <input
-                              id="teacher-resign-reason-input"
-                              type="text"
-                              maxLength={240}
-                              value={resignReasonInput}
-                              onChange={(e) => setResignReasonInput(e.target.value)}
-                              placeholder={tx(
-                                language,
-                                'e.g. Left job / Personal reason',
-                                'যেমন: চাকরি ত্যাগ / ব্যক্তিগত কারণ'
-                              )}
-                              className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-rose-600"
-                            />
-                          </div>
-                          <div className="sm:col-span-3 flex items-end">
-                            <button
-                              type="submit"
-                              disabled={savingResignation}
-                              className="w-full h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-extrabold shadow-sm"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              {savingResignation
-                                ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
-                                : tx(language, 'Confirm Resignation', 'পদত্যাগ নিশ্চিত করুন')}
-                            </button>
-                          </div>
-                        </div>
-                      </form>
-                    )}
+            <div className="bg-white rounded-2xl border border-amber-200 p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                {tx(language, 'Monthly Expenses', 'মাসিক খরচ')}
+              </p>
+              <p className="text-2xl font-extrabold text-amber-900 mt-1 tabular-nums">
+                ৳{fmtDigits(Math.round(schoolExpenseSummaryStats.monthly).toLocaleString(), language)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatYYYYMM(schoolExpenseSummaryStats.monthISO, language)} ·{' '}
+                {fmtDigits(schoolExpenseSummaryStats.monthlyCount, language)}{' '}
+                {tx(language, 'entry(s)', 'টি এন্ট্রি')}
+              </p>
+            </div>
 
-                  {/* Resigned Teacher: Final Salary Settlement Executive Card */}
-                  {selectedTeacherAccountSummary.isResigned &&
-                  selectedTeacherAccountSummary.resignationDate ? (
-                    <div className="rounded-xl border-2 border-rose-200 bg-rose-50/70 p-3.5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
-                            <Calculator className="w-4 h-4 text-rose-700" />
-                            {tx(
-                              language,
-                              'Final Salary Settlement (Frozen at Resignation Date)',
-                              'চূড়ান্ত বেতন নিষ্পত্তি (পদত্যাগের তারিখ পর্যন্ত)'
-                            )}
-                          </p>
-                          <p className="text-[11px] text-rose-800/90 mt-0.5">
-                            {tx(
-                              language,
-                              `Resignation Date: ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'en')} — No future monthly salaries accrue after this date.`,
-                              `পদত্যাগের তারিখ: ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'bn')} — এই তারিখের পর আর কোনো মাসিক বেতন যোগ হবে না।`
-                            )}
-                            {selectedSalaryTeacher.resignationReason
-                              ? ` · ${selectedSalaryTeacher.resignationReason}`
-                              : ''}
-                          </p>
-                        </div>
-                      </div>
+            <div className="bg-white rounded-2xl border border-indigo-200 p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">
+                {tx(language, 'Yearly Expenses', 'বার্ষিক খরচ')}
+              </p>
+              <p className="text-2xl font-extrabold text-indigo-900 mt-1 tabular-nums">
+                ৳{fmtDigits(Math.round(schoolExpenseSummaryStats.yearly).toLocaleString(), language)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {tx(language, 'Year', 'বছর')} {fmtDigits(schoolExpenseSummaryStats.yearStr, language)} ·{' '}
+                {fmtDigits(schoolExpenseSummaryStats.yearlyCount, language)}{' '}
+                {tx(language, 'entry(s)', 'টি এন্ট্রি')}
+              </p>
+            </div>
+          </section>
 
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-                        {/* 1. Total Earned up to Resignation Date */}
-                        <div className="rounded-xl bg-white border border-rose-200 p-3">
-                          <p className="text-[11px] font-semibold text-slate-600">
-                            {tx(
-                              language,
-                              'Total Earned up to Resignation',
-                              'পদত্যাগ পর্যন্ত মোট অর্জিত'
-                            )}
-                          </p>
-                          <p className="text-lg font-extrabold text-slate-900 mt-0.5">
-                            ৳
-                            {fmtDigits(
-                              Math.round(
-                                selectedTeacherAccountSummary.monthlyAccruedPayable
-                              ).toLocaleString(),
-                              language
-                            )}
-                          </p>
-                          <p className="text-[10px] text-slate-500 mt-0.5">
-                            {selectedTeacherAccountSummary.resignationMonthProrated &&
-                            selectedTeacherAccountSummary.resignationWorkedDays &&
-                            selectedTeacherAccountSummary.resignationMonthTotalDays
-                              ? tx(
-                                  language,
-                                  `Pro-rata ${selectedTeacherAccountSummary.resignationWorkedDays}/${selectedTeacherAccountSummary.resignationMonthTotalDays} days in last month`,
-                                  `শেষ মাসে ${fmtDigits(selectedTeacherAccountSummary.resignationWorkedDays, 'bn')}/${fmtDigits(selectedTeacherAccountSummary.resignationMonthTotalDays, 'bn')} দিনের হিসাব`
-                                )
-                              : `${fmtDigits(selectedTeacherAccountSummary.elapsedMonths, language)} ${tx(language, 'month(s) accrued', 'মাসের অর্জিত বেতন')}`}
-                          </p>
-                        </div>
-
-                        {/* 2. Previous / Added Due */}
-                        <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-3">
-                          <p className="text-[11px] font-semibold text-amber-800">
-                            {tx(language, 'Previous / Added Due', 'পূর্বের / যোগকৃত বকেয়া')}
-                          </p>
-                          <p className="text-lg font-extrabold text-amber-900 mt-0.5">
-                            +৳
-                            {fmtDigits(
-                              Math.round(
-                                selectedTeacherAccountSummary.manualDueTotal
-                              ).toLocaleString(),
-                              language
-                            )}
-                          </p>
-                          <p className="text-[10px] text-amber-800/80 mt-0.5">
-                            {tx(language, 'Added manual due', 'যোগকৃত বকেয়া এন্ট্রি')}
-                          </p>
-                        </div>
-
-                        {/* 3. Total Paid */}
-                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
-                          <p className="text-[11px] font-semibold text-emerald-700">
-                            {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
-                          </p>
-                          <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
-                            −৳
-                            {fmtDigits(
-                              Math.round(selectedTeacherAccountSummary.totalPaid).toLocaleString(),
-                              language
-                            )}
-                          </p>
-                          <p className="text-[10px] text-emerald-700/80 mt-0.5">
-                            {fmtDigits(selectedTeacherAccountSummary.paymentCount, language)}{' '}
-                            {tx(language, 'payment(s) recorded', 'টি পেমেন্ট')}
-                          </p>
-                        </div>
-
-                        {/* 4. Final Payable Due / Settled / Advance */}
-                        <div
-                          className={`rounded-xl border p-3 ${
-                            selectedTeacherAccountSummary.dueAmount > 0
-                              ? 'bg-rose-100 border-rose-300'
-                              : selectedTeacherAccountSummary.advanceAmount > 0
-                                ? 'bg-blue-50 border-blue-300'
-                                : 'bg-emerald-50 border-emerald-300'
-                          }`}
-                        >
-                          <p
-                            className={`text-[11px] font-bold ${
-                              selectedTeacherAccountSummary.dueAmount > 0
-                                ? 'text-rose-800'
-                                : selectedTeacherAccountSummary.advanceAmount > 0
-                                  ? 'text-blue-700'
-                                  : 'text-emerald-700'
-                            }`}
-                          >
-                            {tx(language, 'Final Settlement', 'চূড়ান্ত নিষ্পত্তি')}
-                          </p>
-                          <p
-                            className={`text-base sm:text-lg font-extrabold mt-0.5 ${
-                              selectedTeacherAccountSummary.dueAmount > 0
-                                ? 'text-rose-800'
-                                : selectedTeacherAccountSummary.advanceAmount > 0
-                                  ? 'text-blue-700'
-                                  : 'text-emerald-700'
-                            }`}
-                          >
-                            {selectedTeacherAccountSummary.dueAmount > 0
-                              ? `${tx(language, 'Final Due', 'চূড়ান্ত বকেয়া')}: ৳${fmtDigits(
-                                  Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
-                                  language
-                                )}`
-                              : selectedTeacherAccountSummary.advanceAmount > 0
-                                ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                                    Math.round(
-                                      selectedTeacherAccountSummary.advanceAmount
-                                    ).toLocaleString(),
-                                    language
-                                  )}`
-                                : tx(language, 'Settled (Clear)', 'নিষ্পন্ন (ক্লিয়ার)')}
-                          </p>
-                          <p className="text-[10px] text-slate-600 mt-0.5">
-                            {tx(
-                              language,
-                              'Earned + Due − Paid',
-                              'অর্জিত + বকেয়া − পরিশোধ'
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    /* Active Teacher: 4-Card Monthly Teacher Salary Status Dashboard (Zero Whole-Year View) */
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      {/* 1. Current Month Salary */}
-                      <div className="rounded-xl bg-white border border-slate-200 p-3">
-                        <p className="text-[11px] font-semibold text-slate-500">
-                          {tx(language, 'Current Month Salary', 'চলতি মাসের বেতন')}
-                        </p>
-                        <p className="text-lg font-extrabold text-slate-900 mt-0.5">
-                          ৳
-                          {fmtDigits(
-                            Math.round(
-                              selectedTeacherAccountSummary.currentMonthSalary
-                            ).toLocaleString(),
-                            language
-                          )}
-                        </p>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                          {formatYYYYMM(selectedTeacherAccountSummary.currentYearMonth, language)}
-                        </p>
-                      </div>
-
-                      {/* 2. Added / Previous Due Salary */}
-                      <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-3">
-                        <p className="text-[11px] font-semibold text-amber-800">
-                          {tx(language, 'Added / Previous Due', 'যোগকৃত / পূর্বের বকেয়া')}
-                        </p>
-                        <p className="text-lg font-extrabold text-amber-900 mt-0.5">
-                          ৳
-                          {fmtDigits(
-                            Math.round(selectedTeacherAccountSummary.manualDueTotal).toLocaleString(),
-                            language
-                          )}
-                        </p>
-                        <p className="text-[10px] text-amber-800/80 mt-0.5">
-                          {selectedTeacherAccountSummary.manualDueCount > 0
-                            ? `${fmtDigits(selectedTeacherAccountSummary.manualDueCount, language)} ${tx(
-                                language,
-                                'manual due entry',
-                                'টি বকেয়া এন্ট্রি'
-                              )}`
-                            : tx(language, 'No manual due added', 'কোনো পূর্বের বকেয়া নেই')}
-                        </p>
-                      </div>
-
-                      {/* 3. Total Paid */}
-                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
-                        <p className="text-[11px] font-semibold text-emerald-700">
-                          {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
-                        </p>
-                        <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
-                          ৳
-                          {fmtDigits(
-                            Math.round(selectedTeacherAccountSummary.totalPaid).toLocaleString(),
-                            language
-                          )}
-                        </p>
-                        <p className="text-[10px] text-emerald-700/80 mt-0.5">
-                          {fmtDigits(selectedTeacherAccountSummary.paymentCount, language)}{' '}
-                          {tx(language, 'payment(s) recorded', 'টি পেমেন্ট সংরক্ষিত')}
-                        </p>
-                      </div>
-
-                      {/* 4. Current Status Badge & Exact Amount */}
-                      <div
-                        className={`rounded-xl border p-3 ${
-                          selectedTeacherAccountSummary.status === 'due'
-                            ? 'bg-rose-50 border-rose-300'
-                            : selectedTeacherAccountSummary.status === 'advance'
-                              ? 'bg-blue-50 border-blue-300'
-                              : selectedTeacherAccountSummary.status === 'paid'
-                                ? 'bg-emerald-50 border-emerald-300'
-                                : 'bg-slate-100 border-slate-200'
-                        }`}
-                      >
-                        <p
-                          className={`text-[11px] font-bold ${
-                            selectedTeacherAccountSummary.status === 'due'
-                              ? 'text-rose-700'
-                              : selectedTeacherAccountSummary.status === 'advance'
-                                ? 'text-blue-700'
-                                : selectedTeacherAccountSummary.status === 'paid'
-                                  ? 'text-emerald-700'
-                                  : 'text-slate-600'
-                          }`}
-                        >
-                          {tx(language, 'Current Status', 'বর্তমান অবস্থা')}
-                        </p>
-                        <p
-                          className={`text-base sm:text-lg font-extrabold mt-0.5 ${
-                            selectedTeacherAccountSummary.status === 'due'
-                              ? 'text-rose-700'
-                              : selectedTeacherAccountSummary.status === 'advance'
-                                ? 'text-blue-700'
-                                : selectedTeacherAccountSummary.status === 'paid'
-                                  ? 'text-emerald-700'
-                                  : 'text-slate-700'
-                          }`}
-                        >
-                          {selectedTeacherAccountSummary.status === 'due'
-                            ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
-                                Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
-                                language
-                              )}`
-                            : selectedTeacherAccountSummary.status === 'advance'
-                              ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                                  Math.round(
-                                    selectedTeacherAccountSummary.advanceAmount
-                                  ).toLocaleString(),
-                                  language
-                                )}`
-                              : selectedTeacherAccountSummary.status === 'paid'
-                                ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
-                                : tx(language, 'Rate Not Set', 'হার নির্ধারিত নয়')}
-                        </p>
-                        <p className="text-[10px] text-slate-600 mt-0.5">
-                          {selectedTeacherAccountSummary.hasConfiguredSalary
-                            ? tx(
-                                language,
-                                `Auto-adds month-end from ${formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, 'en')}`,
-                                `${formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, 'bn')} থেকে মাস শেষে যোগ হয়`
-                              )
-                            : tx(
-                                language,
-                                'Set Monthly Salary to begin tracking',
-                                'ট্র্যাকিং শুরু করতে মাসিক বেতন সেট করুন'
-                              )}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Strictly-From-Start-Month Breakdown (Zero prior months, Zero whole-year view) */}
-                  {selectedTeacherAccountSummary.monthlyBreakdown.length > 0 && (
-                    <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <p className="text-xs font-extrabold text-slate-800">
-                          {tx(
-                            language,
-                            `Monthly Salary Ledger (Starting ${formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, 'en')})`,
-                            `মাসিক বেতন তালিকা (${formatYYYYMM(selectedTeacherAccountSummary.startYearMonth, 'bn')} থেকে)`
-                          )}
-                        </p>
-                        <span className="text-[11px] font-semibold text-slate-500">
-                          {tx(language, 'Total Accrued:', 'মোট অর্জিত:')} ৳
-                          {fmtDigits(
-                            Math.round(
-                              selectedTeacherAccountSummary.monthlyAccruedPayable
-                            ).toLocaleString(),
-                            language
-                          )}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedTeacherAccountSummary.monthlyBreakdown.map((entry) => (
-                          <div
-                            key={entry.yearMonth}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
-                              entry.isResignationMonth
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-slate-50 border-slate-200 text-slate-800'
-                            }`}
-                          >
-                            <span>{formatYYYYMM(entry.yearMonth, language)}</span>
-                            <span className="font-extrabold">
-                              ৳{fmtDigits(entry.earned.toLocaleString(), language)}
-                            </span>
-                            {entry.isProrated && entry.workedDays && entry.totalDays && (
-                              <span className="text-[10px] text-rose-700">
-                                ({fmtDigits(entry.workedDays, language)}/
-                                {fmtDigits(entry.totalDays, language)} {tx(language, 'days', 'দিন')})
-                              </span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick Prefill Action Strip (Headteacher Only) */}
-                  {canManageTeacherSalary && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                      <span className="text-slate-600">
-                        {selectedTeacherAccountSummary.isResigned
-                          ? selectedTeacherAccountSummary.dueAmount > 0
-                            ? tx(
-                                language,
-                                'Prefill the Final Payable Due below to settle this resigned teacher’s account.',
-                                'পদত্যাগকারী শিক্ষকের চূড়ান্ত বকেয়া পরিশোধ করতে নিচের বাটনে ক্লিক করুন।'
-                              )
-                            : tx(
-                                language,
-                                'This resigned teacher’s final salary settlement is cleared.',
-                                'পদত্যাগকারী এই শিক্ষকের চূড়ান্ত বেতন হিসাব নিষ্পন্ন হয়েছে।'
-                              )
-                          : selectedTeacherAccountSummary.status === 'advance'
-                            ? tx(
-                                language,
-                                'Advance balance will automatically cover upcoming months as each new month ends.',
-                                'অগ্রিম প্রদত্ত টাকা পরবর্তী মাসের বেতনের সাথে স্বয়ংক্রিয়ভাবে সমন্বয় হবে।'
-                              )
-                            : tx(
-                                language,
-                                'Use the Record School Expense form below to log a salary or advance payout for this teacher.',
-                                'এই শিক্ষকের বেতন বা অগ্রিম প্রদান সংরক্ষণ করতে নিচের ফর্মটি ব্যবহার করুন।'
-                              )}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {selectedTeacherAccountSummary.dueAmount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExpenseStaffId(selectedSalaryTeacher.id);
-                              setExpenseTitle(
-                                selectedTeacherAccountSummary.isResigned
-                                  ? `Final Salary Settlement - ${selectedSalaryTeacher.fullName}`
-                                  : `Teacher Salary - ${selectedSalaryTeacher.fullName}`
-                              );
-                              setExpenseAmount(
-                                String(Math.round(selectedTeacherAccountSummary.dueAmount))
-                              );
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px]"
-                          >
-                            {selectedTeacherAccountSummary.isResigned
-                              ? tx(language, 'Prefill Final Payable Due', 'চূড়ান্ত বকেয়া বসান')
-                              : tx(language, 'Prefill Due', 'বকেয়া বসান')}{' '}
-                            (৳
-                            {fmtDigits(
-                              Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
-                              language
-                            )}
-                            )
-                          </button>
-                        )}
-                        {!selectedTeacherAccountSummary.isResigned &&
-                          selectedTeacherAccountSummary.monthlyRate > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExpenseStaffId(selectedSalaryTeacher.id);
-                                setExpenseTitle(`Teacher Salary - ${selectedSalaryTeacher.fullName}`);
-                                setExpenseAmount(
-                                  String(Math.round(selectedTeacherAccountSummary.monthlyRate))
-                                );
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-[11px]"
-                            >
-                              {tx(language, 'Prefill 1 Month', '১ মাসের বেতন')} (৳
-                              {fmtDigits(
-                                Math.round(selectedTeacherAccountSummary.monthlyRate).toLocaleString(),
-                                language
-                              )}
-                              )
-                            </button>
-                          )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Add Expense Form */}
-          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-sm">
-            <h2 className="text-base font-extrabold text-slate-900 mb-3 flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#0B3B8C]" />
-              {tx(language, 'Record School Expense', 'স্কুলের খরচ সংরক্ষণ করুন')}
-            </h2>
+          {/* D. Record School Expense (Expense Type Unselected by Default; Teacher Salary Opens Dedicated Dashboard) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3.5">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#0B3B8C]" />
+                {tx(language, 'Record School Expense', 'স্কুলের খরচ সংরক্ষণ করুন')}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {tx(
+                  language,
+                  'Choose an Expense Type to continue. Selecting Teacher Salary opens the dedicated Teacher Salary Dashboard.',
+                  'এগিয়ে যেতে খরচের ধরন নির্বাচন করুন। শিক্ষক বেতন নির্বাচন করলে আলাদা শিক্ষক বেতন ড্যাশবোর্ড খুলবে।'
+                )}
+              </p>
+            </div>
 
             <form onSubmit={handleSaveSchoolExpense} className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {/* Expense Type Dropdown */}
-                <div>
-                  <label
-                    htmlFor="expense-type-select"
-                    className="block text-xs font-bold text-slate-700 mb-1"
-                  >
-                    {tx(language, 'Expense Type', 'খরচের ধরন (Expense Type)')}
-                  </label>
-                  <select
-                    id="expense-type-select"
-                    value={expenseType}
-                    onChange={(e) => {
-                      const next = e.target.value as SchoolExpenseCategory;
-                      setExpenseType(next);
-                      if (next !== 'teacher_salary') {
-                        setExpenseStaffId('');
-                      }
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-bold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  >
-                    {EXPENSE_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {language === 'bn' ? opt.labelBn : opt.labelEn}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Amount */}
-                <div>
-                  <label
-                    htmlFor="expense-amount-input"
-                    className="block text-xs font-bold text-slate-700 mb-1"
-                  >
-                    {tx(language, 'Amount (৳)', 'পরিমাণ (৳)')} *
-                  </label>
-                  <input
-                    id="expense-amount-input"
-                    type="number"
-                    required
-                    min={1}
-                    max={10000000}
-                    step="1"
-                    inputMode="numeric"
-                    value={expenseAmount}
-                    onChange={(e) => setExpenseAmount(e.target.value)}
-                    placeholder={tx(language, 'Enter amount in BDT', 'টাকার পরিমাণ লিখুন')}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
-                  />
-                </div>
-
-                {/* Date */}
-                <div>
-                  <label
-                    htmlFor="expense-date-input"
-                    className="block text-xs font-bold text-slate-700 mb-1"
-                  >
-                    {tx(language, 'Date', 'তারিখ')} *
-                  </label>
-                  <div className="relative">
-                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="expense-date-input"
-                      type="date"
-                      required
-                      value={expenseDate}
-                      onChange={(e) => setExpenseDate(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                    />
-                  </div>
-                </div>
+              {/* Expense Type Dropdown — Always Unselected Initially */}
+              <div>
+                <label
+                  htmlFor="expense-type-select"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
+                  {tx(language, 'Expense Type', 'খরচের ধরন')}
+                </label>
+                <select
+                  id="expense-type-select"
+                  value={expenseType}
+                  onChange={(e) => {
+                    const next = e.target.value as '' | SchoolExpenseCategory;
+                    if (next === 'teacher_salary') {
+                      setExpenseType('');
+                      setExpenseStaffId('');
+                      setSalaryReturnTo('school_expenses');
+                      setSelectedSalaryStaffId('');
+                      setLatestSalaryVoucher(null);
+                      userEditedSalaryFormRef.current = false;
+                      setSelectedCategory('teacher_salary');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                      return;
+                    }
+                    setExpenseType(next);
+                    setExpenseStaffId('');
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border-2 border-[#0B3B8C]/30 bg-blue-50/30 text-sm font-bold text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+                >
+                  <option value="">
+                    {tx(language, '-- Select Expense Type --', '-- খরচের ধরন নির্বাচন করুন --')}
+                  </option>
+                  {EXPENSE_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {language === 'bn' ? opt.labelBn : opt.labelEn}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {/* Conditional Teacher Selector when Teacher Salary is chosen */}
-              {expenseType === 'teacher_salary' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-indigo-50/50 border border-indigo-100">
-                  <div>
-                    <label className="block text-xs font-bold text-indigo-900 mb-1">
-                      {tx(language, 'Select Teacher / Staff', 'শিক্ষক / স্টাফ নির্বাচন করুন')}
-                    </label>
-                    <select
-                      value={expenseStaffId}
-                      onChange={(e) => handleSelectExpenseStaff(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+              {/* Keep Form Fields Below Hidden Until an Expense Type Is Selected */}
+              {expenseType !== '' && expenseType !== 'teacher_salary' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {/* Amount */}
+                    <div>
+                      <label
+                        htmlFor="expense-amount-input"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Amount (৳)', 'পরিমাণ (৳)')} *
+                      </label>
+                      <input
+                        id="expense-amount-input"
+                        type="number"
+                        required
+                        min={1}
+                        max={10000000}
+                        step="1"
+                        inputMode="numeric"
+                        value={expenseAmount}
+                        onChange={(e) => setExpenseAmount(e.target.value)}
+                        placeholder=""
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+                      />
+                    </div>
+
+                    {/* Date */}
+                    <div>
+                      <label
+                        htmlFor="expense-date-input"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Date', 'তারিখ')} *
+                      </label>
+                      <div className="relative">
+                        <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="expense-date-input"
+                          type="date"
+                          required
+                          value={expenseDate}
+                          onChange={(e) => setExpenseDate(e.target.value)}
+                          className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {/* Title */}
+                    <div>
+                      <label
+                        htmlFor="expense-title-input"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {expenseType === 'voucher'
+                          ? tx(language, 'Voucher Title / Purpose', 'ভাউচারের শিরোনাম / উদ্দেশ্য')
+                          : expenseType === 'school_rent'
+                            ? tx(language, 'Rent Period / Title', 'ভাড়ার বিবরণ / মাস')
+                            : tx(language, 'Title', 'শিরোনাম')}
+                      </label>
+                      <input
+                        id="expense-title-input"
+                        type="text"
+                        maxLength={160}
+                        value={expenseTitle}
+                        onChange={(e) => setExpenseTitle(e.target.value)}
+                        placeholder=""
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                      />
+                    </div>
+
+                    {/* Payment Method */}
+                    <div>
+                      <label
+                        htmlFor="expense-method-select"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
+                      </label>
+                      <select
+                        id="expense-method-select"
+                        value={expenseMethod}
+                        onChange={(e) =>
+                          setExpenseMethod(e.target.value as SchoolExpenseRecord['paymentMethod'])
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                      >
+                        {PAYMENT_METHODS.map((pm) => (
+                          <option key={pm} value={pm}>
+                            {pm}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Description / Note */}
+                    <div>
+                      <label
+                        htmlFor="expense-note-input"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Description / Note', 'বিবরণ / নোট')}
+                      </label>
+                      <input
+                        id="expense-note-input"
+                        type="text"
+                        maxLength={300}
+                        value={expenseNotes}
+                        onChange={(e) => setExpenseNotes(e.target.value)}
+                        placeholder=""
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingExpense || !expenseAmount || Number(expenseAmount) <= 0}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-xs transition-colors"
                     >
-                      <option value="">
-                        {tx(language, '-- Select Teacher / Staff --', '-- শিক্ষক / স্টাফ নির্বাচন করুন --')}
-                      </option>
-                      {salaryStaffList.map((member) => (
-                        <option key={member.id} value={member.id}>
-                          {member.fullName}
-                          {member.designation ? ` (${member.designation})` : ''}
-                          {member.resignationDate
-                            ? ` [${tx(language, 'Resigned', 'পদত্যাগ')}: ${formatDateDMY(member.resignationDate, language)}]`
-                            : ''}
-                          {member.monthlySalary ? ` — ৳${member.monthlySalary.toLocaleString()}` : ''}
-                        </option>
-                      ))}
-                    </select>
+                      <CheckCircle2 className="w-4 h-4" />
+                      {savingExpense
+                        ? tx(language, 'Saving Expense...', 'সংরক্ষণ হচ্ছে...')
+                        : tx(language, 'Save Expense', 'খরচ সংরক্ষণ করুন')}
+                    </button>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-indigo-900 mb-1">
-                      {tx(language, 'Salary Month', 'বেতনের মাস')}
-                    </label>
-                    <input
-                      type="month"
-                      value={expensePeriodMonth}
-                      onChange={(e) => setExpensePeriodMonth(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Optional Title / Voucher / Payee */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {expenseType === 'voucher'
-                      ? tx(language, 'Voucher Title / Purpose', 'ভাউচারের শিরোনাম / উদ্দেশ্য')
-                      : expenseType === 'school_rent'
-                        ? tx(language, 'Rent Period / Title', 'ভাড়ার বিবরণ / মাস')
-                        : tx(language, 'Title (Auto-filled)', 'শিরোনাম')}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={expenseTitle}
-                    onChange={(e) => setExpenseTitle(e.target.value)}
-                    placeholder={
-                      expenseType === 'voucher'
-                        ? tx(language, 'e.g. Chalk, Stationery, Electricity Bill', 'যেমন: চক, স্টেশনারি, বিদ্যুৎ বিল')
-                        : expenseType === 'school_rent'
-                          ? tx(language, 'e.g. School Building Rent - March', 'যেমন: স্কুল ভবন ভাড়া - মার্চ')
-                          : tx(language, 'e.g. Teacher Salary', 'যেমন: শিক্ষক বেতন')
-                    }
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  />
-                </div>
-
-                {/* Payment Method */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
-                  </label>
-                  <select
-                    value={expenseMethod}
-                    onChange={(e) =>
-                      setExpenseMethod(e.target.value as SchoolExpenseRecord['paymentMethod'])
-                    }
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  >
-                    {PAYMENT_METHODS.map((pm) => (
-                      <option key={pm} value={pm}>
-                        {pm}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Description / Note */}
-                <div>
-                  <label
-                    htmlFor="expense-note-input"
-                    className="block text-xs font-bold text-slate-700 mb-1"
-                  >
-                    {tx(language, 'Description / Note', 'বিবরণ / নোট')}
-                  </label>
-                  <input
-                    id="expense-note-input"
-                    type="text"
-                    maxLength={300}
-                    value={expenseNotes}
-                    onChange={(e) => setExpenseNotes(e.target.value)}
-                    placeholder={tx(
-                      language,
-                      'Details, voucher no. or remarks...',
-                      'বিস্তারিত বিবরণ বা ভাউচার নম্বর...'
-                    )}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  />
-                </div>
-              </div>
-
-              {expenseType === 'teacher_salary' && !canManageTeacherSalary ? (
-                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-amber-900">
-                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>
-                    {tx(
-                      language,
-                      'Only the Headteacher can record Teacher Salary payouts. Switch Expense Type to Voucher or School Rent to record other expenses.',
-                      'শুধুমাত্র প্রধান শিক্ষক শিক্ষকদের বেতন প্রদান সংরক্ষণ করতে পারবেন। অন্য খরচের জন্য ভাউচার বা স্কুল ভাড়া নির্বাচন করুন।'
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="submit"
-                    disabled={savingExpense || !expenseAmount || Number(expenseAmount) <= 0}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-sm transition-colors"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    {savingExpense
-                      ? tx(language, 'Saving Expense...', 'সংরক্ষণ হচ্ছে...')
-                      : tx(language, 'Save Expense', 'খরচ সংরক্ষণ করুন (Save Expense)')}
-                  </button>
-                </div>
+                </>
               )}
             </form>
           </section>
 
           {/* School Expenses Ledger List */}
-          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
                   {tx(language, 'School Expense List', 'স্কুলের খরচের তালিকা')} (
                   {fmtDigits(unifiedExpenseRows.length, language)})
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 mt-0.5">
                   {tx(
                     language,
                     'Every saved expense automatically deducts from the Total Net Balance.',
@@ -3856,31 +4998,49 @@ export const EconomicAccountPage: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={expenseFilter}
-                  onChange={(e) =>
-                    setExpenseFilter(e.target.value as 'all' | SchoolExpenseCategory)
-                  }
-                  className="px-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-[#0B3B8C]"
-                >
-                  <option value="all">{tx(language, 'All Expense Types', 'সকল খরচ')}</option>
-                  {EXPENSE_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {language === 'bn' ? opt.labelBn : opt.labelEn}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label
+                    htmlFor="expense-filter-type"
+                    className="block text-[11px] font-bold text-slate-600 mb-1"
+                  >
+                    {tx(language, 'Expense Type', 'খরচের ধরন')}
+                  </label>
+                  <select
+                    id="expense-filter-type"
+                    value={expenseFilter}
+                    onChange={(e) =>
+                      setExpenseFilter(e.target.value as 'all' | SchoolExpenseCategory)
+                    }
+                    className="px-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-[#0B3B8C]"
+                  >
+                    <option value="all">{tx(language, 'All Expense Types', 'সকল খরচ')}</option>
+                    {EXPENSE_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {language === 'bn' ? opt.labelBn : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={expenseSearch}
-                    onChange={(e) => setExpenseSearch(e.target.value)}
-                    placeholder={tx(language, 'Filter expenses...', 'খরচ খুঁজুন...')}
-                    className="pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
-                  />
+                <div>
+                  <label
+                    htmlFor="expense-filter-search"
+                    className="block text-[11px] font-bold text-slate-600 mb-1"
+                  >
+                    {tx(language, 'Search Expenses', 'খরচ খুঁজুন')}
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="expense-filter-search"
+                      type="text"
+                      value={expenseSearch}
+                      onChange={(e) => setExpenseSearch(e.target.value)}
+                      placeholder=""
+                      className="pl-8 pr-3 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -3912,13 +5072,13 @@ export const EconomicAccountPage: React.FC = () => {
                           </span>
                           <p className="text-sm font-bold text-slate-900 truncate">{row.title}</p>
                           {isPendingExpenseDelete && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                              <Clock className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800">
+                              · <Clock className="w-3 h-3" />
                               {tx(language, 'Delete Pending Admin', 'ডিলিট অনুমোদন অপেক্ষমাণ')}
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-slate-500 tabular-nums">
                           {formatDateDMY(row.expenseDate, language)} · {row.paymentMethod}
                           {row.periodMonth ? ` · ${row.periodMonth}` : ''} ·{' '}
                           {tx(language, 'By', 'সংরক্ষণকারী')}: {row.recordedByName}
@@ -3929,7 +5089,7 @@ export const EconomicAccountPage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                        <span className="text-base font-extrabold text-rose-700">
+                        <span className="text-base font-extrabold text-rose-700 tabular-nums">
                           −৳{fmtDigits(Math.round(row.amount).toLocaleString(), language)}
                         </span>
 
@@ -3964,10 +5124,1236 @@ export const EconomicAccountPage: React.FC = () => {
       )}
 
       {/* =====================================================================
-          4B. LEFT / DUE ARCHIVE PANEL (FORMER STUDENTS WITH FROZEN TUITION & DUES)
+          4B. DEDICATED FULL-SCREEN TEACHER SALARY ACCOUNT PAGE (← Back to Teacher Salary)
+         ===================================================================== */}
+      {isTeacherSalaryDetailOpen && selectedSalaryTeacher && selectedTeacherAccountSummary && (
+        <div className="no-print space-y-4 pb-28">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToTeacherSalaryDashboard}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back', 'পিছনে')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {selectedSalaryTeacher.fullName}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {selectedSalaryTeacher.designation || tx(language, 'Teacher', 'শিক্ষক')}
+                  {selectedTeacherAccountSummary.isResigned &&
+                  selectedTeacherAccountSummary.resignationDate
+                    ? ` · ${tx(language, 'Resigned', 'পদত্যাগ')} ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, language)}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label={tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
+                value={selectedSalaryEduYear}
+                onChange={(e) => {
+                  const yr = e.target.value;
+                  userEditedSalaryFormRef.current = false;
+                  setSelectedSalaryEduYear(yr);
+                  setSalaryPaymentType(
+                    Number(yr) <= 2026 ? 'Due Salary Payment' : 'Monthly Salary'
+                  );
+                  setSalaryMonthLabel(
+                    Number(yr) <= 2026 ? `${yr} Due` : getCurrentMonthLabel(yr)
+                  );
+                  const yrSummary = calculateTeacherAccountSummary(
+                    selectedSalaryTeacher,
+                    schoolExpenses,
+                    teacherSalaries,
+                    yr,
+                    new Date()
+                  );
+                  const yrDue = Math.max(0, Math.round(yrSummary.dueAmount));
+                  setSalaryPayableInput(yrDue > 0 ? String(yrDue) : '');
+                  setSalaryPaidInput(yrDue > 0 ? String(yrDue) : '');
+                }}
+                className="px-2.5 py-2 rounded-xl border border-[#CED0D4] bg-white text-xs sm:text-sm font-bold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
+              >
+                {educationYearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {fmtDigits(yr, language)}
+                  </option>
+                ))}
+              </select>
+
+              {canManageTeacherSalary &&
+                (!selectedTeacherAccountSummary.isResigned ? (
+                  !(
+                    selectedSalaryTeacher.roleType === 'headteacher' &&
+                    activeHeadteacherCount <= 1
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResignFormOpen((prev) => !prev);
+                        setResignDateInput(getTodayISO());
+                        setResignReasonInput('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold transition-colors"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">
+                        {tx(language, 'Resign', 'পদত্যাগ')}
+                      </span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReactivateTeacher(selectedSalaryTeacher)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {tx(language, 'Restore', 'সক্রিয়')}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </header>
+
+          {/* Inline Teacher Resignation Date Form (Headteacher Only) */}
+          {canManageTeacherSalary &&
+            resignFormOpen &&
+            !selectedTeacherAccountSummary.isResigned && (
+              <form
+                onSubmit={handleConfirmTeacherResignation}
+                className="rounded-2xl bg-rose-50 border border-rose-200 p-4 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs sm:text-sm font-extrabold text-rose-900 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      {tx(
+                        language,
+                        `Mark ${selectedSalaryTeacher.fullName} as Resigned`,
+                        `${selectedSalaryTeacher.fullName}-কে পদত্যাগ হিসেবে চিহ্নিত করুন`
+                      )}
+                    </p>
+                    <p className="text-xs text-rose-700 mt-0.5">
+                      {tx(
+                        language,
+                        'Monthly salary stops strictly at the Resignation Date with automatic pro-rata calculation.',
+                        'পদত্যাগের তারিখে মাসিক বেতন হিসাব স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে।'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setResignFormOpen(false)}
+                    className="p-1 rounded-lg hover:bg-rose-100 text-rose-700"
+                    aria-label="Close resignation form"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="teacher-resign-date-input"
+                      className="block text-xs font-bold text-rose-900 mb-1"
+                    >
+                      {tx(language, 'Resignation Date', 'পদত্যাগের তারিখ')} *
+                    </label>
+                    <input
+                      id="teacher-resign-date-input"
+                      type="date"
+                      required
+                      value={resignDateInput}
+                      onChange={(e) => setResignDateInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-rose-600"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="teacher-resign-reason-input"
+                      className="block text-xs font-bold text-rose-900 mb-1"
+                    >
+                      {tx(language, 'Note / Reason (Optional)', 'কারণ / নোট (ঐচ্ছিক)')}
+                    </label>
+                    <input
+                      id="teacher-resign-reason-input"
+                      type="text"
+                      maxLength={240}
+                      value={resignReasonInput}
+                      onChange={(e) => setResignReasonInput(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-sm text-slate-800 focus:outline-none focus:border-rose-600"
+                    />
+                  </div>
+                  <div className="sm:col-span-3 flex items-end">
+                    <button
+                      type="submit"
+                      disabled={savingResignation}
+                      className="w-full h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-extrabold shadow-xs"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {savingResignation
+                        ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                        : tx(language, 'Confirm Resignation', 'পদত্যাগ নিশ্চিত করুন')}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+          {/* Teacher Salary Summary & Balance Card (Clean 4-Card Layout Matching Student Fee) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-full bg-[#0B3B8C] text-white font-extrabold text-base flex items-center justify-center shrink-0 overflow-hidden">
+                  {selectedSalaryTeacher.avatarUrl ? (
+                    <img
+                      src={selectedSalaryTeacher.avatarUrl}
+                      alt={selectedSalaryTeacher.fullName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    selectedSalaryTeacher.fullName.charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+                    {selectedSalaryTeacher.fullName}
+                    {selectedSalaryTeacher.fullNameBn ? (
+                      <span className="text-sm font-semibold text-slate-500 ml-1.5">
+                        ({selectedSalaryTeacher.fullNameBn})
+                      </span>
+                    ) : null}
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    {selectedSalaryTeacher.designation || tx(language, 'Teacher', 'শিক্ষক')} ·{' '}
+                    {tx(language, 'Year', 'শিক্ষাবর্ষ')}: {fmtDigits(selectedSalaryEduYear, language)}
+                    {selectedTeacherAccountSummary.isResigned &&
+                    selectedTeacherAccountSummary.resignationDate
+                      ? ` · ${tx(language, 'Resigned', 'পদত্যাগ')}: ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, language)}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  openEntityProfile({ kind: 'staff', staffId: selectedSalaryTeacher.id })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                {tx(language, 'View Profile', 'প্রোফাইল দেখুন')}
+              </button>
+            </div>
+
+            {/* 4-Card Summary (2026 Manual Due Only | 2027+ Monthly Salary Through Dec / Resignation Date) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              <div
+                className={`rounded-xl border p-3 text-center ${
+                  selectedTeacherAccountSummary.hasConfiguredSalary
+                    ? 'bg-blue-50/70 border-blue-200'
+                    : 'bg-amber-50/80 border-amber-200'
+                }`}
+              >
+                <p className="text-[11px] font-semibold text-slate-600">
+                  {tx(language, 'Monthly Salary Rate', 'মাসিক বেতন হার')}
+                </p>
+                {selectedTeacherAccountSummary.hasConfiguredSalary ? (
+                  <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                    ৳
+                    {fmtDigits(
+                      Math.round(selectedTeacherAccountSummary.monthlyRate).toLocaleString(),
+                      language
+                    )}
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      /{tx(language, 'mo', 'মাস')}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
+                    {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                  </p>
+                )}
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  {selectedTeacherAccountSummary.isManualDueOnlyYear
+                    ? tx(language, '2026: Manual Due Only (auto from 2027)', '২০২৬: শুধু যোগকৃত বকেয়া (স্বয়ংক্রিয় ২০২৭)')
+                    : selectedTeacherAccountSummary.isResigned &&
+                        selectedTeacherAccountSummary.resignationDate
+                      ? tx(
+                          language,
+                          `Stopped ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'en')}`,
+                          `স্থগিত ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'bn')}`
+                        )
+                      : selectedTeacherAccountSummary.hasConfiguredSalary
+                        ? tx(
+                            language,
+                            `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
+                            `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                          )
+                        : tx(language, 'Set in Teacher Profile', 'শিক্ষক প্রোফাইল থেকে নির্ধারণ করুন')}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                <p className="text-[11px] font-semibold text-slate-600">
+                  {selectedTeacherAccountSummary.isManualDueOnlyYear
+                    ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
+                    : selectedTeacherAccountSummary.isResigned
+                      ? tx(language, 'Total Payable (Up to Resign)', 'মোট প্রদেয় (পদত্যাগ পর্যন্ত)')
+                      : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                  ৳
+                  {fmtDigits(
+                    Math.round(selectedTeacherAccountSummary.totalPayable).toLocaleString(),
+                    language
+                  )}
+                </p>
+                {selectedTeacherAccountSummary.isManualDueOnlyYear ? (
+                  <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                    {tx(
+                      language,
+                      `${fmtDigits(selectedTeacherAccountSummary.manualDueCount, language)} added due entry(s)`,
+                      `${fmtDigits(selectedTeacherAccountSummary.manualDueCount, 'bn')}টি বকেয়া এন্ট্রি`
+                    )}
+                  </p>
+                ) : selectedTeacherAccountSummary.carriedForward2026Due > 0 ? (
+                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
+                    {fmtDigits(
+                      Math.round(selectedTeacherAccountSummary.carriedForward2026Due).toLocaleString(),
+                      language
+                    )}
+                  </p>
+                ) : selectedTeacherAccountSummary.manualDueTotal > 0 ? (
+                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Incl. Added Due', 'যোগকৃত বকেয়াসহ')} ৳
+                    {fmtDigits(
+                      Math.round(selectedTeacherAccountSummary.manualDueTotal).toLocaleString(),
+                      language
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {tx(
+                      language,
+                      `Jan – Dec ${selectedSalaryEduYear}`,
+                      `জানু – ডিসে ${fmtDigits(selectedSalaryEduYear, 'bn')}`
+                    )}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
+                <p className="text-[11px] font-semibold text-emerald-700">
+                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                  ৳
+                  {fmtDigits(
+                    Math.round(selectedTeacherAccountSummary.totalPaid).toLocaleString(),
+                    language
+                  )}
+                </p>
+                <p className="text-[10px] text-emerald-700/80 mt-0.5 tabular-nums">
+                  {tx(
+                    language,
+                    `${fmtDigits(selectedTeacherAccountSummary.paymentCount, language)} payment(s)`,
+                    `${fmtDigits(selectedTeacherAccountSummary.paymentCount, 'bn')}টি পেমেন্ট`
+                  )}
+                </p>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3 text-center ${
+                  selectedTeacherAccountSummary.status === 'due'
+                    ? 'bg-rose-50 border-rose-200'
+                    : selectedTeacherAccountSummary.status === 'advance'
+                      ? 'bg-blue-50 border-blue-200'
+                      : selectedTeacherAccountSummary.status === 'no_due_added'
+                        ? 'bg-slate-50 border-slate-200'
+                        : selectedTeacherAccountSummary.status === 'not_configured'
+                          ? 'bg-amber-50 border-amber-200'
+                          : 'bg-emerald-50 border-emerald-200'
+                }`}
+              >
+                <p
+                  className={`text-[11px] font-semibold ${
+                    selectedTeacherAccountSummary.status === 'due'
+                      ? 'text-rose-700'
+                      : selectedTeacherAccountSummary.status === 'advance'
+                        ? 'text-blue-700'
+                        : selectedTeacherAccountSummary.status === 'no_due_added'
+                          ? 'text-slate-600'
+                          : selectedTeacherAccountSummary.status === 'not_configured'
+                            ? 'text-amber-800'
+                            : 'text-emerald-700'
+                  }`}
+                >
+                  {selectedTeacherAccountSummary.status === 'advance'
+                    ? tx(language, 'Advance Paid', 'অগ্রিম প্রদান')
+                    : tx(language, 'Due Balance', 'বকেয়া স্থিতি')}
+                </p>
+                <p
+                  className={`text-base sm:text-xl font-extrabold mt-0.5 tabular-nums ${
+                    selectedTeacherAccountSummary.status === 'due'
+                      ? 'text-rose-700'
+                      : selectedTeacherAccountSummary.status === 'advance'
+                        ? 'text-blue-700'
+                        : selectedTeacherAccountSummary.status === 'no_due_added'
+                          ? 'text-slate-600'
+                          : selectedTeacherAccountSummary.status === 'not_configured'
+                            ? 'text-amber-800'
+                            : 'text-emerald-700'
+                  }`}
+                >
+                  {selectedTeacherAccountSummary.status === 'not_configured' ||
+                  selectedTeacherAccountSummary.status === 'no_due_added'
+                    ? '—'
+                    : selectedTeacherAccountSummary.status === 'advance'
+                      ? `৳${fmtDigits(
+                          Math.round(selectedTeacherAccountSummary.advanceAmount).toLocaleString(),
+                          language
+                        )}`
+                      : `৳${fmtDigits(
+                          Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                          language
+                        )}`}
+                </p>
+                <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
+                  {selectedTeacherAccountSummary.status === 'no_due_added'
+                    ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                    : selectedTeacherAccountSummary.status === 'not_configured'
+                      ? tx(language, 'Salary Not Set', 'বেতন নির্ধারিত নয়')
+                      : selectedTeacherAccountSummary.status === 'paid'
+                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                        : selectedTeacherAccountSummary.status === 'advance'
+                          ? tx(language, 'Advance Credit', 'অগ্রিম ব্যালেন্স')
+                          : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
+                </p>
+              </div>
+            </div>
+
+            {/* Balance Status Banner */}
+            <div
+              className={`rounded-xl border p-3.5 ${
+                selectedTeacherAccountSummary.status === 'due'
+                  ? 'bg-rose-50/75 border-rose-200'
+                  : selectedTeacherAccountSummary.status === 'advance'
+                    ? 'bg-blue-50/80 border-blue-200'
+                    : selectedTeacherAccountSummary.status === 'no_due_added'
+                      ? 'bg-slate-50 border-slate-200'
+                      : selectedTeacherAccountSummary.status === 'not_configured'
+                        ? 'bg-amber-50/85 border-amber-200'
+                        : 'bg-emerald-50/80 border-emerald-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-extrabold text-slate-700">
+                  {selectedTeacherAccountSummary.isManualDueOnlyYear
+                    ? tx(
+                        language,
+                        `${selectedSalaryEduYear} Salary Account (Manual Added Due Only)`,
+                        `${fmtDigits(selectedSalaryEduYear, 'bn')} বেতন হিসাব (শুধু যোগকৃত বকেয়া)`
+                      )
+                    : tx(
+                        language,
+                        `${selectedSalaryEduYear} Salary Status (${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, language)} mo)`,
+                        `${fmtDigits(selectedSalaryEduYear, 'bn')} বেতন অবস্থা (${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, 'bn')} মাস)`
+                      )}
+                </span>
+                <span
+                  className={`text-xs font-extrabold tabular-nums ${
+                    selectedTeacherAccountSummary.status === 'due'
+                      ? 'text-rose-700'
+                      : selectedTeacherAccountSummary.status === 'advance'
+                        ? 'text-blue-700'
+                        : selectedTeacherAccountSummary.status === 'no_due_added'
+                          ? 'text-slate-600'
+                          : selectedTeacherAccountSummary.status === 'not_configured'
+                            ? 'text-amber-800'
+                            : 'text-emerald-700'
+                  }`}
+                >
+                  ·{' '}
+                  {selectedTeacherAccountSummary.status === 'due'
+                    ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
+                        Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                        language
+                      )}`
+                    : selectedTeacherAccountSummary.status === 'advance'
+                      ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                          Math.round(selectedTeacherAccountSummary.advanceAmount).toLocaleString(),
+                          language
+                        )}`
+                      : selectedTeacherAccountSummary.status === 'no_due_added'
+                        ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
+                        : selectedTeacherAccountSummary.status === 'not_configured'
+                          ? tx(language, 'Salary Not Configured', 'বেতন নির্ধারিত নয়')
+                          : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1">
+                {selectedTeacherAccountSummary.status === 'no_due_added'
+                  ? tx(
+                      language,
+                      'Year 2026 uses manually added due salaries only (no automatic monthly salary). Use "Add Previous / Custom Due Salary (৳)" below to add a 2026 due entry.',
+                      '২০২৬ শিক্ষাবর্ষে শুধুমাত্র হাতে যোগ করা বকেয়া বেতন প্রযোজ্য (কোনো স্বয়ংক্রিয় মাসিক বেতন নেই)। নিচের "পূর্ববর্তী / কাস্টম বকেয়া বেতন যোগ করুন" অপশন ব্যবহার করুন।'
+                    )
+                  : selectedTeacherAccountSummary.isManualDueOnlyYear
+                    ? tx(
+                        language,
+                        'Calculated strictly from manually added 2026 due salary entries (automatic monthly salary begins from January 2027).',
+                        '২০২৬ সালের হাতে যোগ করা বকেয়া বেতন এন্ট্রি থেকে হিসাব করা হয়েছে (স্বয়ংক্রিয় মাসিক বেতন জানুয়ারি ২০২৭ থেকে শুরু হবে)।'
+                      )
+                    : selectedTeacherAccountSummary.isResigned &&
+                        selectedTeacherAccountSummary.resignationDate
+                      ? tx(
+                          language,
+                          `Monthly salary accrual stopped at Resignation Date (${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'en')})${
+                            selectedTeacherAccountSummary.resignationMonthProrated &&
+                            selectedTeacherAccountSummary.resignationWorkedDays &&
+                            selectedTeacherAccountSummary.resignationMonthTotalDays
+                              ? ` with pro-rata ${selectedTeacherAccountSummary.resignationWorkedDays}/${selectedTeacherAccountSummary.resignationMonthTotalDays} days in the final month.`
+                              : '.'
+                          }`,
+                          `পদত্যাগের তারিখে (${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'bn')}) মাসিক বেতন হিসাব বন্ধ করা হয়েছে।`
+                        )
+                      : tx(
+                          language,
+                          `Calculated from configured monthly salary through December ${selectedSalaryEduYear} plus any added due entries.`,
+                          `নির্ধারিত মাসিক বেতন হারের ভিত্তিতে ডিসেম্বর ${fmtDigits(selectedSalaryEduYear, 'bn')} পর্যন্ত হিসাব করা হয়েছে।`
+                        )}
+              </p>
+            </div>
+          </section>
+
+          {/* Add Previous / Custom Due Salary (৳) — Headteacher Only */}
+          {(canManageTeacherSalary || selectedTeacherAccountSummary.manualDueRows.length > 0) && (
+            <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                    {tx(
+                      language,
+                      'Add Previous / Custom Due Salary (৳)',
+                      'পূর্ববর্তী / কাস্টম বকেয়া বেতন যোগ করুন (৳)'
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {selectedTeacherAccountSummary.manualDueTotal > 0
+                      ? tx(
+                          language,
+                          `Added (${selectedSalaryEduYear}): ৳${selectedTeacherAccountSummary.manualDueTotal.toLocaleString()} · Paid: ৳${selectedTeacherAccountSummary.totalPaid.toLocaleString()} · Remaining Due: ৳${selectedTeacherAccountSummary.dueAmount.toLocaleString()}`,
+                          `যোগকৃত (${fmtDigits(selectedSalaryEduYear, 'bn')}): ৳${fmtDigits(selectedTeacherAccountSummary.manualDueTotal.toLocaleString(), 'bn')} · পরিশোধ: ৳${fmtDigits(selectedTeacherAccountSummary.totalPaid.toLocaleString(), 'bn')} · অবশিষ্ট বকেয়া: ৳${fmtDigits(selectedTeacherAccountSummary.dueAmount.toLocaleString(), 'bn')}`
+                        )
+                      : tx(
+                          language,
+                          `Saved under ${selectedSalaryTeacher.fullName} for Education Year ${selectedSalaryEduYear} and added to Total Payable & Due Balance immediately.`,
+                          `${selectedSalaryTeacher.fullName}-এর ${fmtDigits(selectedSalaryEduYear, 'bn')} শিক্ষাবর্ষের হিসাবে যুক্ত হবে এবং মোট প্রদেয় ও বকেয়ায় তাৎক্ষণিক যোগ হবে।`
+                        )}
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-slate-500">
+                  {tx(language, 'Headteacher Only', 'শুধুমাত্র প্রধান শিক্ষক')}
+                </span>
+              </div>
+
+              {canManageTeacherSalary && (
+                <form
+                  onSubmit={handleAddTeacherCustomDue}
+                  className="rounded-xl bg-rose-50/50 border border-rose-200/80 p-3.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="eco-teacher-custom-due-amount"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Due Salary Amount (৳)', 'বকেয়া বেতন পরিমাণ (৳)')}
+                      </label>
+                      <input
+                        id="eco-teacher-custom-due-amount"
+                        type="number"
+                        required
+                        min={1}
+                        max={10000000}
+                        step="1"
+                        inputMode="numeric"
+                        placeholder=""
+                        value={customTeacherDueAmount}
+                        onChange={(e) => setCustomTeacherDueAmount(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="eco-teacher-custom-due-note"
+                        className="block text-xs font-bold text-slate-700 mb-1"
+                      >
+                        {tx(language, 'Reason / Note (Optional)', 'কারণ / বিবরণ (ঐচ্ছিক)')}
+                      </label>
+                      <input
+                        id="eco-teacher-custom-due-note"
+                        type="text"
+                        maxLength={200}
+                        placeholder=""
+                        value={customTeacherDueNote}
+                        onChange={(e) => setCustomTeacherDueNote(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="submit"
+                        disabled={savingTeacherCustomDue || !(Number(customTeacherDueAmount) > 0)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors whitespace-nowrap"
+                      >
+                        <PlusCircle className="w-4 h-4" />
+                        {savingTeacherCustomDue
+                          ? tx(language, 'Adding...', 'যোগ হচ্ছে...')
+                          : tx(language, 'Add Due Salary', 'বকেয়া বেতন যোগ করুন')}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Itemized Log of Added Due Salary Entries */}
+              {selectedTeacherAccountSummary.manualDueRows.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-600">
+                    <span>
+                      {tx(
+                        language,
+                        `Added Due Salary Log (${selectedSalaryEduYear})`,
+                        `যোগকৃত বকেয়া বেতন তালিকা (${fmtDigits(selectedSalaryEduYear, 'bn')})`
+                      )}
+                    </span>
+                    <span className="tabular-nums">
+                      {fmtDigits(selectedTeacherAccountSummary.manualDueRows.length, language)}{' '}
+                      {tx(language, 'entry(s)', 'টি এন্ট্রি')}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {selectedTeacherAccountSummary.manualDueRows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-bold text-slate-900 truncate">{row.note}</p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {tx(language, 'Date:', 'তারিখ:')}{' '}
+                            <span className="font-semibold text-slate-700">
+                              {row.addedAt ? formatDateDMY(row.addedAt, language) : '—'}
+                            </span>
+                            {row.addedByName ? ` · ${row.addedByName}` : ''}
+                          </p>
+                        </div>
+                        <p className="text-sm font-extrabold text-rose-700 tabular-nums shrink-0">
+                          ৳{fmtDigits(row.amount.toLocaleString(), language)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Salary Payment Receipt Form (Headteacher Only) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {tx(language, 'Salary Payment Receipt Form', 'বেতন প্রদান ও রসিদ ফর্ম')}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {tx(
+                    language,
+                    'Record salary payment and generate an official Salary Payment Receipt (Office Copy & Teacher Copy).',
+                    'বেতন প্রদান সংরক্ষণ করুন এবং অফিস কপি ও শিক্ষক কপিসহ অফিশিয়াল বেতন রসিদ তৈরি করুন।'
+                  )}
+                </p>
+              </div>
+              {canManageTeacherSalary && selectedTeacherAccountSummary.dueAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    userEditedSalaryFormRef.current = false;
+                    const dueVal = String(Math.round(selectedTeacherAccountSummary.dueAmount));
+                    setSalaryPayableInput(dueVal);
+                    setSalaryPaidInput(dueVal);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0B3B8C] border border-blue-200 text-xs font-extrabold tabular-nums whitespace-nowrap"
+                >
+                  {tx(language, 'Fill Current Due', 'চলতি বকেয়া বসান')} (৳
+                  {fmtDigits(
+                    Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                    language
+                  )}
+                  )
+                </button>
+              )}
+            </div>
+
+            {canManageTeacherSalary ? (
+              <form onSubmit={handleRequestSalaryPaymentConfirm} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Payment Type */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-type-select"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payment Type', 'পেমেন্টের ধরন')} *
+                    </label>
+                    <select
+                      id="eco-salary-type-select"
+                      value={salaryPaymentType}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setSalaryPaymentType(nextType);
+                        if (nextType === 'Due Salary Payment') {
+                          setSalaryMonthLabel(`${selectedSalaryEduYear} Due`);
+                        } else if (nextType === 'Monthly Salary') {
+                          setSalaryMonthLabel(getCurrentMonthLabel(selectedSalaryEduYear));
+                        } else {
+                          setSalaryMonthLabel(`Session ${selectedSalaryEduYear}`);
+                        }
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-bold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      {SALARY_PAYMENT_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {language === 'bn' ? opt.labelBn : opt.labelEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Salary Month / Session */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-month-select"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Salary Month / Session', 'বেতনের মাস / সেশন')} *
+                    </label>
+                    <select
+                      id="eco-salary-month-select"
+                      value={salaryMonthLabel}
+                      onChange={(e) => setSalaryMonthLabel(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      <option value={`${selectedSalaryEduYear} Due`}>
+                        {language === 'bn'
+                          ? `${fmtDigits(selectedSalaryEduYear, 'bn')} বকেয়া (${selectedSalaryEduYear} Due)`
+                          : `${selectedSalaryEduYear} Due`}
+                      </option>
+                      <option value={`Session ${selectedSalaryEduYear}`}>
+                        {language === 'bn'
+                          ? `সেশন ${fmtDigits(selectedSalaryEduYear, 'bn')}`
+                          : `Session ${selectedSalaryEduYear}`}
+                      </option>
+                      {CALENDAR_MONTH_OPTIONS.map((m) => {
+                        const val = `${m.en} ${selectedSalaryEduYear}`;
+                        return (
+                          <option key={m.index} value={val}>
+                            {language === 'bn'
+                              ? `${m.bn} ${fmtDigits(selectedSalaryEduYear, 'bn')}`
+                              : val}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Payable Amount (৳) */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-payable-amount"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payable Amount (৳)', 'প্রদেয় পরিমাণ (৳)')}
+                    </label>
+                    <input
+                      id="eco-salary-payable-amount"
+                      type="number"
+                      min={0}
+                      max={10000000}
+                      step="1"
+                      inputMode="numeric"
+                      value={salaryPayableInput}
+                      onChange={(e) => handleSalaryPayableChange(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
+
+                  {/* Paid Amount (৳) */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-paid-amount"
+                      className="block text-xs font-bold text-emerald-800 mb-1"
+                    >
+                      {tx(language, 'Paid Amount (৳)', 'পরিশোধিত পরিমাণ (৳)')} *
+                    </label>
+                    <input
+                      id="eco-salary-paid-amount"
+                      type="number"
+                      required
+                      min={1}
+                      max={10000000}
+                      step="1"
+                      inputMode="numeric"
+                      value={salaryPaidInput}
+                      onChange={(e) => handleSalaryPaidChange(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-emerald-400 bg-emerald-50/30 text-sm font-extrabold tabular-nums text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Payment Date */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-pay-date"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payment Date', 'প্রদানের তারিখ')} *
+                    </label>
+                    <div className="relative">
+                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="eco-salary-pay-date"
+                        type="date"
+                        required
+                        value={salaryPayDate}
+                        onChange={(e) => setSalaryPayDate(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Payment Method */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-method"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
+                    </label>
+                    <select
+                      id="eco-salary-method"
+                      value={salaryPayMethod}
+                      onChange={(e) =>
+                        setSalaryPayMethod(e.target.value as SchoolExpenseRecord['paymentMethod'])
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    >
+                      {PAYMENT_METHODS.map((pm) => (
+                        <option key={pm} value={pm}>
+                          {pm}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Note / Remarks */}
+                  <div>
+                    <label
+                      htmlFor="eco-salary-note"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      {tx(language, 'Note / Remarks (Optional)', 'মন্তব্য / নোট (ঐচ্ছিক)')}
+                    </label>
+                    <input
+                      id="eco-salary-note"
+                      type="text"
+                      maxLength={300}
+                      value={salaryPayNote}
+                      onChange={(e) => setSalaryPayNote(e.target.value)}
+                      placeholder=""
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0B3B8C]"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Summary Row + Full-Width Stacked Primary Submit Button */}
+                <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 sm:p-3.5 grid grid-cols-3 gap-2 sm:gap-4 items-center">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {tx(language, 'Total Payable', 'মোট প্রদেয়')}
+                      </p>
+                      <p className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                        ৳{fmtDigits(effectiveSalarySummaryPayable.toLocaleString(), language)}
+                      </p>
+                    </div>
+                    <div className="border-l border-emerald-200 pl-2.5 sm:pl-4">
+                      <p className="text-[11px] font-bold text-emerald-700">
+                        {tx(language, 'Net Paid', 'পরিশোধিত')}
+                      </p>
+                      <p className="text-base sm:text-lg font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                        ৳{fmtDigits(parsedSalaryPaid.toLocaleString(), language)}
+                      </p>
+                    </div>
+                    <div className="border-l border-slate-200 pl-2.5 sm:pl-4">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {tx(language, 'Est. Remaining Due', 'সম্ভাব্য বাকি')}
+                      </p>
+                      <p className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                        ৳
+                        {fmtDigits(
+                          Math.max(
+                            0,
+                            selectedTeacherAccountSummary.dueAmount - parsedSalaryPaid
+                          ).toLocaleString(),
+                          language
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingSalaryPayment || parsedSalaryPaid <= 0}
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm sm:text-base shadow-sm transition-colors"
+                  >
+                    <CheckCircle2 className="w-5 h-5 shrink-0" />
+                    {savingSalaryPayment
+                      ? tx(language, 'Saving Payment...', 'সংরক্ষণ হচ্ছে...')
+                      : tx(
+                          language,
+                          'Confirm & Generate Salary Receipt',
+                          'নিশ্চিত করুন ও বেতন রসিদ তৈরি করুন'
+                        )}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-4 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-950">
+                    {tx(
+                      language,
+                      'Teacher Salary Payouts Restricted to Headteacher',
+                      'শিক্ষক বেতন প্রদান শুধুমাত্র প্রধান শিক্ষকের জন্য সংরক্ষিত'
+                    )}
+                  </p>
+                  <p className="text-xs text-amber-900/90">
+                    {tx(
+                      language,
+                      'Only the Headteacher can record teacher salary payments and issue official Salary Payment Receipts.',
+                      'শুধুমাত্র প্রধান শিক্ষক শিক্ষকদের বেতন প্রদান ও বেতন রসিদ তৈরি করতে পারবেন।'
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Prominent Newly Generated Salary Payment Receipt Card (Right Below Form) */}
+          {latestSalaryVoucher && latestSalaryVoucher.staffId === selectedSalaryTeacher.id && (
+            <section
+              ref={latestSalaryVoucherCardRef}
+              className="bg-emerald-50/70 rounded-2xl border-2 border-emerald-400 p-4 sm:p-5 shadow-sm space-y-3.5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-emerald-200">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <Receipt className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold uppercase tracking-wide text-emerald-800">
+                      {tx(language, 'Salary Payment Receipt', 'বেতন প্রদান রসিদ')} ·{' '}
+                      <span className="tabular-nums">{latestSalaryVoucher.voucherNo}</span>
+                    </p>
+                    <p className="text-sm font-extrabold text-[#0B3B8C] leading-tight">
+                      Council Collegiate School and College
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      Council Bazar, Ranishankail, Thakurgaon | ESTD-2024
+                    </p>
+                  </div>
+                </div>
+                <div className="text-left sm:text-right text-[11px] font-bold text-slate-600 tabular-nums">
+                  <p>
+                    School Code: {settings.schoolCode || '491957'} · EMIS Code:{' '}
+                    {settings.emisCode || '0070240143'}
+                  </p>
+                  <p className="text-slate-500 font-semibold">
+                    {tx(language, 'Date:', 'তারিখ:')}{' '}
+                    {formatDateDMY(latestSalaryVoucher.date, language)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Teacher', 'শিক্ষক')}
+                  </span>
+                  <span className="font-extrabold text-slate-900 block truncate">
+                    {latestSalaryVoucher.staffName}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block truncate">
+                    {latestSalaryVoucher.designation || tx(language, 'Teacher', 'শিক্ষক')}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Paid Amount', 'পরিশোধিত টাকা')}
+                  </span>
+                  <span className="text-base font-extrabold text-emerald-700 tabular-nums">
+                    ৳{fmtDigits(Math.round(latestSalaryVoucher.paidAmount).toLocaleString(), language)}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block">
+                    {latestSalaryVoucher.paymentMethod}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                  </span>
+                  <span
+                    className={`text-base font-extrabold tabular-nums ${
+                      latestSalaryVoucher.remainingDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    ৳
+                    {fmtDigits(
+                      Math.round(latestSalaryVoucher.remainingDue).toLocaleString(),
+                      language
+                    )}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block truncate">
+                    {latestSalaryVoucher.paymentType} · {latestSalaryVoucher.month}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    {tx(language, 'Authorized By', 'অনুমোদনকারী')}
+                  </span>
+                  <span className="font-extrabold text-slate-900 block truncate">
+                    {htDisplayName}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block">
+                    {tx(language, 'Headteacher', 'প্রধান শিক্ষক')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopySalaryVoucher(
+                      latestSalaryVoucher,
+                      `inline-${latestSalaryVoucher.voucherNo}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors"
+                >
+                  {copiedVoucherKey === `inline-${latestSalaryVoucher.voucherNo}` ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  {copiedVoucherKey === `inline-${latestSalaryVoucher.voucherNo}`
+                    ? tx(language, 'Copied!', 'কপি হয়েছে!')
+                    : tx(language, 'Copy Receipt', 'রসিদ কপি করুন')}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    downloadingVoucherId ===
+                    (latestSalaryVoucher.voucherId || latestSalaryVoucher.voucherNo)
+                  }
+                  onClick={() =>
+                    void handleDownloadSalaryVoucherPdf(
+                      latestSalaryVoucher,
+                      latestSalaryVoucher.voucherId || latestSalaryVoucher.voucherNo
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  {downloadingVoucherId ===
+                  (latestSalaryVoucher.voucherId || latestSalaryVoucher.voucherNo)
+                    ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                    : tx(language, 'Download Receipt (PDF)', 'রসিদ ডাউনলোড (PDF)')}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Itemized Teacher Salary Payment History (With Copy Receipt & Download Receipt PDF) */}
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {tx(language, 'Salary Payment History', 'বেতন প্রদানের ইতিহাস')} (
+                {fmtDigits(selectedTeacherPayments.length, language)})
+              </h3>
+              {!isStrictAdmin && (
+                <span className="text-xs font-semibold text-amber-700">
+                  {tx(language, 'Delete requires Admin Approval', 'ডিলিটে অ্যাডমিন অনুমোদন আবশ্যক')}
+                </span>
+              )}
+            </div>
+
+            {selectedTeacherPayments.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                {tx(
+                  language,
+                  'No salary payments recorded for this teacher yet.',
+                  'এই শিক্ষকের কোনো বেতন প্রদান এখনো সংরক্ষিত হয়নি।'
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {selectedTeacherPayments.map((row, idx) => {
+                  const isPendingDelete = pendingExpenseDeleteIds.has(row.id);
+                  const seqNum = selectedTeacherPayments.length - idx;
+                  const rowVoucher = buildVoucherFromPaymentRow(row, seqNum);
+                  return (
+                    <div
+                      key={row.id}
+                      className="px-3.5 py-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-bold text-slate-900 truncate">{row.title}</p>
+                          {rowVoucher && (
+                            <span className="text-[11px] font-bold text-[#0B3B8C] tabular-nums">
+                              · {rowVoucher.voucherNo}
+                            </span>
+                          )}
+                          {isPendingDelete && (
+                            <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                              · <Clock className="w-3 h-3" />
+                              {tx(language, 'Delete Pending Admin', 'ডিলিট অনুমোদন অপেক্ষমাণ')}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {formatDateDMY(row.expenseDate, language)} · {row.paymentMethod}
+                          {row.periodMonth ? ` · ${row.periodMonth}` : ''} ·{' '}
+                          {tx(language, 'By', 'সংরক্ষণকারী')}: {row.recordedByName}
+                        </p>
+                        {row.notes && (
+                          <p className="text-xs text-slate-600 line-clamp-2">{row.notes}</p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <span className="text-base font-extrabold text-emerald-700 tabular-nums mr-1">
+                          ৳{fmtDigits(Math.round(row.amount).toLocaleString(), language)}
+                        </span>
+
+                        {rowVoucher && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySalaryVoucher(rowVoucher, row.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] transition-colors"
+                            >
+                              {copiedVoucherKey === row.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {copiedVoucherKey === row.id
+                                ? tx(language, 'Copied!', 'কপি হয়েছে!')
+                                : tx(language, 'Copy Receipt', 'রসিদ কপি')}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={downloadingVoucherId === row.id}
+                              onClick={() => void handleDownloadSalaryVoucherPdf(rowVoucher, row.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-[11px] transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {downloadingVoucherId === row.id
+                                ? tx(language, 'PDF...', 'PDF...')
+                                : tx(language, 'Download Receipt (PDF)', 'রসিদ PDF')}
+                            </button>
+                          </>
+                        )}
+
+                        {canRequestDelete && row.source === 'economic' && !isPendingDelete && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingExpenseDeleteConfirm({
+                                id: row.id,
+                                title: row.title,
+                                category: row.category,
+                                amount: row.amount,
+                                expenseDate: row.expenseDate,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {tx(language, 'Delete', 'ডিলিট')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* =====================================================================
+          4C. LEFT / DUE ARCHIVE DEDICATED FULL-SCREEN PAGE (← Back)
          ===================================================================== */}
       {selectedCategory === 'left_due_archive' && (
         <div className="no-print space-y-4">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToEconomicHome}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {tx(language, 'Back', 'পিছনে')}
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                  {tx(language, 'Left / Due Archive', 'স্কুল ত্যাগ / বকেয়া আর্কাইভ')}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {tx(language, 'Economic Account', 'অর্থনৈতিক হিসাব')}
+                </p>
+              </div>
+            </div>
+          </header>
+
           {/* Archive Executive Summary Bar */}
           <section className="bg-white rounded-2xl border border-rose-200 p-4 sm:p-5 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3991,7 +6377,7 @@ export const EconomicAccountPage: React.FC = () => {
               {!canCollectStudentFee && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold shrink-0 self-start">
                   <Lock className="w-3.5 h-3.5" />
-                  {tx(language, 'Fee Collection: Headteacher Only', 'ফি আদায়: শুধুমাত্র প্রধান শিক্ষক')}
+                  {tx(language, 'Fee Collection: Admin & Headteacher Only', 'ফি আদায়: অ্যাডমিন ও প্রধান শিক্ষক')}
                 </span>
               )}
             </div>
@@ -4025,30 +6411,35 @@ export const EconomicAccountPage: React.FC = () => {
             </div>
 
             {/* Search Bar (Name or Phone Number) + Filter Toggle */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={leftArchiveSearch}
-                  onChange={(e) => setLeftArchiveSearch(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'Search returning student by Name, Father Name, or Phone Number...',
-                    'ফিরে আসা শিক্ষার্থীর নাম, পিতার নাম বা মোবাইল নম্বর দিয়ে খুঁজুন...'
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 pt-1">
+              <div className="flex-1">
+                <label
+                  htmlFor="eco-left-archive-search"
+                  className="block text-[11px] font-bold text-slate-600 mb-1"
+                >
+                  {tx(language, 'Search Returning Student', 'ফিরে আসা শিক্ষার্থী খুঁজুন')}
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="eco-left-archive-search"
+                    type="text"
+                    value={leftArchiveSearch}
+                    onChange={(e) => setLeftArchiveSearch(e.target.value)}
+                    placeholder=""
+                    className="w-full h-10 pl-9 pr-9 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-900 focus:outline-none focus:border-rose-500"
+                  />
+                  {leftArchiveSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLeftArchiveSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                  className="w-full h-10 pl-9 pr-9 rounded-xl border border-[#CED0D4] bg-white text-sm text-slate-900 focus:outline-none focus:border-rose-500"
-                />
-                {leftArchiveSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setLeftArchiveSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700"
-                    aria-label="Clear search"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                </div>
               </div>
 
               <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 shrink-0">
@@ -4345,11 +6736,7 @@ export const EconomicAccountPage: React.FC = () => {
                               type="text"
                               value={leftDuePayNote}
                               onChange={(e) => setLeftDuePayNote(e.target.value)}
-                              placeholder={tx(
-                                language,
-                                'Old Due Recovery (Left School)',
-                                'বকেয়া পরিশোধ (স্কুল ত্যাগ)'
-                              )}
+                              placeholder=""
                               className="w-full h-10 px-3 rounded-xl bg-white border border-emerald-300 text-xs text-slate-900"
                             />
                           </div>
@@ -4403,7 +6790,7 @@ export const EconomicAccountPage: React.FC = () => {
       )}
 
       {/* =====================================================================
-          5. MONEY RECEIPT (RECEIVED COPY) MODAL (PRINTABLE & DOWNLOADABLE)
+          5. MONEY RECEIPT (OFFICE COPY & STUDENT COPY) MODAL (COPY, PDF & PRINT)
          ===================================================================== */}
       {activeReceipt && (
         <div
@@ -4417,7 +6804,11 @@ export const EconomicAccountPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-amber-300" />
                 <h3 className="text-sm sm:text-base font-extrabold">
-                  {tx(language, 'Money Receipt (Received Copy)', 'মানি রসিদ (রিসিভড কপি)')}
+                  {tx(
+                    language,
+                    'Money Receipt (Office Copy & Student Copy)',
+                    'মানি রসিদ (অফিস কপি ও শিক্ষার্থী কপি)'
+                  )}
                 </h3>
               </div>
               <button
@@ -4430,297 +6821,382 @@ export const EconomicAccountPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Download / Print Controls */}
+            {/* Copy Receipt / Download PDF / Print Controls */}
             <div className="no-print flex flex-wrap items-center gap-2 px-4 py-3 bg-slate-50 border-b border-slate-200">
               <button
                 type="button"
-                disabled={generatingReceiptImg}
-                onClick={() => void handleDownloadReceiptPdf()}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-bold text-xs sm:text-sm"
+                onClick={() => void handleCopyReceiptData(activeReceipt, 'modal-active')}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B3B8C] hover:bg-[#092F70] text-white font-bold text-xs sm:text-sm whitespace-nowrap"
               >
-                <Download className="w-4 h-4" />
-                {tx(language, 'Download / Save Receipt (PDF)', 'রসিদ ডাউনলোড (PDF)')}
+                {copiedReceiptKey === 'modal-active' ? (
+                  <Check className="w-4 h-4 text-emerald-300" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                {copiedReceiptKey === 'modal-active'
+                  ? tx(language, 'Copied!', 'কপি হয়েছে!')
+                  : tx(language, 'Copy Receipt', 'রসিদ কপি করুন')}
               </button>
 
               <button
                 type="button"
-                disabled={generatingReceiptImg || !receiptPngUrl}
-                onClick={() => void handleDownloadReceiptPng()}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-bold text-xs sm:text-sm"
+                disabled={Boolean(downloadingReceiptId)}
+                onClick={() => void handleDownloadReceiptPdf()}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-bold text-xs sm:text-sm whitespace-nowrap"
               >
                 <Download className="w-4 h-4" />
-                {tx(language, 'Save Image', 'ছবি সেভ')}
+                {downloadingReceiptId
+                  ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                  : tx(language, 'Download Receipt (PDF)', 'রসিদ ডাউনলোড (PDF)')}
               </button>
 
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs sm:text-sm"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs sm:text-sm whitespace-nowrap"
               >
                 <Printer className="w-4 h-4" />
                 {tx(language, 'Print', 'প্রিন্ট')}
               </button>
             </div>
 
-            {/* Printable Institutional Money Receipt Sheet */}
-            <div className="p-4 sm:p-6 bg-white">
-              <div className="border-2 border-[#0B3B8C] rounded-xl p-4 sm:p-5 space-y-4">
-                {/* School Codes Row */}
-                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>School Code: {settings.schoolCode || '491957'}</span>
-                  <span>EMIS Code: {settings.emisCode || '0070240143'}</span>
-                </div>
-
-                {/* School Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b-2 border-[#0B3B8C]">
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={schoolLogoUrl}
-                      alt="School Logo"
-                      className="w-12 h-12 rounded-full object-cover border-2 border-amber-500 shrink-0"
-                    />
-                    <div>
-                      <h4 className="text-base sm:text-lg font-extrabold text-[#0B3B8C] leading-tight">
-                        Council Collegiate School and College
-                      </h4>
-                      <p className="text-xs text-slate-600 font-medium">
-                        Council Bazar, Ranishankail, Thakurgaon | ESTD-2024
-                      </p>
+            {/* Printable Dual-Copy Money Receipt Sheet (OFFICE COPY + Cut Line + STUDENT / GUARDIAN COPY) */}
+            <div className="p-4 sm:p-5 bg-white space-y-4 max-h-[76vh] overflow-y-auto">
+              {(
+                [
+                  { label: 'OFFICE COPY', badgeCls: 'bg-[#0B3B8C]' },
+                  { label: 'STUDENT / GUARDIAN COPY', badgeCls: 'bg-emerald-700' },
+                ] as const
+              ).map((copySpec, copyIdx) => (
+                <React.Fragment key={copySpec.label}>
+                  {copyIdx === 1 && (
+                    <div className="flex items-center gap-2 py-1">
+                      <div className="flex-1 border-t-2 border-dashed border-slate-400" />
+                      <span className="text-[10px] font-extrabold text-slate-500 tracking-wider whitespace-nowrap">
+                        ✂ CUT HERE — OFFICE COPY / STUDENT COPY ✂
+                      </span>
+                      <div className="flex-1 border-t-2 border-dashed border-slate-400" />
                     </div>
-                  </div>
-                  <div className="sm:text-right">
-                    <span className="inline-block px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-extrabold tracking-wide">
-                      MONEY RECEIPT (RECEIVED COPY)
-                    </span>
-                    <p className="text-xs font-bold text-slate-800 mt-1">
-                      Receipt No: {fmtDigits(activeReceipt.receiptNo, language)}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      Date: {formatDateDMY(activeReceipt.date, language)}
-                    </p>
-                  </div>
-                </div>
+                  )}
+                  <div className="border-2 border-[#0B3B8C] rounded-xl p-3.5 sm:p-4 space-y-3 bg-white">
+                    {/* School Codes & Copy Label */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                      <span>School Code: {settings.schoolCode || '491957'}</span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded text-[10px] font-extrabold text-white tracking-wider ${copySpec.badgeCls}`}
+                      >
+                        {copySpec.label}
+                      </span>
+                      <span>EMIS Code: {settings.emisCode || '0070240143'}</span>
+                    </div>
 
-                {/* Student Info */}
-                <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs">
-                  <div>
-                    <span className="text-slate-500 font-semibold block">
-                      {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
-                    </span>
-                    <span className="text-sm font-extrabold text-slate-900">
-                      {activeReceipt.studentName}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 font-semibold block">
-                      {tx(language, 'Class & Roll', 'শ্রেণি ও রোল')}
-                    </span>
-                    <span className="text-sm font-bold text-slate-900">
-                      {localizeClassName(activeReceipt.className, language)} · Roll{' '}
-                      {activeReceipt.rollNumber ? fmtDigits(activeReceipt.rollNumber, language) : '—'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 font-semibold block">
-                      {tx(language, 'Session / Year', 'সেশন / শিক্ষাবর্ষ')}
-                    </span>
-                    <span className="font-bold text-slate-800">
-                      {fmtDigits(activeReceipt.session, language)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 font-semibold block">
-                      {tx(language, 'Payment Method', 'পেমেন্ট মাধ্যম')}
-                    </span>
-                    <span className="font-bold text-emerald-700">
-                      {activeReceipt.paymentMethod}
-                    </span>
-                  </div>
-                </div>
+                    {/* School Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b-2 border-[#0B3B8C]">
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={schoolLogoUrl}
+                          alt="School Logo"
+                          className="w-11 h-11 rounded-full object-cover border-2 border-amber-500 shrink-0"
+                        />
+                        <div>
+                          <h4 className="text-sm sm:text-base font-extrabold text-[#0B3B8C] leading-tight">
+                            Council Collegiate School and College
+                          </h4>
+                          <p className="text-[11px] text-slate-600 font-medium">
+                            Council Bazar, Ranishankail, Thakurgaon | ESTD-2024
+                          </p>
+                        </div>
+                      </div>
+                      <div className="sm:text-right">
+                        <p className="text-[11px] font-extrabold text-emerald-700 tracking-wide">
+                          MONEY RECEIPT
+                        </p>
+                        <p className="text-xs font-extrabold text-slate-900 tabular-nums">
+                          No: {fmtDigits(activeReceipt.receiptNo, language)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          Date: {formatDateDMY(activeReceipt.date, language)}
+                        </p>
+                      </div>
+                    </div>
 
-                {/* Itemized Fee Table */}
-                <div className="overflow-hidden rounded-xl border border-slate-200">
-                  <table className="w-full text-xs">
-                    <thead className="bg-[#0B3B8C] text-white">
-                      <tr>
-                        <th className="py-2 px-3 text-left font-bold">SL</th>
-                        <th className="py-2 px-3 text-left font-bold">
-                          {tx(language, 'Fee Description', 'ফির বিবরণ')}
-                        </th>
-                        <th className="py-2 px-3 text-left font-bold">
-                          {tx(language, 'Period', 'সময়কাল')}
-                        </th>
-                        <th className="py-2 px-3 text-right font-bold">
-                          {tx(language, 'Amount (৳)', 'পরিমাণ (৳)')}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {activeReceipt.items.map((item, idx) => (
-                        <tr key={`${item.label}-${idx}`} className="bg-white">
-                          <td className="py-2 px-3 font-semibold text-slate-500">
-                            {String(idx + 1).padStart(2, '0')}
-                          </td>
-                          <td className="py-2 px-3 font-bold text-slate-900">{item.label}</td>
-                          <td className="py-2 px-3 text-slate-600">
-                            {item.month || activeReceipt.session}
-                          </td>
-                          <td className="py-2 px-3 text-right font-extrabold text-emerald-700">
-                            ৳{fmtDigits(Math.round(item.amount).toLocaleString(), language)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-emerald-50 border-t-2 border-emerald-500">
-                        <td colSpan={3} className="py-2.5 px-3 font-extrabold text-emerald-900">
-                          {tx(language, 'TOTAL PAID (THIS RECEIPT)', 'মোট পরিশোধিত')}
-                        </td>
-                        <td className="py-2.5 px-3 text-right text-base font-extrabold text-emerald-700">
-                          ৳{fmtDigits(Math.round(activeReceipt.totalPaid).toLocaleString(), language)}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
+                    {/* Student Info */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-semibold block">
+                          {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
+                        </span>
+                        <span className="font-extrabold text-slate-900">
+                          {activeReceipt.studentName}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-semibold block">
+                          {tx(language, 'Class & Roll', 'শ্রেণি ও রোল')}
+                        </span>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {localizeClassName(activeReceipt.className, language)} · Roll{' '}
+                          {activeReceipt.rollNumber
+                            ? fmtDigits(activeReceipt.rollNumber, language)
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-semibold block">
+                          {tx(language, 'Session', 'সেশন')}
+                        </span>
+                        <span className="font-bold text-slate-800 tabular-nums">
+                          {fmtDigits(activeReceipt.session, language)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-semibold block">
+                          {tx(language, 'Method', 'মাধ্যম')}
+                        </span>
+                        <span className="font-bold text-emerald-700">
+                          {activeReceipt.paymentMethod}
+                        </span>
+                      </div>
+                    </div>
 
-                {/* Prominent 4-Item Yearly Fee Summary Box */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                  <div className="rounded-lg bg-slate-50 border border-slate-300 p-2.5">
-                    <span className="text-slate-600 font-semibold block text-[11px]">
-                      {tx(language, 'Total Yearly Fee', 'মোট বাৎসরিক ফি')}
-                    </span>
-                    <span className="text-sm font-extrabold text-slate-900 mt-0.5 block">
-                      ৳{fmtDigits(Math.round(activeReceipt.totalPayable).toLocaleString(), language)}
-                    </span>
-                  </div>
-                  <div className="rounded-lg bg-emerald-50 border border-emerald-300 p-2.5">
-                    <span className="text-emerald-800 font-semibold block text-[11px]">
-                      {tx(language, 'Current Paid (এখন জমা)', 'এখন জমা (Current Paid)')}
-                    </span>
-                    <span className="text-sm font-extrabold text-emerald-700 mt-0.5 block">
-                      ৳{fmtDigits(Math.round(activeReceipt.totalPaid).toLocaleString(), language)}
-                    </span>
-                  </div>
-                  <div className="rounded-lg bg-blue-50 border border-blue-300 p-2.5">
-                    <span className="text-[#0B3B8C] font-semibold block text-[11px]">
-                      {tx(language, 'Total Paid (মোট জমা)', 'মোট জমা (Total Paid)')}
-                    </span>
-                    <span className="text-sm font-extrabold text-[#0B3B8C] mt-0.5 block">
-                      ৳
-                      {fmtDigits(
-                        Math.round(activeReceipt.cumulativeTotalPaid).toLocaleString(),
-                        language
-                      )}
-                    </span>
-                  </div>
-                  <div
-                    className={`rounded-lg border p-2.5 ${
-                      activeReceipt.remainingDue > 0
-                        ? 'bg-rose-50 border-rose-300'
-                        : 'bg-emerald-50 border-emerald-300'
-                    }`}
-                  >
-                    <span
-                      className={`font-semibold block text-[11px] ${
-                        activeReceipt.remainingDue > 0 ? 'text-rose-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {tx(language, 'Remaining Due (বাকি)', 'অবশিষ্ট বাকি (Remaining Due)')}
-                    </span>
-                    <span
-                      className={`text-sm font-extrabold mt-0.5 block ${
-                        activeReceipt.remainingDue > 0 ? 'text-rose-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      ৳{fmtDigits(Math.round(activeReceipt.remainingDue).toLocaleString(), language)}
-                    </span>
-                  </div>
-                </div>
+                    {/* Itemized Fee Table */}
+                    <div className="overflow-hidden rounded-lg border border-slate-200">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#0B3B8C] text-white">
+                          <tr>
+                            <th className="py-1.5 px-2.5 text-left font-bold">SL</th>
+                            <th className="py-1.5 px-2.5 text-left font-bold">
+                              {tx(language, 'Fee Type', 'ফির ধরন')}
+                            </th>
+                            <th className="py-1.5 px-2.5 text-left font-bold">
+                              {tx(language, 'Month / Session', 'মাস / সেশন')}
+                            </th>
+                            <th className="py-1.5 px-2.5 text-right font-bold">
+                              {tx(language, 'Amount (৳)', 'পরিমাণ (৳)')}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {activeReceipt.items.map((item, idx) => (
+                            <tr key={`${item.label}-${idx}`} className="bg-white">
+                              <td className="py-1.5 px-2.5 font-semibold text-slate-500 tabular-nums">
+                                {String(idx + 1).padStart(2, '0')}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-bold text-slate-900">
+                                {item.label}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-slate-600">
+                                {item.month || activeReceipt.session}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-right font-extrabold text-emerald-700 tabular-nums">
+                                ৳{fmtDigits(Math.round(item.amount).toLocaleString(), language)}
+                              </td>
+                            </tr>
+                          ))}
+                          {Number(activeReceipt.discountApplied) > 0 && (
+                            <tr className="bg-amber-50/70">
+                              <td
+                                colSpan={3}
+                                className="py-1.5 px-2.5 font-bold text-amber-900"
+                              >
+                                {tx(language, 'Discount / Waiver', 'ছাড় / মওকুফ')}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-right font-extrabold text-amber-800 tabular-nums">
+                                −৳
+                                {fmtDigits(
+                                  Math.round(Number(activeReceipt.discountApplied)).toLocaleString(),
+                                  language
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                        <tfoot>
+                          <tr className="bg-emerald-50 border-t-2 border-emerald-500">
+                            <td colSpan={3} className="py-2 px-2.5 font-extrabold text-emerald-900">
+                              {tx(language, 'TOTAL PAID (THIS RECEIPT)', 'মোট পরিশোধিত')}
+                            </td>
+                            <td className="py-2 px-2.5 text-right text-sm font-extrabold text-emerald-700 tabular-nums">
+                              ৳
+                              {fmtDigits(
+                                Math.round(activeReceipt.totalPaid).toLocaleString(),
+                                language
+                              )}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
 
-                {/* Balance Status (2026 Manual Due Only / 2027+ Up to December) */}
-                {activeReceipt.balanceStatus && (
-                  <div
-                    className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
-                      activeReceipt.balanceStatus === 'due'
-                        ? 'bg-rose-50 border-rose-300 text-rose-800'
-                        : activeReceipt.balanceStatus === 'advance'
-                          ? 'bg-blue-50 border-blue-300 text-blue-800'
-                          : activeReceipt.balanceStatus === 'no_due_added'
-                            ? 'bg-slate-100 border-slate-300 text-slate-700'
-                            : activeReceipt.balanceStatus === 'not_set'
-                              ? 'bg-amber-50 border-amber-300 text-amber-900'
-                              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                    }`}
-                  >
-                    <span>
-                      {activeReceipt.elapsedMonths === 0
-                        ? tx(language, 'Balance Status (Manual Due)', 'হিসাব অবস্থা (যোগকৃত বকেয়া)')
-                        : tx(language, 'Balance Status (Up to December)', 'হিসাব অবস্থা (ডিসেম্বর পর্যন্ত)')}
-                      {activeReceipt.elapsedMonths && activeReceipt.elapsedMonths > 0
-                        ? ` (${fmtDigits(activeReceipt.elapsedMonths, language)} ${tx(language, 'mo', 'মাস')})`
-                        : ''}
-                      :
-                    </span>
-                    <span className="font-extrabold">
-                      {activeReceipt.balanceStatus === 'due'
-                        ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
-                            Math.round(activeReceipt.accruedDueAmount || 0).toLocaleString(),
+                    {/* 4-Box Summary Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                        <span className="text-slate-600 font-semibold block text-[10px]">
+                          {tx(language, 'Total Payable', 'মোট প্রদেয়')}
+                        </span>
+                        <span className="text-xs sm:text-sm font-extrabold text-slate-900 tabular-nums">
+                          ৳
+                          {fmtDigits(
+                            Math.round(activeReceipt.totalPayable).toLocaleString(),
                             language
-                          )}`
-                        : activeReceipt.balanceStatus === 'advance'
-                          ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                              Math.round(activeReceipt.advanceAmount || 0).toLocaleString(),
-                              language
-                            )}`
-                          : activeReceipt.balanceStatus === 'no_due_added'
-                            ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
-                            : activeReceipt.balanceStatus === 'not_set'
-                              ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                              : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
-                    </span>
-                  </div>
-                )}
-
-                {activeReceipt.notes && (
-                  <p className="text-xs text-slate-600">
-                    <span className="font-bold">{tx(language, 'Note:', 'মন্তব্য:')}</span>{' '}
-                    {activeReceipt.notes}
-                  </p>
-                )}
-
-                {/* Signatures Footer */}
-                <div className="grid grid-cols-2 gap-6 pt-8 text-center text-xs">
-                  <div>
-                    <p className="font-bold text-slate-800 mb-1">
-                      {activeReceipt.collectedByName}
-                    </p>
-                    <div className="border-t border-slate-400 pt-1 text-slate-600 font-semibold">
-                      {tx(language, 'Collected By / Accounts', 'সংগ্রহকারী / হিসাবরক্ষক')}
+                          )}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2">
+                        <span className="text-emerald-800 font-semibold block text-[10px]">
+                          {tx(language, 'Paid Now', 'এখন জমা')}
+                        </span>
+                        <span className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums">
+                          ৳
+                          {fmtDigits(
+                            Math.round(activeReceipt.totalPaid).toLocaleString(),
+                            language
+                          )}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-blue-50 border border-blue-200 p-2">
+                        <span className="text-[#0B3B8C] font-semibold block text-[10px]">
+                          {tx(language, 'Total Paid', 'মোট জমা')}
+                        </span>
+                        <span className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] tabular-nums">
+                          ৳
+                          {fmtDigits(
+                            Math.round(activeReceipt.cumulativeTotalPaid).toLocaleString(),
+                            language
+                          )}
+                        </span>
+                      </div>
+                      <div
+                        className={`rounded-lg border p-2 ${
+                          (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
+                            ? 'bg-rose-50 border-rose-200'
+                            : 'bg-emerald-50 border-emerald-200'
+                        }`}
+                      >
+                        <span
+                          className={`font-semibold block text-[10px] ${
+                            (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {tx(language, 'Remaining Due', 'অবশিষ্ট বাকি')}
+                        </span>
+                        <span
+                          className={`text-xs sm:text-sm font-extrabold tabular-nums ${
+                            (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          ৳
+                          {fmtDigits(
+                            Math.round(
+                              activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue
+                            ).toLocaleString(),
+                            language
+                          )}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    {settings.headteacherSignature ? (
-                      <img
-                        src={settings.headteacherSignature}
-                        alt="Headteacher Signature"
-                        className="h-9 mx-auto object-contain mb-1"
-                      />
-                    ) : (
-                      <p className="font-serif italic text-sm text-[#0B3B8C] mb-1">
-                        {htDisplayName}
+
+                    {activeReceipt.notes && (
+                      <p className="text-xs text-slate-600">
+                        <span className="font-bold">{tx(language, 'Note:', 'মন্তব্য:')}</span>{' '}
+                        {activeReceipt.notes}
                       </p>
                     )}
-                    <div className="border-t border-slate-800 pt-1 text-slate-800 font-bold">
-                      {tx(language, 'Headteacher', 'প্রধান শিক্ষক')}, {htDisplayName}
+
+                    {/* Signatures Footer */}
+                    <div className="grid grid-cols-2 gap-6 pt-5 text-center text-xs">
+                      <div>
+                        <p className="font-bold text-slate-800 mb-1">
+                          {activeReceipt.collectedByName || htDisplayName}
+                        </p>
+                        <div className="border-t border-slate-400 pt-1 text-slate-600 font-bold">
+                          {tx(language, 'Received By', 'গ্রহণকারী')}
+                        </div>
+                      </div>
+                      <div>
+                        {settings.headteacherSignature ? (
+                          <img
+                            src={settings.headteacherSignature}
+                            alt="Headteacher Signature"
+                            className="h-8 mx-auto object-contain mb-1"
+                          />
+                        ) : (
+                          <p className="font-serif italic text-sm text-[#0B3B8C] mb-1">
+                            {htDisplayName}
+                          </p>
+                        )}
+                        <div className="border-t border-slate-800 pt-1 text-slate-800 font-bold">
+                          {tx(language, 'Headteacher:', 'প্রধান শিক্ষক:')} {htDisplayName}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
+                </React.Fragment>
+              ))}
             </div>
           </div>
         </div>
       )}
+
+      {/* Confirm Fee Collection Modal (Before Saving) */}
+      <ConfirmModal
+        open={Boolean(pendingCollectFeeConfirm)}
+        destructive={false}
+        busy={savingFee}
+        title={tx(language, 'Confirm Fee Collection', 'ফি আদায় নিশ্চিত করুন')}
+        message={
+          pendingCollectFeeConfirm
+            ? tx(
+                language,
+                `Confirm fee collection of ৳${pendingCollectFeeConfirm.collectedAmount.toLocaleString()} for ${pendingCollectFeeConfirm.student.fullName}?\n\nFee Type: ${pendingCollectFeeConfirm.feeType} (${pendingCollectFeeConfirm.month})\nPayment Method: ${pendingCollectFeeConfirm.paymentMethod}${
+                  pendingCollectFeeConfirm.discountApplied > 0
+                    ? `\nDiscount / Waiver: ৳${pendingCollectFeeConfirm.discountApplied.toLocaleString()}`
+                    : ''
+                }`,
+                `${pendingCollectFeeConfirm.student.fullName}-এর জন্য ৳${fmtDigits(pendingCollectFeeConfirm.collectedAmount.toLocaleString(), 'bn')} ফি আদায় নিশ্চিত করবেন?\n\nফির ধরন: ${pendingCollectFeeConfirm.feeType} (${pendingCollectFeeConfirm.month})\nপেমেন্ট মাধ্যম: ${pendingCollectFeeConfirm.paymentMethod}${
+                  pendingCollectFeeConfirm.discountApplied > 0
+                    ? `\nছাড় / মওকুফ: ৳${fmtDigits(pendingCollectFeeConfirm.discountApplied.toLocaleString(), 'bn')}`
+                    : ''
+                }`
+              )
+            : ''
+        }
+        confirmLabel={tx(language, 'Confirm & Issue Receipt', 'নিশ্চিত করুন ও রসিদ তৈরি করুন')}
+        onConfirm={() => void handleConfirmSaveFeeCollection()}
+        onCancel={() => {
+          if (!savingFee) setPendingCollectFeeConfirm(null);
+        }}
+      />
+
+      {/* Confirm Teacher Salary Payment Modal (Before Saving) */}
+      <ConfirmModal
+        open={Boolean(pendingSalaryPayConfirm)}
+        destructive={false}
+        busy={savingSalaryPayment}
+        title={tx(language, 'Confirm Salary Payment', 'বেতন প্রদান নিশ্চিত করুন')}
+        message={
+          pendingSalaryPayConfirm
+            ? tx(
+                language,
+                `Confirm salary payment of ৳${pendingSalaryPayConfirm.paidAmount.toLocaleString()} to ${pendingSalaryPayConfirm.teacher.fullName}?\n\nPayment Type: ${pendingSalaryPayConfirm.paymentType} (${pendingSalaryPayConfirm.month})\nPayment Date: ${formatDateDMY(pendingSalaryPayConfirm.paymentDate, 'en')}\nPayment Method: ${pendingSalaryPayConfirm.paymentMethod}`,
+                `${pendingSalaryPayConfirm.teacher.fullName}-কে ৳${fmtDigits(pendingSalaryPayConfirm.paidAmount.toLocaleString(), 'bn')} বেতন প্রদান নিশ্চিত করবেন?\n\nপেমেন্টের ধরন: ${pendingSalaryPayConfirm.paymentType} (${pendingSalaryPayConfirm.month})\nপ্রদানের তারিখ: ${formatDateDMY(pendingSalaryPayConfirm.paymentDate, 'bn')}\nপেমেন্ট মাধ্যম: ${pendingSalaryPayConfirm.paymentMethod}`
+              )
+            : ''
+        }
+        confirmLabel={tx(
+          language,
+          'Confirm & Generate Salary Receipt',
+          'নিশ্চিত করুন ও বেতন রসিদ তৈরি করুন'
+        )}
+        onConfirm={() => void handleConfirmSaveSalaryPayment()}
+        onCancel={() => {
+          if (!savingSalaryPayment) setPendingSalaryPayConfirm(null);
+        }}
+      />
 
       {/* Edit Money Receipt Modal */}
       {editingReceipt && (

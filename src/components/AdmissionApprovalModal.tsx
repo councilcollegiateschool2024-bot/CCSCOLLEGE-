@@ -533,7 +533,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                     setSection(next);
                     if (error) setError('');
                   }}
-                  placeholder={tx(language, 'e.g. A, B', 'যেমন: A, B')}
+                  placeholder=""
                   className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:border-[#1877F2] focus:bg-white text-sm font-bold text-[#050505] focus:outline-none"
                 />
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
@@ -604,7 +604,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   setRollNumber(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder={tx(language, 'e.g. 1, 2, 101', 'যেমন: ১, ২, ১০১')}
+                placeholder=""
                 className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold font-mono-num focus:outline-none ${
                   duplicateStudent
                     ? 'border-2 border-rose-500 bg-rose-50 text-rose-900'
@@ -654,7 +654,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                     }
                     if (error) setError('');
                   }}
-                  placeholder="0"
+                  placeholder=""
                   className="w-full h-10 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
                 />
               </div>
@@ -673,7 +673,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                     setAdmissionFeeDiscount(e.target.value);
                     if (error) setError('');
                   }}
-                  placeholder="0"
+                  placeholder=""
                   className="w-full h-10 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
                 />
               </div>
@@ -689,11 +689,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   type="text"
                   value={discountNote}
                   onChange={(e) => setDiscountNote(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'e.g. Sibling waiver, Merit scholarship, Headteacher grant',
-                    'যেমন: ভাই-বোন ছাড়, মেধাবৃত্তি, প্রধান শিক্ষকের বিশেষ ছাড়'
-                  )}
+                  placeholder=""
                   className="w-full h-9 px-3 rounded-xl bg-white border border-emerald-200 focus:border-emerald-500 text-xs font-semibold text-slate-900 focus:outline-none"
                 />
               </div>
@@ -756,7 +752,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                       setAdmissionFeePaidAmount(e.target.value);
                       if (error) setError('');
                     }}
-                    placeholder={tx(language, 'Enter received amount', 'জমাকৃত টাকার পরিমাণ লিখুন')}
+                    placeholder=""
                     className="w-full h-10 px-3 rounded-xl bg-white border-2 border-amber-400 focus:border-amber-500 text-sm font-bold font-mono-num text-slate-900 focus:outline-none"
                   />
                 ) : (
@@ -837,11 +833,7 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                   setOverrideReason(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder={tx(
-                  language,
-                  'Example: Guardian verified spelling in person and will submit corrected copy...',
-                  'উদাহরণ: অভিভাবক সরাসরি এসে তথ্য নিশ্চিত করেছেন...'
-                )}
+                placeholder=""
                 className="w-full rounded-xl border-2 border-rose-200 focus:border-rose-500 focus:outline-none px-3 py-2 text-xs text-slate-900 bg-white"
               />
             </div>

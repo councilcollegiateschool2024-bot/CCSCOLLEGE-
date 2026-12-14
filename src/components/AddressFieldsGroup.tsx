@@ -151,7 +151,7 @@ const SingleAddressSelector: React.FC<AddressBlockProps> = ({
             value={addr.postOffice}
             disabled={disabled}
             onChange={(e) => onChange({ ...addr, postOffice: e.target.value })}
-            placeholder={tx(lang, 'Enter Post Office name', 'ডাকঘরের নাম লিখুন')}
+            placeholder=""
             maxLength={100}
             className={inputClass}
           />
@@ -167,11 +167,7 @@ const SingleAddressSelector: React.FC<AddressBlockProps> = ({
             value={addr.village}
             disabled={disabled}
             onChange={(e) => onChange({ ...addr, village: e.target.value })}
-            placeholder={tx(
-              lang,
-              'Enter Village, House, or Area name',
-              'গ্রাম, মহল্লা বা বাড়ির ঠিকানা লিখুন'
-            )}
+            placeholder=""
             maxLength={160}
             className={inputClass}
           />

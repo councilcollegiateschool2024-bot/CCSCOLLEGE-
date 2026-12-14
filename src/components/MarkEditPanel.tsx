@@ -997,7 +997,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                       setWrittenInput(e.target.value);
                       setSavedFeedback(null);
                     }}
-                    placeholder="0"
+                    placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"
                   />
                 </div>
@@ -1033,7 +1033,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                       setOralInput(e.target.value);
                       setSavedFeedback(null);
                     }}
-                    placeholder="0"
+                    placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"
                   />
                 </div>
@@ -1069,7 +1069,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                       setPracticalInput(e.target.value);
                       setSavedFeedback(null);
                     }}
-                    placeholder="0"
+                    placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"
                   />
                 </div>

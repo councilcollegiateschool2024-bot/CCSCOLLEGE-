@@ -122,59 +122,89 @@ export const LeavesPage: React.FC = () => {
               {tx(language, 'Apply for Leave', 'ছুটির জন্য আবেদন করুন')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <select
-                value={leaveMode}
-                onChange={(e) => setLeaveMode(e.target.value as LeaveRecord['leaveMode'])}
-                className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
-              >
-                <option value="full_day">{tx(language, 'Full Day(s)', 'পূর্ণ দিন')}</option>
-                <option value="half_day">{tx(language, 'Half Day (3 hrs)', 'অর্ধ দিবস (৩ ঘণ্টা)')}</option>
-                <option value="hourly">{tx(language, 'Short Hourly Leave', 'স্বল্পকালীন (ঘণ্টা)')}</option>
-              </select>
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                  {tx(language, 'Leave Type', 'ছুটির ধরন')}
+                </label>
+                <select
+                  value={leaveMode}
+                  onChange={(e) => setLeaveMode(e.target.value as LeaveRecord['leaveMode'])}
+                  className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold"
+                >
+                  <option value="full_day">{tx(language, 'Full Day(s)', 'পূর্ণ দিন')}</option>
+                  <option value="half_day">{tx(language, 'Half Day (3 hrs)', 'অর্ধ দিবস (৩ ঘণ্টা)')}</option>
+                  <option value="hourly">{tx(language, 'Short Hourly Leave', 'স্বল্পকালীন (ঘণ্টা)')}</option>
+                </select>
+              </div>
 
-              <input
-                type="date"
-                required
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-              />
-
-              {leaveMode === 'full_day' ? (
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                  {tx(language, 'Start Date', 'শুরুর তারিখ')}
+                </label>
                 <input
                   type="date"
                   required
-                  min={startDate}
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
                 />
+              </div>
+
+              {leaveMode === 'full_day' ? (
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'End Date', 'শেষ তারিখ')}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    min={startDate}
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
+                </div>
               ) : leaveMode === 'hourly' ? (
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="8"
-                  value={customHours}
-                  onChange={(e) => setCustomHours(Number(e.target.value))}
-                  placeholder={tx(language, 'Hours', 'ঘণ্টা')}
-                  className="h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
-                />
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'Hours', 'ঘণ্টা')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="8"
+                    value={customHours}
+                    onChange={(e) => setCustomHours(Number(e.target.value))}
+                    placeholder=""
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                  />
+                </div>
               ) : (
-                <div className="h-11 px-3.5 rounded-xl bg-[#F7F8FA] flex items-center text-xs font-semibold text-[#65676B]">
-                  {tx(language, '0.5 Day · 3 Hours', '০.৫ দিন · ৩ ঘণ্টা')}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'Duration', 'সময়কাল')}
+                  </label>
+                  <div className="h-11 px-3.5 rounded-xl bg-[#F7F8FA] flex items-center text-xs font-semibold text-[#65676B]">
+                    {tx(language, '0.5 Day · 3 Hours', '০.৫ দিন · ৩ ঘণ্টা')}
+                  </div>
                 </div>
               )}
             </div>
 
-            <textarea
-              required
-              rows={2}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder={tx(language, 'Reason for leave...', 'ছুটির কারণ লিখুন...')}
-              className="w-full p-3.5 rounded-xl bg-[#F0F2F5] text-sm"
-            />
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                {tx(language, 'Reason for Leave', 'ছুটির কারণ')}
+              </label>
+              <textarea
+                required
+                rows={2}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder=""
+                className="w-full p-3.5 rounded-xl bg-[#F0F2F5] text-sm"
+              />
+            </div>
 
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-semibold text-[#65676B] font-mono-num">

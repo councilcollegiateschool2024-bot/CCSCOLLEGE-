@@ -1377,8 +1377,22 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       const activeUser =
         store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
       const matchedStudent = store.students.find((s) => s.id === payload.studentId);
-      const year = new Date().getFullYear();
-      const receiptNo = `CCS-${year}-${String((store.fees?.length || 0) + 1001)}`;
+      const sessionStr = String(
+        payload.session || store.settings?.academicSession || new Date().getFullYear()
+      );
+      const receiptYear = sessionStr.match(/\d{4}/)?.[0] || String(new Date().getFullYear());
+      const seqPrefix = `CCS-REC-${receiptYear}-`;
+      const existingFees = Array.isArray(store.fees) ? store.fees : [];
+      let maxSeq = 0;
+      for (const existing of existingFees) {
+        const rNo = String(existing.receiptNo || '');
+        if (rNo.startsWith(seqPrefix)) {
+          const parsed = Number(rNo.slice(seqPrefix.length).replace(/\D/g, ''));
+          if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+        }
+      }
+      const nextSeq = Math.max(maxSeq + 1, existingFees.length + 1);
+      const receiptNo = `${seqPrefix}${String(nextSeq).padStart(4, '0')}`;
       const rec: FeeReceiptRecord = {
         id: `fee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         receiptNo,
@@ -1389,7 +1403,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         rollNumber: String(payload.rollNumber || matchedStudent?.rollNumber || ''),
         feeType: String(payload.feeType || 'Monthly Fee'),
         month: String(payload.month || ''),
-        session: String(payload.session || store.settings?.academicSession || String(year)),
+        session: sessionStr,
         amount: Math.max(0, Math.round(Number(payload.amount) || 0)),
         ...(Number(payload.discountApplied) > 0
           ? { discountApplied: Math.round(Number(payload.discountApplied)) }
@@ -1398,7 +1412,8 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         paymentMethod: (payload.paymentMethod as FeeReceiptRecord['paymentMethod']) || 'Cash',
         notes: String(payload.notes || ''),
         collectedBy: activeUser?.uid || activeUid || 'core_headteacher_sohel',
-        collectedByName: activeUser?.fullName || 'Headteacher',
+        collectedByName:
+          activeUser?.fullName || (activeUser?.role === 'admin' ? 'Admin' : 'Md. Sohel Rana'),
         schoolId: 'ccs_main',
         createdAt: now,
         updatedAt: now,

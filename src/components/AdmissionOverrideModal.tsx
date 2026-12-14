@@ -137,11 +137,7 @@ export const AdmissionOverrideModal: React.FC<AdmissionOverrideModalProps> = ({
                 setReason(e.target.value);
                 if (error) setError('');
               }}
-              placeholder={tx(
-                language,
-                'Example: Guardian verified spelling in person and promised corrected birth certificate within 7 days...',
-                'উদাহরণ: অভিভাবক সরাসরি এসে তথ্য নিশ্চিত করেছেন এবং ৭ দিনের মধ্যে সংশোধিত জন্ম সনদ জমা দেবেন...'
-              )}
+              placeholder=""
               className="w-full rounded-xl border-2 border-rose-200 focus:border-rose-500 focus:outline-none px-3.5 py-2.5 text-sm text-slate-900 bg-white"
               required
             />

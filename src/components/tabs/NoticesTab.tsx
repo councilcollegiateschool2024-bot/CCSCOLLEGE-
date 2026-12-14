@@ -151,61 +151,82 @@ export const NoticesTab: React.FC = () => {
                 </button>
               </div>
 
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={tx(language, 'Notice headline...', 'নোটিশের শিরোনাম লিখুন...')}
-                maxLength={200}
-                className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
-              />
-
-              <textarea
-                required
-                rows={4}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder={tx(
-                  language,
-                  'Write complete announcement details for students, guardians, and teachers...',
-                  'শিক্ষার্থী, অভিভাবক ও শিক্ষকদের জন্য সম্পূর্ণ নোটিশের বিবরণ লিখুন...'
-                )}
-                maxLength={4000}
-                className="w-full p-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2] resize-y"
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
-                >
-                  <option value="General">{categoryLabel('General')}</option>
-                  <option value="Examination">{categoryLabel('Examination')}</option>
-                  <option value="Administration">{categoryLabel('Administration')}</option>
-                  <option value="Holiday">{categoryLabel('Holiday')}</option>
-                  <option value="Admission">{categoryLabel('Admission')}</option>
-                </select>
-
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value as NoticeRecord['priority'])}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
-                >
-                  <option value="normal">{tx(language, 'Standard Priority', 'সাধারণ গুরুত্ব')}</option>
-                  <option value="important">{tx(language, 'Important', 'গুরুত্বপূর্ণ')}</option>
-                  <option value="urgent">{tx(language, 'Urgent Notice', 'জরুরি নোটিশ')}</option>
-                </select>
-
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                  {tx(language, 'Notice Title', 'নোটিশের শিরোনাম')}
+                </label>
                 <input
                   type="text"
-                  value={attachmentLabel}
-                  onChange={(e) => setAttachmentLabel(e.target.value)}
-                  placeholder={tx(language, 'Attachment label (optional)', 'সংযুক্তির বিবরণ (ঐচ্ছিক)')}
-                  maxLength={160}
-                  className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs text-[#050505] placeholder:text-[#65676B]"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder=""
+                  maxLength={200}
+                  className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                  {tx(language, 'Notice Details', 'নোটিশের বিস্তারিত')}
+                </label>
+                <textarea
+                  required
+                  rows={4}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  placeholder=""
+                  maxLength={4000}
+                  className="w-full p-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2] resize-y"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'Category', 'বিভাগ')}
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
+                  >
+                    <option value="General">{categoryLabel('General')}</option>
+                    <option value="Examination">{categoryLabel('Examination')}</option>
+                    <option value="Administration">{categoryLabel('Administration')}</option>
+                    <option value="Holiday">{categoryLabel('Holiday')}</option>
+                    <option value="Admission">{categoryLabel('Admission')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'Priority', 'গুরুত্ব')}
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as NoticeRecord['priority'])}
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#050505]"
+                  >
+                    <option value="normal">{tx(language, 'Standard Priority', 'সাধারণ গুরুত্ব')}</option>
+                    <option value="important">{tx(language, 'Important', 'গুরুত্বপূর্ণ')}</option>
+                    <option value="urgent">{tx(language, 'Urgent Notice', 'জরুরি নোটিশ')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#65676B] mb-1">
+                    {tx(language, 'Attachment Label (Optional)', 'সংযুক্তির বিবরণ (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={attachmentLabel}
+                    onChange={(e) => setAttachmentLabel(e.target.value)}
+                    placeholder=""
+                    maxLength={160}
+                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-xs text-[#050505] placeholder:text-[#65676B]"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-between pt-1">

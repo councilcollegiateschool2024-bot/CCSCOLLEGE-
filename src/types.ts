@@ -894,6 +894,8 @@ export interface EconomicMoneyReceiptData {
   paymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
   items: EconomicReceiptItem[];
   totalPaid: number;
+  payableAmount?: number;
+  discountApplied?: number;
   cumulativeTotalPaid: number;
   totalPayable: number;
   previousDue: number;

@@ -286,7 +286,7 @@ export const FeeStructureEditor: React.FC<FeeStructureEditorProps> = ({
                 disabled={!canEdit}
                 value={amountInput}
                 onChange={(e) => setAmountInput(e.target.value)}
-                placeholder="0"
+                placeholder=""
                 className="flex-1 h-10 px-3 rounded-lg bg-white border border-[#CED0D4] text-[14px] font-bold text-[#1C1E21] disabled:opacity-60"
               />
               <button

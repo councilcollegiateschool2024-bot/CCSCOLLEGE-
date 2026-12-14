@@ -1222,7 +1222,7 @@ export const AdmissionPage: React.FC = () => {
                       setForm((p) => ({ ...p, applicantNameBn: e.target.value }));
                       clearFieldError('applicantNameBn');
                     }}
-                    placeholder={tx(language, 'যেমন: মোছাঃ তাসনিম আক্তার', 'যেমন: মোছাঃ তাসনিম আক্তার')}
+                    placeholder=""
                     className={inputBase('applicantNameBn')}
                   />
                   {validationErrors.applicantNameBn && (
@@ -1252,7 +1252,7 @@ export const AdmissionPage: React.FC = () => {
                     onBlur={() =>
                       setForm((p) => ({ ...p, applicantName: formatTitleCaseName(p.applicantName) }))
                     }
-                    placeholder={tx(language, 'e.g. Mst. Tasnim Akter', 'যেমন: Mst. Tasnim Akter')}
+                    placeholder=""
                     className={inputBase('applicantName')}
                   />
                   {validationErrors.applicantName && (
@@ -1325,11 +1325,7 @@ export const AdmissionPage: React.FC = () => {
                     maxLength={30}
                     value={form.birthCertificateNo}
                     onChange={(e) => setForm((p) => ({ ...p, birthCertificateNo: e.target.value }))}
-                    placeholder={tx(
-                      language,
-                      '17-digit Birth Registration No.',
-                      '১৭ ডিজিটের জন্ম নিবন্ধন নম্বর'
-                    )}
+                    placeholder=""
                     className={`${inputBase()} font-mono-num`}
                   />
                 </div>
@@ -1407,11 +1403,7 @@ export const AdmissionPage: React.FC = () => {
                         onChange={(e) =>
                           setForm((p) => ({ ...p, previousSchool: e.target.value }))
                         }
-                        placeholder={tx(
-                          language,
-                          'Enter previous school name',
-                          'পূর্ববর্তী বিদ্যালয়ের নাম লিখুন'
-                        )}
+                        placeholder=""
                         className="w-full h-11 px-3.5 rounded-xl bg-white border border-indigo-200 focus:border-[#1877F2] text-sm text-[#050505] focus:outline-none"
                       />
                     </div>
@@ -1448,7 +1440,7 @@ export const AdmissionPage: React.FC = () => {
                       setForm((p) => ({ ...p, fatherNameBn: e.target.value }));
                       clearFieldError('fatherNameBn');
                     }}
-                    placeholder={tx(language, 'যেমন: মোঃ আব্দুর রহমান', 'যেমন: মোঃ আব্দুর রহমান')}
+                    placeholder=""
                     className={inputBase('fatherNameBn')}
                   />
                   {validationErrors.fatherNameBn && (
@@ -1478,7 +1470,7 @@ export const AdmissionPage: React.FC = () => {
                     onBlur={() =>
                       setForm((p) => ({ ...p, fatherName: formatTitleCaseName(p.fatherName) }))
                     }
-                    placeholder={tx(language, 'e.g. Md. Abdur Rahman', 'যেমন: Md. Abdur Rahman')}
+                    placeholder=""
                     className={inputBase('fatherName')}
                   />
                   {validationErrors.fatherName && (
@@ -1502,7 +1494,7 @@ export const AdmissionPage: React.FC = () => {
                       setForm((p) => ({ ...p, motherNameBn: e.target.value }));
                       clearFieldError('motherNameBn');
                     }}
-                    placeholder={tx(language, 'যেমন: মোছাঃ সালমা খাতুন', 'যেমন: মোছাঃ সালমা খাতুন')}
+                    placeholder=""
                     className={inputBase('motherNameBn')}
                   />
                   {validationErrors.motherNameBn && (
@@ -1532,7 +1524,7 @@ export const AdmissionPage: React.FC = () => {
                     onBlur={() =>
                       setForm((p) => ({ ...p, motherName: formatTitleCaseName(p.motherName) }))
                     }
-                    placeholder={tx(language, 'e.g. Mst. Salma Khatun', 'যেমন: Mst. Salma Khatun')}
+                    placeholder=""
                     className={inputBase('motherName')}
                   />
                   {validationErrors.motherName && (
@@ -1553,11 +1545,7 @@ export const AdmissionPage: React.FC = () => {
                     maxLength={30}
                     value={form.fatherNidNo}
                     onChange={(e) => setForm((p) => ({ ...p, fatherNidNo: e.target.value }))}
-                    placeholder={tx(
-                      language,
-                      '10 / 13 / 17-digit NID No.',
-                      '১০ / ১৩ / ১৭ ডিজিটের এনআইডি নম্বর'
-                    )}
+                    placeholder=""
                     className={`${inputBase()} font-mono-num`}
                   />
                 </div>
@@ -1573,11 +1561,7 @@ export const AdmissionPage: React.FC = () => {
                     maxLength={30}
                     value={form.motherNidNo}
                     onChange={(e) => setForm((p) => ({ ...p, motherNidNo: e.target.value }))}
-                    placeholder={tx(
-                      language,
-                      '10 / 13 / 17-digit NID No.',
-                      '১০ / ১৩ / ১৭ ডিজিটের এনআইডি নম্বর'
-                    )}
+                    placeholder=""
                     className={`${inputBase()} font-mono-num`}
                   />
                 </div>
@@ -1609,7 +1593,7 @@ export const AdmissionPage: React.FC = () => {
                         setForm((p) => ({ ...p, phoneNumber: e.target.value }));
                         clearFieldError('phoneNumber');
                       }}
-                      placeholder="17XXXXXXXX"
+                      placeholder=""
                       className={`flex-1 ${inputBase('phoneNumber')} font-mono-num`}
                     />
                   </div>
@@ -1727,11 +1711,7 @@ export const AdmissionPage: React.FC = () => {
                       onBlur={() =>
                         setForm((p) => ({ ...p, guardianName: formatTitleCaseName(p.guardianName) }))
                       }
-                      placeholder={tx(
-                        language,
-                        'Enter full name of guardian',
-                        'অভিভাবকের পূর্ণ নাম লিখুন'
-                      )}
+                      placeholder=""
                       className={`w-full h-11 px-3.5 rounded-xl text-sm focus:outline-none ${
                         validationErrors.guardianName
                           ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'
@@ -1778,7 +1758,7 @@ export const AdmissionPage: React.FC = () => {
                           setForm((p) => ({ ...p, guardianPhoneNumber: e.target.value }));
                           clearFieldError('guardianPhoneNumber');
                         }}
-                        placeholder="17XXXXXXXX"
+                        placeholder=""
                         className={`flex-1 h-11 px-3.5 rounded-xl text-sm font-mono-num focus:outline-none ${
                           validationErrors.guardianPhoneNumber
                             ? 'bg-rose-50 border-2 border-rose-500 text-rose-950'

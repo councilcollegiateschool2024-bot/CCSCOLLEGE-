@@ -909,7 +909,7 @@ const PortalShell: React.FC = () => {
                         value={phoneNumber}
                         onChange={(e) => handleSmartPhoneChange(e.target.value)}
                         onPaste={handleSmartPhonePaste}
-                        placeholder="1712345678"
+                        placeholder=""
                         className="flex-1 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
@@ -960,7 +960,7 @@ const PortalShell: React.FC = () => {
                       maxLength={6}
                       value={forgotOtp}
                       onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder={tx(language, '6-digit OTP', '৬ সংখ্যার OTP')}
+                      placeholder=""
                       className="mt-1 w-full h-12 px-4 rounded-xl bg-[#F0F2F5] text-center text-lg tracking-[0.4em] font-mono-num font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                     />
                   </div>
@@ -1020,11 +1020,7 @@ const PortalShell: React.FC = () => {
                         maxLength={128}
                         value={forgotNewPassword}
                         onChange={(e) => setForgotNewPassword(e.target.value)}
-                        placeholder={tx(
-                          language,
-                          'Create new password (min 6 chars)',
-                          'নতুন পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর)'
-                        )}
+                        placeholder=""
                         className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                       <button
@@ -1053,7 +1049,7 @@ const PortalShell: React.FC = () => {
                       maxLength={128}
                       value={forgotConfirmPassword}
                       onChange={(e) => setForgotConfirmPassword(e.target.value)}
-                      placeholder={tx(language, 'Re-enter new password', 'নতুন পাসওয়ার্ড পুনরায় লিখুন')}
+                      placeholder=""
                       className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                     />
                   </div>
@@ -1338,7 +1334,7 @@ const PortalShell: React.FC = () => {
                     type="url"
                     value={cloudRestoreUrlInput}
                     onChange={(e) => setCloudRestoreUrlInput(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/.../exec"
+                    placeholder=""
                     className="w-full h-10 px-3 rounded-lg bg-white border border-emerald-200 text-xs font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <button

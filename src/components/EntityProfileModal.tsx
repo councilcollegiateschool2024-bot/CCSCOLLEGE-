@@ -916,7 +916,9 @@ export const EntityProfileModal: React.FC = () => {
                               ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(sal.advanceAmount.toLocaleString('en-US'), language)}`
                               : sal.status === 'paid'
                                 ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
-                                : tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                                : sal.status === 'no_due_added'
+                                  ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                  : tx(language, 'Not Set', 'নির্ধারিত নয়')}
                         </p>
                       </div>
                     </div>
@@ -2232,7 +2234,7 @@ export const EntityProfileModal: React.FC = () => {
                 canEditCustomFee={isAdminOrHt}
                 defaultExpandDiscountEditor={effectiveRole === 'headteacher'}
                 showSixSummaryCards={true}
-                canManageExtraDue={effectiveRole === 'headteacher'}
+                canManageExtraDue={effectiveRole === 'headteacher' || effectiveRole === 'admin'}
                 canCollectFee={false}
               />
             </div>

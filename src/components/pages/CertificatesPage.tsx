@@ -819,11 +819,7 @@ export const CertificatesPage: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    "Search by Name, Roll, Parents' Name, or Mobile...",
-                    'নাম, রোল, পিতা-মাতার নাম বা মোবাইল দিয়ে খুঁজুন...'
-                  )}
+                  placeholder=""
                   className="w-full h-11 pl-10 pr-9 rounded-xl bg-white border border-[#CBD5E1] text-sm font-medium text-[#050505] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
                 {searchQuery && (
@@ -1100,7 +1096,7 @@ export const CertificatesPage: React.FC = () => {
                   inputMode="decimal"
                   value={gpaDraft}
                   onChange={(e) => setGpaDraft(e.target.value)}
-                  placeholder="e.g. 5.00"
+                  placeholder=""
                   className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm font-mono-num font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#0B3B8C]"
                 />
               </div>
@@ -1113,7 +1109,7 @@ export const CertificatesPage: React.FC = () => {
                   type="text"
                   value={examNameDraft}
                   onChange={(e) => setExamNameDraft(e.target.value)}
-                  placeholder={`Annual Examination ${educationalYear}`}
+                  placeholder=""
                   className="w-full h-10 px-3 rounded-xl bg-white border border-amber-300 text-sm font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#0B3B8C]"
                 />
               </div>
@@ -1174,7 +1170,7 @@ export const CertificatesPage: React.FC = () => {
               setRemarks(e.target.value);
             }}
             className="w-full p-3 rounded-xl bg-[#F0F2F5] text-sm"
-            placeholder="Official remarks in English..."
+            placeholder=""
           />
           {hasBanglaRemarksWarning && (
             <p className="text-[11px] font-semibold text-amber-700 mt-1">

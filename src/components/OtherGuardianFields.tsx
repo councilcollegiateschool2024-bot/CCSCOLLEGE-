@@ -121,7 +121,7 @@ export const OtherGuardianFields: React.FC<OtherGuardianFieldsProps> = ({
                       onGuardianNameChange(formatTitleCaseName(guardianName));
                     }
                   }}
-                  placeholder="e.g., Md. Karim Uddin"
+                  placeholder=""
                   className={error ? errorInputCls : inputCls}
                 />
               </div>
@@ -138,7 +138,7 @@ export const OtherGuardianFields: React.FC<OtherGuardianFieldsProps> = ({
                   type="text"
                   value={guardianNameBn}
                   onChange={(e) => onGuardianNameBnChange(e.target.value)}
-                  placeholder="যেমন: মোঃ করিম উদ্দিন"
+                  placeholder=""
                   className={inputCls}
                 />
               </div>

@@ -323,7 +323,7 @@ export const ChangePasswordSection: React.FC = () => {
               disabled={otpStage === 'sending' || otpBusy}
               value={otpInput}
               onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder={tx(language, 'Enter 6-digit OTP', '৬ সংখ্যার OTP লিখুন')}
+              placeholder=""
               className="mt-1 w-full h-12 px-4 rounded-xl bg-[#F0F2F5] text-center text-lg tracking-[0.35em] font-mono-num font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2] disabled:opacity-60"
             />
           </div>
@@ -421,7 +421,7 @@ export const ChangePasswordSection: React.FC = () => {
                   maxLength={128}
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder={tx(language, 'Enter current password', 'বর্তমান পাসওয়ার্ড লিখুন')}
+                  placeholder=""
                   className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
                 <button
@@ -472,7 +472,7 @@ export const ChangePasswordSection: React.FC = () => {
                 maxLength={128}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder={tx(language, 'Minimum 6 characters', 'কমপক্ষে ৬ অক্ষর')}
+                placeholder=""
                 className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />
             </div>
@@ -489,7 +489,7 @@ export const ChangePasswordSection: React.FC = () => {
                 maxLength={128}
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
-                placeholder={tx(language, 'Re-enter new password', 'নতুন পাসওয়ার্ড পুনরায় লিখুন')}
+                placeholder=""
                 className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />
             </div>

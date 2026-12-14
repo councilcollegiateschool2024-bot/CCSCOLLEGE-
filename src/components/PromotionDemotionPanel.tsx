@@ -714,7 +714,7 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
               type="text"
               value={targetSession}
               onChange={(e) => setTargetSession(e.target.value)}
-              placeholder="2027"
+              placeholder=""
               className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] border border-[#E4E6EB] text-sm font-bold font-mono-num text-[#050505]"
             />
           </div>

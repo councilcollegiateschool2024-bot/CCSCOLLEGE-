@@ -2804,35 +2804,54 @@ export function calculateStudentFeeSummary(
   let paidOthers = 0;
   let paidExtraDuesPool = 0;
   let totalPaid = 0;
+  let totalWaiverCredit = 0;
+
+  const getReceiptWaiverCredit = (r: FeeReceiptRecord): number => {
+    const disc = Math.max(0, Math.round(Number(r.discountApplied) || 0));
+    if (disc <= 0) return 0;
+    const note = String(r.discountNote || '').toLowerCase();
+    if (note.includes('monthly discount') || note.includes('admission fee discount (daf)')) {
+      return 0;
+    }
+    return disc;
+  };
 
   for (const r of studentReceipts) {
     const amt = Math.max(0, Number(r.amount) || 0);
-    if (amt <= 0) continue;
+    const waiver = getReceiptWaiverCredit(r);
+    const settledAmt = amt + waiver;
+    if (settledAmt <= 0) continue;
     totalPaid += amt;
+    totalWaiverCredit += waiver;
     const kind = (r.feeType || '').toLowerCase();
 
     if (
       kind.includes('previous / extra due') ||
       kind.includes('extra due') ||
       kind.includes('previous due') ||
+      kind.includes('due payment') ||
+      kind.includes('added due') ||
       kind.includes('বকেয়া')
     ) {
-      paidExtraDuesPool += amt;
+      paidExtraDuesPool += settledAmt;
     } else if (kind.includes('monthly') || kind.includes('tuition') || kind.includes('মাসিক')) {
       const explicitMonth = parseMonthIndexFromLabel(r.month);
       if (explicitMonth !== null) {
-        const cap = applicableMonthlyFee > 0 ? Math.max(0, applicableMonthlyFee - monthPaidMap[explicitMonth]) : amt;
-        const direct = applicableMonthlyFee > 0 ? Math.min(amt, cap) : amt;
+        const cap =
+          applicableMonthlyFee > 0
+            ? Math.max(0, applicableMonthlyFee - monthPaidMap[explicitMonth])
+            : settledAmt;
+        const direct = applicableMonthlyFee > 0 ? Math.min(settledAmt, cap) : settledAmt;
         monthPaidMap[explicitMonth] += direct;
-        const overflow = amt - direct;
+        const overflow = settledAmt - direct;
         if (overflow > 0) unallocatedMonthlyPool += overflow;
       } else {
-        unallocatedMonthlyPool += amt;
+        unallocatedMonthlyPool += settledAmt;
       }
     } else if (kind.includes('first terminal') || kind.includes('1st terminal') || kind.includes('প্রথম সাময়িক')) {
-      examPaidMap.first_terminal += amt;
+      examPaidMap.first_terminal += settledAmt;
     } else if (kind.includes('second terminal') || kind.includes('2nd terminal') || kind.includes('দ্বিতীয় সাময়িক')) {
-      examPaidMap.second_terminal += amt;
+      examPaidMap.second_terminal += settledAmt;
     } else if (
       kind.includes('pre-annual') ||
       kind.includes('pre annual') ||
@@ -2840,19 +2859,20 @@ export function calculateStudentFeeSummary(
       kind.includes('pre test') ||
       kind.includes('প্রাক')
     ) {
-      examPaidMap.pre_test += amt;
+      examPaidMap.pre_test += settledAmt;
     } else if (kind.includes('annual') || kind.includes('final') || kind.includes('বার্ষিক')) {
-      examPaidMap.annual += amt;
+      examPaidMap.annual += settledAmt;
     } else if (kind.includes('exam') || kind.includes('পরীক্ষা')) {
-      unallocatedExamPool += amt;
+      unallocatedExamPool += settledAmt;
     } else if (kind.includes('admission') || kind.includes('ভর্তি')) {
-      paidAdmission += amt;
+      paidAdmission += settledAmt;
     } else if (kind.includes('session') || kind.includes('সেশন')) {
-      paidSession += amt;
+      paidSession += settledAmt;
     } else {
-      paidOthers += amt;
+      paidOthers += settledAmt;
     }
   }
+  const totalCredited = totalPaid + totalWaiverCredit;
 
   // Distribute unallocated monthly tuition FIFO across Month 1..12
   if (unallocatedMonthlyPool > 0) {
@@ -3103,8 +3123,8 @@ export function calculateStudentFeeSummary(
     return extractEducationYear(d.educationYear) === educationYear;
   });
 
-  // In 2026 (Manual Added Due Only year), ALL 2026 receipts settle the 2026 manually added due balance.
-  let remainingExtraPaidPool = isManualDueOnlyYear ? totalPaid : paidExtraDuesPool;
+  // In 2026 (Manual Added Due Only year), ALL 2026 receipts (paid + waiver) settle the 2026 manually added due balance.
+  let remainingExtraPaidPool = isManualDueOnlyYear ? totalCredited : paidExtraDuesPool;
   const extraDueRows: StudentExtraDueRow[] = matchingExtraDues.map((d) => {
     const amount = Math.max(0, Math.round(Number(d.amount) || 0));
     const paid = Math.min(amount, remainingExtraPaidPool);
@@ -3140,12 +3160,15 @@ export function calculateStudentFeeSummary(
       })
       .reduce((sum, d) => sum + Math.max(0, Math.round(Number(d.amount) || 0)), 0);
     if (dues2026 <= 0) return 0;
-    const paid2026 = allFees
+    const settled2026 = allFees
       .filter(
         (f) => f.studentId === student.id && matchesEducationYearForReceipt(f, '2026', activeYear)
       )
-      .reduce((sum, f) => sum + Math.max(0, Number(f.amount) || 0), 0);
-    return Math.max(0, dues2026 - paid2026);
+      .reduce(
+        (sum, f) => sum + Math.max(0, Number(f.amount) || 0) + getReceiptWaiverCredit(f),
+        0
+      );
+    return Math.max(0, dues2026 - settled2026);
   })();
 
   if (carriedForward2026Due > 0) {
@@ -3203,7 +3226,7 @@ export function calculateStudentFeeSummary(
       extraDuesTotal +
       carriedForward2026Due;
 
-  const remainingYearlyBalance = Math.max(0, yearlyTotal - totalPaid);
+  const remainingYearlyBalance = Math.max(0, yearlyTotal - totalCredited);
 
   const accruedMonthlyPayable = isManualDueOnlyYear ? 0 : billableMonthsInYear * applicableMonthlyFee;
   const accruedExamPayable = isManualDueOnlyYear ? 0 : effectiveExamTotal;
@@ -3215,8 +3238,11 @@ export function calculateStudentFeeSummary(
       extraDuesTotal +
       carriedForward2026Due;
   const accruedPayable = accruedMonthlyPayable + accruedExamPayable + accruedOneTimePayable;
-  const accruedDueAmount = Math.max(0, accruedPayable - totalPaid);
-  const advanceAmount = Math.max(0, totalPaid - accruedPayable);
+  const accruedDueAmount = Math.max(0, accruedPayable - totalCredited);
+  const advanceAmount = Math.max(
+    0,
+    totalPaid - Math.max(0, accruedPayable - totalWaiverCredit)
+  );
   const isMonthlyFeeConfigured = !isManualDueOnlyYear && applicableMonthlyFee > 0;
   const isFeeConfigured = isManualDueOnlyYear
     ? accruedPayable > 0
@@ -3225,31 +3251,31 @@ export function calculateStudentFeeSummary(
   // Strict Academic-Year Balance Status:
   // - 2026 (Manual Added Due Only):
   //     Added Dues === 0 && Total Paid === 0 -> 'no_due_added' ("No Due Added", gray)
-  //     Added Dues > Total Paid             -> 'due' ("Due: ৳X", red)
-  //     Total Paid > Added Dues             -> 'advance' ("Advance: ৳X", blue)
-  //     Added Dues > 0 && Paid === Added    -> 'paid' ("Paid (Clear)", green)
+  //     Remaining Due > 0                   -> 'due' ("Due: ৳X", red)
+  //     Advance > 0                         -> 'advance' ("Advance: ৳X", blue)
+  //     Added Dues > 0 && Due === 0         -> 'paid' ("Paid (Clear)", green)
   // - 2027+ (Automatic Monthly Fee Through December):
   //     Unconfigured rate & Payable === 0   -> 'not_set' ("Fee Not Added", amber/gray)
-  //     Payable > Total Paid                -> 'due' ("Due: ৳X", red)
-  //     Total Paid > Payable                -> 'advance' ("Advance: ৳X", blue)
-  //     Payable > 0 && Paid === Payable     -> 'paid' ("Paid (Clear)", green)
+  //     Remaining Due > 0                   -> 'due' ("Due: ৳X", red)
+  //     Advance > 0                         -> 'advance' ("Advance: ৳X", blue)
+  //     Payable > 0 && Due === 0            -> 'paid' ("Paid (Clear)", green)
   const balanceStatus: StudentFeeSummary['balanceStatus'] = isManualDueOnlyYear
     ? accruedPayable === 0
       ? totalPaid > 0
         ? 'advance'
         : 'no_due_added'
-      : totalPaid < accruedPayable
+      : accruedDueAmount > 0
         ? 'due'
-        : totalPaid > accruedPayable
+        : advanceAmount > 0
           ? 'advance'
           : 'paid'
     : accruedPayable === 0 && !isMonthlyFeeConfigured
       ? totalPaid > 0
         ? 'advance'
         : 'not_set'
-      : totalPaid < accruedPayable
+      : accruedDueAmount > 0
         ? 'due'
-        : totalPaid > accruedPayable
+        : advanceAmount > 0
           ? 'advance'
           : accruedPayable > 0
             ? 'paid'

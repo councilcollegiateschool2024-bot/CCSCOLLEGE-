@@ -7987,8 +7987,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const collectFee: SchoolContextValue['collectFee'] = useCallback(
     async (input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher is authorized to collect student fees.');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher is authorized to collect student fees.');
       }
       const matchedStudent = students.find((s) => s.id === input.studentId);
       const feeSession = (input.session || settings.academicSession).slice(0, 32);
@@ -8032,13 +8032,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           title: `Fee Payment Received: ৳${input.amount}`,
           message: `Fee Payment Received: ৳${input.amount} paid for ${purposeLabel} — ${input.studentName} (Class ${input.className}, Receipt ${receiptNoLabel}).`,
           type: 'fee',
-          targetRoles: ['admin'],
+          targetRoles: ['headteacher', 'admin'],
           targetUserIds: contacts.targetUserIds,
           targetPhones: contacts.targetPhones,
           actionTab: 'economic_account',
           referenceId: receiptId,
           relatedEntityType: 'fee',
         });
+      };
+
+      const buildNextReceiptNo = () => {
+        const yearStr = feeSession.match(/\d{4}/)?.[0] || String(new Date().getFullYear());
+        const prefix = `CCS-REC-${yearStr}-`;
+        let maxSeq = 0;
+        for (const existing of fees) {
+          const rNo = String(existing.receiptNo || '');
+          if (rNo.startsWith(prefix)) {
+            const parsed = Number(rNo.slice(prefix.length).replace(/\D/g, ''));
+            if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+          }
+        }
+        const nextSeq = Math.max(maxSeq + 1, fees.length + 1);
+        return `${prefix}${String(nextSeq).padStart(4, '0')}`;
       };
 
       if (isMobileMode) {
@@ -8053,7 +8068,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
         const createdRecord: FeeReceiptRecord = res?.record || {
           id: generateSafeId('fee'),
-          receiptNo: `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`,
+          receiptNo: buildNextReceiptNo(),
           studentId: input.studentId,
           studentName: input.studentName,
           studentOwnerPhone: matchedStudent?.normalizedPhone || '',
@@ -8068,7 +8083,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           paymentMethod: input.paymentMethod,
           notes: input.notes || '',
           collectedBy: authUser.uid,
-          collectedByName: currentProfile?.fullName || authUser.displayName || 'Headteacher',
+          collectedByName:
+            currentProfile?.fullName ||
+            authUser.displayName ||
+            (actualRole === 'admin' ? 'Admin' : 'Md. Sohel Rana'),
           schoolId: SCHOOL_ID,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -8085,8 +8103,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return createdRecord;
       }
       const id = generateSafeId('fee');
-      const receiptNo = `CCS-${new Date().getFullYear()}-${String(fees.length + 1001)}`;
-      const collectorName = (currentProfile?.fullName || authUser.displayName || 'Headteacher').slice(0, 120);
+      const receiptNo = buildNextReceiptNo();
+      const collectorName = (
+        currentProfile?.fullName ||
+        authUser.displayName ||
+        (actualRole === 'admin' ? 'Admin' : 'Md. Sohel Rana')
+      ).slice(0, 120);
       const payload = {
         receiptNo,
         studentId: input.studentId,
@@ -8121,7 +8143,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       actualRole,
       authUser,
       currentProfile?.fullName,
-      fees.length,
+      fees,
       isMobileMode,
       pushToast,
       refreshServerState,
@@ -8199,8 +8221,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addStudentExtraDue: SchoolContextValue['addStudentExtraDue'] = useCallback(
     async (studentId, input) => {
       if (!authUser) throw new Error('Not signed in');
-      if (actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher can add student due fees.');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Admin or Headteacher can add student due fees.');
       }
       const student = students.find((s) => s.id === studentId);
       if (!student) throw new Error('Student not found.');

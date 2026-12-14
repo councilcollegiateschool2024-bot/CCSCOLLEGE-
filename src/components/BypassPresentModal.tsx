@@ -285,11 +285,7 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
                 setReason(e.target.value);
                 if (errorMsg) setErrorMsg('');
               }}
-              placeholder={tx(
-                language,
-                'Enter the exact reason for approving late / special attendance...',
-                'বিলম্বিত বা বিশেষ উপস্থিতির সঠিক কারণ লিখুন...'
-              )}
+              placeholder=""
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 outline-none focus:border-amber-500"
             />
             <p className="mt-1 text-[11px] text-slate-500">

@@ -517,11 +517,7 @@ export const StaffPage: React.FC = () => {
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder={tx(
-                language,
-                'Search headteacher, teacher, staff, subject, mobile...',
-                'প্রধান শিক্ষক, শিক্ষক, কর্মচারী, বিষয় বা মোবাইল খুঁজুন...'
-              )}
+              placeholder=""
               className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
             />
           </div>
@@ -654,7 +650,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, 'Enter full name in Bangla', 'বাংলায় পূর্ণ নাম লিখুন')}
+                placeholder=""
                 value={form.fullNameBn}
                 onChange={(e) => setForm((p) => ({ ...p, fullNameBn: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -667,7 +663,7 @@ export const StaffPage: React.FC = () => {
               <input
                 type="text"
                 required
-                placeholder={tx(language, 'Enter full name in English *', 'ইংরেজিতে পূর্ণ নাম লিখুন *')}
+                placeholder=""
                 value={form.fullName}
                 onChange={(e) =>
                   setForm((p) => ({
@@ -688,7 +684,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, "Father's Name in Bangla", 'বাংলায় পিতার নাম')}
+                placeholder=""
                 value={form.fatherNameBn}
                 onChange={(e) => setForm((p) => ({ ...p, fatherNameBn: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -700,7 +696,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, "Father's Name in English", 'ইংরেজিতে পিতার নাম')}
+                placeholder=""
                 value={form.fatherName}
                 onChange={(e) =>
                   setForm((p) => ({
@@ -741,7 +737,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, "Mother's Name in Bangla", 'বাংলায় মাতার নাম')}
+                placeholder=""
                 value={form.motherNameBn}
                 onChange={(e) => setForm((p) => ({ ...p, motherNameBn: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -753,7 +749,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, "Mother's Name in English", 'ইংরেজিতে মাতার নাম')}
+                placeholder=""
                 value={form.motherName}
                 onChange={(e) =>
                   setForm((p) => ({
@@ -793,11 +789,7 @@ export const StaffPage: React.FC = () => {
               <input
                 type="text"
                 maxLength={40}
-                placeholder={tx(
-                  language,
-                  'Optional, e.g. 19901234567890123',
-                  'ঐচ্ছিক, যেমন: 19901234567890123'
-                )}
+                placeholder=""
                 value={form.nidNumber}
                 onChange={(e) => setForm((p) => ({ ...p, nidNumber: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
@@ -809,7 +801,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={tx(language, 'e.g. M.A., M.Ed.', 'যেমন: এম.এ., এম.এড.')}
+                placeholder=""
                 value={form.qualification}
                 onChange={(e) => setForm((p) => ({ ...p, qualification: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -831,7 +823,7 @@ export const StaffPage: React.FC = () => {
               <textarea
                 rows={2}
                 maxLength={500}
-                placeholder={tx(language, 'Short Bio (optional)', 'সংক্ষিপ্ত পরিচিতি (ঐচ্ছিক)')}
+                placeholder=""
                 value={form.bio}
                 onChange={(e) => setForm((p) => ({ ...p, bio: e.target.value }))}
                 className="w-full p-3 rounded-xl bg-[#F0F2F5] text-sm resize-none"
@@ -856,7 +848,7 @@ export const StaffPage: React.FC = () => {
                 <input
                   type="tel"
                   required
-                  placeholder={tx(language, 'Mobile Number *', 'মোবাইল নম্বর *')}
+                  placeholder=""
                   value={form.phoneNumber}
                   onChange={(e) => setForm((p) => ({ ...p, phoneNumber: e.target.value }))}
                   className="flex-1 h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
@@ -869,7 +861,7 @@ export const StaffPage: React.FC = () => {
               </label>
               <input
                 type="email"
-                placeholder={tx(language, 'Email Address (optional)', 'ইমেইল ঠিকানা (ঐচ্ছিক)')}
+                placeholder=""
                 value={form.email}
                 onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
                 className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm"
@@ -900,7 +892,7 @@ export const StaffPage: React.FC = () => {
                   type="number"
                   min={0}
                   step={100}
-                  placeholder={tx(language, 'e.g. 15000 (optional)', 'যেমন: ১৫০০০ (ঐচ্ছিক)')}
+                  placeholder=""
                   value={form.monthlySalary}
                   onChange={(e) => setForm((p) => ({ ...p, monthlySalary: e.target.value }))}
                   className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"

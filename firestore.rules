@@ -1451,7 +1451,7 @@ service cloud.firestore {
         && incoming().collectedBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isHeadteacher();
+        && isAdmin();
       allow update: if isVerified()
         && isValidId(feeId)
         && isValidFeeReceipt(incoming())

@@ -7617,9 +7617,9 @@ function buildApiRouter(): express.Router {
                 });
                 return;
               }
-              if (addedAnyNew && !isHeadteacher(user)) {
+              if (addedAnyNew && !isAdminOrAbove(user)) {
                 res.status(403).json({
-                  error: 'Only the Headteacher can add student due fee entries.',
+                  error: 'Only Admin or Headteacher can add student due fee entries.',
                 });
                 return;
               }
@@ -10457,8 +10457,8 @@ function buildApiRouter(): express.Router {
         }
 
         case 'collectFee': {
-          if (!isHeadteacher(user)) {
-            res.status(403).json({ error: 'Fee collection is strictly restricted to the Headteacher.' });
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Fee collection is restricted to Admin and Headteacher.' });
             return;
           }
           const amount = Number(payload.amount || 0);
@@ -10469,7 +10469,21 @@ function buildApiRouter(): express.Router {
           const studentId = String(payload.studentId || '').slice(0, 128);
           const matchedStudent = dbState.students.find((s) => s.id === studentId);
           const id = generateId('fee');
-          const receiptNo = `CCS-${Date.now().toString().slice(-6)}`;
+          const sessionStr = String(
+            payload.session || dbState.settings.academicSession || new Date().getFullYear()
+          );
+          const receiptYear = sessionStr.match(/\d{4}/)?.[0] || String(new Date().getFullYear());
+          const seqPrefix = `CCS-REC-${receiptYear}-`;
+          let maxSeq = 0;
+          for (const existing of dbState.fees) {
+            const rNo = String(existing.receiptNo || '');
+            if (rNo.startsWith(seqPrefix)) {
+              const parsed = Number(rNo.slice(seqPrefix.length).replace(/\D/g, ''));
+              if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+            }
+          }
+          const nextSeq = Math.max(maxSeq + 1, dbState.fees.length + 1);
+          const receiptNo = `${seqPrefix}${String(nextSeq).padStart(4, '0')}`;
           const rec = {
             id,
             receiptNo,

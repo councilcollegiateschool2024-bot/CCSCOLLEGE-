@@ -77,7 +77,8 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
     submitAdminApprovalRequest,
     pushToast,
   } = useSchool();
-  const allowExtraDue = canManageExtraDue ?? effectiveRole === 'headteacher';
+  const allowExtraDue =
+    canManageExtraDue ?? (effectiveRole === 'headteacher' || effectiveRole === 'admin');
   const defaultYear = extractEducationYear(externalYear || student.session || settings.academicSession);
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [showFullSchedule, setShowFullSchedule] = useState(defaultExpandSchedule);
@@ -1507,11 +1508,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     step={discountMode === 'percent' ? '0.5' : '1'}
                     value={discountValueInput}
                     onChange={(e) => setDiscountValueInput(e.target.value)}
-                    placeholder={
-                      discountMode === 'percent'
-                        ? tx(language, 'e.g. 20 (for 20%)', 'যেমন: ২০ (২০% ছাড়)')
-                        : tx(language, 'e.g. 300 (৳300 off/mo)', 'যেমন: ৩০০ (মাসে ৩০০৳ ছাড়)')
-                    }
+                    placeholder=""
                     className="w-full h-10 px-3 rounded-xl bg-[#F7F8FA] border border-[#CED0D4] focus:border-[#6A1B9A] focus:bg-white outline-none text-[14px] font-bold font-mono-num text-[#1C1E21]"
                   />
                 </div>
@@ -1531,11 +1528,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   maxLength={200}
                   value={discountNoteInput}
                   onChange={(e) => setDiscountNoteInput(e.target.value)}
-                  placeholder={tx(
-                    language,
-                    'e.g., Sibling concession, Merit scholarship, Financial support',
-                    'যেমন: ভাই-বোন ছাড়, মেধাবৃত্তি, আর্থিক সহায়তা'
-                  )}
+                  placeholder=""
                   className="w-full h-10 px-3 rounded-xl bg-[#F7F8FA] border border-[#CED0D4] focus:border-[#6A1B9A] focus:bg-white outline-none text-[13px] text-[#1C1E21]"
                 />
               </div>
@@ -1611,7 +1604,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       max={1000000}
                       value={customAdmissionInput}
                       onChange={(e) => setCustomAdmissionInput(e.target.value)}
-                      placeholder={String(summary.classDefaultAdmissionFee)}
+                      placeholder=""
                       className="w-full h-9 px-3 rounded-lg bg-white border border-[#CED0D4] text-[13.5px] font-bold font-mono-num text-[#1C1E21]"
                     />
                   )}

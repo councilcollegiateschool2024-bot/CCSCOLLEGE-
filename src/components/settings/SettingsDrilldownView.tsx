@@ -1008,7 +1008,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     onChange={(e) =>
                       setAcademicForm((p) => ({ ...p, schoolCode: e.target.value }))
                     }
-                    placeholder="491957"
+                    placeholder=""
                     maxLength={32}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums font-semibold"
                   />
@@ -1023,7 +1023,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     onChange={(e) =>
                       setAcademicForm((p) => ({ ...p, emisCode: e.target.value }))
                     }
-                    placeholder="0070240143"
+                    placeholder=""
                     maxLength={32}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums font-semibold"
                   />
@@ -1051,7 +1051,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     onChange={(e) =>
                       setAcademicForm((p) => ({ ...p, establishedYear: e.target.value }))
                     }
-                    placeholder="2024"
+                    placeholder=""
                     maxLength={16}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums"
                   />
@@ -1094,7 +1094,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     onChange={(e) =>
                       setAcademicForm((p) => ({ ...p, address: e.target.value }))
                     }
-                    placeholder="Council Bazar, Ranishankail, Thakurgaon"
+                    placeholder=""
                     maxLength={240}
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm"
                   />
@@ -2796,7 +2796,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                   type="url"
                   value={gdriveUrlInput}
                   onChange={(e) => setGdriveUrlInput(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
+                  placeholder=""
                   className="w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-xs font-mono text-[#050505]"
                 />
                 <p className="text-[11px] text-[#65676B] mt-1.5 leading-relaxed">
@@ -3010,7 +3010,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={tx(language, 'Search settings...', 'সেটিংস খুঁজুন...')}
+                placeholder=""
                 aria-label={tx(language, 'Search settings', 'সেটিংস খুঁজুন')}
                 className="w-full h-11 pl-10 pr-10 rounded-full bg-white border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />

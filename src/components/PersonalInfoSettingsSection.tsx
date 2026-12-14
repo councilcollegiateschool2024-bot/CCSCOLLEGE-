@@ -619,7 +619,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Rahim Uddin"
+                    placeholder=""
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -642,7 +642,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={fullNameBn}
                     onChange={(e) => setFullNameBn(e.target.value)}
-                    placeholder="যেমন: মোঃ রহিম উদ্দিন"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -659,7 +659,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Abdul Karim"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -673,7 +673,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={fatherNameBn}
                     onChange={(e) => setFatherNameBn(e.target.value)}
-                    placeholder="যেমন: মোঃ আব্দুল করিম"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -709,7 +709,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Mst. Fatema Begum"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -723,7 +723,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={motherNameBn}
                     onChange={(e) => setMotherNameBn(e.target.value)}
-                    placeholder="যেমন: মোছাঃ ফাতেমা বেগম"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -800,7 +800,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFullName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFullName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Sohel Rana"
+                    placeholder=""
                     className={`mt-1 w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 ${
                       hasNonEnglishNameChars(fullName)
                         ? 'bg-red-50 border border-red-400 focus:ring-red-500'
@@ -823,7 +823,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={fullNameBn}
                     onChange={(e) => setFullNameBn(e.target.value)}
-                    placeholder="যেমন: মোঃ সোহেল রানা"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -840,7 +840,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setFatherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setFatherName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Md. Abdul Karim"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -854,7 +854,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={fatherNameBn}
                     onChange={(e) => setFatherNameBn(e.target.value)}
-                    placeholder="যেমন: মোঃ আব্দুল করিম"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -890,7 +890,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                       setMotherName(formatTitleCaseName(e.target.value, { preserveTrailingSpace: true }))
                     }
                     onBlur={() => setMotherName((prev) => formatTitleCaseName(prev))}
-                    placeholder="e.g., Mst. Fatema Begum"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -904,7 +904,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={motherNameBn}
                     onChange={(e) => setMotherNameBn(e.target.value)}
-                    placeholder="যেমন: মোছাঃ ফাতেমা বেগম"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -919,7 +919,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -953,7 +953,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={160}
                     value={qualification}
                     onChange={(e) => setQualification(e.target.value)}
-                    placeholder={tx(language, 'e.g., M.A., M.Ed.', 'যেমন: এম.এ., এম.এড.')}
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -977,7 +977,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                     maxLength={40}
                     value={nidNumber}
                     onChange={(e) => setNidNumber(e.target.value)}
-                    placeholder={tx(language, 'e.g., 19901234567890123', 'যেমন: 19901234567890123')}
+                    placeholder=""
                     className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   />
                 </div>
@@ -1021,7 +1021,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                 maxLength={24}
                 value={phoneNumber}
                 onChange={(e) => handlePhoneChange(e.target.value)}
-                placeholder="01712345678"
+                placeholder=""
                 className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
               />
             </div>
