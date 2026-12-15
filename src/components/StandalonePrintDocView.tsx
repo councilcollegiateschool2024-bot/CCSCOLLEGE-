@@ -1121,7 +1121,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
         pdf.addImage(src, fmt, offsetX, offsetY, drawW, drawH);
       }
 
-      pdf.save(docState.filename);
+      await downloadPDF(pdf, docState.filename, {
+        orientation: docState.orientation,
+        dialogTitle: docState.title,
+        directDownloadOnly: true,
+      });
       setDownloadStatus('saved');
       setProgressLabel('');
     } catch {

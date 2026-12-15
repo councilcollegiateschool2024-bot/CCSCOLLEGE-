@@ -36,6 +36,8 @@ import {
   isValidEnglishName,
   optimizeProfilePhotoFile,
   parseSmartPhoneInput,
+  PROFILE_PHOTO_HELPER_NOTE_BN,
+  PROFILE_PHOTO_HELPER_NOTE_EN,
 } from '../lib/utils';
 import {
   COUNTRY_CODES,
@@ -150,6 +152,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
   const [saving, setSaving] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
+  const [photoError, setPhotoError] = useState('');
   const hydratedProfileKeyRef = useRef<string>('');
 
   useEffect(() => {
@@ -245,14 +248,20 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setPhotoError('');
+    setSaveErrorMsg('');
+    setSaveSuccessMsg('');
     if (!isImageFileCandidate(file)) {
-      const msg = tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে সঠিক ছবির ফাইল নির্বাচন করুন।');
+      const msg = tx(
+        language,
+        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
+      );
+      setPhotoError(msg);
       setSaveErrorMsg(msg);
       pushToast('error', msg);
       return;
     }
-    setSaveErrorMsg('');
-    setSaveSuccessMsg('');
     setProcessingPhoto(true);
     try {
       const optimized = await optimizeProfilePhotoFile(file);
@@ -262,15 +271,20 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       setSaveSuccessMsg(
         tx(
           language,
-          'Profile photo saved permanently!',
-          'প্রোফাইল ছবি স্থায়ীভাবে সংরক্ষিত হয়েছে!'
+          'Profile photo saved permanently! (300×300 px, under 100 KB)',
+          'প্রোফাইল ছবি স্থায়ীভাবে সংরক্ষিত হয়েছে! (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)'
         )
       );
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to process or save photo', 'ছবি প্রক্রিয়াকরণ বা সংরক্ষণ করা যায়নি');
+          : tx(
+              language,
+              'Photo rejected: Unable to process or save photo. Please choose a valid JPG, PNG, or WEBP image (max 100 KB).',
+              'ছবি গৃহীত হয়নি: ছবি প্রক্রিয়াকরণ বা সংরক্ষণ করা যায়নি। অনুগ্রহ করে সঠিক JPG, PNG বা WEBP ছবি দিন (সর্বোচ্চ ১০০ KB)।'
+            );
+      setPhotoError(msg);
       setSaveErrorMsg(msg);
       pushToast('error', msg);
     } finally {
@@ -279,6 +293,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
   };
 
   const handleRemovePhoto = async () => {
+    setPhotoError('');
     setSaveErrorMsg('');
     setSaveSuccessMsg('');
     setProcessingPhoto(true);
@@ -293,6 +308,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
         err instanceof Error
           ? err.message
           : tx(language, 'Unable to remove photo', 'ছবি মুছে ফেলা যায়নি');
+      setPhotoError(msg);
       setSaveErrorMsg(msg);
       pushToast('error', msg);
     } finally {
@@ -594,7 +610,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                   </span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/*"
                     disabled={processingPhoto}
                     onChange={handlePhotoUpload}
                     className="sr-only"
@@ -605,7 +621,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                   <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/*"
                     capture="user"
                     disabled={processingPhoto}
                     onChange={handlePhotoUpload}
@@ -625,6 +641,18 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                 )}
               </div>
             </div>
+            <p className="text-[11px] font-semibold text-[#65676B]">
+              {tx(language, PROFILE_PHOTO_HELPER_NOTE_EN, PROFILE_PHOTO_HELPER_NOTE_BN)}
+            </p>
+            {photoError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 border border-rose-200 text-[#E41E3F] px-3 py-2 text-xs font-semibold flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{photoError}</span>
+              </div>
+            )}
           </div>
 
           {/* ROLE-SPECIFIC DETAILS CARD */}

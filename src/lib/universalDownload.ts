@@ -16,6 +16,17 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 
+export const DOWNLOAD_TOAST_EVENT = 'ccs:download-toast';
+
+function emitDownloadToast(message: string): void {
+  if (typeof window === 'undefined' || !message) return;
+  try {
+    window.dispatchEvent(new CustomEvent(DOWNLOAD_TOAST_EVENT, { detail: { message } }));
+  } catch {
+    // Ignore in restricted runtimes
+  }
+}
+
 interface AndroidDownloadBridge {
   downloadBase64?: (base64Data: string, filename: string, mimeType: string) => void;
   saveBase64File?: (base64Data: string, filename: string, mimeType: string) => void;
@@ -230,8 +241,7 @@ async function tryCapacitorNativeSaveAndShare(
   filename: string,
   dialogTitle = 'Open or Save File'
 ): Promise<'shared' | 'downloaded' | 'cancelled' | null> {
-  // Never call Filesystem/Share if the already-installed APK does not include those native plugins
-  if (!hasNativeCapacitorFilePlugins()) return null;
+  if (!isCapacitorNative()) return null;
 
   try {
     const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
@@ -240,24 +250,28 @@ async function tryCapacitorNativeSaveAndShare(
     const safePath = sanitizeDownloadFilename(filename, 'document.pdf');
     let savedUri = '';
 
+    // Write directly to Capacitor Filesystem (Directory.Documents first so it persists, falling back to Directory.Cache)
     try {
       const savedFile = await Filesystem.writeFile({
         path: safePath,
         data: base64Data,
-        directory: Directory.Cache,
+        directory: Directory.Documents,
+        recursive: true,
       });
       savedUri = savedFile.uri;
     } catch {
       const savedFile = await Filesystem.writeFile({
         path: safePath,
         data: base64Data,
-        directory: Directory.Documents,
+        directory: Directory.Cache,
+        recursive: true,
       });
       savedUri = savedFile.uri;
     }
 
     if (!savedUri) return null;
 
+    // Immediately open native Android Share / Open-With / Save to Downloads sheet
     try {
       await Share.share({
         title: safePath,
@@ -283,11 +297,12 @@ async function tryCapacitorNativeSaveAndShare(
         if (/cancel|dismiss/i.test(retryMsg)) {
           return 'cancelled';
         }
-        return null;
+        // File was already written to device Documents/Cache successfully even if Share plugin was unavailable
+        return hasNativeCapacitorFilePlugins() ? 'downloaded' : null;
       }
     }
   } catch {
-    // Gracefully fall back to WebView download + Print/Save-as-PDF preview; NEVER show a plugin error
+    // Gracefully fall back to WebView download + Document Ready preview; NEVER crash on missing plugins
     return null;
   }
 }
@@ -354,8 +369,8 @@ export async function downloadUniversalFile({
     }
   }
 
-  // 1. Optional Capacitor Native plugins (ONLY when actually compiled into the APK)
-  if (hasNativeCapacitorFilePlugins() && workingDataUrl) {
+  // 1. Capacitor Native Platform (Android/iOS APK): Filesystem.writeFile + Share.share()
+  if (isCapacitorNative() && workingDataUrl) {
     const capacitorOutcome = await tryCapacitorNativeSaveAndShare(
       workingDataUrl,
       safeName,
@@ -371,8 +386,9 @@ export async function downloadUniversalFile({
     return 'downloaded';
   }
 
-  // 3. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): use Blob ObjectURL so large PDFs never fail silently
+  // 3. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): use Blob ObjectURL so large files never fail silently
   if (workingBlob && !isAndroidWebView() && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    emitDownloadToast(`Downloading ${safeName}...`);
     const objectUrl = URL.createObjectURL(workingBlob);
     triggerAnchorClick(objectUrl, safeName);
     window.setTimeout(() => {
@@ -1088,7 +1104,8 @@ async function captureElementInOffscreenA4(
   const scale = options.scale ?? 2;
   const targetWidth = options.targetWidth ?? 794;
   const containerPaddingPx = options.containerPaddingPx ?? 0;
-  const settleMs = options.settleMs ?? 600;
+  // Always allow at least 250ms + rAF after fonts & images load so the PDF is never blank
+  const settleMs = Math.max(250, options.settleMs ?? 300);
 
   // Render inside an explicit visible-to-renderer fixed container at (0,0) behind the UI (z-index: -1, opacity: 1)
   // NEVER use display: none, visibility: hidden, or left: -10000px which cause blank white canvases in html2canvas!
@@ -1318,32 +1335,55 @@ async function deliverPdfDocument(
   const baseName = sanitizeDownloadFilename(filename || 'document.pdf', 'document.pdf');
   const safeName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
 
-  // Direct one-click browser download straight to Downloads folder (used by StandalonePrintDocView)
-  if (previewMeta?.directDownloadOnly) {
+  const triggerWebBrowserPdfDownload = (): boolean => {
+    emitDownloadToast(`Downloading ${safeName}...`);
+    let saved = false;
     try {
       pdf.save(safeName);
-      return 'downloaded';
+      saved = true;
     } catch {
-      const pdfBlob = pdf.output('blob');
-      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        const objectUrl = URL.createObjectURL(pdfBlob);
-        triggerAnchorClick(objectUrl, safeName);
-        window.setTimeout(() => {
-          try {
-            URL.revokeObjectURL(objectUrl);
-          } catch {
-            // Ignore cleanup errors
-          }
-        }, 60000);
-        return 'downloaded';
-      }
-      const pdfDataUri = pdf.output('datauristring');
-      return downloadUniversalDataUrl(pdfDataUri, safeName, 'application/pdf');
+      saved = false;
     }
+    if (!saved) {
+      try {
+        const pdfBlob = pdf.output('blob');
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const objectUrl = URL.createObjectURL(pdfBlob);
+          triggerAnchorClick(objectUrl, safeName);
+          window.setTimeout(() => {
+            try {
+              URL.revokeObjectURL(objectUrl);
+            } catch {
+              // Ignore cleanup errors
+            }
+          }, 60000);
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return saved;
+  };
+
+  // Direct one-click download (still honors Capacitor Native Filesystem + Share on Android APK!)
+  if (previewMeta?.directDownloadOnly) {
+    if (isCapacitorNative()) {
+      const dataUri = pdf.output('datauristring');
+      const outcome = await tryCapacitorNativeSaveAndShare(dataUri, safeName, dialogTitle);
+      if (outcome) {
+        return outcome;
+      }
+    }
+    if (triggerWebBrowserPdfDownload()) {
+      return 'downloaded';
+    }
+    const pdfDataUri = pdf.output('datauristring');
+    return downloadUniversalDataUrl(pdfDataUri, safeName, 'application/pdf');
   }
 
-  // 1. Optional Capacitor Native plugins (ONLY when actually installed in the APK; silently skipped in older APKs)
-  if (hasNativeCapacitorFilePlugins()) {
+  // 1. Capacitor Native Platform (Android/iOS APK): write base64 PDF via Filesystem + open Share.share()
+  if (isCapacitorNative()) {
     const dataUri = pdf.output('datauristring');
     const outcome = await tryCapacitorNativeSaveAndShare(dataUri, safeName, dialogTitle);
     if (outcome) {
@@ -1361,11 +1401,8 @@ async function deliverPdfDocument(
 
   const isRestrictedMobileWebView = isCapacitorNative() || isAndroidWebView();
 
-  // 3. On restricted Android WebViews / already-installed APKs:
-  //    blob:/data: <a download>, pdf.save(), and window.print() are silently ignored by WebView.
-  //    Prepare an HTTPS external Chrome print URL (?printDoc=...) + optional server handoff,
-  //    trigger external Chrome handoff, and open the Document Ready modal with real <a target="_blank">
-  //    and long-pressable rendered document <img>.
+  // 3. Fallback for restricted non-Capacitor Android WebViews without native plugins:
+  //    open Document Ready modal with external Chrome link + long-pressable document image.
   if (isRestrictedMobileWebView && previewMeta?.pageImages?.length) {
     let pdfBlob: Blob | undefined;
     let pdfBase64: string | undefined;
@@ -1414,30 +1451,8 @@ async function deliverPdfDocument(
     }
   }
 
-  // 4. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): direct PDF download
-  let directDownloadSucceeded = false;
-  try {
-    pdf.save(safeName);
-    directDownloadSucceeded = true;
-  } catch {
-    try {
-      const pdfBlob = pdf.output('blob');
-      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        const objectUrl = URL.createObjectURL(pdfBlob);
-        triggerAnchorClick(objectUrl, safeName);
-        window.setTimeout(() => {
-          try {
-            URL.revokeObjectURL(objectUrl);
-          } catch {
-            // Ignore cleanup errors
-          }
-        }, 60000);
-        directDownloadSucceeded = true;
-      }
-    } catch {
-      directDownloadSucceeded = false;
-    }
-  }
+  // 4. Standard Web browsers (Desktop & Mobile Chrome/Safari/Firefox): pdf.save + explicit Blob <a download> fallback + toast
+  const directDownloadSucceeded = triggerWebBrowserPdfDownload();
 
   if (!directDownloadSucceeded && previewMeta?.pageImages?.length) {
     let pdfBlob: Blob | undefined;

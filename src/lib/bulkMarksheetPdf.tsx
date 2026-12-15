@@ -6,9 +6,7 @@ import { PrintableMarksheetSheet } from '../components/PrintableMarksheetSheet';
 import type { MarksheetVerificationRecord } from '../types';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
-  downloadUniversalFile,
-  hasNativeCapacitorFilePlugins,
-  isAndroidWebView,
+  downloadPDF,
   sanitizeClonedDocumentStylesForHtml2Canvas,
   sanitizeDownloadFilename,
   sanitizeImagesForPDF,
@@ -201,16 +199,10 @@ export async function generateBulkMarksheetsSequentialPdf({
     // Unmount last student immediately before building/saving the PDF blob
     root.render(null);
 
-    if (hasNativeCapacitorFilePlugins() || isAndroidWebView()) {
-      const pdfBlob = pdf.output('blob');
-      await downloadUniversalFile({
-        blob: pdfBlob,
-        filename: safeFilename,
-        mimeType: 'application/pdf',
-      });
-    } else {
-      pdf.save(safeFilename);
-    }
+    await downloadPDF(pdf, safeFilename, {
+      orientation: 'portrait',
+      dialogTitle: 'Open or Save Marksheets PDF',
+    });
 
     return { totalPages: total, filename: safeFilename };
   } finally {

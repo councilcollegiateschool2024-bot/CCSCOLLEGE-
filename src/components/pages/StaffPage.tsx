@@ -48,6 +48,8 @@ import {
   getTodayISO,
   isImageFileCandidate,
   optimizeProfilePhotoFile,
+  PROFILE_PHOTO_HELPER_NOTE_BN,
+  PROFILE_PHOTO_HELPER_NOTE_EN,
   sortPersonnelHeadteacherFirst,
 } from '../../lib/utils';
 import {
@@ -109,6 +111,7 @@ export const StaffPage: React.FC = () => {
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
   const [busy, setBusy] = useState(false);
   const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState('');
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
@@ -342,11 +345,15 @@ export const StaffPage: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setPhotoError('');
     if (!isImageFileCandidate(file)) {
-      pushToast(
-        'error',
-        tx(language, 'Please select a valid image file.', 'অনুগ্রহ করে একটি সঠিক ছবি নির্বাচন করুন।')
+      const msg = tx(
+        language,
+        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
       );
+      setPhotoError(msg);
+      pushToast('error', msg);
       return;
     }
     setProcessingPhoto(true);
@@ -357,17 +364,21 @@ export const StaffPage: React.FC = () => {
         'info',
         tx(
           language,
-          'Profile photo ready. Save member to persist.',
-          'প্রোফাইল ছবি প্রস্তুত। সংরক্ষণের জন্য সদস্য সেভ করুন।'
+          'Profile photo ready (300×300 px, under 100 KB). Save member to persist.',
+          'প্রোফাইল ছবি প্রস্তুত (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)। সংরক্ষণের জন্য সদস্য সেভ করুন।'
         )
       );
     } catch (err) {
-      pushToast(
-        'error',
+      const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to process photo', 'ছবি প্রক্রিয়াকরণ করা যায়নি')
-      );
+          : tx(
+              language,
+              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
+              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+            );
+      setPhotoError(msg);
+      pushToast('error', msg);
     } finally {
       setProcessingPhoto(false);
     }
@@ -633,7 +644,10 @@ export const StaffPage: React.FC = () => {
               {form.avatarUrl && (
                 <button
                   type="button"
-                  onClick={() => setForm((p) => ({ ...p, avatarUrl: '' }))}
+                  onClick={() => {
+                    setForm((p) => ({ ...p, avatarUrl: '' }));
+                    setPhotoError('');
+                  }}
                   className="text-xs font-semibold text-[#E41E3F] hover:underline"
                 >
                   {tx(language, 'Remove', 'মুছুন')}
@@ -641,6 +655,17 @@ export const StaffPage: React.FC = () => {
               )}
             </div>
           </div>
+          <p className="text-[11px] font-semibold text-[#65676B] -mt-1">
+            {tx(language, PROFILE_PHOTO_HELPER_NOTE_EN, PROFILE_PHOTO_HELPER_NOTE_BN)}
+          </p>
+          {photoError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-50 border border-rose-200 text-[#E41E3F] px-3 py-2 text-xs font-semibold"
+            >
+              {photoError}
+            </div>
+          )}
 
           {/* Bilingual Name — Bangla FIRST, English immediately below */}
           <div className="space-y-2.5">

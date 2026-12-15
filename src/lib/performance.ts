@@ -511,6 +511,8 @@ export function findLinkedUserForStudent(
     ? users.filter(
         (u) =>
           u.role === 'student' &&
+          (!u.linkedStudentId || u.linkedStudentId === student.id) &&
+          (!u.uid.startsWith('usr_stu_') || u.uid === safeUid) &&
           u.normalizedPhone &&
           u.normalizedPhone === student.normalizedPhone
       )
@@ -529,7 +531,9 @@ export function findLinkedUserForStudent(
         String(u.studentRoll).trim().toLowerCase() === String(student.rollNumber).trim().toLowerCase()
     );
     if (byClassRoll) return byClassRoll;
-    if (samePhoneUsers.length === 1) return samePhoneUsers[0];
+    if (samePhoneUsers.length === 1 && !samePhoneUsers[0].linkedStudentId && !samePhoneUsers[0].uid.startsWith('usr_stu_')) {
+      return samePhoneUsers[0];
+    }
   }
 
   return (

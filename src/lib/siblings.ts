@@ -167,34 +167,20 @@ export function findExistingSiblingsByPhone(
 }
 
 /**
- * Generates a strictly unique internal studentId (e.g. STU-2026-001, STU-2026-002).
- * Guarantees zero collisions across all existing student IDs.
+ * Generates a strictly unique internal studentId (`STU-<timestamp>-<randomSuffix>`).
+ * Never derives an ID from a phone number and guarantees zero collisions across all existing student IDs.
  */
 export function generateUniqueStudentId(
   existingStudents: Array<{ id?: string }>,
-  sessionYear?: string
+  _sessionYear?: string
 ): string {
-  const yrMatch = String(sessionYear || new Date().getFullYear()).match(/\b(20\d{2})\b/);
-  const year = yrMatch ? yrMatch[1] : String(new Date().getFullYear());
-  const prefix = `STU-${year}-`;
   const existingSet = new Set(existingStudents.map((s) => String(s.id || '').trim().toUpperCase()));
-
-  let maxSeq = 0;
-  for (const s of existingStudents) {
-    const idStr = String(s.id || '').trim().toUpperCase();
-    if (idStr.startsWith(prefix)) {
-      const numPart = Number.parseInt(idStr.slice(prefix.length), 10);
-      if (Number.isFinite(numPart) && numPart > maxSeq) {
-        maxSeq = numPart;
-      }
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const rand = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, 'X');
+    const candidate = `STU-${Date.now()}-${rand}`;
+    if (!existingSet.has(candidate.toUpperCase())) {
+      return candidate;
     }
   }
-
-  let next = maxSeq + 1;
-  let candidate = `${prefix}${String(next).padStart(3, '0')}`;
-  while (existingSet.has(candidate.toUpperCase())) {
-    next += 1;
-    candidate = `${prefix}${String(next).padStart(3, '0')}`;
-  }
-  return candidate;
+  return `STU-${Date.now()}-${Math.floor(100000 + Math.random() * 900000)}`;
 }

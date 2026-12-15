@@ -143,20 +143,68 @@ export function optimizeLogoImageFile(file: File): Promise<string> {
   });
 }
 
+export const PROFILE_PHOTO_TARGET_PX = 300;
+export const PROFILE_PHOTO_MAX_BYTES = 100 * 1024; // 100 KB strict limit
+export const PROFILE_PHOTO_HELPER_NOTE_EN = 'Required: 300×300 px, Max 100 KB (JPG/PNG)';
+export const PROFILE_PHOTO_HELPER_NOTE_BN = 'প্রয়োজনীয়: ৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB (JPG/PNG)';
+
+const ALLOWED_PROFILE_PHOTO_MIME_SET = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/png',
+  'image/webp',
+]);
+
+export function getBase64DataUrlByteSize(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return dataUrl.length;
+  const base64 = dataUrl.slice(commaIdx + 1).trim();
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+}
+
 export function isImageFileCandidate(file: File): boolean {
   if (!file) return false;
-  if (file.type && file.type.startsWith('image/')) return true;
-  // Android WebView / MediaStore gallery pickers sometimes return an empty MIME type
-  if (!file.type || file.type === 'application/octet-stream') {
-    return /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '') || file.size > 0;
+  const mime = String(file.type || '').toLowerCase().trim();
+  if (mime) {
+    return ALLOWED_PROFILE_PHOTO_MIME_SET.has(mime);
   }
-  return false;
+  // Android WebView / MediaStore gallery pickers sometimes omit file.type
+  const name = String(file.name || '').trim();
+  if (name) {
+    return /\.(jpe?g|png|webp)$/i.test(name);
+  }
+  return file.size > 0;
 }
 
 export function optimizeProfilePhotoFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (!file || file.size <= 0) {
+      reject(
+        new Error(
+          'Photo rejected: Selected file is empty or unreadable. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+        )
+      );
+      return;
+    }
+
     if (!isImageFileCandidate(file)) {
-      reject(new Error('Please select a valid image file (JPG, PNG, or WEBP).'));
+      reject(
+        new Error(
+          'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+        )
+      );
+      return;
+    }
+
+    // Guard against huge corrupted/non-photo blobs (>25 MB) that can crash Android WebView decoders
+    if (file.size > 25 * 1024 * 1024) {
+      reject(
+        new Error(
+          'Photo rejected: File size exceeds 100 KB limit and is too large to process. Please choose a smaller image.'
+        )
+      );
       return;
     }
 
@@ -166,69 +214,113 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       naturalH: number,
       cleanup?: () => void
     ) => {
-      const renderAt = (maxDim: number, quality: number): string => {
-        if (!naturalW || !naturalH) {
-          throw new Error('Selected image has invalid dimensions.');
+      const renderSquare300 = (quality: number): string => {
+        if (!naturalW || !naturalH || naturalW < 10 || naturalH < 10) {
+          throw new Error(
+            'Photo rejected: Image file is corrupted or has invalid dimensions. Please choose a valid JPG, PNG, or WEBP photo.'
+          );
         }
-        const scale = Math.min(maxDim / naturalW, maxDim / naturalH, 1);
-        const targetW = Math.max(1, Math.round(naturalW * scale));
-        const targetH = Math.max(1, Math.round(naturalH * scale));
+        // Center-crop to square and scale cleanly to exact 300x300 px
+        const cropSize = Math.min(naturalW, naturalH);
+        const sx = Math.max(0, Math.floor((naturalW - cropSize) / 2));
+        const sy = Math.max(0, Math.floor((naturalH - cropSize) / 2));
+
         const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
+        canvas.width = PROFILE_PHOTO_TARGET_PX;
+        canvas.height = PROFILE_PHOTO_TARGET_PX;
         const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('Canvas context unavailable');
+        if (!ctx) {
+          throw new Error('Photo rejected: Device canvas is unavailable to process this image.');
+        }
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.fillRect(0, 0, PROFILE_PHOTO_TARGET_PX, PROFILE_PHOTO_TARGET_PX);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(source, 0, 0, targetW, targetH);
-        // Always output compact JPEG for 100% Web + Capacitor Android WebView + Firestore + PDF compatibility
+        ctx.drawImage(
+          source,
+          sx,
+          sy,
+          cropSize,
+          cropSize,
+          0,
+          0,
+          PROFILE_PHOTO_TARGET_PX,
+          PROFILE_PHOTO_TARGET_PX
+        );
         return canvas.toDataURL('image/jpeg', quality);
       };
 
       try {
-        // Step down cleanly until <= 60,000 chars (~45 KB binary) so Firestore, Express & localStorage never reject or exceed quota
-        const steps: Array<[number, number]> = [
-          [320, 0.78],
-          [280, 0.72],
-          [240, 0.65],
-          [200, 0.58],
-          [160, 0.5],
-          [128, 0.45],
-        ];
-        let dataUrl = '';
-        for (const [dim, quality] of steps) {
-          dataUrl = renderAt(dim, quality);
-          if (dataUrl.startsWith('data:image/') && dataUrl.length <= 60000) {
+        // Step JPEG quality down cleanly until decoded binary size is strictly <= 100 KB (and target <= 60 KB when achievable)
+        const qualities = [0.85, 0.78, 0.7, 0.62, 0.54, 0.45, 0.36, 0.28];
+        let bestDataUrl = '';
+        let bestBytes = Number.POSITIVE_INFINITY;
+
+        for (const quality of qualities) {
+          const candidate = renderSquare300(quality);
+          if (!candidate.startsWith('data:image/jpeg;base64,')) continue;
+          const bytes = getBase64DataUrlByteSize(candidate);
+          if (bytes < bestBytes) {
+            bestBytes = bytes;
+            bestDataUrl = candidate;
+          }
+          // Stop early once nicely compact (<= 65 KB) while keeping crisp 300x300 clarity
+          if (bytes <= 65 * 1024) {
             break;
           }
         }
-        if (!dataUrl || !dataUrl.startsWith('data:image/')) {
-          throw new Error('Failed to encode compressed profile photo.');
+
+        if (!bestDataUrl || !bestDataUrl.startsWith('data:image/jpeg;base64,')) {
+          throw new Error(
+            'Photo rejected: Image file is corrupted or unreadable. Please choose a valid JPG, PNG, or WEBP photo.'
+          );
         }
+
+        if (bestBytes > PROFILE_PHOTO_MAX_BYTES) {
+          throw new Error(
+            'Photo rejected: File size exceeds 100 KB limit. Please choose a smaller image.'
+          );
+        }
+
         cleanup?.();
-        resolve(dataUrl);
+        resolve(bestDataUrl);
       } catch (err) {
         cleanup?.();
-        reject(err instanceof Error ? err : new Error('Failed to compress image photo.'));
+        reject(
+          err instanceof Error
+            ? err
+            : new Error('Photo rejected: Unable to process image. Please choose a valid JPG, PNG, or WEBP photo.')
+        );
       }
     };
 
     const loadViaFileReader = () => {
       const reader = new FileReader();
       reader.onerror = () =>
-        reject(new Error('Failed to read the selected image file. Please try another photo.'));
+        reject(
+          new Error(
+            'Photo rejected: Unable to read the selected image file. Please try another JPG, PNG, or WEBP photo.'
+          )
+        );
       reader.onload = () => {
         const resultStr = String(reader.result || '');
         if (!resultStr) {
-          reject(new Error('Selected image file was empty.'));
+          reject(
+            new Error(
+              'Photo rejected: Selected image file is empty or corrupted. Please choose another photo.'
+            )
+          );
           return;
         }
         const img = new Image();
         img.onerror = () =>
-          reject(new Error('Unsupported or corrupted image file. Please select a JPG or PNG image.'));
-        img.onload = () => compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          reject(
+            new Error(
+              'Photo rejected: Corrupted or unsupported image file. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+            )
+          );
+        img.onload = () =>
+          compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
         img.src = resultStr;
       };
       reader.readAsDataURL(file);
@@ -241,9 +333,14 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
           objectUrl = URL.createObjectURL(file);
           const img = new Image();
           img.onload = () => {
-            compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height, () => {
-              URL.revokeObjectURL(objectUrl);
-            });
+            compressDrawable(
+              img,
+              img.naturalWidth || img.width,
+              img.naturalHeight || img.height,
+              () => {
+                URL.revokeObjectURL(objectUrl);
+              }
+            );
           };
           img.onerror = () => {
             URL.revokeObjectURL(objectUrl);
@@ -258,7 +355,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       loadViaFileReader();
     };
 
-    // Prefer createImageBitmap first: decodes off-thread, applies EXIF orientation automatically on Android cameras, and avoids OOM spikes
+    // Prefer createImageBitmap first: decodes off-thread, respects EXIF orientation on Android cameras, and avoids OOM spikes
     if (typeof createImageBitmap === 'function') {
       createImageBitmap(file)
         .then((bitmap) => {
@@ -2850,7 +2947,7 @@ export function findLinkedStudentsForProfile(
         );
         if (byPhoneAndClassRoll.length > 0) return [byPhoneAndClassRoll[0]];
       }
-      return [byPhone[0]];
+      return [];
     }
   }
 

@@ -42,6 +42,8 @@ import {
   isValidEnglishName,
   optimizeProfilePhotoFile,
   parseSmartPhoneInput,
+  PROFILE_PHOTO_HELPER_NOTE_BN,
+  PROFILE_PHOTO_HELPER_NOTE_EN,
   toTitleCase,
 } from '../lib/utils';
 import {
@@ -358,8 +360,8 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     if (!isImageFileCandidate(file)) {
       const msg = tx(
         language,
-        'Please select a valid image file (JPG, PNG, or WebP).',
-        'অনুগ্রহ করে সঠিক ছবি নির্বাচন করুন (JPG, PNG বা WebP)।'
+        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
       );
       setPhotoFeedback({ type: 'error', text: msg });
       pushToast('error', msg);
@@ -376,15 +378,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         type: 'success',
         text: tx(
           language,
-          'Photo compressed & ready. Click "Save Changes" to apply permanently.',
-          'ছবি প্রস্তুত হয়েছে। স্থায়ীভাবে সংরক্ষণ করতে "Save Changes" ক্লিক করুন।'
+          'Photo compressed (300×300 px, under 100 KB) & ready. Click "Save Changes" to apply permanently.',
+          'ছবি প্রস্তুত হয়েছে (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)। স্থায়ীভাবে সংরক্ষণ করতে "Save Changes" ক্লিক করুন।'
         ),
       });
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to read or compress the selected photo.', 'ছবিটি পড়া বা প্রক্রিয়াকরণ করা যায়নি।');
+          : tx(
+              language,
+              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
+              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+            );
       setPhotoFeedback({ type: 'error', text: msg });
       pushToast('error', msg);
     } finally {
@@ -848,6 +854,10 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                 )}
               </div>
             </div>
+
+            <p className="text-[11px] font-semibold text-[#65676B]">
+              {tx(language, PROFILE_PHOTO_HELPER_NOTE_EN, PROFILE_PHOTO_HELPER_NOTE_BN)}
+            </p>
 
             {photoFeedback && (
               <div

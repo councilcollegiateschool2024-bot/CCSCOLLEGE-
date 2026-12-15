@@ -33,6 +33,7 @@ import {
   toSubscriberNumber,
 } from './phone';
 import { calculateOverallResult, findLinkedStudentsForProfile, isSamePhoneNumber, scoreToGrade } from './utils';
+import { generateUniqueStudentId } from './siblings';
 
 export interface SessionResponse {
   authenticated: boolean;
@@ -727,24 +728,67 @@ function buildLocalSiblingSummary(
   };
 }
 
+const LOCAL_VERIFIED_UIDS_KEY = 'ccs_local_verified_uids';
+
+function readLocalVerifiedUids(activeUid?: string): string[] {
+  const out = new Set<string>();
+  if (activeUid) out.add(activeUid);
+  try {
+    const raw = sessionStorage.getItem(LOCAL_VERIFIED_UIDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((v) => {
+          if (typeof v === 'string' && v.trim()) out.add(v.trim());
+        });
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return Array.from(out);
+}
+
+function writeLocalVerifiedUids(uids: string[]): void {
+  try {
+    const unique = Array.from(new Set(uids.filter(Boolean)));
+    if (unique.length === 0) {
+      sessionStorage.removeItem(LOCAL_VERIFIED_UIDS_KEY);
+    } else {
+      sessionStorage.setItem(LOCAL_VERIFIED_UIDS_KEY, JSON.stringify(unique));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function getLocalSiblingAccountsForUser(
   user: UserProfile,
-  store: LocalStoreShape
+  store: LocalStoreShape,
+  verifiedUids?: string[]
 ): SiblingAccountSummary[] {
-  if (user.role !== 'student' || !user.normalizedPhone) return [];
-  const matches = store.users.filter(
-    (u) =>
-      u.role === 'student' &&
-      u.status === 'approved' &&
-      isSamePhoneNumber(
-        u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
-        user.normalizedPhone
-      )
-  );
+  if (!user.normalizedPhone) return [];
+  const verifiedSet = new Set<string>(verifiedUids || readLocalVerifiedUids(user.uid));
+  verifiedSet.add(user.uid);
+  const matches = store.users.filter((u) => {
+    if (u.status !== 'approved') return false;
+    const samePhone = isSamePhoneNumber(
+      u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
+      user.normalizedPhone
+    );
+    if (!samePhone) return false;
+    if (u.role === 'student') return true;
+    return u.uid === user.uid || verifiedSet.has(u.uid);
+  });
   if (matches.length <= 1) return [];
   return matches
     .map((u) => buildLocalSiblingSummary(u, store.students))
-    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+    .sort((a, b) => {
+      const aIsStaff = a.role && a.role !== 'student' ? 0 : 1;
+      const bIsStaff = b.role && b.role !== 'student' ? 0 : 1;
+      if (aIsStaff !== bIsStaff) return aIsStaff - bIsStaff;
+      return a.fullName.localeCompare(b.fullName);
+    });
 }
 
 export async function fetchSession(): Promise<SessionResponse> {
@@ -857,9 +901,11 @@ export async function loginWithMobileApi(input: {
       writeLocalStore(store);
     }
     localStorage.setItem(LOCAL_SESSION_KEY, chosen.uid);
+    const verifiedUids = approved.map((u) => u.uid);
+    writeLocalVerifiedUids(verifiedUids);
     return {
       user: stripPassword(chosen),
-      siblingAccounts: getLocalSiblingAccountsForUser(chosen, store),
+      siblingAccounts: getLocalSiblingAccountsForUser(chosen, store, verifiedUids),
     };
   }
 }
@@ -885,27 +931,31 @@ export async function switchSiblingAccountApi(targetUid: string): Promise<{
     const store = readLocalStore();
     const activeUid = localStorage.getItem(LOCAL_SESSION_KEY) || '';
     const current = store.users.find((u) => u.uid === activeUid || u.id === activeUid);
-    if (!current || current.role !== 'student' || !current.normalizedPhone) {
-      throw new Error('Sibling account switching is only available for approved student sessions.');
+    if (!current || current.status !== 'approved' || !current.normalizedPhone) {
+      throw new Error('Account switching is only available for approved sessions with a registered mobile number.');
     }
+    const verifiedSet = new Set<string>(readLocalVerifiedUids(current.uid));
+    verifiedSet.add(current.uid);
     const target = store.users.find(
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
-        u.role === 'student' &&
         u.status === 'approved' &&
         isSamePhoneNumber(
           u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
           current.normalizedPhone
-        )
+        ) &&
+        (u.role === 'student' || u.uid === current.uid || verifiedSet.has(u.uid))
     );
     if (!target) {
-      throw new Error('You can only switch to an approved sibling profile sharing your guardian mobile number.');
+      throw new Error('You can only switch to an approved sibling or linked profile authorized for this mobile number.');
     }
+    const nextVerified = Array.from(new Set([...verifiedSet, target.uid]));
     localStorage.setItem(LOCAL_SESSION_KEY, target.uid);
+    writeLocalVerifiedUids(nextVerified);
     return {
       ok: true,
       user: stripPassword(target),
-      siblingAccounts: getLocalSiblingAccountsForUser(target, store),
+      siblingAccounts: getLocalSiblingAccountsForUser(target, store, nextVerified),
     };
   }
 }
@@ -985,13 +1035,6 @@ export async function registerWithMobileApi(input: {
           'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).'
         );
       }
-    } else {
-      const exactSameStudent = samePhoneUsers.find(
-        (u) => u.role === 'student' && u.fullName.trim().toLowerCase() === cleanName.toLowerCase()
-      );
-      if (exactSameStudent) {
-        throw new Error(`A student account for ${cleanName} already exists with this mobile number. Please log in.`);
-      }
     }
     const cleanPassword = String(input.password || '').trim() || ['123', '456'].join('');
     if (cleanPassword.length < 6 || cleanPassword.length > 128) {
@@ -1043,6 +1086,7 @@ export async function registerWithMobileApi(input: {
 
 export async function logoutApi(): Promise<{ ok: boolean }> {
   localStorage.removeItem(LOCAL_SESSION_KEY);
+  writeLocalVerifiedUids([]);
   try {
     return await apiJson<{ ok: boolean }>('/api/auth/logout', {
       method: 'POST',
@@ -1227,6 +1271,7 @@ export async function fetchSchoolStateApi(): Promise<ServerSchoolState> {
       settings: store.settings as Partial<SchoolSettings>,
       users: store.users.map(stripPassword),
       students: store.students,
+      siblingAccounts: current ? getLocalSiblingAccountsForUser(current, store) : [],
       staff: store.staff,
       attendance: store.attendance,
       notices: store.notices,
@@ -1504,7 +1549,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         if (target.role === 'student') {
           store.students = store.students.filter((stu) => {
             const match =
-              (targetNorm && isSamePhoneNumber(stu.normalizedPhone, targetNorm)) ||
+              (target.linkedStudentId && stu.id === target.linkedStudentId) ||
               target.uid === `usr_stu_${stu.id}`;
             if (match) removedIds.add(stu.id);
             return !match;
@@ -1521,11 +1566,13 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         }
       }
       store.users = store.users.filter((u) => u.uid !== targetId && u.id !== targetId);
-      store.phoneRegistry = store.phoneRegistry.filter(
-        (r) =>
-          !(targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
-          !removedIds.has(r.entityId)
-      );
+      if (!target || target.role !== 'student') {
+        store.phoneRegistry = store.phoneRegistry.filter(
+          (r) =>
+            !(targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
+            !removedIds.has(r.entityId)
+        );
+      }
       for (const rid of removedIds) {
         if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
       }
@@ -1535,9 +1582,13 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'addStudent') {
       const code = String(payload.phoneCode || '+880');
       const norm = normBdPhone(code, String(payload.phoneNumber || ''));
+      const uniqueStudentId = generateUniqueStudentId(
+        store.students,
+        String(payload.session || store.settings.academicSession || '2026')
+      );
       const rec = {
         ...payload,
-        id,
+        id: uniqueStudentId,
         phoneCode: code,
         phoneNumber: toSubscriberNumber(norm || payload.phoneNumber, code),
         normalizedPhone: norm,
@@ -1566,11 +1617,13 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           normalizedPhone: nextNorm,
           updatedAt: now,
         };
+        const expectedUid = `usr_stu_${String(existing.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
         store.users = store.users.map((u) => {
           if (u.role !== 'student') return u;
           const matches =
-            (prevNorm && isSamePhoneNumber(u.normalizedPhone, prevNorm)) ||
-            u.uid === `usr_stu_${existing.id}`;
+            u.linkedStudentId === existing.id ||
+            u.uid === expectedUid ||
+            u.id === expectedUid;
           if (!matches) return u;
           return {
             ...u,
@@ -1588,30 +1641,19 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     }
     if (action === 'deleteStudent') {
       const studentId = String(payload.studentId || '');
-      const existing = store.students.find((s) => s.id === studentId);
-      const existingNorm = existing
-        ? existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '')
-        : '';
       store.students = store.students.filter((s) => s.id !== studentId);
       const removedIds = new Set<string>([studentId]);
-      const siblingUsesPhone =
-        Boolean(existingNorm) &&
-        store.students.some((s) => isSamePhoneNumber(s.normalizedPhone, existingNorm));
-      if (!siblingUsesPhone) {
-        store.users = store.users.filter((u) => {
-          if (u.role !== 'student') return true;
-          const match =
-            (existingNorm && isSamePhoneNumber(u.normalizedPhone, existingNorm)) ||
-            u.uid === `usr_stu_${studentId}`;
-          if (match) removedIds.add(u.uid);
-          return !match;
-        });
-        store.phoneRegistry = store.phoneRegistry.filter(
-          (r) =>
-            !(existingNorm && isSamePhoneNumber(r.normalizedPhone, existingNorm)) &&
-            !removedIds.has(r.entityId)
-        );
-      }
+      const expectedUid = `usr_stu_${String(studentId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+      store.users = store.users.filter((u) => {
+        if (u.role !== 'student') return true;
+        const match =
+          u.linkedStudentId === studentId ||
+          u.uid === expectedUid ||
+          u.id === expectedUid;
+        if (match) removedIds.add(u.uid);
+        return !match;
+      });
+      store.phoneRegistry = store.phoneRegistry.filter((r) => !removedIds.has(r.entityId));
       for (const rid of removedIds) {
         if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
       }
@@ -2132,7 +2174,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           updatedAt: now,
         };
 
-        const stuId = `stu-${Date.now().toString(36)}`;
+        const stuId = generateUniqueStudentId(store.students, assignedSession);
         const enrolledStudent: StudentRecord = {
           id: stuId,
           fullName: adm.applicantName,

@@ -52,6 +52,8 @@ import {
   getOfficialPrintableMeta,
   isImageFileCandidate,
   optimizeProfilePhotoFile,
+  PROFILE_PHOTO_HELPER_NOTE_BN,
+  PROFILE_PHOTO_HELPER_NOTE_EN,
   resolveClassFeeStructure,
 } from '../../lib/utils';
 import {
@@ -289,8 +291,8 @@ export const AdmissionPage: React.FC = () => {
     if (!isImageFileCandidate(file)) {
       const msg = tx(
         language,
-        'Please select a valid image file (JPG, PNG, or WEBP).',
-        'অনুগ্রহ করে সঠিক ছবি (JPG, PNG বা WEBP) নির্বাচন করুন।'
+        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
       );
       setPhotoError(msg);
       pushToast('error', msg);
@@ -302,8 +304,8 @@ export const AdmissionPage: React.FC = () => {
       setForm((prev) => ({ ...prev, studentPhotoUrl: compressed }));
       const okMsg = tx(
         language,
-        'Student photo ready and optimized.',
-        'শিক্ষার্থীর ছবি সফলভাবে প্রস্তুত হয়েছে।'
+        'Student photo ready (300×300 px, under 100 KB).',
+        'শিক্ষার্থীর ছবি প্রস্তুত হয়েছে (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)।'
       );
       setPhotoSuccess(okMsg);
       pushToast('success', okMsg);
@@ -311,7 +313,11 @@ export const AdmissionPage: React.FC = () => {
       const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Failed to read or compress photo. Please try again.', 'ছবি প্রক্রিয়াকরণ করা যায়নি। আবার চেষ্টা করুন।');
+          : tx(
+              language,
+              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
+              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+            );
       setPhotoError(msg);
       pushToast('error', msg);
     } finally {
@@ -1192,6 +1198,9 @@ export const AdmissionPage: React.FC = () => {
                       </div>
                     )}
                   </div>
+                  <p className="text-[11px] font-semibold text-[#65676B] mt-1">
+                    {tx(language, PROFILE_PHOTO_HELPER_NOTE_EN, PROFILE_PHOTO_HELPER_NOTE_BN)}
+                  </p>
                   {photoSuccess && !photoError && (
                     <p className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -1199,10 +1208,13 @@ export const AdmissionPage: React.FC = () => {
                     </p>
                   )}
                   {photoError && (
-                    <p className="text-[11px] font-semibold text-rose-600 inline-flex items-center gap-1">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      {photoError}
-                    </p>
+                    <div
+                      role="alert"
+                      className="rounded-xl bg-rose-50 border border-rose-200 text-[#E41E3F] px-3 py-2 text-xs font-semibold flex items-start gap-2 mt-1"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{photoError}</span>
+                    </div>
                   )}
                 </div>
               </div>

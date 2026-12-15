@@ -354,8 +354,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
 
   return (
     <div className="space-y-4 pb-[120px] w-full max-w-full">
-      {/* Quick One-Tap Sibling Account Switcher for Parents/Students Sharing One Guardian Mobile */}
-      {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+      {/* Quick One-Tap Sibling / Linked Account Switcher (Siblings or Teacher + Children Sharing One Mobile) */}
+      {siblingAccounts.length > 1 && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-2.5 border border-blue-100">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -364,13 +364,17 @@ export const MenuTab: React.FC<MenuTabProps> = ({
               </span>
               <div>
                 <h3 className="text-xs font-extrabold text-[#050505]">
-                  {tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                  {tx(
+                    language,
+                    'Switch Sibling / Linked Account',
+                    'ভাই-বোন / যুক্ত অ্যাকাউন্ট পরিবর্তন'
+                  )}
                 </h3>
                 <p className="text-[11px] text-[#65676B]">
                   {tx(
                     language,
-                    'Tap a sibling to switch dashboards without logging out',
-                    'লগআউট না করেই অন্য ভাই-বোনের ড্যাশবোর্ডে যান'
+                    'Tap a profile to switch dashboards without logging out',
+                    'লগআউট না করেই অন্য যুক্ত প্রোফাইলের ড্যাশবোর্ডে যান'
                   )}
                 </p>
               </div>
@@ -379,6 +383,31 @@ export const MenuTab: React.FC<MenuTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {siblingAccounts.map((sib) => {
               const isActive = sib.uid === currentProfile?.uid;
+              const isNonStudent = Boolean(sib.role && sib.role !== 'student');
+              const roleTag =
+                sib.role === 'headteacher'
+                  ? tx(language, 'Headteacher', 'প্রধান শিক্ষক')
+                  : sib.role === 'assistant_headteacher'
+                    ? tx(language, 'Asst. Headteacher', 'সহকারী প্রধান শিক্ষক')
+                    : sib.role === 'admin'
+                      ? tx(language, 'Admin', 'অ্যাডমিন')
+                      : sib.role === 'accountant'
+                        ? tx(language, 'Accountant', 'হিসাবরক্ষক')
+                        : sib.role === 'staff'
+                          ? tx(language, 'Staff', 'কর্মচারী')
+                          : sib.role === 'teacher'
+                            ? tx(language, 'Teacher', 'শিক্ষক')
+                            : tx(language, 'Student', 'শিক্ষার্থী');
+              const detailLine = isNonStudent
+                ? sib.designation || roleTag
+                : [
+                    sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : '',
+                    sib.rollNumber
+                      ? `${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || roleTag;
               return (
                 <button
                   key={sib.uid}
@@ -407,11 +436,19 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">{sib.fullName}</p>
-                      <p className="text-[11px] text-[#65676B] truncate">
-                        {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
-                        {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
-                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                            isNonStudent
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-blue-100 text-[#0B3B8C]'
+                          }`}
+                        >
+                          {roleTag}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#65676B] truncate">{detailLine}</p>
                     </div>
                   </div>
                   {isActive ? (

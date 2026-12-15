@@ -9,6 +9,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -20,7 +21,9 @@ import {
   FileBadge,
   FileSpreadsheet,
   GraduationCap,
+  ImagePlus,
   KeyRound,
+  Loader2,
   LogIn,
   MapPin,
   Megaphone,
@@ -29,6 +32,7 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  Trash2,
   UserCircle,
   UserPlus,
   Users,
@@ -74,9 +78,13 @@ import {
   getRoleLabel,
   getUiText,
   hasNonEnglishNameChars,
+  isImageFileCandidate,
   isValidBangladeshMobile,
   isValidEnglishName,
+  optimizeProfilePhotoFile,
   parseSmartPhoneInput,
+  PROFILE_PHOTO_HELPER_NOTE_BN,
+  PROFILE_PHOTO_HELPER_NOTE_EN,
   toTitleCase,
 } from './lib/utils';
 import {
@@ -206,6 +214,9 @@ const PortalShell: React.FC = () => {
   const [registerClassSubjects, setRegisterClassSubjects] = useState<
     TeacherClassSubjectAssignment[]
   >([{ className: '', subjectName: '' }]);
+  const [registerAvatarUrl, setRegisterAvatarUrl] = useState('');
+  const [registerPhotoProcessing, setRegisterPhotoProcessing] = useState(false);
+  const [registerPhotoError, setRegisterPhotoError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
@@ -430,6 +441,41 @@ const PortalShell: React.FC = () => {
     }
   };
 
+  const handleRegisterPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRegisterPhotoError('');
+    setAuthError('');
+    if (!isImageFileCandidate(file)) {
+      setRegisterPhotoError(
+        tx(
+          language,
+          'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
+          'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
+        )
+      );
+      return;
+    }
+    setRegisterPhotoProcessing(true);
+    try {
+      const optimized = await optimizeProfilePhotoFile(file);
+      setRegisterAvatarUrl(optimized);
+    } catch (err) {
+      setRegisterPhotoError(
+        err instanceof Error
+          ? err.message
+          : tx(
+              language,
+              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
+              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+            )
+      );
+    } finally {
+      setRegisterPhotoProcessing(false);
+    }
+  };
+
   const handleMobileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -502,6 +548,7 @@ const PortalShell: React.FC = () => {
         phoneNumber,
         password: effectivePwd,
         role: registerAccountType,
+        ...(registerAvatarUrl ? { avatarUrl: registerAvatarUrl } : {}),
         ...(isTeachingRegisterRole && cleanedClassSubjects.length > 0
           ? {
               assignedClassSubjects: cleanedClassSubjects,
@@ -514,6 +561,8 @@ const PortalShell: React.FC = () => {
       setConfirmPassword('');
       setFullName('');
       setFullNameBn('');
+      setRegisterAvatarUrl('');
+      setRegisterPhotoError('');
       setRegisterClassSubjects([{ className: '', subjectName: '' }]);
       if (result.pendingApproval) {
         setAuthSuccess(result.message);
@@ -827,42 +876,47 @@ const PortalShell: React.FC = () => {
               const hasNonStudentProfile = pendingSiblingChoices.some(
                 (p) => p.role && p.role !== 'student'
               );
-              const getProfileRoleSubtitle = (sib: SiblingAccountSummary) => {
-                if (sib.role && sib.role !== 'student') {
-                  if (sib.role === 'headteacher') return tx(language, 'Headteacher', 'প্রধান শিক্ষক');
-                  if (sib.role === 'assistant_headteacher') {
-                    return tx(language, 'Assistant Headteacher', 'সহকারী প্রধান শিক্ষক');
-                  }
-                  if (sib.role === 'admin') return tx(language, 'Admin', 'অ্যাডমিন');
-                  if (sib.role === 'accountant') return tx(language, 'Accountant', 'হিসাবরক্ষক');
-                  if (sib.role === 'staff') return tx(language, 'Staff', 'কর্মচারী');
-                  return sib.designation || tx(language, 'Teacher', 'শিক্ষক');
+              const getProfileRoleLabel = (sib: SiblingAccountSummary) => {
+                if (sib.role === 'headteacher') return tx(language, 'Headteacher', 'প্রধান শিক্ষক');
+                if (sib.role === 'assistant_headteacher') {
+                  return tx(language, 'Asst. Headteacher', 'সহকারী প্রধান শিক্ষক');
                 }
-                const cls = sib.className
-                  ? tx(language, `Class ${sib.className}`, `শ্রেণি: ${sib.className}`)
-                  : tx(language, 'Student', 'শিক্ষার্থী');
-                const roll = sib.rollNumber
-                  ? ` · ${tx(language, `Roll ${sib.rollNumber}`, `রোল ${fmtDigits(sib.rollNumber, 'bn')}`)}`
-                  : '';
-                return `${cls}${roll}`;
+                if (sib.role === 'admin') return tx(language, 'Admin', 'অ্যাডমিন');
+                if (sib.role === 'accountant') return tx(language, 'Accountant', 'হিসাবরক্ষক');
+                if (sib.role === 'staff') return tx(language, 'Staff', 'কর্মচারী');
+                if (sib.role === 'teacher') return tx(language, 'Teacher', 'শিক্ষক');
+                return tx(language, 'Student', 'শিক্ষার্থী');
+              };
+              const getProfileDetailsLine = (sib: SiblingAccountSummary) => {
+                if (sib.role && sib.role !== 'student') {
+                  return sib.designation || getProfileRoleLabel(sib);
+                }
+                const parts: string[] = [];
+                if (sib.className) {
+                  parts.push(tx(language, `Class ${sib.className}`, `শ্রেণি: ${sib.className}`));
+                }
+                if (sib.rollNumber) {
+                  parts.push(
+                    tx(language, `Roll ${sib.rollNumber}`, `রোল ${fmtDigits(sib.rollNumber, 'bn')}`)
+                  );
+                }
+                return parts.length > 0 ? parts.join(' · ') : tx(language, 'Student Profile', 'শিক্ষার্থী প্রোফাইল');
               };
               return (
                 <div className="space-y-3.5">
                   <div className="rounded-xl bg-blue-50/80 border border-blue-200 px-3.5 py-2.5">
                     <p className="text-xs font-extrabold text-[#0B3B8C]">
-                      {hasNonStudentProfile
-                        ? tx(language, 'Select Account Profile', 'অ্যাকাউন্ট প্রোফাইল নির্বাচন করুন')
-                        : tx(
-                            language,
-                            'Select Student / Sibling Profile',
-                            'শিক্ষার্থী / ভাই-বোনের প্রোফাইল নির্বাচন করুন'
-                          )}
+                      {tx(
+                        language,
+                        'Select Account / Sibling Profile',
+                        'অ্যাকাউন্ট / ভাই-বোনের প্রোফাইল নির্বাচন করুন'
+                      )}
                     </p>
                     <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
                       {hasNonStudentProfile
                         ? language === 'bn'
-                          ? `এই মোবাইল নম্বরে ${fmtDigits(pendingSiblingChoices.length, 'bn')}টি আলাদা অ্যাকাউন্ট যুক্ত আছে। যে প্রোফাইলে প্রবেশ করতে চান তাতে ট্যাপ করুন।`
-                          : `${pendingSiblingChoices.length} separate profiles are linked to this mobile number. Tap a profile to open its dedicated dashboard.`
+                          ? `এই মোবাইল নম্বরে ${fmtDigits(pendingSiblingChoices.length, 'bn')}টি আলাদা প্রোফাইল যুক্ত আছে। যে প্রোফাইলে প্রবেশ করতে চান তাতে ট্যাপ করুন।`
+                          : `${pendingSiblingChoices.length} separate accounts are linked to this mobile number. Tap a profile to open its dedicated dashboard.`
                         : language === 'bn'
                           ? `এই মোবাইল নম্বরে ${fmtDigits(pendingSiblingChoices.length, 'bn')} জন ভাই-বোনের অ্যাকাউন্ট রয়েছে। যার ড্যাশবোর্ডে প্রবেশ করতে চান তার নামে ট্যাপ করুন।`
                           : `${pendingSiblingChoices.length} sibling student profiles are linked to this mobile number. Tap a student to open their separate dashboard.`}
@@ -870,48 +924,75 @@ const PortalShell: React.FC = () => {
                   </div>
 
                   <div className="space-y-2">
-                    {pendingSiblingChoices.map((sib, idx) => (
-                      <button
-                        key={sib.uid}
-                        type="button"
-                        disabled={authSigningIn}
-                        onClick={() => void handleSelectSiblingLogin(sib)}
-                        className="w-full p-3 rounded-xl bg-[#F8FAFC] hover:bg-[#E7F3FF] border border-[#E4E6EB] hover:border-[#1877F2] flex items-center justify-between gap-3 text-left transition-all disabled:opacity-60"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-6 h-6 rounded-full bg-[#1877F2] text-white text-xs font-extrabold font-mono-num flex items-center justify-center shrink-0">
-                            {fmtDigits(idx + 1, language)}
-                          </span>
-                          {sib.avatarUrl ? (
-                            <img
-                              src={sib.avatarUrl}
-                              alt={sib.fullName}
-                              referrerPolicy="no-referrer"
-                              className="w-11 h-11 rounded-full object-cover border border-[#CBD5E1] shrink-0"
-                            />
-                          ) : (
-                            <div className="w-11 h-11 rounded-full bg-[#1877F2]/15 text-[#1877F2] flex items-center justify-center text-sm font-extrabold shrink-0">
-                              {sib.fullName.charAt(0).toUpperCase()}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-[#050505] truncate">
-                              {sib.fullName}
-                            </p>
-                            {sib.fullNameBn && (
-                              <p className="text-xs font-medium text-[#475569] truncate">
-                                {sib.fullNameBn}
-                              </p>
+                    {pendingSiblingChoices.map((sib, idx) => {
+                      const isNonStudent = Boolean(sib.role && sib.role !== 'student');
+                      return (
+                        <button
+                          key={sib.uid}
+                          type="button"
+                          disabled={authSigningIn}
+                          onClick={() => void handleSelectSiblingLogin(sib)}
+                          className="w-full p-3 rounded-xl bg-[#F8FAFC] hover:bg-[#E7F3FF] border border-[#E4E6EB] hover:border-[#1877F2] flex items-center justify-between gap-3 text-left transition-all disabled:opacity-60"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-6 h-6 rounded-full bg-[#1877F2] text-white text-xs font-extrabold font-mono-num flex items-center justify-center shrink-0">
+                              {fmtDigits(idx + 1, language)}
+                            </span>
+                            {sib.avatarUrl ? (
+                              <img
+                                src={sib.avatarUrl}
+                                alt={sib.fullName}
+                                referrerPolicy="no-referrer"
+                                className="w-11 h-11 rounded-full object-cover border border-[#CBD5E1] shrink-0"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-full bg-[#1877F2]/15 text-[#1877F2] flex items-center justify-center text-sm font-extrabold shrink-0">
+                                {sib.fullName.charAt(0).toUpperCase()}
+                              </div>
                             )}
-                            <p className="text-xs font-semibold text-[#1877F2] mt-0.5">
-                              {getProfileRoleSubtitle(sib)}
-                            </p>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-sm font-bold text-[#050505] truncate">
+                                  {sib.fullName}
+                                </p>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
+                                    isNonStudent
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                      : 'bg-blue-100 text-[#0B3B8C] border border-blue-200'
+                                  }`}
+                                >
+                                  {getProfileRoleLabel(sib)}
+                                </span>
+                              </div>
+                              {sib.fullNameBn && (
+                                <p className="text-xs font-medium text-[#475569] truncate">
+                                  {sib.fullNameBn}
+                                </p>
+                              )}
+                              <p className="text-xs font-semibold text-[#1877F2] mt-0.5 truncate">
+                                {getProfileDetailsLine(sib)}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-[#65676B] shrink-0" />
-                      </button>
-                    ))}
+                          <ChevronRight className="w-4 h-4 text-[#65676B] shrink-0" />
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={authSigningIn}
+                    onClick={() => {
+                      setPendingSiblingChoices(null);
+                      setAuthError('');
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    {tx(language, 'Back to Log In', 'লগইন স্ক্রিনে ফিরে যান')}
+                  </button>
                 </div>
               );
             })()
@@ -1217,6 +1298,86 @@ const PortalShell: React.FC = () => {
                         compact
                       />
                     )}
+
+                    {/* Optional Profile Photo Upload (Strict 300x300 px, Max 100 KB) */}
+                    <div className="rounded-xl bg-[#F8FAFC] border border-[#E4E6EB] p-3 space-y-2">
+                      <label className="text-xs font-semibold text-[#65676B] block">
+                        {tx(language, 'Profile Photo (Optional)', 'প্রোফাইল ছবি (ঐচ্ছিক)')}
+                      </label>
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {registerAvatarUrl ? (
+                          <img
+                            src={registerAvatarUrl}
+                            alt={fullName || 'Profile preview'}
+                            className="w-12 h-12 rounded-xl object-cover border border-[#CBD5E1] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center text-base font-extrabold shrink-0">
+                            {(fullName || 'U').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <label className="relative min-h-[36px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                            {registerPhotoProcessing ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {registerPhotoProcessing
+                                ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
+                                : registerAvatarUrl
+                                  ? tx(language, 'Change Photo', 'ছবি পরিবর্তন')
+                                  : tx(language, 'Upload Photo', 'ছবি আপলোড')}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/*"
+                              disabled={registerPhotoProcessing}
+                              onChange={handleRegisterPhotoUpload}
+                              className="sr-only"
+                            />
+                          </label>
+                          <label className="relative min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                            <Camera className="w-3.5 h-3.5 text-[#65676B] shrink-0" />
+                            <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/*"
+                              capture="user"
+                              disabled={registerPhotoProcessing}
+                              onChange={handleRegisterPhotoUpload}
+                              className="sr-only"
+                            />
+                          </label>
+                          {registerAvatarUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRegisterAvatarUrl('');
+                                setRegisterPhotoError('');
+                              }}
+                              className="min-h-[36px] px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              {tx(language, 'Remove', 'মুছুন')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] font-semibold text-[#65676B]">
+                        {tx(language, PROFILE_PHOTO_HELPER_NOTE_EN, PROFILE_PHOTO_HELPER_NOTE_BN)}
+                      </p>
+                      {registerPhotoError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg bg-rose-50 border border-rose-200 text-[#E41E3F] px-2.5 py-2 text-[11px] font-semibold flex items-start gap-1.5"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{registerPhotoError}</span>
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
 
@@ -1678,27 +1839,60 @@ const PortalShell: React.FC = () => {
               </h1>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+              {siblingAccounts.length > 1 && (
                 <div className="relative">
                   <button
                     type="button"
                     onClick={() => setSiblingSwitcherOpen((prev) => !prev)}
                     className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-[#E7F3FF] hover:bg-[#D8ECFF] text-[#1877F2] text-xs font-bold border border-blue-200 transition-colors"
-                    title={tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                    title={tx(
+                      language,
+                      'Switch Sibling / Linked Account',
+                      'ভাই-বোন / যুক্ত অ্যাকাউন্ট পরিবর্তন'
+                    )}
                   >
                     <Users className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden sm:inline whitespace-nowrap">
-                      {tx(language, 'Switch Sibling', 'ভাই-বোন পরিবর্তন')}
+                      {tx(language, 'Switch Profile', 'প্রোফাইল পরিবর্তন')}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                   </button>
                   {siblingSwitcherOpen && (
-                    <div className="absolute right-0 mt-1.5 w-64 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
+                    <div className="absolute right-0 mt-1.5 w-72 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
                       <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#65676B]">
-                        {tx(language, 'Switch Sibling Profile', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                        {tx(
+                          language,
+                          'Switch Sibling / Linked Account',
+                          'ভাই-বোন / যুক্ত অ্যাকাউন্ট পরিবর্তন'
+                        )}
                       </p>
                       {siblingAccounts.map((sib) => {
                         const isActive = sib.uid === currentProfile?.uid;
+                        const isNonStudent = Boolean(sib.role && sib.role !== 'student');
+                        const roleTag =
+                          sib.role === 'headteacher'
+                            ? tx(language, 'Headteacher', 'প্রধান শিক্ষক')
+                            : sib.role === 'assistant_headteacher'
+                              ? tx(language, 'Asst. Headteacher', 'সহকারী প্রধান শিক্ষক')
+                              : sib.role === 'admin'
+                                ? tx(language, 'Admin', 'অ্যাডমিন')
+                                : sib.role === 'accountant'
+                                  ? tx(language, 'Accountant', 'হিসাবরক্ষক')
+                                  : sib.role === 'staff'
+                                    ? tx(language, 'Staff', 'কর্মচারী')
+                                    : sib.role === 'teacher'
+                                      ? tx(language, 'Teacher', 'শিক্ষক')
+                                      : tx(language, 'Student', 'শিক্ষার্থী');
+                        const subtitle = isNonStudent
+                          ? sib.designation || roleTag
+                          : [
+                              sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : '',
+                              sib.rollNumber
+                                ? `${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || roleTag;
                         return (
                           <button
                             key={sib.uid}
@@ -1728,11 +1922,19 @@ const PortalShell: React.FC = () => {
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">{sib.fullName}</p>
-                                <p className="text-[11px] text-[#65676B] truncate">
-                                  {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
-                                  {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                                      isNonStudent
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-blue-100 text-[#0B3B8C]'
+                                    }`}
+                                  >
+                                    {roleTag}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#65676B] truncate">{subtitle}</p>
                               </div>
                             </div>
                             {isActive && <Check className="w-4 h-4 text-[#1877F2] shrink-0" />}
@@ -1877,27 +2079,60 @@ const PortalShell: React.FC = () => {
                   </span>
                 </button>
               )}
-              {effectiveRole === 'student' && siblingAccounts.length > 1 && (
+              {siblingAccounts.length > 1 && (
                 <div className="relative">
                   <button
                     type="button"
                     onClick={() => setSiblingSwitcherOpen((prev) => !prev)}
                     className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-[#E7F3FF] hover:bg-[#D8ECFF] text-[#1877F2] text-xs font-bold border border-blue-200 transition-colors"
-                    title={tx(language, 'Switch Sibling Account', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                    title={tx(
+                      language,
+                      'Switch Sibling / Linked Account',
+                      'ভাই-বোন / যুক্ত অ্যাকাউন্ট পরিবর্তন'
+                    )}
                   >
                     <Users className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden sm:inline whitespace-nowrap">
-                      {tx(language, 'Switch Sibling', 'ভাই-বোন পরিবর্তন')}
+                      {tx(language, 'Switch Profile', 'প্রোফাইল পরিবর্তন')}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                   </button>
                   {siblingSwitcherOpen && (
-                    <div className="absolute right-0 mt-1.5 w-64 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
+                    <div className="absolute right-0 mt-1.5 w-72 rounded-2xl bg-white shadow-xl border border-[#E4E6EB] p-2 z-50 space-y-1">
                       <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#65676B]">
-                        {tx(language, 'Switch Sibling Profile', 'ভাই-বোনের প্রোফাইল পরিবর্তন')}
+                        {tx(
+                          language,
+                          'Switch Sibling / Linked Account',
+                          'ভাই-বোন / যুক্ত অ্যাকাউন্ট পরিবর্তন'
+                        )}
                       </p>
                       {siblingAccounts.map((sib) => {
                         const isActive = sib.uid === currentProfile?.uid;
+                        const isNonStudent = Boolean(sib.role && sib.role !== 'student');
+                        const roleTag =
+                          sib.role === 'headteacher'
+                            ? tx(language, 'Headteacher', 'প্রধান শিক্ষক')
+                            : sib.role === 'assistant_headteacher'
+                              ? tx(language, 'Asst. Headteacher', 'সহকারী প্রধান শিক্ষক')
+                              : sib.role === 'admin'
+                                ? tx(language, 'Admin', 'অ্যাডমিন')
+                                : sib.role === 'accountant'
+                                  ? tx(language, 'Accountant', 'হিসাবরক্ষক')
+                                  : sib.role === 'staff'
+                                    ? tx(language, 'Staff', 'কর্মচারী')
+                                    : sib.role === 'teacher'
+                                      ? tx(language, 'Teacher', 'শিক্ষক')
+                                      : tx(language, 'Student', 'শিক্ষার্থী');
+                        const subtitle = isNonStudent
+                          ? sib.designation || roleTag
+                          : [
+                              sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : '',
+                              sib.rollNumber
+                                ? `${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || roleTag;
                         return (
                           <button
                             key={sib.uid}
@@ -1927,11 +2162,19 @@ const PortalShell: React.FC = () => {
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">{sib.fullName}</p>
-                                <p className="text-[11px] text-[#65676B] truncate">
-                                  {sib.className ? `${tx(language, 'Class', 'শ্রেণি')} ${sib.className}` : ''}
-                                  {sib.rollNumber ? ` · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(sib.rollNumber, language)}` : ''}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-bold truncate">{sib.fullName}</p>
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                                      isNonStudent
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-blue-100 text-[#0B3B8C]'
+                                    }`}
+                                  >
+                                    {roleTag}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#65676B] truncate">{subtitle}</p>
                               </div>
                             </div>
                             {isActive && <Check className="w-4 h-4 text-[#1877F2] shrink-0" />}

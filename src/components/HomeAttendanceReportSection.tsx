@@ -4,8 +4,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Eye,
   GraduationCap,
+  Loader2,
   Phone,
   Search,
   UserCheck,
@@ -13,6 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { exportDocumentToPDF, sanitizeDownloadFilename } from '../lib/universalDownload';
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import {
@@ -356,7 +359,10 @@ export const HomeAttendanceReportSection: React.FC = () => {
     students,
     users,
     openEntityProfile,
+    pushToast,
   } = useSchool();
+
+  const [downloadingReportPdf, setDownloadingReportPdf] = useState(false);
 
   const isBn = language === 'bn';
   const isStudent = effectiveRole === 'student';
@@ -1481,11 +1487,47 @@ export const HomeAttendanceReportSection: React.FC = () => {
     );
   }
 
+  const handleDownloadAttendanceReportPdf = async () => {
+    if (downloadingReportPdf) return;
+    setDownloadingReportPdf(true);
+    try {
+      const filename = `${sanitizeDownloadFilename(
+        `Attendance_Report_${todayISO}`,
+        'Attendance_Report'
+      )}.pdf`;
+      const outcome = await exportDocumentToPDF('attendance-report-export-area', filename, {
+        orientation: 'portrait',
+        marginMm: 6,
+        multiPage: true,
+        scale: 2,
+        settleMs: 300,
+        dialogTitle: `Attendance Report (${formatDateDMY(todayISO, 'en')})`,
+      });
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(language, 'Attendance Report PDF ready to save or share!', 'উপস্থিতি প্রতিবেদন PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!')
+            : tx(language, `Downloaded ${filename}`, `${filename} ডাউনলোড হয়েছে`)
+        );
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Could not generate Attendance Report PDF.', 'উপস্থিতি প্রতিবেদন PDF তৈরি করা যায়নি।')
+      );
+    } finally {
+      setDownloadingReportPdf(false);
+    }
+  };
+
   // ============================================================================
   // ADMIN / HEADTEACHER / ASSISTANT HEADTEACHER / TEACHER DASHBOARD
   // ============================================================================
   return (
-    <div className="space-y-4">
+    <div id="attendance-report-export-area" className="space-y-4">
       {/* 1. TOP DASHBOARD SUMMARY CARDS ONLY (NO DEFAULT INDIVIDUAL REPORTS) */}
       <section className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1508,6 +1550,23 @@ export const HomeAttendanceReportSection: React.FC = () => {
               </span>
             </p>
           </div>
+          <button
+            type="button"
+            disabled={downloadingReportPdf}
+            onClick={() => void handleDownloadAttendanceReportPdf()}
+            className="no-print min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-colors self-start sm:self-auto shrink-0 cursor-pointer"
+          >
+            {downloadingReportPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Download className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {downloadingReportPdf
+                ? tx(language, 'Preparing PDF...', 'PDF তৈরি হচ্ছে...')
+                : tx(language, 'Download Report (PDF)', 'রিপোর্ট ডাউনলোড (PDF)')}
+            </span>
+          </button>
         </div>
 
         {/* 3 Clean Overall Today Attendance Summary Cards */}

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ExternalLink, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
 import { downloadDataUrl } from '../lib/documentExport';
@@ -162,37 +162,21 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
             {headerExtra}
             {imageDataUrl && !loading && (
               <>
-                {safeExternalUrl ? (
-                  <a
-                    href={safeExternalUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 no-underline"
-                  >
-                    <ExternalLink className="w-4 h-4 shrink-0" />
-                    {tx(
-                      language,
-                      'Open in Browser to Save PDF',
-                      'ব্রাউজারে খুলে PDF সেভ করুন'
-                    )}
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={downloadingPdf}
-                    onClick={() => void handleFallbackDownloadPdf()}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
-                  >
-                    {downloadingPdf ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <FileText className="w-4 h-4" />
-                    )}
-                    {downloadingPdf
-                      ? tx(language, 'Preparing PDF...', 'PDF তৈরি হচ্ছে...')
-                      : downloadPdfLabel || tx(language, 'Open in Browser to Save PDF', 'ব্রাউজারে খুলে PDF সেভ করুন')}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleFallbackDownloadPdf()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {downloadingPdf ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                  {downloadingPdf
+                    ? tx(language, 'Preparing PDF...', 'PDF তৈরি হচ্ছে...')
+                    : downloadPdfLabel || tx(language, 'Download PDF', 'PDF ডাউনলোড')}
+                </button>
 
                 <button
                   type="button"

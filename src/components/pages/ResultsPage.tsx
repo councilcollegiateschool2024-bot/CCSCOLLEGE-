@@ -39,6 +39,7 @@ import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
+  downloadPDF,
   isAndroidWebView,
   isCapacitorNative,
   sanitizeDownloadFilename,
@@ -1446,7 +1447,8 @@ export const ResultsPage: React.FC = () => {
     });
   };
 
-  const useExternalBulkPrintLink = isCapacitorNative() || isAndroidWebView();
+  const useExternalBulkPrintLink = !isCapacitorNative() && isAndroidWebView();
+  const [downloadingTabulationPdf, setDownloadingTabulationPdf] = useState(false);
 
   const handleDownloadAllClassMarksheetsPdf = async () => {
     if (!canDownloadBulkMarksheets || msActiveBulkRecords.length === 0 || bulkPdfProgress) {
@@ -1547,6 +1549,65 @@ export const ResultsPage: React.FC = () => {
     classResults.slice(0, 80).forEach((rec) => {
       void syncMarksheetSnapshot(rec);
     });
+  };
+
+  const handleDownloadTabulationPdf = async () => {
+    if (!canDownloadBulkMarksheets || classResults.length === 0 || downloadingTabulationPdf) return;
+    handleSyncTabulationSnapshots();
+    setDownloadingTabulationPdf(true);
+    try {
+      const tabNodes = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-tabulation-page="true"]')
+      );
+      if (tabNodes.length === 0) {
+        throw new Error('Tabulation Sheet has not finished rendering yet.');
+      }
+      const modeTag = tabulationMode === 'roll' ? 'Tabulation_1_Roll_Order' : 'Tabulation_2_Merit_Order';
+      const examPart =
+        tabExamKey === 'tutorial' && tabTutorialDate
+          ? `${tabExamName}_${formatDateDMY(tabTutorialDate, 'en')}`
+          : tabExamName;
+      const filename = `${sanitizeDownloadFilename(
+        `${modeTag}_Class_${tabClass}_${examPart}_${educationYear || defaultEducationYear}`,
+        modeTag
+      )}.pdf`;
+      const outcome = await downloadPDF(
+        { elements: tabNodes, orientation: 'landscape', marginMm: 4 },
+        filename,
+        {
+          minCaptureWidth: 1122,
+          containerPaddingPx: 0,
+          scale: 2,
+          settleMs: 300,
+          dialogTitle:
+            tabulationMode === 'roll'
+              ? `Tabulation-1 (Roll Order) - Class ${tabClass}`
+              : `Tabulation-2 (Merit Order) - Class ${tabClass}`,
+          externalPrintUrl: tabulationPrintUrl || undefined,
+        }
+      );
+      if (outcome !== 'cancelled') {
+        pushToast(
+          'success',
+          outcome === 'shared'
+            ? tx(language, 'Tabulation Sheet PDF ready to save or share!', 'ট্যাবুলেশন শিট PDF সংরক্ষণ বা শেয়ারের জন্য প্রস্তুত!')
+            : tx(language, `Downloaded ${filename}`, `${filename} ডাউনলোড হয়েছে`)
+        );
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx(
+              language,
+              'Could not generate Tabulation Sheet PDF. Please try again.',
+              'ট্যাবুলেশন শিট PDF তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+            )
+      );
+    } finally {
+      setDownloadingTabulationPdf(false);
+    }
   };
 
   // Auto-refresh open MarkSheet whenever newly saved marks update results
@@ -2854,23 +2915,27 @@ export const ResultsPage: React.FC = () => {
                   </span>
                 </div>
 
-                {canDownloadBulkMarksheets && tabulationPrintUrl && (
-                  <a
-                    href={tabulationPrintUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={handleSyncTabulationSnapshots}
+                {canDownloadBulkMarksheets && classResults.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={downloadingTabulationPdf}
+                    onClick={() => void handleDownloadTabulationPdf()}
                     onMouseEnter={handleSyncTabulationSnapshots}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm no-underline transition-colors"
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
                   >
-                    <Download className="w-4 h-4 shrink-0" />
+                    {downloadingTabulationPdf ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <Download className="w-4 h-4 shrink-0" />
+                    )}
                     <span>
-                      {tabulationMode === 'roll'
+                      {downloadingTabulationPdf
+                        ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
+                        : tabulationMode === 'roll'
                         ? 'Download Tabulation-1 (PDF)'
                         : 'Download Tabulation-2 (PDF)'}
                     </span>
-                    <ExternalLink className="w-3.5 h-3.5 opacity-85 shrink-0" />
-                  </a>
+                  </button>
                 )}
               </div>
             )}
@@ -3643,31 +3708,18 @@ export const ResultsPage: React.FC = () => {
                     `ডাউনলোড বন্ধ (বকেয়া ৳${fmtDigits(activeMarksheetDueBlock.dueAmount.toLocaleString(), 'bn')})`
                   )}
                 </button>
-              ) : activeSingleMarksheetUrl ? (
-                <a
-                  href={activeSingleMarksheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => {
-                    if (activeMarksheet) void syncMarksheetSnapshot(activeMarksheet);
-                  }}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors no-underline whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  {tx(
-                    language,
-                    'Download Single Marksheet (PDF)',
-                    'একক মার্কশিট ডাউনলোড (PDF)'
-                  )}
-                </a>
               ) : (
                 <button
                   type="button"
                   disabled={isDownloading}
                   onClick={() => void handleDownloadActiveMarksheetPdf()}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs transition-colors"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
                 >
-                  <Download className="w-4 h-4 shrink-0" />
+                  {isDownloading ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Download className="w-4 h-4 shrink-0" />
+                  )}
                   {isDownloading
                     ? tx(language, 'Generating PDF...', 'PDF তৈরি হচ্ছে...')
                     : tx(language, 'Download Single Marksheet (PDF)', 'একক মার্কশিট ডাউনলোড (PDF)')}

@@ -13,7 +13,18 @@ import {
 } from './src/lib/phone.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 3000);
+function readCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const inline = process.argv.find((arg) => arg.startsWith(prefix));
+  return inline ? inline.slice(prefix.length) : undefined;
+}
+const cliPort = Number(readCliArg('--port'));
+const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
+const HOST = readCliArg('--host') || process.env.HOST || '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 let sharedGeminiClient: GoogleGenAI | null = null;
@@ -888,6 +899,7 @@ function getInitialPasswordForCoreAccount(spec: InitialCoreAccountSpec): {
 interface StoredSession {
   tokenHash: string;
   uid: string;
+  verifiedUids?: string[];
   createdAt: string;
   expiresAt: string;
 }
@@ -1555,32 +1567,22 @@ function getStandardDefaultPassword(): string {
 }
 
 /**
- * Generates a strictly unique internal studentId (e.g. STU-2026-001, STU-2026-002).
- * Guarantees zero collisions across all existing student IDs.
+ * Generates a strictly unique internal studentId (`STU-<timestamp>-<randomSuffix>`).
+ * Never uses the phone number as an ID and guarantees zero collisions across all existing student IDs.
  */
 function generateUniqueStudentIdServer(
   students: Array<Record<string, unknown>>,
-  sessionYear?: string
+  _sessionYear?: string
 ): string {
-  const yrMatch = String(sessionYear || new Date().getFullYear()).match(/\b(20\d{2})\b/);
-  const year = yrMatch ? yrMatch[1] : String(new Date().getFullYear());
-  const prefix = `STU-${year}-`;
   const existingSet = new Set(students.map((s) => String(s.id || '').trim().toUpperCase()));
-  let maxSeq = 0;
-  for (const s of students) {
-    const idStr = String(s.id || '').trim().toUpperCase();
-    if (idStr.startsWith(prefix)) {
-      const parsed = Number.parseInt(idStr.slice(prefix.length), 10);
-      if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const candidate = `STU-${Date.now()}-${suffix}`;
+    if (!existingSet.has(candidate.toUpperCase())) {
+      return candidate;
     }
   }
-  let next = maxSeq + 1;
-  let candidate = `${prefix}${String(next).padStart(3, '0')}`;
-  while (existingSet.has(candidate.toUpperCase())) {
-    next += 1;
-    candidate = `${prefix}${String(next).padStart(3, '0')}`;
-  }
-  return candidate;
+  return `STU-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 function safeStudentUidForId(studentId: string): string {
@@ -1767,22 +1769,33 @@ function buildSiblingSummaryFromUserServer(
 
 function getSiblingAccountSummariesForUserServer(
   user: StoredUser,
-  state: SchoolDbState
+  state: SchoolDbState,
+  verifiedUids?: string[]
 ): SiblingSummaryServer[] {
-  if (user.role !== 'student' || !user.normalizedPhone) return [];
-  const samePhoneApproved = state.users.filter(
-    (u) =>
-      u.role === 'student' &&
-      u.status === 'approved' &&
-      isSamePhoneServer(
-        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-        user.normalizedPhone
-      )
-  );
+  if (!user.normalizedPhone) return [];
+  const verifiedSet = new Set<string>(Array.isArray(verifiedUids) ? verifiedUids : []);
+  verifiedSet.add(user.uid);
+  const samePhoneApproved = state.users.filter((u) => {
+    if (u.status !== 'approved') return false;
+    const samePhone = isSamePhoneServer(
+      u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+      user.normalizedPhone
+    );
+    if (!samePhone) return false;
+    // Always allow switching to any approved Student sibling sharing this normalized mobile number,
+    // plus the active user themselves, plus any non-student account whose password was verified in this session.
+    if (u.role === 'student') return true;
+    return u.uid === user.uid || verifiedSet.has(u.uid);
+  });
   if (samePhoneApproved.length <= 1) return [];
   return samePhoneApproved
     .map((u) => buildSiblingSummaryFromUserServer(u, state.students))
-    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+    .sort((a, b) => {
+      const aIsStaff = a.role && a.role !== 'student' ? 0 : 1;
+      const bIsStaff = b.role && b.role !== 'student' ? 0 : 1;
+      if (aIsStaff !== bIsStaff) return aIsStaff - bIsStaff;
+      return a.fullName.localeCompare(b.fullName);
+    });
 }
 
 function getFamilySiblingsForUserServer(
@@ -2711,7 +2724,11 @@ function loadDb(): SchoolDbState {
       personnelChanged ||
       !parsedPrimary
     ) {
-      saveDb(loaded);
+      try {
+        saveDb(loaded);
+      } catch (err) {
+        console.error('Non-fatal error persisting migrated DB on startup:', err);
+      }
     }
     return loaded;
   }
@@ -2731,7 +2748,11 @@ function loadDb(): SchoolDbState {
   ensurePermanentCoreAccounts(initial);
   ensureDirectoryLoginAccounts(initial);
   syncPersonnelDirectoryFromUsers(initial);
-  saveDb(initial);
+  try {
+    saveDb(initial);
+  } catch (err) {
+    console.error('Non-fatal error writing initial DB on startup:', err);
+  }
   return initial;
 }
 
@@ -2780,7 +2801,9 @@ function clearSessionCookie(res: Response): void {
   );
 }
 
-function getAuthenticatedUser(req: Request): { user: StoredUser; sessionTokenHash: string } | null {
+function getAuthenticatedUser(
+  req: Request
+): { user: StoredUser; sessionTokenHash: string; verifiedUids: string[] } | null {
   const cookies = parseCookies(req);
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken || rawToken.length < 32) return null;
@@ -2798,7 +2821,10 @@ function getAuthenticatedUser(req: Request): { user: StoredUser; sessionTokenHas
 
   const user = dbState.users.find((u) => u.uid === session.uid);
   if (!user) return null;
-  return { user, sessionTokenHash: tokenHash };
+  const verifiedUids = Array.isArray(session.verifiedUids) && session.verifiedUids.length > 0
+    ? Array.from(new Set([...session.verifiedUids, user.uid]))
+    : [user.uid];
+  return { user, sessionTokenHash: tokenHash, verifiedUids };
 }
 
 function verifyCsrf(req: Request, res: Response, next: NextFunction): void {
@@ -3306,14 +3332,18 @@ function maybeTriggerThreeDayLateAlarmServer(
   });
 }
 
-function createSessionForUser(res: Response, uid: string): void {
+function createSessionForUser(res: Response, uid: string, verifiedUids?: string[]): void {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(rawToken);
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_MAX_AGE_SEC * 1000);
+  const cleanVerified = Array.from(
+    new Set([uid, ...(Array.isArray(verifiedUids) ? verifiedUids.filter(Boolean) : [])])
+  );
   dbState.sessions.push({
     tokenHash,
     uid,
+    verifiedUids: cleanVerified,
     createdAt: now.toISOString(),
     expiresAt: expires.toISOString(),
   });
@@ -3643,10 +3673,9 @@ function buildApiRouter(): express.Router {
       !rawServerLogo.includes('ccs_school_logo_')
         ? rawServerLogo
         : DEFAULT_LOGO_URL;
-    const siblingAccounts =
-      authCtx && authCtx.user.role === 'student'
-        ? getSiblingAccountSummariesForUserServer(authCtx.user, dbState)
-        : [];
+    const siblingAccounts = authCtx
+      ? getSiblingAccountSummariesForUserServer(authCtx.user, dbState, authCtx.verifiedUids)
+      : [];
     res.json({
       authenticated: Boolean(authCtx),
       user: authCtx ? sanitizeUser(authCtx.user) : null,
@@ -3955,9 +3984,10 @@ function buildApiRouter(): express.Router {
     );
 
     // Check active accounts & directories:
-    // - For Teacher registration: block if this mobile number is ALREADY registered to a Teacher/Staff/Admin/Headteacher account.
-    // - For Student registration: ALLOW sharing a mobile number with a Teacher/Staff parent OR sibling Student(s)
-    //   (only block if an exact same-name Student account already exists on this phone).
+    // - For Teacher registration: block ONLY if this mobile number is ALREADY registered to another Teacher/Staff/Admin/Headteacher account
+    //   (a Teacher CAN still register on a phone already used by Student accounts).
+    // - For Student registration: ZERO duplicate-phone blocking — allow unlimited sibling Students (and a Teacher's children)
+    //   to register using the exact same normalized 11-digit mobile number.
     const samePhoneAccounts = dbState.users.filter((u) =>
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
@@ -3974,20 +4004,6 @@ function buildApiRouter(): express.Router {
         res.status(409).json({
           error:
             'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).',
-        });
-        return;
-      }
-    } else {
-      const normalizedNewName = fullName.trim().toLowerCase();
-      const exactSameStudentAccount = samePhoneAccounts.find(
-        (u) => u.role === 'student' && u.fullName.trim().toLowerCase() === normalizedNewName
-      );
-      if (exactSameStudentAccount) {
-        const isDirectoryProvisioned = exactSameStudentAccount.uid.startsWith('usr_stu_');
-        res.status(409).json({
-          error: isDirectoryProvisioned
-            ? `${fullName} is already registered in the school directory with this mobile number. Please log in directly using the default password (123456).`
-            : `A student account for ${fullName} already exists with this mobile number. Please log in instead.`,
         });
         return;
       }
@@ -4091,7 +4107,8 @@ function buildApiRouter(): express.Router {
     };
 
     dbState.users.push(newUser);
-    if (!dbState.phoneRegistry.some((r) => r.id === phoneToRegistryId(normalizedPhone))) {
+    // Only register a phone lock for non-student (Teacher/Staff) accounts so Students can share a mobile number freely
+    if (assignedRole !== 'student' && !dbState.phoneRegistry.some((r) => r.id === phoneToRegistryId(normalizedPhone))) {
       registerPhoneInDb(normalizedPhone, 'user', uid, uid);
     }
 
@@ -4222,34 +4239,38 @@ function buildApiRouter(): express.Router {
       selectedUser = matchedTarget;
     }
 
-    createSessionForUser(res, selectedUser.uid);
-    const siblingAccounts =
-      selectedUser.role === 'student'
-        ? getSiblingAccountSummariesForUserServer(selectedUser, dbState)
-        : [];
+    const verifiedApprovedUids = approvedMatches.map((u) => u.uid);
+    createSessionForUser(res, selectedUser.uid, verifiedApprovedUids);
+    const siblingAccounts = getSiblingAccountSummariesForUserServer(
+      selectedUser,
+      dbState,
+      verifiedApprovedUids
+    );
     res.json({
       user: sanitizeUser(selectedUser),
       siblingAccounts,
     });
   });
 
-  // 3b. One-Tap Sibling Account Switcher (strictly verified: active student session -> approved sibling student sharing exact guardian phone)
+  // 3b. One-Tap Sibling / Linked Account Switcher
+  // Strictly verified: active approved session -> approved Student sibling sharing exact normalized phone,
+  // OR back to a Teacher/Staff profile whose password was verified in the same login session.
   router.post('/auth/switch-sibling', (req: Request, res: Response) => {
     const authCtx = getAuthenticatedUser(req);
     if (!authCtx) {
-      res.status(401).json({ error: 'Please log in to switch sibling accounts.' });
+      res.status(401).json({ error: 'Please log in to switch accounts.' });
       return;
     }
-    const { user, sessionTokenHash } = authCtx;
-    if (user.role !== 'student' || user.status !== 'approved' || !user.normalizedPhone) {
-      res.status(403).json({ error: 'Sibling account switching is only available for approved student/guardian sessions.' });
+    const { user, sessionTokenHash, verifiedUids } = authCtx;
+    if (user.status !== 'approved' || !user.normalizedPhone) {
+      res.status(403).json({ error: 'Account switching is only available for approved sessions with a registered mobile number.' });
       return;
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
     const targetUid = String(body.targetUid || '').trim().slice(0, 128);
     if (!targetUid) {
-      res.status(400).json({ error: 'Please select a sibling profile to switch to.' });
+      res.status(400).json({ error: 'Please select a profile to switch to.' });
       return;
     }
 
@@ -4257,26 +4278,34 @@ function buildApiRouter(): express.Router {
       saveDb();
     }
 
+    const verifiedSet = new Set<string>([...verifiedUids, user.uid]);
     const targetUser = dbState.users.find(
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
-        u.role === 'student' &&
         u.status === 'approved' &&
         isSamePhoneServer(
           u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
           user.normalizedPhone
-        )
+        ) &&
+        (u.role === 'student' || u.uid === user.uid || verifiedSet.has(u.uid))
     );
     if (!targetUser) {
-      res.status(403).json({ error: 'You can only switch to an approved sibling profile sharing your guardian mobile number.' });
+      res.status(403).json({
+        error: 'You can only switch to an approved sibling or linked profile authorized for this mobile number.',
+      });
       return;
     }
 
-    // Rotate session token cleanly so the new session belongs strictly to targetUser
+    // Rotate session token cleanly while preserving verifiedUids so Teacher <-> Student switching stays seamless
     dbState.sessions = dbState.sessions.filter((s) => s.tokenHash !== sessionTokenHash);
-    createSessionForUser(res, targetUser.uid);
+    const nextVerifiedUids = Array.from(new Set([...verifiedSet, targetUser.uid]));
+    createSessionForUser(res, targetUser.uid, nextVerifiedUids);
 
-    const siblingAccounts = getSiblingAccountSummariesForUserServer(targetUser, dbState);
+    const siblingAccounts = getSiblingAccountSummariesForUserServer(
+      targetUser,
+      dbState,
+      nextVerifiedUids
+    );
     res.json({
       ok: true,
       user: sanitizeUser(targetUser),
@@ -5003,7 +5032,11 @@ function buildApiRouter(): express.Router {
     if (user.role === 'student') {
       const ownedStudent = findOwnedStudentForUserServer(user, dbState.students);
       const linkedStudents = ownedStudent ? [ownedStudent] : [];
-      const siblingAccounts = getSiblingAccountSummariesForUserServer(user, dbState);
+      const siblingAccounts = getSiblingAccountSummariesForUserServer(
+        user,
+        dbState,
+        authCtx.verifiedUids
+      );
       const familySiblings = getFamilySiblingsForUserServer(
         user,
         ownedStudent ? String(ownedStudent.id || '') : '',
@@ -5243,6 +5276,12 @@ function buildApiRouter(): express.Router {
       return true;
     });
 
+    const siblingAccounts = getSiblingAccountSummariesForUserServer(
+      user,
+      dbState,
+      authCtx.verifiedUids
+    );
+
     res.json({
       currentProfile: sanitizeUser(user),
       settings: dbState.settings,
@@ -5250,6 +5289,7 @@ function buildApiRouter(): express.Router {
         ? dbState.users.map(sanitizeUser)
         : [sanitizeUser(user)],
       students: dbState.students,
+      siblingAccounts,
       staff: scopedStaff,
       attendance: dbState.attendance,
       notices: dbState.notices,
@@ -6412,16 +6452,10 @@ function buildApiRouter(): express.Router {
               res.status(409).json({ error: dup });
               return;
             }
-            const otherSiblingUsesPrev =
-              isStudentRole &&
-              Boolean(prevNorm) &&
-              dbState.students.some(
-                (s) =>
-                  !ownExcludeIds.includes(String(s.id || '')) &&
-                  isSamePhoneServer(s.normalizedPhone, prevNorm)
-              );
-            if (prevNorm && !otherSiblingUsesPrev) releasePhoneInDb(prevNorm, ownExcludeIds);
-            registerPhoneInDb(newNorm, 'user', user.uid, user.uid);
+            if (!isStudentRole) {
+              if (prevNorm) releasePhoneInDb(prevNorm, ownExcludeIds);
+              registerPhoneInDb(newNorm, 'user', user.uid, user.uid);
+            }
           }
 
           const newPassword = String(payload.newPassword || '');
@@ -6777,16 +6811,10 @@ function buildApiRouter(): express.Router {
                 res.status(409).json({ error: dup });
                 return;
               }
-              const otherSiblingUsesPrev =
-                nextRole === 'student' &&
-                Boolean(prevNorm) &&
-                dbState.students.some(
-                  (s) =>
-                    !targetExcludeIds.includes(String(s.id || '')) &&
-                    isSamePhoneServer(s.normalizedPhone, prevNorm)
-                );
-              if (prevNorm && !otherSiblingUsesPrev) releasePhoneInDb(prevNorm, targetExcludeIds);
-              registerPhoneInDb(newNorm, 'user', target.uid, user.uid);
+              if (nextRole !== 'student') {
+                if (prevNorm) releasePhoneInDb(prevNorm, targetExcludeIds);
+                registerPhoneInDb(newNorm, 'user', target.uid, user.uid);
+              }
               target.normalizedPhone = newNorm;
             } else if (newNorm) {
               target.normalizedPhone = newNorm;
@@ -7396,7 +7424,6 @@ function buildApiRouter(): express.Router {
             updatedAt: nowIso,
           };
           dbState.students.push(rec);
-          registerPhoneInDb(norm, 'student', id, user.uid);
           ensureDirectoryLoginAccounts(dbState);
           saveDb();
           res.json({ ok: true, record: rec });
@@ -7460,15 +7487,7 @@ function buildApiRouter(): express.Router {
               res.status(409).json({ error: dup });
               return;
             }
-            const otherSiblingUsesOld =
-              Boolean(existingNorm) &&
-              dbState.students.some(
-                (s) => String(s.id || '') !== studentId && isSamePhoneServer(s.normalizedPhone, existingNorm)
-              );
-            if (!otherSiblingUsesOld) {
-              releasePhoneInDb(existingNorm, stuExcludeIds);
-            }
-            registerPhoneInDb(newNorm, 'student', studentId, user.uid);
+            // Students can freely share a mobile number with siblings or Teacher/Staff parents — never write phoneRegistry locks for students
           }
 
           const cleanStuPatch: Record<string, unknown> = { ...patch };
@@ -9095,7 +9114,7 @@ function buildApiRouter(): express.Router {
             updatedAt: nowIso,
           };
           dbState.admissions.unshift(rec);
-          registerPhoneInDb(norm, 'admission', id, user.uid);
+          // Never write a phoneRegistry lock for student admissions so unlimited siblings can share one mobile number
           if (cleanVerificationStatus === 'mismatch' && cleanMismatches.length > 0) {
             const fieldsList = cleanMismatches
               .slice(0, 4)
@@ -9428,7 +9447,6 @@ function buildApiRouter(): express.Router {
             updatedAt: nowIso,
           };
           dbState.students.push(enrolledStudent);
-          registerPhoneInDb(String(adm.normalizedPhone || ''), 'student', stuId, user.uid);
           ensureDirectoryLoginAccounts(dbState);
           // Ensure student photo from Admission Form transfers strictly to THIS newly enrolled student's own login account (zero sibling mixing)
           if (adm.studentPhotoUrl) {
@@ -11691,9 +11709,16 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CCS School Management server running on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`CCS School Management server running on http://${HOST}:${PORT}`);
+  });
+  server.on('error', (err) => {
+    console.error('HTTP server failed to bind:', err);
+    process.exit(1);
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Failed to start CCS School Management server:', err);
+  process.exit(1);
+});
