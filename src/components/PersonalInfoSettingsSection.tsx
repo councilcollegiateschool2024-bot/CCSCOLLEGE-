@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -150,9 +150,15 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
   const [saving, setSaving] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
+  const hydratedProfileKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!currentProfile) return;
+    const profileKey = `${currentProfile.uid || currentProfile.id || ''}::${linkedStudent?.id || ''}::${linkedStaff?.id || ''}`;
+    if (hydratedProfileKeyRef.current === profileKey) {
+      return;
+    }
+    hydratedProfileKeyRef.current = profileKey;
     const rawEmail =
       currentProfile.email && !currentProfile.email.endsWith('@ccs.school')
         ? currentProfile.email
@@ -251,19 +257,42 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     try {
       const optimized = await optimizeProfilePhotoFile(file);
       setAvatarUrl(optimized);
-      pushToast(
-        'info',
+      // Immediately persist compressed profile photo to cloud + local cache so it never disappears on refresh or sync
+      await updateOwnProfile({ avatarUrl: optimized });
+      setSaveSuccessMsg(
         tx(
           language,
-          'Photo ready. Tap "Save Profile" to update everywhere.',
-          'ছবি প্রস্তুত হয়েছে। সংরক্ষণ করতে "প্রোফাইল সংরক্ষণ করুন" বাটনে ক্লিক করুন।'
+          'Profile photo saved permanently!',
+          'প্রোফাইল ছবি স্থায়ীভাবে সংরক্ষিত হয়েছে!'
         )
       );
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : tx(language, 'Unable to process photo', 'ছবি প্রক্রিয়াকরণ করা যায়নি');
+          : tx(language, 'Unable to process or save photo', 'ছবি প্রক্রিয়াকরণ বা সংরক্ষণ করা যায়নি');
+      setSaveErrorMsg(msg);
+      pushToast('error', msg);
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    setSaveErrorMsg('');
+    setSaveSuccessMsg('');
+    setProcessingPhoto(true);
+    try {
+      setAvatarUrl('');
+      await updateOwnProfile({ avatarUrl: '' });
+      setSaveSuccessMsg(
+        tx(language, 'Profile photo removed.', 'প্রোফাইল ছবি মুছে ফেলা হয়েছে।')
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to remove photo', 'ছবি মুছে ফেলা যায়নি');
       setSaveErrorMsg(msg);
       pushToast('error', msg);
     } finally {
@@ -586,8 +615,9 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
                 {avatarUrl && (
                   <button
                     type="button"
-                    onClick={() => setAvatarUrl('')}
-                    className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1.5 transition-colors"
+                    disabled={processingPhoto}
+                    onClick={handleRemovePhoto}
+                    className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
                     {tx(language, 'Remove', 'মুছুন')}

@@ -160,10 +160,13 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       return;
     }
 
-    const compressImageElement = (img: HTMLImageElement) => {
+    const compressDrawable = (
+      source: CanvasImageSource,
+      naturalW: number,
+      naturalH: number,
+      cleanup?: () => void
+    ) => {
       const renderAt = (maxDim: number, quality: number): string => {
-        const naturalW = img.naturalWidth || img.width;
-        const naturalH = img.naturalHeight || img.height;
         if (!naturalW || !naturalH) {
           throw new Error('Selected image has invalid dimensions.');
         }
@@ -179,24 +182,35 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        // Always output lightweight JPEG for 100% Web + Capacitor Android WebView + PDF compatibility
+        ctx.drawImage(source, 0, 0, targetW, targetH);
+        // Always output compact JPEG for 100% Web + Capacitor Android WebView + Firestore + PDF compatibility
         return canvas.toDataURL('image/jpeg', quality);
       };
 
       try {
-        let dataUrl = renderAt(350, 0.75);
-        if (dataUrl.length > 140000) {
-          dataUrl = renderAt(300, 0.7);
+        // Step down cleanly until <= 60,000 chars (~45 KB binary) so Firestore, Express & localStorage never reject or exceed quota
+        const steps: Array<[number, number]> = [
+          [320, 0.78],
+          [280, 0.72],
+          [240, 0.65],
+          [200, 0.58],
+          [160, 0.5],
+          [128, 0.45],
+        ];
+        let dataUrl = '';
+        for (const [dim, quality] of steps) {
+          dataUrl = renderAt(dim, quality);
+          if (dataUrl.startsWith('data:image/') && dataUrl.length <= 60000) {
+            break;
+          }
         }
-        if (dataUrl.length > 150000) {
-          dataUrl = renderAt(250, 0.65);
+        if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+          throw new Error('Failed to encode compressed profile photo.');
         }
-        if (dataUrl.length > 155000) {
-          dataUrl = renderAt(200, 0.6);
-        }
+        cleanup?.();
         resolve(dataUrl);
       } catch (err) {
+        cleanup?.();
         reject(err instanceof Error ? err : new Error('Failed to compress image photo.'));
       }
     };
@@ -214,34 +228,55 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
         const img = new Image();
         img.onerror = () =>
           reject(new Error('Unsupported or corrupted image file. Please select a JPG or PNG image.'));
-        img.onload = () => compressImageElement(img);
+        img.onload = () => compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
         img.src = resultStr;
       };
       reader.readAsDataURL(file);
     };
 
-    // Prefer ObjectURL first to avoid WebView memory spikes on large 12MP Android camera photos
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      let objectUrl = '';
-      try {
-        objectUrl = URL.createObjectURL(file);
-        const img = new Image();
-        img.onload = () => {
-          URL.revokeObjectURL(objectUrl);
-          compressImageElement(img);
-        };
-        img.onerror = () => {
-          URL.revokeObjectURL(objectUrl);
-          loadViaFileReader();
-        };
-        img.src = objectUrl;
-        return;
-      } catch {
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
+    const loadViaObjectUrl = () => {
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        let objectUrl = '';
+        try {
+          objectUrl = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = () => {
+            compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height, () => {
+              URL.revokeObjectURL(objectUrl);
+            });
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            loadViaFileReader();
+          };
+          img.src = objectUrl;
+          return;
+        } catch {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+        }
       }
+      loadViaFileReader();
+    };
+
+    // Prefer createImageBitmap first: decodes off-thread, applies EXIF orientation automatically on Android cameras, and avoids OOM spikes
+    if (typeof createImageBitmap === 'function') {
+      createImageBitmap(file)
+        .then((bitmap) => {
+          compressDrawable(bitmap, bitmap.width, bitmap.height, () => {
+            try {
+              bitmap.close();
+            } catch {
+              // ignore
+            }
+          });
+        })
+        .catch(() => {
+          loadViaObjectUrl();
+        });
+      return;
     }
 
-    loadViaFileReader();
+    loadViaObjectUrl();
   });
 }
 

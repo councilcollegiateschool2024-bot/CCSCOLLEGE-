@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -186,8 +186,15 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState('');
+  const hydratedTargetKeyRef = useRef<string>('');
 
   useEffect(() => {
+    const targetKey = `${user?.uid || user?.id || ''}::${resolvedLinkedStudent?.id || ''}::${resolvedLinkedStaff?.id || ''}`;
+    if (hydratedTargetKeyRef.current === targetKey) {
+      return;
+    }
+    hydratedTargetKeyRef.current = targetKey;
+
     const rawEmail =
       user?.email && !user.email.endsWith('@ccs.school')
         ? user.email

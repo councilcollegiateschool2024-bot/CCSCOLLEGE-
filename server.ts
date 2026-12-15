@@ -4942,7 +4942,10 @@ function buildApiRouter(): express.Router {
         normalizedPhone,
         designation: String(body.designation || '').slice(0, 100),
         qualification: String(body.qualification || '').slice(0, 160),
-        avatarUrl: String(body.avatarUrl || '').slice(0, 500),
+        avatarUrl:
+          typeof body.avatarUrl === 'string' && body.avatarUrl.length <= 300000
+            ? body.avatarUrl
+            : '',
         signatureDataUrl: String(body.signatureDataUrl || '').slice(0, 120000),
         schoolId: SCHOOL_ID,
         createdAt: nowIso,
@@ -4958,6 +4961,9 @@ function buildApiRouter(): express.Router {
       }
       if (typeof body.designation === 'string') user.designation = body.designation.slice(0, 100);
       if (typeof body.qualification === 'string') user.qualification = body.qualification.slice(0, 160);
+      if (typeof body.avatarUrl === 'string' && body.avatarUrl.length <= 300000) {
+        user.avatarUrl = body.avatarUrl;
+      }
       if (typeof body.signatureDataUrl === 'string') {
         user.signatureDataUrl = body.signatureDataUrl.slice(0, 120000);
       }

@@ -83,6 +83,9 @@ import {
 } from '../lib/lateAlarm';
 import {
   ALL_SCHOOL_ROLES,
+  CCS_NOTIFICATIONS_STORAGE_KEY,
+  CCS_SEEN_NOTIFICATION_IDS_KEY,
+  isNotificationSeenByUser,
   markAllNotificationsSeenInStore,
   markNotificationSeenInStore,
   mergeNotificationLists,
@@ -873,10 +876,39 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const isMobileModeRef = useRef<boolean>(isMobileMode);
   isMobileModeRef.current = isMobileMode;
 
+  const areNotificationListsEquivalent = useCallback(
+    (a: NotificationRecord[], b: NotificationRecord[]): boolean => {
+      if (a === b) return true;
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) {
+        const na = a[i];
+        const nb = b[i];
+        if (na.id !== nb.id || Boolean(na.isRead) !== Boolean(nb.isRead)) return false;
+        const sa = Array.isArray(na.seenByUserIds) ? na.seenByUserIds : [];
+        const sb = Array.isArray(nb.seenByUserIds) ? nb.seenByUserIds : [];
+        if (sa.length !== sb.length) return false;
+        for (let j = 0; j < sa.length; j += 1) {
+          if (sa[j] !== sb[j]) return false;
+        }
+        if ((na.lateReasonReply || '') !== (nb.lateReasonReply || '')) return false;
+      }
+      return true;
+    },
+    []
+  );
+
+  const setNotificationsIfChanged = useCallback(
+    (next: NotificationRecord[]) => {
+      setNotifications((prev) => (areNotificationListsEquivalent(prev, next) ? prev : next));
+    },
+    [areNotificationListsEquivalent]
+  );
+
   const mergeIncomingNotifications = useCallback((incoming: NotificationRecord[]): NotificationRecord[] => {
     const stored = readStoredNotifications();
     const merged = mergeNotificationLists(incoming, stored);
-    writeStoredNotifications(merged);
+    // Write silently so merging never re-dispatches NOTIFICATIONS_UPDATED_EVENT into setNotifications
+    writeStoredNotifications(merged, { silent: true });
     return merged;
   }, []);
 
@@ -885,14 +917,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const handleUpdated = (evt: Event) => {
       const detail = (evt as CustomEvent<NotificationRecord[]>).detail;
       if (Array.isArray(detail)) {
-        setNotifications(detail);
+        setNotificationsIfChanged(detail);
       } else {
-        setNotifications(readStoredNotifications());
+        setNotificationsIfChanged(readStoredNotifications());
       }
     };
     const handleStorage = (evt: StorageEvent) => {
-      if (evt.key === 'ccs_notifications') {
-        setNotifications(readStoredNotifications());
+      if (evt.key === CCS_NOTIFICATIONS_STORAGE_KEY || evt.key === CCS_SEEN_NOTIFICATION_IDS_KEY) {
+        setNotificationsIfChanged(mergeNotificationLists(readStoredNotifications(), []));
       }
     };
     window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, handleUpdated);
@@ -901,7 +933,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, handleUpdated);
       window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [setNotificationsIfChanged]);
 
   useEffect(() => {
     registerNotificationCloudSink(async (record) => {
@@ -1269,7 +1301,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     }
     setCertificates(hydratedCertificates);
-    setNotifications(mergeIncomingNotifications(hydratedNotifications));
+    const mergedNotifications = mergeIncomingNotifications(hydratedNotifications);
+    setNotificationsIfChanged(mergedNotifications);
     setPhoneRegistry(data.phoneRegistry || []);
 
     // Persist complete snapshot to both localStorage and IndexedDB for permanent survival
@@ -1290,9 +1323,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       schoolExpenses: hydratedSchoolExpenses,
       leaves: hydratedLeaves,
       certificates: hydratedCertificates,
-      notifications: hydratedNotifications,
+      notifications: mergedNotifications,
     });
-  }, []);
+  }, [mergeIncomingNotifications, setNotificationsIfChanged]);
 
   const isBootstrappedHT =
     !isMobileMode &&
@@ -1713,7 +1746,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
     if (!firebaseUser || !authReady) {
-      if (!firebaseUser) {
+      if (!firebaseUser && authReady) {
         setCurrentProfile(null);
         setRolePreview(null);
         setUsers([]);
@@ -1975,9 +2008,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bindSchoolCollection<LeaveRecord>('leaves', setLeaves);
     bindSchoolCollection<CertificateRecord>('certificates', setCertificates);
     bindSchoolCollection<NotificationRecord>('notifications', (next) =>
-      setNotifications((prev) =>
-        mergeIncomingNotifications(typeof next === 'function' ? next(prev) : next)
-      )
+      setNotifications((prev) => {
+        const incoming = typeof next === 'function' ? next(prev) : next;
+        const merged = mergeIncomingNotifications(incoming);
+        return areNotificationListsEquivalent(prev, merged) ? prev : merged;
+      })
     );
     bindSchoolCollection<PhoneRegistryRecord>('phoneRegistry', setPhoneRegistry);
 
@@ -3238,13 +3273,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 .slice(0, 320)
             : (currentProfile.address ?? '');
 
+      const isPhotoOnlyPatch =
+        Object.keys(patch).length > 0 && Object.keys(patch).every((key) => key === 'avatarUrl');
+
       const nextAvatarUrl =
         patch.avatarUrl !== undefined
-          ? patch.avatarUrl.slice(0, 160000)
+          ? patch.avatarUrl.length <= 340000
+            ? patch.avatarUrl
+            : currentProfile.avatarUrl ?? ''
           : currentProfile.avatarUrl ?? '';
       const nextSignatureUrl = !isStudentRole
         ? patch.signatureDataUrl !== undefined
-          ? patch.signatureDataUrl.slice(0, 120000)
+          ? patch.signatureDataUrl.length <= 160000
+            ? patch.signatureDataUrl
+            : currentProfile.signatureDataUrl ?? ''
           : currentProfile.signatureDataUrl ?? ''
         : currentProfile.signatureDataUrl ?? '';
 
@@ -3357,6 +3399,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             : {}),
           ...updatedUserFromServer,
+          ...(patch.avatarUrl !== undefined ? { avatarUrl: nextAvatarUrl } : {}),
           updatedAt: nowIso,
         };
 
@@ -3521,13 +3564,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         applyImmediateUiSync(res?.user);
         setGdrivePendingSync(true);
-        try {
-          await refreshServerState();
-        } catch {
-          // Local state already synced immediately
+        if (!isPhotoOnlyPatch) {
+          try {
+            await refreshServerState();
+          } catch {
+            // Local state already synced immediately
+          }
         }
 
-        if (actualRole !== 'headteacher') {
+        if (actualRole !== 'headteacher' && !isPhotoOnlyPatch) {
           triggerNotification({
             title: `Profile Updated: ${nextFullName}`,
             message: `${nextFullName} (${actualRole.replace(/_/g, ' ')}) updated their profile details.`,
@@ -3540,11 +3585,56 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         pushToast(
           'success',
-          patch.newPassword
-            ? 'Profile and login password updated successfully!'
-            : 'Profile updated successfully!'
+          isPhotoOnlyPatch
+            ? nextAvatarUrl
+              ? 'Profile photo saved permanently!'
+              : 'Profile photo removed.'
+            : patch.newPassword
+              ? 'Profile and login password updated successfully!'
+              : 'Profile updated successfully!'
         );
         return;
+      }
+
+      // Dedicated fast-path for photo-only updates in Firestore mode: updates ONLY avatarUrl + updatedAt
+      // so unrelated legacy profile fields can never trigger a schema/rule rejection.
+      if (isPhotoOnlyPatch) {
+        try {
+          await updateDoc(doc(db, 'users', authUser.uid), {
+            avatarUrl: nextAvatarUrl,
+            updatedAt: serverTimestamp(),
+          });
+          if (isStudentRole && linkedStudentsList.length > 0) {
+            for (const stu of linkedStudentsList) {
+              try {
+                await updateDoc(doc(db, 'students', stu.id), {
+                  avatarUrl: nextAvatarUrl,
+                  updatedAt: serverTimestamp(),
+                });
+              } catch {
+                // Non-fatal mirror failure
+              }
+            }
+          } else if (!isStudentRole && linkedStaffRecord) {
+            try {
+              await updateDoc(doc(db, 'staff', linkedStaffRecord.id), {
+                avatarUrl: nextAvatarUrl,
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Non-fatal mirror failure
+            }
+          }
+          applyImmediateUiSync();
+          pushToast(
+            'success',
+            nextAvatarUrl ? 'Profile photo saved permanently!' : 'Profile photo removed.'
+          );
+          return;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `users/${authUser.uid}`);
+          return;
+        }
       }
 
       if (newNorm && !isSamePhoneNumber(newNorm, currentProfile.normalizedPhone)) {
@@ -9480,15 +9570,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const uid = authUserUidRef.current;
       if (!cleanId || !uid) return;
 
-      // Immediately update per-user seenByUserIds in ccs_notifications & React state
-      const updated = markNotificationSeenInStore(cleanId, uid);
-      setNotifications(updated);
+      // Immediately update per-user seenByUserIds + quota-proof seen-ID registry & React state
+      const storedUpdated = markNotificationSeenInStore(cleanId, uid);
+      setNotifications((prev) => {
+        const patchedPrev = prev.map((n) => {
+          if (n.id !== cleanId) return n;
+          const prevSeen = Array.isArray(n.seenByUserIds) ? n.seenByUserIds : [];
+          return {
+            ...n,
+            seenByUserIds: prevSeen.includes(uid) ? prevSeen : [...prevSeen, uid].slice(-500),
+            ...(n.targetUid === uid ? { isRead: true } : {}),
+          };
+        });
+        const merged = mergeNotificationLists(patchedPrev, storedUpdated);
+        return areNotificationListsEquivalent(prev, merged) ? prev : merged;
+      });
 
       if (isMobileMode) {
+        setGdrivePendingSync(true);
         try {
           await runSchoolActionApi('markNotificationRead', { id: cleanId });
         } catch {
-          // Local ccs_notifications already persisted seenByUserIds
+          // Local ccs_notifications + seen registry already persisted seenByUserIds
         }
         return;
       }
@@ -9497,10 +9600,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           seenByUserIds: arrayUnion(uid),
         });
       } catch {
-        // Fallback: local per-user seenByUserIds in ccs_notifications persists safely
+        // Fallback: local per-user seenByUserIds + seen registry persists safely
       }
     },
-    [isMobileMode]
+    [areNotificationListsEquivalent, isMobileMode]
   );
 
   const markAllNotificationsRead = useCallback(
@@ -9511,20 +9614,36 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         Array.isArray(targetIds) && targetIds.length > 0
           ? targetIds
           : notifications
-              .filter((n) => !(Array.isArray(n.seenByUserIds) ? n.seenByUserIds.includes(uid) : n.isRead))
+              .filter((n) => !isNotificationSeenByUser(n, uid))
               .map((n) => n.id);
 
       if (idsToMark.length > 0) {
-        const updated = markAllNotificationsSeenInStore(idsToMark, uid);
-        setNotifications(updated);
+        const idSet = new Set(idsToMark);
+        const storedUpdated = markAllNotificationsSeenInStore(idsToMark, uid);
+        setNotifications((prev) => {
+          const patchedPrev = prev.map((n) => {
+            if (!idSet.has(n.id)) return n;
+            const prevSeen = Array.isArray(n.seenByUserIds) ? n.seenByUserIds : [];
+            return {
+              ...n,
+              seenByUserIds: prevSeen.includes(uid) ? prevSeen : [...prevSeen, uid].slice(-500),
+              ...(n.targetUid === uid ? { isRead: true } : {}),
+            };
+          });
+          const merged = mergeNotificationLists(patchedPrev, storedUpdated);
+          return areNotificationListsEquivalent(prev, merged) ? prev : merged;
+        });
       }
       pushToast('info', 'All notifications marked as read');
 
       if (isMobileMode) {
+        if (idsToMark.length > 0) {
+          setGdrivePendingSync(true);
+        }
         try {
           await runSchoolActionApi('markAllNotificationsRead', { ids: idsToMark });
         } catch {
-          // Local ccs_notifications already persisted seenByUserIds
+          // Local ccs_notifications + seen registry already persisted seenByUserIds
         }
         return;
       }
@@ -9534,11 +9653,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             seenByUserIds: arrayUnion(uid),
           });
         } catch {
-          // Fallback: local per-user seenByUserIds persists safely
+          // Fallback: local per-user seenByUserIds + seen registry persists safely
         }
       }
     },
-    [isMobileMode, notifications, pushToast]
+    [areNotificationListsEquivalent, isMobileMode, notifications, pushToast]
   );
 
   // Keep adminApprovalRequests synchronized across tabs/events
@@ -10510,13 +10629,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 void recordExplicitDeletionLocally(merged.deletedIds);
               }
 
-              // Refresh current user profile seamlessly without ever clearing login session
+              // Refresh current user profile strictly by exact uid/id (never match a sibling or teacher sharing a phone)
               if (currentProfile && nextUsers.length > 0) {
                 const matchedProfile = nextUsers.find(
                   (u) =>
-                    u.uid === currentProfile.uid ||
-                    (currentProfile.normalizedPhone &&
-                      u.normalizedPhone === currentProfile.normalizedPhone)
+                    (currentProfile.uid && u.uid === currentProfile.uid) ||
+                    (currentProfile.id && u.id === currentProfile.id)
                 );
                 if (matchedProfile) {
                   const mergedProfile: UserProfile = {
@@ -10552,7 +10670,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setSchoolExpenses(nextSchoolExpenses);
               setLeaves(nextLeaves);
               setCertificates(nextCertificates);
-              setNotifications(mergeIncomingNotifications(nextNotifications));
+              const mergedNotifications = mergeIncomingNotifications(nextNotifications);
+              setNotificationsIfChanged(mergedNotifications);
               saveAdminApprovalRequests(nextApprovals);
               setAdminApprovalRequests(nextApprovals);
               setPhoneRegistry(nextPhoneRegistry);
@@ -10578,7 +10697,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 schoolExpenses: nextSchoolExpenses,
                 leaves: nextLeaves,
                 certificates: nextCertificates,
-                notifications: nextNotifications,
+                notifications: mergedNotifications,
                 phoneRegistry: nextPhoneRegistry,
                 adminApprovalRequests: nextApprovals,
                 deletedIds: merged.deletedIds || explicitDeleted,
@@ -10603,7 +10722,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 schoolExpenses: nextSchoolExpenses,
                 leaves: nextLeaves,
                 certificates: nextCertificates,
-                notifications: nextNotifications,
+                notifications: mergedNotifications,
                 phoneRegistry: nextPhoneRegistry,
               });
 
@@ -10626,7 +10745,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 schoolExpenses: nextSchoolExpenses,
                 leaves: nextLeaves,
                 certificates: nextCertificates,
-                notifications: nextNotifications,
+                notifications: mergedNotifications,
               });
 
               const nowIso = new Date().toISOString();

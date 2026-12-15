@@ -539,32 +539,31 @@ const PortalShell: React.FC = () => {
     effectiveRole === 'admin' ||
     effectiveRole === 'assistant_headteacher';
 
-  const unreadCount = useMemo(
-    () =>
-      notifications.filter((n) => {
-        if (isNotificationSeenByUser(n, authUser?.uid)) return false;
-        return isNotificationVisibleToUser(n, {
-          userId: authUser?.uid,
-          role: effectiveRole,
-          normalizedPhone: currentProfile?.normalizedPhone,
-          canSeeFees,
-          isLeadership,
-          currentProfile,
-          settings,
-          staff,
-        });
-      }).length,
-    [
-      authUser?.uid,
-      canSeeFees,
-      currentProfile,
-      effectiveRole,
-      isLeadership,
-      notifications,
-      settings,
-      staff,
-    ]
-  );
+  const unreadCount = useMemo(() => {
+    if (!authUser?.uid || !currentProfile) return 0;
+    return notifications.filter((n) => {
+      if (isNotificationSeenByUser(n, authUser.uid)) return false;
+      return isNotificationVisibleToUser(n, {
+        userId: authUser.uid,
+        role: effectiveRole,
+        normalizedPhone: currentProfile.normalizedPhone,
+        canSeeFees,
+        isLeadership,
+        currentProfile,
+        settings,
+        staff,
+      });
+    }).length;
+  }, [
+    authUser?.uid,
+    canSeeFees,
+    currentProfile,
+    effectiveRole,
+    isLeadership,
+    notifications,
+    settings,
+    staff,
+  ]);
 
   const pendingAdmissionsCount = admissions.filter((a) => a.status === 'pending').length;
   const pendingLeavesCount = leaves.filter((l) => l.status === 'pending').length;

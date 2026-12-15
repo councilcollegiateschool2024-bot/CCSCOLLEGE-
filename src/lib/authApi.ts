@@ -467,11 +467,53 @@ export function runLocalAuthStartupMigration(): void {
   }
 }
 
+function stripBulkyDocPayloads<T extends Record<string, unknown>>(item: T): T {
+  const copy = { ...item } as Record<string, unknown>;
+  const stripDocList = (list: unknown) =>
+    Array.isArray(list)
+      ? list.map((docItem) =>
+          docItem && typeof docItem === 'object'
+            ? {
+                ...(docItem as Record<string, unknown>),
+                dataUrl:
+                  typeof (docItem as { dataUrl?: unknown }).dataUrl === 'string' &&
+                  ((docItem as { dataUrl: string }).dataUrl.length > 15000)
+                    ? ''
+                    : (docItem as { dataUrl?: unknown }).dataUrl,
+              }
+            : docItem
+        )
+      : list;
+  for (const key of ['nidDocuments', 'academicCertificates', 'trainingCertificates']) {
+    if (key in copy) copy[key] = stripDocList(copy[key]);
+  }
+  for (const key of ['identityDoc', 'fatherNidDoc', 'motherNidDoc']) {
+    const val = copy[key];
+    if (val && typeof val === 'object' && typeof (val as { dataUrl?: unknown }).dataUrl === 'string') {
+      if ((val as { dataUrl: string }).dataUrl.length > 15000) {
+        copy[key] = { ...(val as Record<string, unknown>), dataUrl: '' };
+      }
+    }
+  }
+  return copy as T;
+}
+
 function writeLocalStore(store: LocalStoreShape): void {
   try {
     localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(store));
   } catch {
-    // Ignore quota errors
+    // Quota exceeded: strip heavy document scans (>15KB) while strictly preserving avatarUrl, users, students, marks & notifications
+    try {
+      const compactStore: LocalStoreShape = {
+        ...store,
+        users: (store.users || []).map((u) => stripBulkyDocPayloads(u as unknown as Record<string, unknown>) as unknown as UserProfile & { password: string }),
+        staff: (store.staff || []).map((s) => stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StaffMember),
+        students: (store.students || []).map((s) => stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StudentRecord),
+      };
+      localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(compactStore));
+    } catch {
+      // Ignore unrecoverable quota errors
+    }
   }
 }
 
@@ -1259,11 +1301,11 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         store.users[idx] = updatedUser;
 
         if (existingUser.role === 'student') {
+          const linkedStuIds = new Set(
+            findLinkedStudentsForProfile(existingUser, store.students).map((s) => s.id)
+          );
           store.students = store.students.map((stu) => {
-            const matches =
-              stu.ownerId === existingUser.uid ||
-              (prevNorm && isSamePhoneNumber(stu.normalizedPhone, prevNorm)) ||
-              (nextNorm && isSamePhoneNumber(stu.normalizedPhone, nextNorm));
+            const matches = linkedStuIds.has(stu.id) || stu.ownerId === existingUser.uid;
             if (!matches) return stu;
             return {
               ...stu,

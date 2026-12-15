@@ -10,8 +10,10 @@ import type {
 import { generateSafeId, isUserAssignedClassTeacherForClass, SCHOOL_ID } from './utils';
 
 export const CCS_NOTIFICATIONS_STORAGE_KEY = 'ccs_notifications';
+export const CCS_SEEN_NOTIFICATION_IDS_KEY = 'ccs_seen_notification_ids_v1';
 export const NOTIFICATIONS_UPDATED_EVENT = 'ccs:notifications-updated';
 const MAX_STORED_NOTIFICATIONS = 400;
+const MAX_SEEN_IDS_PER_USER = 600;
 
 export const ALL_SCHOOL_ROLES: UserRole[] = [
   'headteacher',
@@ -211,6 +213,48 @@ function emitNotificationsUpdated(list: NotificationRecord[]): void {
   }
 }
 
+type SeenNotificationMap = Record<string, string[]>;
+
+function readSeenNotificationMap(): SeenNotificationMap {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(CCS_SEEN_NOTIFICATION_IDS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as SeenNotificationMap;
+  } catch {
+    return {};
+  }
+}
+
+function writeSeenNotificationMap(map: SeenNotificationMap): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CCS_SEEN_NOTIFICATION_IDS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore restricted webview storage errors
+  }
+}
+
+export function getSeenNotificationIdsForUser(userId?: string | null): Set<string> {
+  const uid = String(userId || '').trim();
+  if (!uid) return new Set();
+  const map = readSeenNotificationMap();
+  const list = Array.isArray(map[uid]) ? map[uid] : [];
+  return new Set(list.filter((id) => typeof id === 'string' && id.trim().length > 0));
+}
+
+export function recordSeenNotificationIdsForUser(userId: string, notificationIds: string[]): void {
+  const uid = String(userId || '').trim();
+  if (!uid || notificationIds.length === 0) return;
+  const map = readSeenNotificationMap();
+  const prev = Array.isArray(map[uid]) ? map[uid] : [];
+  const merged = cleanStringArray([...prev, ...notificationIds], MAX_SEEN_IDS_PER_USER, 128);
+  map[uid] = merged;
+  writeSeenNotificationMap(map);
+}
+
 export function readStoredNotifications(): NotificationRecord[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
@@ -226,16 +270,21 @@ export function readStoredNotifications(): NotificationRecord[] {
   }
 }
 
-export function writeStoredNotifications(list: NotificationRecord[]): NotificationRecord[] {
+export function writeStoredNotifications(
+  list: NotificationRecord[],
+  options?: { silent?: boolean }
+): NotificationRecord[] {
   const deduped = mergeNotificationLists(list, []);
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.setItem(CCS_NOTIFICATIONS_STORAGE_KEY, JSON.stringify(deduped));
     } catch {
-      // Ignore storage quota errors in restricted webviews
+      // Ignore storage quota errors in restricted webviews; seen IDs remain safe in CCS_SEEN_NOTIFICATION_IDS_KEY
     }
   }
-  emitNotificationsUpdated(deduped);
+  if (!options?.silent) {
+    emitNotificationsUpdated(deduped);
+  }
   return deduped;
 }
 
@@ -299,6 +348,20 @@ export function mergeNotificationLists(
     });
   };
 
+  const seenMap = readSeenNotificationMap();
+  const seenUsersByNotifId = new Map<string, string[]>();
+  for (const [uid, ids] of Object.entries(seenMap)) {
+    if (!uid || !Array.isArray(ids)) continue;
+    for (const notifId of ids) {
+      const bucket = seenUsersByNotifId.get(notifId);
+      if (bucket) {
+        bucket.push(uid);
+      } else {
+        seenUsersByNotifId.set(notifId, [uid]);
+      }
+    }
+  }
+
   for (const item of secondary) {
     if (item && typeof item === 'object') upsert(item);
   }
@@ -307,25 +370,51 @@ export function mergeNotificationLists(
   }
 
   return Array.from(map.values())
+    .map((item) => {
+      const localSeenUsers = seenUsersByNotifId.get(item.id);
+      if (!localSeenUsers || localSeenUsers.length === 0) return item;
+      const mergedSeen = cleanStringArray(
+        [...(item.seenByUserIds || []), ...localSeenUsers],
+        500,
+        128
+      );
+      return {
+        ...item,
+        seenByUserIds: mergedSeen,
+      };
+    })
     .sort((a, b) => getNotificationTimeMs(b.createdAt) - getNotificationTimeMs(a.createdAt))
     .slice(0, MAX_STORED_NOTIFICATIONS);
 }
 
 /**
  * Checks whether a specific user has seen a notification.
- * Uses per-user `seenByUserIds` whenever available so one user reading a shared
- * notification NEVER marks it seen for another user.
+ * Uses per-user `seenByUserIds` AND the quota-proof local seen-ID registry so a read
+ * notification NEVER reverts to unread across syncs, reloads, or storage limits.
  */
 export function isNotificationSeenByUser(
   n: NotificationRecord,
   userId?: string | null
 ): boolean {
   const uid = String(userId || '').trim();
-  if (Array.isArray(n.seenByUserIds)) {
-    if (!uid) return false;
-    return n.seenByUserIds.includes(uid);
+  if (uid) {
+    if (Array.isArray(n.seenByUserIds) && n.seenByUserIds.includes(uid)) {
+      return true;
+    }
+    if (getSeenNotificationIdsForUser(uid).has(n.id)) {
+      return true;
+    }
   }
-  return Boolean(n.isRead);
+  // Legacy records marked isRead: true before seenByUserIds existed (or direct targetUid matches)
+  if (
+    n.isRead === true &&
+    (!Array.isArray(n.seenByUserIds) ||
+      n.seenByUserIds.length === 0 ||
+      (Boolean(uid) && n.targetUid === uid))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isAbsenceAlertNotification(n: NotificationRecord): boolean {
@@ -470,6 +559,9 @@ export function markNotificationSeenInStore(
   const cleanUid = String(userId || '').trim();
   if (!cleanId || !cleanUid) return readStoredNotifications();
 
+  // Always record in the tiny quota-proof seen-ID registry first
+  recordSeenNotificationIdsForUser(cleanUid, [cleanId]);
+
   const current = readStoredNotifications();
   const updated = current.map((n) => {
     if (n.id !== cleanId) return n;
@@ -480,9 +572,10 @@ export function markNotificationSeenInStore(
     return {
       ...n,
       seenByUserIds: nextSeen,
+      ...(n.targetUid === cleanUid ? { isRead: true } : {}),
     };
   });
-  return writeStoredNotifications(updated);
+  return writeStoredNotifications(updated, { silent: true });
 }
 
 export function markAllNotificationsSeenInStore(
@@ -491,7 +584,13 @@ export function markAllNotificationsSeenInStore(
 ): NotificationRecord[] {
   const cleanUid = String(userId || '').trim();
   if (!cleanUid || notificationIds.length === 0) return readStoredNotifications();
-  const idSet = new Set(notificationIds.map((id) => String(id || '').trim()).filter(Boolean));
+  const cleanIds = notificationIds.map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return readStoredNotifications();
+
+  // Always record in the tiny quota-proof seen-ID registry first
+  recordSeenNotificationIdsForUser(cleanUid, cleanIds);
+
+  const idSet = new Set(cleanIds);
   const current = readStoredNotifications();
   const updated = current.map((n) => {
     if (!idSet.has(n.id)) return n;
@@ -502,9 +601,10 @@ export function markAllNotificationsSeenInStore(
     return {
       ...n,
       seenByUserIds: nextSeen,
+      ...(n.targetUid === cleanUid ? { isRead: true } : {}),
     };
   });
-  return writeStoredNotifications(updated);
+  return writeStoredNotifications(updated, { silent: true });
 }
 
 /**

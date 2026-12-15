@@ -2,6 +2,7 @@ import type { Timestamp } from 'firebase/firestore';
 import type {
   ExamResultRecord,
   MarkSystemConfig,
+  NotificationRecord,
   SchoolSettings,
   StudentRecord,
   SubjectMark,
@@ -15,6 +16,7 @@ import {
   resolveOfficialSubject,
 } from './utils';
 import { pickNewestMarkSystem } from './markSystemStorage';
+import { mergeNotificationLists } from './notificationEngine';
 
 export interface SubjectMarkCloudDoc {
   id: string;
@@ -313,11 +315,29 @@ export function mergeCollectionRecordsById<
     }
     const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
     const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+    const preserveMediaOnTie = (winner: T, loser: T): T => {
+      const w = winner as Record<string, unknown>;
+      const l = loser as Record<string, unknown>;
+      const needsAvatar = !w.avatarUrl && typeof l.avatarUrl === 'string' && l.avatarUrl.length > 0;
+      const needsSig =
+        !w.signatureDataUrl &&
+        typeof l.signatureDataUrl === 'string' &&
+        l.signatureDataUrl.length > 0;
+      if (!needsAvatar && !needsSig) return winner;
+      return {
+        ...winner,
+        ...(needsAvatar ? { avatarUrl: l.avatarUrl } : {}),
+        ...(needsSig ? { signatureDataUrl: l.signatureDataUrl } : {}),
+      };
+    };
+
     if (nextTs > prevTs) {
       map.set(key, item);
     } else if (nextTs === prevTs) {
       if ((isLocal && preferLocalOnTie) || (!isLocal && !preferLocalOnTie)) {
-        map.set(key, item);
+        map.set(key, preserveMediaOnTie(item, prev));
+      } else {
+        map.set(key, preserveMediaOnTie(prev, item));
       }
     }
   };
@@ -500,12 +520,16 @@ export function mergeCloudSnapshots(
       deletedSet,
       preferLocalOnTie
     ),
-    notifications: mergeCollectionRecordsById(
-      asList(localSnap.notifications),
-      asList(remoteSnap.notifications),
-      deletedSet,
-      preferLocalOnTie
-    ),
+    notifications: (preferLocalOnTie
+      ? mergeNotificationLists(
+          asList(localSnap.notifications) as unknown as NotificationRecord[],
+          asList(remoteSnap.notifications) as unknown as NotificationRecord[]
+        )
+      : mergeNotificationLists(
+          asList(remoteSnap.notifications) as unknown as NotificationRecord[],
+          asList(localSnap.notifications) as unknown as NotificationRecord[]
+        )
+    ).filter((n) => !deletedSet.has(n.id)) as unknown as Array<Record<string, unknown>>,
     phoneRegistry: mergeCollectionRecordsById(
       asList(localSnap.phoneRegistry),
       asList(remoteSnap.phoneRegistry),
