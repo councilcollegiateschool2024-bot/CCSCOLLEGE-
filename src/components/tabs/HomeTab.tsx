@@ -58,22 +58,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   const t = getUiText(language);
   const today = getTodayISO();
 
-  // Facebook-style Pull-to-Refresh touch gesture state (activates strictly at top on >15px downward drag, never calls preventDefault)
+  // Strict Pull-to-Refresh guard: triggers ONLY from very top of viewport (window.scrollY === 0)
+  // with a deliberate downward drag > 90px, and NEVER during normal scrolling, open modals, or form typing.
   const [pullDistance, setPullDistance] = useState(0);
+  const [pullReady, setPullReady] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const pullRawDyRef = useRef<number>(0);
   const pullActiveRef = useRef(false);
-  const PULL_ACTIVATE_THRESHOLD_PX = 15;
-  const PULL_TRIGGER_PX = 52;
+  const PULL_ACTIVATE_THRESHOLD_PX = 24;
+  const PULL_TRIGGER_RAW_DY_PX = 92; // Strictly > 90px deliberate downward drag
 
   const isAtPageTop = () => {
-    const winY = typeof window !== 'undefined' ? window.scrollY || window.pageYOffset || 0 : 0;
-    const docY =
-      typeof document !== 'undefined'
-        ? Math.max(document.documentElement.scrollTop || 0, document.body.scrollTop || 0)
-        : 0;
-    if (winY > 0 || docY > 0) return false;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+    const winY = window.scrollY || window.pageYOffset || 0;
+    const docY = Math.max(document.documentElement.scrollTop || 0, document.body.scrollTop || 0);
+    if (winY !== 0 || docY !== 0) return false;
     let node: HTMLElement | null = containerRef.current;
     while (node) {
       if (node.scrollTop > 0) return false;
@@ -82,9 +83,29 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     return true;
   };
 
+  const hasFocusedFormElement = () => {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return false;
+    const tag = active.tagName;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      active.isContentEditable ||
+      Boolean(active.closest('form, [role="dialog"], [aria-modal="true"]'))
+    );
+  };
+
+  const hasOpenModalDialog = () => {
+    if (typeof document === 'undefined') return false;
+    return Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+  };
+
   const resetPullTracking = () => {
     touchStartYRef.current = null;
     touchStartXRef.current = null;
+    pullRawDyRef.current = 0;
     pullActiveRef.current = false;
   };
 
@@ -92,22 +113,26 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     if (!(target instanceof HTMLElement)) return false;
     return Boolean(
       target.closest(
-        '[role="dialog"], [aria-modal="true"], input, textarea, select, canvas, [contenteditable="true"]'
+        '[role="dialog"], [aria-modal="true"], form, input, textarea, select, canvas, [contenteditable="true"]'
       )
     );
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isRefreshingAppData || e.touches.length !== 1 || isInteractiveOrModalTarget(e.target)) {
-      resetPullTracking();
-      return;
-    }
-    if (!isAtPageTop()) {
+    if (
+      isRefreshingAppData ||
+      e.touches.length !== 1 ||
+      isInteractiveOrModalTarget(e.target) ||
+      hasFocusedFormElement() ||
+      hasOpenModalDialog() ||
+      !isAtPageTop()
+    ) {
       resetPullTracking();
       return;
     }
     touchStartYRef.current = e.touches[0].clientY;
     touchStartXRef.current = e.touches[0].clientX;
+    pullRawDyRef.current = 0;
     pullActiveRef.current = false;
   };
 
@@ -120,32 +145,49 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     ) {
       return;
     }
+    if (hasFocusedFormElement() || hasOpenModalDialog() || !isAtPageTop()) {
+      resetPullTracking();
+      if (pullDistance !== 0) setPullDistance(0);
+      if (pullReady) setPullReady(false);
+      return;
+    }
+
     const currentY = e.touches[0].clientY;
     const currentX = e.touches[0].clientX;
     const dy = currentY - touchStartYRef.current;
     const dx = Math.abs(currentX - touchStartXRef.current);
 
-    // Upward swipe or scrolled away from top: immediately disengage so vertical scrolling is completely unobstructed
-    if (dy <= 0 || !isAtPageTop()) {
+    // Upward swipe or horizontal swipe: immediately disengage so scrolling is completely unobstructed
+    if (dy <= 0 || (!pullActiveRef.current && dx * 1.5 > dy)) {
       resetPullTracking();
       if (pullDistance !== 0) setPullDistance(0);
+      if (pullReady) setPullReady(false);
       return;
     }
 
-    // Only activate pull-to-refresh after a clear downward drag (> 15px) strictly at the top
-    if (dy <= PULL_ACTIVATE_THRESHOLD_PX || (!pullActiveRef.current && dx > dy)) {
+    // Only activate pull-to-refresh after a clear vertical downward drag (> 24px) strictly at window.scrollY === 0
+    if (dy <= PULL_ACTIVATE_THRESHOLD_PX) {
       return;
     }
 
     pullActiveRef.current = true;
-    const damped = Math.min(84, Math.round((dy - PULL_ACTIVATE_THRESHOLD_PX) * 0.48));
+    pullRawDyRef.current = dy;
+    const damped = Math.min(84, Math.round((dy - PULL_ACTIVATE_THRESHOLD_PX) * 0.5));
     setPullDistance(damped);
+    setPullReady(dy >= PULL_TRIGGER_RAW_DY_PX);
   };
 
   const handleTouchEnd = () => {
-    const shouldRefresh = pullActiveRef.current && pullDistance >= PULL_TRIGGER_PX && !isRefreshingAppData;
+    const shouldRefresh =
+      pullActiveRef.current &&
+      pullRawDyRef.current >= PULL_TRIGGER_RAW_DY_PX &&
+      isAtPageTop() &&
+      !hasFocusedFormElement() &&
+      !hasOpenModalDialog() &&
+      !isRefreshingAppData;
     resetPullTracking();
     setPullDistance(0);
+    setPullReady(false);
     if (shouldRefresh) {
       void refreshAppData();
     }
@@ -153,21 +195,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
 
   const renderPullRefreshIndicator = () => {
     const isVisible = isRefreshingAppData || pullDistance > 8;
-    const readyToRelease = pullDistance >= PULL_TRIGGER_PX;
+    const readyToRelease = pullReady;
     const containerHeightClass = isRefreshingAppData
       ? 'h-12 opacity-100 mb-1'
-      : pullDistance >= 60
+      : pullReady
         ? 'h-14 opacity-100 mb-1'
-        : pullDistance >= 36
+        : pullDistance >= 24
           ? 'h-11 opacity-100 mb-0.5'
           : pullDistance > 8
             ? 'h-8 opacity-80'
             : 'h-0 opacity-0';
     const dragRotateClass = isRefreshingAppData
       ? 'animate-spin'
-      : pullDistance >= 52
+      : pullReady
         ? 'rotate-180'
-        : pullDistance >= 30
+        : pullDistance >= 20
           ? 'rotate-90'
           : 'rotate-45';
 

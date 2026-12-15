@@ -14,7 +14,6 @@ const SESSION_KEY_RELOADED_VERSION = 'ccs_reloaded_for_build_version';
 const REMOTE_CHECK_THROTTLE_MS = 60_000;
 
 let lastRemoteVersionCheckAt = 0;
-let listenersBound = false;
 
 /**
  * Appends build version + timestamp query parameters to a URL so browsers,
@@ -171,22 +170,6 @@ export async function checkRemoteVersionAndReload(force = false): Promise<boolea
   }
 }
 
-function bindForegroundVersionListeners(): void {
-  if (typeof window === 'undefined' || listenersBound) return;
-  listenersBound = true;
-
-  const handleResume = () => {
-    if (document.visibilityState === 'visible') {
-      void checkRemoteVersionAndReload(false);
-    }
-  };
-
-  document.addEventListener('visibilitychange', handleResume);
-  window.addEventListener('online', () => {
-    void checkRemoteVersionAndReload(false);
-  });
-}
-
 /**
  * Runs on every app boot:
  * 1. Unregisters any existing Service Workers and clears outdated Cache Storage
@@ -194,7 +177,7 @@ function bindForegroundVersionListeners(): void {
  * 2. Compares APP_CONFIG.app_build_version against localStorage's `app_build_version`.
  *    When a new build version is detected, updates the stored version key and triggers
  *    a single guarded soft reload while preserving all login sessions & school data.
- * 3. Schedules a live `version.json` check to catch stale WebView-cached HTML shells.
+ * 3. Never reloads mid-session on focus/visibilitychange/online so open forms are never wiped.
  */
 export async function initFreshAssetsAndVersionCheck(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
@@ -223,7 +206,5 @@ export async function initFreshAssetsAndVersionCheck(): Promise<boolean> {
     }
   }
 
-  bindForegroundVersionListeners();
-  void checkRemoteVersionAndReload(true);
   return false;
 }

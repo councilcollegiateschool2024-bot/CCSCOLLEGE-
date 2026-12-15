@@ -39,6 +39,12 @@ import {
   type SubjectMark,
   type UserRole,
 } from '../types';
+import {
+  buildMarkDraftKey,
+  clearStudentMarkDraft,
+  readMarkDraftBucket,
+  saveStudentMarkDraft,
+} from '../lib/markDraftStorage';
 
 export interface MarkEditPanelProps {
   effectiveRole: UserRole;
@@ -94,10 +100,12 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
   const [editStudentId, setEditStudentId] = useState<string>('');
   const [editSubject, setEditSubject] = useState<string>('');
 
-  // Editable numeric mark fields (pre-filled automatically from saved record)
+  // Editable numeric mark fields (isolated from background cloud sync via local draft tracking)
   const [writtenInput, setWrittenInput] = useState<string>('');
   const [oralInput, setOralInput] = useState<string>('');
   const [practicalInput, setPracticalInput] = useState<string>('');
+  const isDraftDirtyRef = React.useRef<boolean>(false);
+  const lastDraftTargetKeyRef = React.useRef<string>('');
 
   const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
@@ -275,13 +283,53 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     return ` · ${tx(language, 'Saved', 'সংরক্ষিত')}: ${fmtDigits(found.obtainedMarks, language)}/${fmtDigits(found.fullMarks, language)} (${found.grade})`;
   };
 
-  // Auto-load and pre-fill editable inputs whenever Class, Student, Subject, Exam, or saved data changes
+  const editDraftContextKey = useMemo(
+    () =>
+      buildMarkDraftKey(
+        editYear,
+        editExamKey,
+        editClass,
+        activeRule?.code || editSubject,
+        isTutorialExam ? editTutorialDate.trim() : ''
+      ),
+    [activeRule?.code, editClass, editExamKey, editSubject, editTutorialDate, editYear, isTutorialExam]
+  );
+
+  // Auto-load saved mark or localStorage draft when target selection changes,
+  // while NEVER overwriting unsaved numbers currently being typed during background cloud sync.
   useEffect(() => {
-    setSavedFeedback(null);
-    if (!activeRule || !selectedStudent || !isExamReady) {
-      setWrittenInput('');
-      setOralInput('');
-      setPracticalInput('');
+    const targetKey =
+      editDraftContextKey && selectedStudent?.id
+        ? `${editDraftContextKey}::${selectedStudent.id}`
+        : '';
+
+    const targetChanged = lastDraftTargetKeyRef.current !== targetKey;
+    if (targetChanged) {
+      lastDraftTargetKeyRef.current = targetKey;
+      isDraftDirtyRef.current = false;
+      setSavedFeedback(null);
+    }
+
+    if (!activeRule || !selectedStudent || !isExamReady || !editDraftContextKey) {
+      if (targetChanged) {
+        setWrittenInput('');
+        setOralInput('');
+        setPracticalInput('');
+      }
+      return;
+    }
+
+    // Never wipe or overwrite values currently being typed when background sync fires
+    if (!targetChanged && isDraftDirtyRef.current) {
+      return;
+    }
+
+    const storedDraft = readMarkDraftBucket(editDraftContextKey)[selectedStudent.id];
+    if (storedDraft) {
+      isDraftDirtyRef.current = true;
+      setWrittenInput(storedDraft.written ?? '');
+      setOralInput(storedDraft.oral ?? '');
+      setPracticalInput(storedDraft.practical ?? '');
       return;
     }
 
@@ -312,6 +360,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     setPracticalInput(showPractical ? String(pVal) : '');
   }, [
     activeRule,
+    editDraftContextKey,
     isExamReady,
     isSingleComponent,
     savedSubjectMark,
@@ -526,6 +575,10 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
 
   const handleResetToSaved = () => {
     if (!activeRule) return;
+    isDraftDirtyRef.current = false;
+    if (editDraftContextKey && selectedStudent?.id) {
+      clearStudentMarkDraft(editDraftContextKey, selectedStudent.id);
+    }
     setSavedFeedback(null);
     if (!savedSubjectMark) {
       setWrittenInput('');
@@ -553,10 +606,18 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
   };
 
   const handleClearMarkInputs = () => {
+    isDraftDirtyRef.current = true;
     setSavedFeedback(null);
     setWrittenInput('');
     setOralInput('');
     setPracticalInput('');
+    if (editDraftContextKey && selectedStudent?.id) {
+      saveStudentMarkDraft(editDraftContextKey, selectedStudent.id, {
+        written: '',
+        oral: '',
+        practical: '',
+      });
+    }
   };
 
   const handleSaveEditedMark = async (e: React.FormEvent) => {
@@ -610,6 +671,11 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
           clearStudentIds: [selectedStudent.id],
         });
 
+        isDraftDirtyRef.current = false;
+        if (editDraftContextKey) {
+          clearStudentMarkDraft(editDraftContextKey, selectedStudent.id);
+        }
+
         onMarksUpdated?.({
           examKey: editExamKey,
           className: editClass,
@@ -652,6 +718,11 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
           },
         ],
       });
+
+      isDraftDirtyRef.current = false;
+      if (editDraftContextKey) {
+        clearStudentMarkDraft(editDraftContextKey, selectedStudent.id);
+      }
 
       onMarksUpdated?.({
         examKey: editExamKey,
@@ -1063,8 +1134,17 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                     inputMode="decimal"
                     value={writtenInput}
                     onChange={(e) => {
-                      setWrittenInput(e.target.value);
+                      const nextVal = e.target.value;
+                      isDraftDirtyRef.current = true;
+                      setWrittenInput(nextVal);
                       setSavedFeedback(null);
+                      if (editDraftContextKey && selectedStudent?.id) {
+                        saveStudentMarkDraft(editDraftContextKey, selectedStudent.id, {
+                          written: nextVal,
+                          oral: oralInput,
+                          practical: practicalInput,
+                        });
+                      }
                     }}
                     placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"
@@ -1099,8 +1179,17 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                     inputMode="decimal"
                     value={oralInput}
                     onChange={(e) => {
-                      setOralInput(e.target.value);
+                      const nextVal = e.target.value;
+                      isDraftDirtyRef.current = true;
+                      setOralInput(nextVal);
                       setSavedFeedback(null);
+                      if (editDraftContextKey && selectedStudent?.id) {
+                        saveStudentMarkDraft(editDraftContextKey, selectedStudent.id, {
+                          written: writtenInput,
+                          oral: nextVal,
+                          practical: practicalInput,
+                        });
+                      }
                     }}
                     placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"
@@ -1135,8 +1224,17 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
                     inputMode="decimal"
                     value={practicalInput}
                     onChange={(e) => {
-                      setPracticalInput(e.target.value);
+                      const nextVal = e.target.value;
+                      isDraftDirtyRef.current = true;
+                      setPracticalInput(nextVal);
                       setSavedFeedback(null);
+                      if (editDraftContextKey && selectedStudent?.id) {
+                        saveStudentMarkDraft(editDraftContextKey, selectedStudent.id, {
+                          written: writtenInput,
+                          oral: oralInput,
+                          practical: nextVal,
+                        });
+                      }
                     }}
                     placeholder=""
                     className="w-full h-12 px-3.5 rounded-xl bg-white border-2 border-[#1877F2]/40 focus:border-[#1877F2] text-base font-extrabold font-mono-num text-[#050505] focus:outline-none"

@@ -103,11 +103,20 @@ import {
   resolveResultPublicationStatus,
 } from '../../lib/resultPublication';
 
+import {
+  buildMarkDraftKey,
+  clearMarkDraftContext,
+  readAllMarkDrafts,
+  readMarkDraftBucket,
+  saveStudentMarkDraft,
+} from '../../lib/markDraftStorage';
+
 interface StudentSubjectDraft {
   written: string;
   oral: string;
   practical: string;
   hasExisting: boolean;
+  isDirty?: boolean;
 }
 
 function parseMarkInput(raw: string): number {
@@ -260,9 +269,9 @@ export const ResultsPage: React.FC = () => {
   const [savedRuleBanner, setSavedRuleBanner] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
-  // Sync educationYear & default Marksheet year if school settings academicSession changes
+  // Sync default Education Year only when unset so background settings updates never reset active Mark Entry selection
   useEffect(() => {
-    setEducationYear(defaultEducationYear);
+    setEducationYear((prev) => prev || defaultEducationYear);
     setMsYear((prev) => prev || defaultEducationYear);
   }, [defaultEducationYear]);
 
@@ -459,8 +468,15 @@ export const ResultsPage: React.FC = () => {
   const [draftPassMarks, setDraftPassMarks] = useState<string>('33');
   const [ruleDirty, setRuleDirty] = useState(false);
 
+  const lastRuleContextKeyRef = React.useRef<string>('');
   useEffect(() => {
     if (!persistedExamRule) return;
+    const ruleCtxKey = `${selectedExamName}|${selectedClass}|${selectedSubject}|${persistedExamRule.code}`;
+    // If the teacher is actively editing Tutorial Total/Pass Marks for this same subject, don't overwrite on cloud sync
+    if (ruleDirty && lastRuleContextKeyRef.current === ruleCtxKey) {
+      return;
+    }
+    lastRuleContextKeyRef.current = ruleCtxKey;
     setDraftFullMarks(String(persistedExamRule.fullMarks));
     setDraftPassMarks(String(persistedExamRule.passMarks));
     setRuleDirty(false);
@@ -469,6 +485,7 @@ export const ResultsPage: React.FC = () => {
     persistedExamRule?.code,
     persistedExamRule?.fullMarks,
     persistedExamRule?.passMarks,
+    ruleDirty,
     selectedExamName,
     selectedClass,
     selectedSubject,
@@ -568,12 +585,67 @@ export const ResultsPage: React.FC = () => {
     [educationYear, selectedClass, settings.academicSession, students]
   );
 
-  // Per-student draft state for the selected (Exam, Class, Subject)
-  const [studentDrafts, setStudentDrafts] = useState<Record<string, StudentSubjectDraft>>({});
+  // Isolated local draft state keyed by `${year}_${examId}_${className}_${subjectId}` (auto-saved to localStorage)
+  const draftContextKey = useMemo(
+    () =>
+      buildMarkDraftKey(
+        educationYear,
+        selectedExamKey,
+        selectedClass,
+        activeRule?.code || selectedSubject,
+        isTutorialExam ? tutorialExamDate.trim() : ''
+      ),
+    [
+      activeRule?.code,
+      educationYear,
+      isTutorialExam,
+      selectedClass,
+      selectedExamKey,
+      selectedSubject,
+      tutorialExamDate,
+    ]
+  );
 
-  // Hydrate student drafts from saved results whenever Exam, Class, Subject, or saved results change
+  const [draftMarks, setDraftMarks] = useState<
+    Record<string, Record<string, StudentSubjectDraft>>
+  >(() => {
+    const persisted = readAllMarkDrafts();
+    const initial: Record<string, Record<string, StudentSubjectDraft>> = {};
+    for (const [ctxKey, bucket] of Object.entries(persisted)) {
+      const mapped: Record<string, StudentSubjectDraft> = {};
+      for (const [stuId, item] of Object.entries(bucket)) {
+        mapped[stuId] = {
+          written: item.written ?? '',
+          oral: item.oral ?? '',
+          practical: item.practical ?? '',
+          hasExisting: false,
+          isDirty: true,
+        };
+      }
+      initial[ctxKey] = mapped;
+    }
+    return initial;
+  });
+
+  const studentDrafts = useMemo<Record<string, StudentSubjectDraft>>(
+    () => (draftContextKey ? draftMarks[draftContextKey] || {} : {}),
+    [draftContextKey, draftMarks]
+  );
+
+  // Clear savedBanner only when switching the active (year, exam, class, subject) context
+  const lastDraftCtxBannerRef = React.useRef<string>('');
   useEffect(() => {
-    if (mode !== 'entry' || !activeRule || !selectedExamName || !selectedClass) return;
+    if (lastDraftCtxBannerRef.current !== draftContextKey) {
+      lastDraftCtxBannerRef.current = draftContextKey;
+      setSavedBanner(null);
+    }
+  }, [draftContextKey]);
+
+  // Hydrate untouched rows from cloud results while STRICTLY preserving any unsaved local draft inputs (isDirty)
+  useEffect(() => {
+    if (mode !== 'entry' || !activeRule || !selectedExamName || !selectedClass || !draftContextKey) {
+      return;
+    }
     const targetSubKey = normalizeSubjectKey(activeRule.name, activeRule.code);
     const matchingBucket = mergeAndRecalculateTabulationResults(
       results.filter((r) =>
@@ -594,55 +666,110 @@ export const ResultsPage: React.FC = () => {
       if (rec.studentId) byStudentId.set(rec.studentId, rec);
     }
 
-    const nextDrafts: Record<string, StudentSubjectDraft> = {};
+    const persistedBucket = readMarkDraftBucket(draftContextKey);
 
-    for (const stu of classStudents) {
-      const existingResult = byStudentId.get(stu.id);
-      const existingSub = existingResult?.subjects.find(
-        (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubKey
-      );
+    setDraftMarks((prev) => {
+      const existingBucket = prev[draftContextKey] || {};
+      const nextBucket: Record<string, StudentSubjectDraft> = {};
+      let changed = !prev[draftContextKey];
 
-      if (existingSub) {
-        if (isSingleMarkColumn) {
-          nextDrafts[stu.id] = {
-            written: showWritten ? String(existingSub.obtainedMarks) : '',
-            oral: showOral ? String(existingSub.obtainedMarks) : '',
-            practical: showPractical ? String(existingSub.obtainedMarks) : '',
-            hasExisting: true,
-          };
-        } else {
-          const savedW =
-            existingSub.writtenMarks !== undefined
-              ? existingSub.writtenMarks
-              : activeRule.writtenMarks > 0
-                ? Math.min(activeRule.writtenMarks, existingSub.obtainedMarks)
-                : 0;
-          const savedO = existingSub.oralMarks ?? 0;
-          const savedP = existingSub.practicalMarks ?? 0;
-          nextDrafts[stu.id] = {
-            written: showWritten ? String(savedW) : '',
-            oral: showOral ? String(savedO) : '',
-            practical: showPractical ? String(savedP) : '',
-            hasExisting: true,
-          };
+      for (const stu of classStudents) {
+        const existingResult = byStudentId.get(stu.id);
+        const existingSub = existingResult?.subjects.find(
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubKey
+        );
+        const hasCloudRecord = Boolean(existingSub);
+
+        let cloudWritten = '';
+        let cloudOral = '';
+        let cloudPractical = '';
+        if (existingSub) {
+          if (isSingleMarkColumn) {
+            cloudWritten = showWritten ? String(existingSub.obtainedMarks) : '';
+            cloudOral = showOral ? String(existingSub.obtainedMarks) : '';
+            cloudPractical = showPractical ? String(existingSub.obtainedMarks) : '';
+          } else {
+            const savedW =
+              existingSub.writtenMarks !== undefined
+                ? existingSub.writtenMarks
+                : activeRule.writtenMarks > 0
+                  ? Math.min(activeRule.writtenMarks, existingSub.obtainedMarks)
+                  : 0;
+            const savedO = existingSub.oralMarks ?? 0;
+            const savedP = existingSub.practicalMarks ?? 0;
+            cloudWritten = showWritten ? String(savedW) : '';
+            cloudOral = showOral ? String(savedO) : '';
+            cloudPractical = showPractical ? String(savedP) : '';
+          }
         }
-      } else {
-        nextDrafts[stu.id] = {
-          written: '',
-          oral: '',
-          practical: '',
-          hasExisting: false,
-        };
-      }
-    }
 
-    setStudentDrafts(nextDrafts);
-    setSavedBanner(null);
+        const currentLocal = existingBucket[stu.id];
+        const storedLocal = persistedBucket[stu.id];
+
+        // NEVER overwrite a student's row if the teacher has typed/cleared unsaved marks locally
+        if (currentLocal?.isDirty) {
+          nextBucket[stu.id] = {
+            ...currentLocal,
+            hasExisting: hasCloudRecord,
+          };
+          if (currentLocal.hasExisting !== hasCloudRecord) {
+            changed = true;
+          }
+        } else if (storedLocal) {
+          const restored: StudentSubjectDraft = {
+            written: storedLocal.written ?? '',
+            oral: storedLocal.oral ?? '',
+            practical: storedLocal.practical ?? '',
+            hasExisting: hasCloudRecord,
+            isDirty: true,
+          };
+          nextBucket[stu.id] = restored;
+          if (
+            !currentLocal ||
+            currentLocal.written !== restored.written ||
+            currentLocal.oral !== restored.oral ||
+            currentLocal.practical !== restored.practical ||
+            currentLocal.hasExisting !== restored.hasExisting ||
+            !currentLocal.isDirty
+          ) {
+            changed = true;
+          }
+        } else {
+          const synced: StudentSubjectDraft = {
+            written: cloudWritten,
+            oral: cloudOral,
+            practical: cloudPractical,
+            hasExisting: hasCloudRecord,
+            isDirty: false,
+          };
+          nextBucket[stu.id] = synced;
+          if (
+            !currentLocal ||
+            currentLocal.written !== synced.written ||
+            currentLocal.oral !== synced.oral ||
+            currentLocal.practical !== synced.practical ||
+            currentLocal.hasExisting !== synced.hasExisting
+          ) {
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed && Object.keys(existingBucket).length === Object.keys(nextBucket).length) {
+        return prev;
+      }
+
+      return {
+        ...prev,
+        [draftContextKey]: nextBucket,
+      };
+    });
   }, [
     activeRule?.code,
     activeRule?.name,
     activeRule?.writtenMarks,
     classStudents,
+    draftContextKey,
     educationYear,
     isSingleMarkColumn,
     isTutorialExam,
@@ -773,40 +900,65 @@ export const ResultsPage: React.FC = () => {
     field: 'written' | 'oral' | 'practical',
     value: string
   ) => {
+    if (!draftContextKey) return;
     setSavedBanner(null);
-    setStudentDrafts((prev) => {
-      const current = prev[studentId] || {
+    setDraftMarks((prev) => {
+      const bucket = prev[draftContextKey] || {};
+      const current = bucket[studentId] || {
         written: '',
         oral: '',
         practical: '',
         hasExisting: false,
       };
+      const updated: StudentSubjectDraft = {
+        ...current,
+        [field]: value,
+        isDirty: true,
+      };
+      // Auto-save to localStorage immediately as the teacher types
+      saveStudentMarkDraft(draftContextKey, studentId, {
+        written: updated.written,
+        oral: updated.oral,
+        practical: updated.practical,
+      });
       return {
         ...prev,
-        [studentId]: {
-          ...current,
-          [field]: value,
+        [draftContextKey]: {
+          ...bucket,
+          [studentId]: updated,
         },
       };
     });
   };
 
   const clearStudentMark = (studentId: string) => {
+    if (!draftContextKey) return;
     setSavedBanner(null);
-    setStudentDrafts((prev) => {
-      const current = prev[studentId] || {
+    setDraftMarks((prev) => {
+      const bucket = prev[draftContextKey] || {};
+      const current = bucket[studentId] || {
         written: '',
         oral: '',
         practical: '',
         hasExisting: false,
       };
+      const updated: StudentSubjectDraft = {
+        ...current,
+        written: '',
+        oral: '',
+        practical: '',
+        isDirty: true,
+      };
+      saveStudentMarkDraft(draftContextKey, studentId, {
+        written: '',
+        oral: '',
+        practical: '',
+      });
       return {
         ...prev,
-        [studentId]: {
-          ...current,
-          written: '',
-          oral: '',
-          practical: '',
+        [draftContextKey]: {
+          ...bucket,
+          [studentId]: updated,
         },
       };
     });
@@ -946,6 +1098,33 @@ export const ResultsPage: React.FC = () => {
         entries: entriesToSave,
         clearStudentIds,
       });
+
+      // Clear localStorage & dirty flags for this subject context now that marks are safely persisted
+      if (draftContextKey) {
+        clearMarkDraftContext(draftContextKey);
+        const savedIdSet = new Set(entriesToSave.map((e) => e.studentId));
+        const clearedIdSet = new Set(clearStudentIds);
+        setDraftMarks((prev) => {
+          const bucket = prev[draftContextKey];
+          if (!bucket) return prev;
+          const nextBucket: Record<string, StudentSubjectDraft> = {};
+          for (const [stuId, d] of Object.entries(bucket)) {
+            nextBucket[stuId] = {
+              ...d,
+              hasExisting: savedIdSet.has(stuId)
+                ? true
+                : clearedIdSet.has(stuId)
+                  ? false
+                  : d.hasExisting,
+              isDirty: false,
+            };
+          }
+          return {
+            ...prev,
+            [draftContextKey]: nextBucket,
+          };
+        });
+      }
 
       // Immediately sync Tabulation Sheet & MarkSheet filters so newly saved/cleared marks appear instantly
       setTabExamKey(selectedExamKey);

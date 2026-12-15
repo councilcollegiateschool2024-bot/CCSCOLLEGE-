@@ -595,24 +595,44 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 w-full sm:w-auto sm:min-w-[330px]">
+          <div
+            className={`grid gap-2 w-full sm:w-auto ${
+              !summary.isManualDueOnlyYear && summary.carriedForward2026Due > 0
+                ? 'grid-cols-2 sm:grid-cols-4 sm:min-w-[440px]'
+                : 'grid-cols-3 sm:min-w-[330px]'
+            }`}
+          >
+            {!summary.isManualDueOnlyYear && summary.carriedForward2026Due > 0 && (
+              <div className="rounded-lg bg-amber-400/25 border border-amber-200/50 backdrop-blur-sm px-2.5 py-2">
+                <div className="text-[10.5px] font-semibold text-amber-100">
+                  {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
+                </div>
+                <div className="text-[14px] font-extrabold text-[#FFE082] mt-0.5 font-mono-num">
+                  Due 2026: {formatTk(summary.carriedForward2026Due)}
+                </div>
+              </div>
+            )}
             <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
               <div className="text-[10.5px] font-semibold text-white/80">
                 {summary.isManualDueOnlyYear
                   ? tx(language, 'Fee Mode', 'ফি মোড')
-                  : tx(language, 'Monthly Rate', 'মাসিক হার')}
+                  : tx(
+                      language,
+                      `Yearly Total Fee (${summary.educationYear})`,
+                      `বাৎসরিক মোট ফি (${fmtDigits(summary.educationYear, 'bn')})`
+                    )}
               </div>
               <div className="text-[15px] font-extrabold text-white mt-0.5 font-mono-num">
                 {summary.isManualDueOnlyYear
                   ? tx(language, 'Manual Due', 'শুধু বকেয়া')
                   : summary.isMonthlyFeeConfigured
-                    ? `${formatTk(summary.applicableMonthlyFee)}/${tx(language, 'mo', 'মাস')}`
+                    ? formatTk(summary.currentYearFeeTotal)
                     : tx(language, 'Not Set', 'নির্ধারিত নয়')}
               </div>
             </div>
             <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
               <div className="text-[10.5px] font-semibold text-white/80">
-                {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
               </div>
               <div className="text-[15px] font-extrabold text-[#B9F6CA] mt-0.5 font-mono-num">
                 {formatTk(summary.totalPaid)}
@@ -623,15 +643,21 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 {summary.balanceStatus === 'advance'
                   ? tx(language, 'Advance', 'অগ্রিম')
                   : summary.isManualDueOnlyYear
-                    ? tx(language, 'Due Balance', 'বকেয়া')
-                    : tx(language, 'Due (To Dec)', 'বাকি (ডিসে. পর্যন্ত)')}
+                    ? summary.accruedDueAmount > 0
+                      ? tx(language, 'Due 2026', 'বকেয়া ২০২৬ (Due 2026)')
+                      : tx(language, 'Due Balance', 'বকেয়া')
+                    : tx(language, 'Net Remaining Due', 'মোট বকেয়া')}
               </div>
               <div className="text-[15px] font-extrabold text-[#FFE082] mt-0.5 font-mono-num">
                 {summary.balanceStatus === 'not_set' || summary.balanceStatus === 'no_due_added'
                   ? '—'
                   : summary.balanceStatus === 'advance'
                     ? formatTk(summary.advanceAmount)
-                    : formatTk(summary.accruedDueAmount)}
+                    : summary.balanceStatus === 'paid'
+                      ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                      : summary.isManualDueOnlyYear && summary.accruedDueAmount > 0
+                        ? `Due 2026: ${formatTk(summary.accruedDueAmount)}`
+                        : formatTk(summary.accruedDueAmount)}
               </div>
             </div>
           </div>
@@ -730,14 +756,16 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             }`}
           >
             {summary.balanceStatus === 'due'
-              ? `${tx(language, 'Due', 'বকেয়া')}: ${formatTk(summary.accruedDueAmount)}`
+              ? summary.educationYear === '2026'
+                ? `Due 2026: ${formatTk(summary.accruedDueAmount)}`
+                : `${tx(language, 'Net Due', 'মোট বকেয়া')}: ${formatTk(summary.accruedDueAmount)}`
               : summary.balanceStatus === 'advance'
                 ? `${tx(language, 'Advance', 'অগ্রিম')}: ${formatTk(summary.advanceAmount)}`
                 : summary.balanceStatus === 'no_due_added'
                   ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
                   : summary.balanceStatus === 'not_set'
                     ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                    : tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')}
           </span>
         </div>
       </div>
@@ -842,23 +870,35 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#65676B]">
               {summary.isManualDueOnlyYear
                 ? tx(language, 'Total Added Dues', 'মোট যোগকৃত বকেয়া')
-                : tx(language, 'Total Annual Fee', 'মোট বার্ষিক ফি')}
+                : tx(
+                    language,
+                    `Yearly Total Fee (${summary.educationYear})`,
+                    `বাৎসরিক মোট ফি (${fmtDigits(summary.educationYear, 'bn')})`
+                  )}
             </p>
             <p className="text-[18px] font-extrabold font-mono-num text-[#1C1E21] mt-1">
-              {formatTk(summary.yearlyTotal)}
+              {formatTk(
+                summary.isManualDueOnlyYear ? summary.yearlyTotal : summary.currentYearFeeTotal
+              )}
             </p>
             <p className="text-[10.5px] text-[#65676B] mt-0.5">
-              {tx(
-                language,
-                `Session ${summary.educationYear}`,
-                `শিক্ষাবর্ষ ${fmtDigits(summary.educationYear, 'bn')}`
-              )}
+              {summary.carriedForward2026Due > 0
+                ? tx(
+                    language,
+                    `+ Due 2026: ${formatTk(summary.carriedForward2026Due)} (Total ${formatTk(summary.yearlyTotal)})`,
+                    `+ Due 2026: ${formatTk(summary.carriedForward2026Due)} (মোট ${formatTk(summary.yearlyTotal)})`
+                  )
+                : tx(
+                    language,
+                    `Session ${summary.educationYear}`,
+                    `শিক্ষাবর্ষ ${fmtDigits(summary.educationYear, 'bn')}`
+                  )}
             </p>
           </div>
 
           <div className="bg-[#ECFDF5] rounded-xl border border-[#A7F3D0] p-3">
             <p className="text-[10.5px] font-bold uppercase tracking-wide text-[#047857]">
-              {tx(language, 'Total Paid Amount', 'মোট পরিশোধিত')}
+              {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
             </p>
             <p className="text-[18px] font-extrabold font-mono-num text-[#059669] mt-1">
               {formatTk(summary.totalPaid)}
@@ -894,7 +934,9 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                       : 'text-[#047857]'
               }`}
             >
-              {tx(language, 'Total Remaining Due', 'মোট অবশিষ্ট বকেয়া')}
+              {summary.isManualDueOnlyYear && summary.remainingYearlyBalance > 0
+                ? tx(language, 'Due 2026', 'বকেয়া ২০২৬ (Due 2026)')
+                : tx(language, 'Net Remaining Due', 'মোট বকেয়া')}
             </p>
             <p
               className={`text-[18px] font-extrabold font-mono-num mt-1 ${
@@ -911,7 +953,11 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 ? '—'
                 : summary.balanceStatus === 'not_set'
                   ? tx(language, 'Not Set', 'নির্ধারিত নয়')
-                  : formatTk(summary.remainingYearlyBalance)}
+                  : summary.remainingYearlyBalance === 0
+                    ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                    : summary.isManualDueOnlyYear
+                      ? `Due 2026: ${formatTk(summary.remainingYearlyBalance)}`
+                      : formatTk(summary.remainingYearlyBalance)}
             </p>
             <p className="text-[10.5px] text-[#65676B] mt-0.5">
               {summary.balanceStatus === 'no_due_added'
@@ -921,8 +967,10 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                   : summary.remainingYearlyBalance > 0
                     ? summary.isManualDueOnlyYear
                       ? tx(language, 'Unpaid 2026 added due', '২০২৬ অপরিশোধিত বকেয়া')
-                      : tx(language, 'Due through December', 'ডিসেম্বর পর্যন্ত বাকি')
-                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)!')}
+                      : summary.carriedForward2026Due > 0
+                        ? tx(language, '(Due 2026 + Yearly Fee) − Paid', '(বকেয়া ২০২৬ + বার্ষিক ফি) − প্রদান')
+                        : tx(language, 'Due through December', 'ডিসেম্বর পর্যন্ত বাকি')
+                    : tx(language, 'Paid / Clear!', 'পরিশোধিত (ক্লিয়ার)!')}
             </p>
           </div>
         </div>

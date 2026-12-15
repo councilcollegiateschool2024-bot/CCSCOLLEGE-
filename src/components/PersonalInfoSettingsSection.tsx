@@ -157,8 +157,8 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
 
   useEffect(() => {
     if (!currentProfile) return;
-    const profileKey = `${currentProfile.uid || currentProfile.id || ''}::${linkedStudent?.id || ''}::${linkedStaff?.id || ''}`;
-    if (hydratedProfileKeyRef.current === profileKey) {
+    const profileKey = `${currentProfile.uid || currentProfile.id || ''}`;
+    if (!profileKey || hydratedProfileKeyRef.current === profileKey) {
       return;
     }
     hydratedProfileKeyRef.current = profileKey;

@@ -849,27 +849,43 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const isMobileMode = Boolean(mobileUser);
   const authLoading = !sessionChecked || (!mobileUser && !firebaseChecked);
 
+  const mobileUid = mobileUser?.uid || '';
+  const mobileDisplayName = mobileUser?.fullName || '';
+  const mobileEmailOrPhone = mobileUser?.email || mobileUser?.normalizedPhone || null;
+  const fbUid = firebaseUser?.uid || '';
+  const fbDisplayName = firebaseUser?.displayName || null;
+  const fbEmail = firebaseUser?.email || null;
+  const fbEmailVerified = Boolean(firebaseUser?.emailVerified);
+
   const authUser: SessionAuthUser | null = useMemo(() => {
-    if (mobileUser) {
+    if (mobileUid) {
       return {
-        uid: mobileUser.uid,
-        displayName: mobileUser.fullName,
-        email: mobileUser.email || mobileUser.normalizedPhone || null,
+        uid: mobileUid,
+        displayName: mobileDisplayName,
+        email: mobileEmailOrPhone,
         emailVerified: true,
         provider: 'mobile',
       };
     }
-    if (firebaseUser) {
+    if (fbUid) {
       return {
-        uid: firebaseUser.uid,
-        displayName: firebaseUser.displayName,
-        email: firebaseUser.email,
-        emailVerified: firebaseUser.emailVerified,
+        uid: fbUid,
+        displayName: fbDisplayName,
+        email: fbEmail,
+        emailVerified: fbEmailVerified,
         provider: 'google',
       };
     }
     return null;
-  }, [firebaseUser, mobileUser]);
+  }, [
+    fbDisplayName,
+    fbEmail,
+    fbEmailVerified,
+    fbUid,
+    mobileDisplayName,
+    mobileEmailOrPhone,
+    mobileUid,
+  ]);
 
   const authUserUidRef = useRef<string>(authUser?.uid || 'anon');
   authUserUidRef.current = authUser?.uid || 'anon';
@@ -1069,6 +1085,82 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [pushToast]);
 
+  const mergeUserProfilePreservingSession = useCallback(
+    (
+      prev: UserProfile | null,
+      incoming: UserProfile | null,
+      cachedMediaMap?: Record<string, { avatarUrl?: string; signatureDataUrl?: string }>
+    ): UserProfile | null => {
+      // Never wipe an active logged-in user session during a background sync cycle
+      if (!incoming) return prev;
+      const incomingKey = incoming.uid || incoming.id || '';
+      const savedMedia = incomingKey && cachedMediaMap ? cachedMediaMap[incomingKey] : undefined;
+      const isSameUser = Boolean(
+        prev &&
+          ((prev.uid && incoming.uid && prev.uid === incoming.uid) ||
+            (prev.id && incoming.id && prev.id === incoming.id))
+      );
+
+      if (!isSameUser || !prev) {
+        return {
+          ...incoming,
+          avatarUrl:
+            (incoming.avatarUrl && incoming.avatarUrl.trim()) ||
+            (savedMedia?.avatarUrl && savedMedia.avatarUrl.trim()) ||
+            '',
+          signatureDataUrl:
+            (incoming.signatureDataUrl && incoming.signatureDataUrl.trim()) ||
+            (savedMedia?.signatureDataUrl && savedMedia.signatureDataUrl.trim()) ||
+            '',
+        };
+      }
+
+      const resolvedAvatar =
+        (incoming.avatarUrl && incoming.avatarUrl.trim()) ||
+        (prev.avatarUrl && prev.avatarUrl.trim()) ||
+        (savedMedia?.avatarUrl && savedMedia.avatarUrl.trim()) ||
+        '';
+      const resolvedSignature =
+        (incoming.signatureDataUrl && incoming.signatureDataUrl.trim()) ||
+        (prev.signatureDataUrl && prev.signatureDataUrl.trim()) ||
+        (savedMedia?.signatureDataUrl && savedMedia.signatureDataUrl.trim()) ||
+        '';
+
+      const merged: UserProfile = {
+        ...prev,
+        ...incoming,
+        fullName: incoming.fullName || prev.fullName,
+        role: incoming.role || prev.role,
+        status: incoming.status || prev.status,
+        avatarUrl: resolvedAvatar,
+        signatureDataUrl: resolvedSignature,
+      };
+
+      // Avoid pointless object reference churn if nothing actually changed
+      if (
+        prev.uid === merged.uid &&
+        prev.fullName === merged.fullName &&
+        (prev.fullNameBn || '') === (merged.fullNameBn || '') &&
+        prev.role === merged.role &&
+        prev.status === merged.status &&
+        (prev.avatarUrl || '') === (merged.avatarUrl || '') &&
+        (prev.signatureDataUrl || '') === (merged.signatureDataUrl || '') &&
+        (prev.phoneNumber || '') === (merged.phoneNumber || '') &&
+        (prev.normalizedPhone || '') === (merged.normalizedPhone || '') &&
+        (prev.email || '') === (merged.email || '') &&
+        (prev.bloodGroup || '') === (merged.bloodGroup || '') &&
+        (prev.address || '') === (merged.address || '') &&
+        Boolean(prev.usingDefaultPassword) === Boolean(merged.usingDefaultPassword) &&
+        String(prev.updatedAt || '') === String(merged.updatedAt || '')
+      ) {
+        return prev;
+      }
+
+      return merged;
+    },
+    []
+  );
+
   const refreshServerState = useCallback(async () => {
     const data = await fetchSchoolStateApi();
     const cachedMediaMap =
@@ -1091,9 +1183,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const hydratedCurrentProfile = data.currentProfile
       ? applyProfileMedia(data.currentProfile)
-      : data.currentProfile;
-    setMobileUser(hydratedCurrentProfile);
-    setCurrentProfile(hydratedCurrentProfile);
+      : null;
+    if (hydratedCurrentProfile) {
+      setMobileUser((prev) =>
+        mergeUserProfilePreservingSession(prev, hydratedCurrentProfile, cachedMediaMap)
+      );
+      setCurrentProfile((prev) =>
+        mergeUserProfilePreservingSession(prev, hydratedCurrentProfile, cachedMediaMap)
+      );
+    }
     const raw = data.settings || {};
     const localSettingsCached =
       (await getIndexedDbSchoolSettings().catch(() => null)) || getLocalSchoolSettingsSync();
@@ -1341,7 +1439,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       certificates: hydratedCertificates,
       notifications: mergedNotifications,
     });
-  }, [mergeIncomingNotifications, setNotificationsIfChanged]);
+  }, [mergeIncomingNotifications, mergeUserProfilePreservingSession, setNotificationsIfChanged]);
 
   const isBootstrappedHT =
     !isMobileMode &&
@@ -1796,13 +1894,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
 
-    // 1. Current user profile
+    // 1. Current user profile (merge by uid cleanly, preserving active compressed 300x300 photo & role)
     unsubs.push(
       onSnapshot(
         doc(db, 'users', firebaseUser.uid),
         (snap) => {
           if (snap.exists()) {
-            setCurrentProfile({ id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) });
+            const incomingProfile: UserProfile = {
+              id: snap.id,
+              ...(snap.data() as Omit<UserProfile, 'id'>),
+            };
+            const cachedMedia = getLocalProfileMediaSync();
+            setCurrentProfile((prev) =>
+              mergeUserProfilePreservingSession(prev, incomingProfile, cachedMedia)
+            );
           }
         },
         (err) => handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`)
@@ -2035,7 +2140,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [actualRole, authReady, currentProfile?.normalizedPhone, firebaseUser, isBootstrappedHT, isMobileMode]);
+  }, [actualRole, authReady, firebaseUser, isBootstrappedHT, isMobileMode, mergeUserProfilePreservingSession]);
 
   // Keep localStorage mirror of Google Drive URL and last sync timestamp in sync with loaded settings
   useEffect(() => {
@@ -10602,7 +10707,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 void recordExplicitDeletionLocally(merged.deletedIds);
               }
 
-              // Refresh current user profile strictly by exact uid/id (never match a sibling or teacher sharing a phone)
+              // Refresh current user profile strictly by exact uid/id while preserving active photo & role
               if (currentProfile && nextUsers.length > 0) {
                 const matchedProfile = nextUsers.find(
                   (u) =>
@@ -10610,16 +10715,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     (currentProfile.id && u.id === currentProfile.id)
                 );
                 if (matchedProfile) {
-                  const mergedProfile: UserProfile = {
-                    ...currentProfile,
-                    ...matchedProfile,
-                    avatarUrl: matchedProfile.avatarUrl || currentProfile.avatarUrl || '',
-                    signatureDataUrl:
-                      matchedProfile.signatureDataUrl || currentProfile.signatureDataUrl || '',
-                  };
-                  setCurrentProfile(mergedProfile);
+                  const cachedMedia = getLocalProfileMediaSync();
+                  setCurrentProfile((prev) =>
+                    mergeUserProfilePreservingSession(prev, matchedProfile, cachedMedia)
+                  );
                   if (isMobileMode) {
-                    setMobileUser(mergedProfile);
+                    setMobileUser((prev) =>
+                      mergeUserProfilePreservingSession(prev, matchedProfile, cachedMedia)
+                    );
                   }
                 }
               }
@@ -10761,6 +10864,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       isMobileMode,
       leaves,
       markSystem.gradeScale,
+      mergeUserProfilePreservingSession,
       notices,
       notifications,
       phoneRegistry,
@@ -10818,37 +10922,40 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [authUser, firebaseUser, isMobileMode, markSystem.gradeScale, refreshAppData]
   );
 
-  // Real-time multi-device sync loop for Mobile Number/Password mode (Android APK / Web Portal):
-  // Automatically pulls & merges remote cloud changes on login, app focus/resume, and every 25s while visible.
+  // One-time initial cloud merge on login (NO periodic setInterval polling and NO focus/visibilitychange resets
+  // that would interrupt active Mark Entry inputs, Profile editing, or open forms).
   const refreshAppDataRef = useRef(refreshAppData);
   refreshAppDataRef.current = refreshAppData;
+  const bootMergedSessionUidRef = useRef<string>('');
+  const activeSessionUid = authUser?.uid || '';
   useEffect(() => {
-    if (!isMobileMode || !authUser) return;
-    let lastAutoPull = 0;
-    const triggerSilentCloudMerge = (minGapMs: number) => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const now = Date.now();
-      if (now - lastAutoPull < minGapMs) return;
-      lastAutoPull = now;
-      void refreshAppDataRef.current({ silentToast: true });
+    if (!isMobileMode || !activeSessionUid) {
+      bootMergedSessionUidRef.current = '';
+      return;
+    }
+
+    let bootTimer: number | null = null;
+    if (bootMergedSessionUidRef.current !== activeSessionUid) {
+      bootMergedSessionUidRef.current = activeSessionUid;
+      bootTimer = window.setTimeout(() => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        void refreshAppDataRef.current({ silentToast: true });
+      }, 1200);
+    }
+
+    // Only sync when coming back online if there are unsynced offline changes queued
+    const handleReconnectOnline = () => {
+      if (getGdrivePendingSync()) {
+        void refreshAppDataRef.current({ silentToast: true });
+      }
     };
 
-    const bootTimer = window.setTimeout(() => triggerSilentCloudMerge(0), 1200);
-    const intervalId = window.setInterval(() => triggerSilentCloudMerge(20000), 25000);
-    const handleVisibleOrFocus = () => triggerSilentCloudMerge(10000);
-
-    window.addEventListener('focus', handleVisibleOrFocus);
-    window.addEventListener('online', handleVisibleOrFocus);
-    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    window.addEventListener('online', handleReconnectOnline);
     return () => {
-      window.clearTimeout(bootTimer);
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', handleVisibleOrFocus);
-      window.removeEventListener('online', handleVisibleOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+      if (bootTimer !== null) window.clearTimeout(bootTimer);
+      window.removeEventListener('online', handleReconnectOnline);
     };
-  }, [authUser, isMobileMode]);
+  }, [activeSessionUid, isMobileMode]);
 
   const effectiveSettings = useMemo<SchoolSettings>(
     () => ({

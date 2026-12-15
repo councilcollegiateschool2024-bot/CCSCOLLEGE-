@@ -73,6 +73,7 @@ import {
   type EconomicMoneyReceiptData,
   type EconomicReceiptItem,
   type FeeReceiptRecord,
+  type ReceiptPaymentHistoryEntry,
   type SchoolExpenseCategory,
   type SchoolExpenseRecord,
   type StaffMember,
@@ -509,12 +510,14 @@ export const EconomicAccountPage: React.FC = () => {
         const eduYear = extractEducationYear(s.session || settings.academicSession);
         const summary = calculateStudentFeeSummary(s, fees, settings, eduYear);
         const unpaidDue = Math.max(0, Math.round(summary.accruedDueAmount));
+        const due2026 = Math.max(0, Math.round(summary.due2026));
         const phoneDisplay = formatDisplayMobile(s.normalizedPhone, s.phoneNumber);
         return {
           student: s,
           eduYear,
           summary,
           unpaidDue,
+          due2026,
           phoneDisplay,
         };
       })
@@ -530,16 +533,21 @@ export const EconomicAccountPage: React.FC = () => {
   const leftArchiveStats = useMemo(() => {
     let withUnpaidDue = 0;
     let totalUnpaidDue = 0;
+    let totalDue2026 = 0;
     for (const row of leftArchiveRows) {
       if (row.unpaidDue > 0) {
         withUnpaidDue += 1;
         totalUnpaidDue += row.unpaidDue;
+      }
+      if (row.due2026 > 0) {
+        totalDue2026 += row.due2026;
       }
     }
     return {
       totalLeft: leftArchiveRows.length,
       withUnpaidDue,
       totalUnpaidDue,
+      totalDue2026,
     };
   }, [leftArchiveRows]);
 
@@ -645,11 +653,21 @@ export const EconomicAccountPage: React.FC = () => {
 
       const mergedFees = [created, ...fees.filter((f) => f.id !== created.id)];
       const updatedSummary = calculateStudentFeeSummary(stu, mergedFees, settings, row.eduYear);
+      const todayISO = getTodayISO();
+      const historyData = buildStudentPaymentHistoryForReceipt(
+        stu.id,
+        row.eduYear,
+        mergedFees,
+        created.id,
+        todayISO,
+        cleanAmt,
+        updatedSummary
+      );
 
       const receiptPayload: EconomicMoneyReceiptData = {
         receiptNo: created.receiptNo,
         receiptId: created.id,
-        date: getTodayISO(),
+        date: todayISO,
         studentId: stu.id,
         studentName: stu.fullName,
         studentNameBn: stu.fullNameBn,
@@ -665,12 +683,15 @@ export const EconomicAccountPage: React.FC = () => {
           },
         ],
         totalPaid: cleanAmt,
-        cumulativeTotalPaid: updatedSummary.totalPaid,
-        totalPayable: updatedSummary.yearlyTotal,
+        cumulativeTotalPaid: historyData.cumulativeTotalPaid,
+        totalPayable: historyData.totalPayable,
+        currentYearTotalFee: historyData.currentYearTotalFee,
+        carriedForward2026Due: historyData.carriedForward2026Due,
+        paymentHistory: historyData.paymentHistory,
         previousDue,
-        remainingDue: Math.max(0, Math.round(updatedSummary.accruedDueAmount)),
+        remainingDue: historyData.remainingDue,
         accruedPayable: updatedSummary.accruedPayable,
-        accruedDueAmount: updatedSummary.accruedDueAmount,
+        accruedDueAmount: historyData.remainingDue,
         advanceAmount: updatedSummary.advanceAmount,
         balanceStatus: updatedSummary.balanceStatus,
         elapsedMonths: updatedSummary.elapsedMonths,
@@ -783,8 +804,11 @@ export const EconomicAccountPage: React.FC = () => {
     return map;
   }, [activeStudents, calendarMonthKey, fees, selectedEduYear, settings]);
 
-  // Class-Wise Due Summary across every class (Play -> Five) + Overall School Total Due
+  // Class-Wise Due Summary across every class (Play -> Five) + Overall School 4-Part Breakdown
   const classWiseDueSummary = useMemo(() => {
+    let totalCarried2026Due = 0;
+    let totalYearlyFee = 0;
+    let totalPaidAll = 0;
     const rows = CLASS_LIST.map((cls) => {
       const classStudents = activeStudents.filter(
         (s) =>
@@ -795,6 +819,11 @@ export const EconomicAccountPage: React.FC = () => {
       let dueStudentCount = 0;
       for (const stu of classStudents) {
         const sum = studentSummaryMap.get(stu.id);
+        if (sum) {
+          totalCarried2026Due += Math.max(0, Math.round(sum.carriedForward2026Due));
+          totalYearlyFee += Math.max(0, Math.round(sum.currentYearFeeTotal));
+          totalPaidAll += Math.max(0, Math.round(sum.totalPaid));
+        }
         const dueAmt = sum ? Math.max(0, Math.round(sum.accruedDueAmount)) : 0;
         if (dueAmt > 0) {
           totalDue += dueAmt;
@@ -811,7 +840,15 @@ export const EconomicAccountPage: React.FC = () => {
     const totalOverallDue = rows.reduce((sum, r) => sum + r.totalDue, 0);
     const totalStudentsWithDue = rows.reduce((sum, r) => sum + r.dueStudentCount, 0);
     const totalEnrolledStudents = rows.reduce((sum, r) => sum + r.studentCount, 0);
-    return { rows, totalOverallDue, totalStudentsWithDue, totalEnrolledStudents };
+    return {
+      rows,
+      totalOverallDue,
+      totalStudentsWithDue,
+      totalEnrolledStudents,
+      totalCarried2026Due,
+      totalYearlyFee,
+      totalPaidAll,
+    };
   }, [activeStudents, selectedEduYear, settings.academicSession, studentSummaryMap]);
 
   const filteredStudents = useMemo(() => {
@@ -1291,6 +1328,94 @@ export const EconomicAccountPage: React.FC = () => {
     });
   };
 
+  const buildStudentPaymentHistoryForReceipt = (
+    studentId: string,
+    sessionYear: string,
+    allFees: FeeReceiptRecord[],
+    currentReceiptId: string,
+    currentReceiptDate: string,
+    currentReceiptAmount: number,
+    summary: ReturnType<typeof calculateStudentFeeSummary> | null
+  ) => {
+    const cleanYear = extractEducationYear(sessionYear);
+    const yearFees = allFees
+      .filter((f) => {
+        if (f.studentId !== studentId) return false;
+        const amt = Math.max(0, Number(f.amount) || 0);
+        const waiver = Math.max(0, Number(f.discountApplied) || 0);
+        if (amt <= 0 && waiver <= 0) return false;
+        const fYear = f.session
+          ? extractEducationYear(f.session)
+          : extractEducationYear(extractRecordDateISO(f.createdAt) || cleanYear);
+        return fYear === cleanYear;
+      })
+      .sort((a, b) => {
+        const dA = extractRecordDateISO(a.createdAt) || '';
+        const dB = extractRecordDateISO(b.createdAt) || '';
+        if (dA !== dB) return dA.localeCompare(dB);
+        const cA = typeof a.createdAt === 'string' ? a.createdAt : '';
+        const cB = typeof b.createdAt === 'string' ? b.createdAt : '';
+        if (cA !== cB) return cA.localeCompare(cB);
+        return String(a.receiptNo || a.id).localeCompare(String(b.receiptNo || b.id));
+      });
+
+    const matchIdx = yearFees.findIndex((f) => f.id === currentReceiptId);
+    const upToCurrent = matchIdx >= 0 ? yearFees.slice(0, matchIdx + 1) : yearFees;
+
+    const paymentHistory: ReceiptPaymentHistoryEntry[] = upToCurrent.map((f) => ({
+      receiptNo: f.receiptNo,
+      date:
+        typeof f.createdAt === 'string'
+          ? f.createdAt
+          : extractRecordDateISO(f.createdAt) || currentReceiptDate,
+      amount: Math.max(0, Math.round(Number(f.amount) || 0)),
+      paymentMethod: f.paymentMethod,
+      label: f.feeType,
+      isCurrent: f.id === currentReceiptId,
+    }));
+
+    if (matchIdx < 0) {
+      paymentHistory.push({
+        date: currentReceiptDate,
+        amount: Math.max(0, Math.round(currentReceiptAmount)),
+        isCurrent: true,
+      });
+    }
+
+    const cumulativePaidUpToCurrent = upToCurrent.reduce(
+      (sum, f) => sum + Math.max(0, Math.round(Number(f.amount) || 0)),
+      matchIdx < 0 ? Math.max(0, Math.round(currentReceiptAmount)) : 0
+    );
+    const cumulativeWaiverUpToCurrent = upToCurrent.reduce(
+      (sum, f) => sum + Math.max(0, Math.round(Number(f.discountApplied) || 0)),
+      0
+    );
+    const totalPayable = summary
+      ? Math.max(0, Math.round(summary.yearlyTotal))
+      : cumulativePaidUpToCurrent;
+    const carriedForward2026Due = summary
+      ? Math.max(0, Math.round(summary.carriedForward2026Due))
+      : 0;
+    const currentYearTotalFee = summary
+      ? Math.max(0, Math.round(summary.currentYearFeeTotal))
+      : Math.max(0, totalPayable - carriedForward2026Due);
+
+    const isLatestReceipt = matchIdx < 0 || matchIdx === yearFees.length - 1;
+    const remainingDue =
+      isLatestReceipt && summary
+        ? Math.max(0, Math.round(summary.accruedDueAmount))
+        : Math.max(0, Math.round(totalPayable - (cumulativePaidUpToCurrent + cumulativeWaiverUpToCurrent)));
+
+    return {
+      paymentHistory,
+      cumulativeTotalPaid: cumulativePaidUpToCurrent,
+      totalPayable,
+      carriedForward2026Due,
+      currentYearTotalFee,
+      remainingDue,
+    };
+  };
+
   const handleConfirmSaveFeeCollection = async () => {
     if (!pendingCollectFeeConfirm || !canCollectStudentFee || savingFee) return;
     const req = pendingCollectFeeConfirm;
@@ -1325,11 +1450,21 @@ export const EconomicAccountPage: React.FC = () => {
         settings,
         req.session
       );
+      const todayISO = getTodayISO();
+      const historyData = buildStudentPaymentHistoryForReceipt(
+        req.student.id,
+        req.session,
+        mergedFeesForReceipt,
+        created.id,
+        todayISO,
+        req.collectedAmount,
+        updatedSummary
+      );
 
       const receiptPayload: EconomicMoneyReceiptData = {
         receiptNo: created.receiptNo,
         receiptId: created.id,
-        date: getTodayISO(),
+        date: todayISO,
         studentId: req.student.id,
         studentName: req.student.fullName,
         studentNameBn: req.student.fullNameBn,
@@ -1347,12 +1482,15 @@ export const EconomicAccountPage: React.FC = () => {
         totalPaid: req.collectedAmount,
         payableAmount: req.payableAmount,
         discountApplied: req.discountApplied,
-        cumulativeTotalPaid: updatedSummary.totalPaid,
-        totalPayable: updatedSummary.yearlyTotal,
+        cumulativeTotalPaid: historyData.cumulativeTotalPaid,
+        totalPayable: historyData.totalPayable,
+        currentYearTotalFee: historyData.currentYearTotalFee,
+        carriedForward2026Due: historyData.carriedForward2026Due,
+        paymentHistory: historyData.paymentHistory,
         previousDue,
-        remainingDue: updatedSummary.accruedDueAmount,
+        remainingDue: historyData.remainingDue,
         accruedPayable: updatedSummary.accruedPayable,
-        accruedDueAmount: updatedSummary.accruedDueAmount,
+        accruedDueAmount: historyData.remainingDue,
         advanceAmount: updatedSummary.advanceAmount,
         balanceStatus: updatedSummary.balanceStatus,
         elapsedMonths: updatedSummary.elapsedMonths,
@@ -1398,14 +1536,25 @@ export const EconomicAccountPage: React.FC = () => {
 
     const currentAmt = Math.round(Number(r.amount) || 0);
     const discountApplied = Math.max(0, Math.round(Number(r.discountApplied) || 0));
-    const yearlyTotal = summary ? summary.yearlyTotal : currentAmt;
-    const cumulativePaid = summary ? summary.totalPaid : currentAmt;
-    const remainingDue = summary ? summary.accruedDueAmount : 0;
+    const receiptDateStr =
+      typeof r.createdAt === 'string'
+        ? r.createdAt
+        : extractRecordDateISO(r.createdAt) || getTodayISO();
+
+    const historyData = buildStudentPaymentHistoryForReceipt(
+      r.studentId,
+      receiptSessionYear,
+      fees,
+      r.id,
+      receiptDateStr,
+      currentAmt,
+      summary
+    );
 
     return {
       receiptNo: r.receiptNo,
       receiptId: r.id,
-      date: typeof r.createdAt === 'string' ? r.createdAt : extractRecordDateISO(r.createdAt) || getTodayISO(),
+      date: receiptDateStr,
       studentId: r.studentId,
       studentName: r.studentName || matchedStudent?.fullName || '',
       studentNameBn: matchedStudent?.fullNameBn,
@@ -1423,14 +1572,17 @@ export const EconomicAccountPage: React.FC = () => {
       totalPaid: currentAmt,
       payableAmount: currentAmt + discountApplied,
       discountApplied,
-      cumulativeTotalPaid: cumulativePaid,
-      totalPayable: yearlyTotal,
-      previousDue: remainingDue + currentAmt,
-      remainingDue,
+      cumulativeTotalPaid: historyData.cumulativeTotalPaid,
+      totalPayable: historyData.totalPayable,
+      currentYearTotalFee: historyData.currentYearTotalFee,
+      carriedForward2026Due: historyData.carriedForward2026Due,
+      paymentHistory: historyData.paymentHistory,
+      previousDue: historyData.remainingDue + currentAmt,
+      remainingDue: historyData.remainingDue,
       ...(summary
         ? {
             accruedPayable: summary.accruedPayable,
-            accruedDueAmount: summary.accruedDueAmount,
+            accruedDueAmount: historyData.remainingDue,
             advanceAmount: summary.advanceAmount,
             balanceStatus: summary.balanceStatus,
             elapsedMonths: summary.elapsedMonths,
@@ -1708,7 +1860,7 @@ export const EconomicAccountPage: React.FC = () => {
     };
   }, [calendarMonthKey, schoolExpenses, unlinkedSalaryPayouts]);
 
-  // Teacher-Wise Due Summary across all active Teachers + Total Pending Teacher Salary Due
+  // Teacher-Wise Due Summary across all active Teachers + 4-Part Breakdown Totals
   const teacherWiseDueSummary = useMemo(() => {
     const activeRows = salaryStaffList
       .filter((m) => !m.resignationDate && m.status !== 'inactive')
@@ -1719,14 +1871,27 @@ export const EconomicAccountPage: React.FC = () => {
           summary,
           dueAmount: summary ? Math.max(0, Math.round(summary.dueAmount)) : 0,
           advanceAmount: summary ? Math.max(0, Math.round(summary.advanceAmount)) : 0,
+          carriedForward2026Due: summary
+            ? Math.max(0, Math.round(summary.carriedForward2026Due))
+            : 0,
+          currentYearSalaryTotal: summary
+            ? Math.max(0, Math.round(summary.currentYearSalaryTotal))
+            : 0,
+          totalPaid: summary ? Math.max(0, Math.round(summary.totalPaid)) : 0,
           status: summary?.status || 'no_due_added',
         };
       });
     const totalPendingDue = activeRows.reduce((sum, r) => sum + r.dueAmount, 0);
+    const totalCarried2026Due = activeRows.reduce((sum, r) => sum + r.carriedForward2026Due, 0);
+    const totalYearlySalary = activeRows.reduce((sum, r) => sum + r.currentYearSalaryTotal, 0);
+    const totalPaidAll = activeRows.reduce((sum, r) => sum + r.totalPaid, 0);
     const teachersWithDue = activeRows.filter((r) => r.dueAmount > 0).length;
     return {
       rows: activeRows,
       totalPendingDue,
+      totalCarried2026Due,
+      totalYearlySalary,
+      totalPaidAll,
       teachersWithDue,
     };
   }, [salaryStaffList, teacherAccountSummaryMap]);
@@ -1977,6 +2142,109 @@ export const EconomicAccountPage: React.FC = () => {
     });
   };
 
+  const buildTeacherPaymentHistoryForVoucher = (
+    teacher: StaffMember,
+    sessionYear: string,
+    allExpenses: SchoolExpenseRecord[],
+    currentVoucherId: string,
+    currentDate: string,
+    currentAmount: number,
+    summary: TeacherAccountSalarySummary
+  ) => {
+    const cleanYear = extractEducationYear(sessionYear);
+    const targetName = teacher.fullName.trim().toLowerCase();
+
+    const directEntries = allExpenses
+      .filter((e) => {
+        if (e.category !== 'teacher_salary') return false;
+        const amt = Math.max(0, Number(e.amount) || 0);
+        if (amt <= 0) return false;
+        const matchesTeacher =
+          e.staffId === teacher.id ||
+          (!e.staffId && (e.recipientName || '').trim().toLowerCase() === targetName);
+        if (!matchesTeacher) return false;
+        const pYear =
+          String(e.periodMonth || '').match(/\b(20\d{2})\b/)?.[1] ||
+          String(e.expenseDate || extractRecordDateISO(e.createdAt) || '').match(/\b(20\d{2})\b/)?.[1] ||
+          cleanYear;
+        return pYear === cleanYear;
+      })
+      .map((e) => ({
+        id: e.id,
+        date: e.expenseDate || extractRecordDateISO(e.createdAt) || currentDate,
+        amount: Math.max(0, Math.round(Number(e.amount) || 0)),
+        paymentMethod: e.paymentMethod || 'Cash',
+        label: e.title || 'Salary Payment',
+      }));
+
+    const unlinkedEntries = unlinkedSalaryPayouts
+      .filter((s) => {
+        const amt = Math.max(0, Number(s.amount) || 0);
+        if (amt <= 0) return false;
+        const matchesTeacher =
+          s.staffId === teacher.id ||
+          (!s.staffId && (s.staffName || '').trim().toLowerCase() === targetName);
+        if (!matchesTeacher) return false;
+        const sYear =
+          String(s.salaryMonth || '').match(/\b(20\d{2})\b/)?.[1] ||
+          String(s.paymentDate || '').match(/\b(20\d{2})\b/)?.[1] ||
+          cleanYear;
+        return sYear === cleanYear;
+      })
+      .map((s) => ({
+        id: s.id,
+        date: s.paymentDate || currentDate,
+        amount: Math.max(0, Math.round(Number(s.amount) || 0)),
+        paymentMethod: s.paymentMethod || 'Cash',
+        label: 'Salary Payment',
+      }));
+
+    const combined = [...directEntries, ...unlinkedEntries].sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    const matchIdx = combined.findIndex((item) => item.id === currentVoucherId);
+    const upToCurrent = matchIdx >= 0 ? combined.slice(0, matchIdx + 1) : combined;
+
+    const paymentHistory: ReceiptPaymentHistoryEntry[] = upToCurrent.map((item) => ({
+      date: item.date,
+      amount: item.amount,
+      paymentMethod: item.paymentMethod,
+      label: item.label,
+      isCurrent: item.id === currentVoucherId,
+    }));
+
+    if (matchIdx < 0) {
+      paymentHistory.push({
+        date: currentDate,
+        amount: Math.max(0, Math.round(currentAmount)),
+        isCurrent: true,
+      });
+    }
+
+    const cumulativePaidUpToCurrent = upToCurrent.reduce(
+      (sum, item) => sum + item.amount,
+      matchIdx < 0 ? Math.max(0, Math.round(currentAmount)) : 0
+    );
+    const totalPayable = Math.max(0, Math.round(summary.totalPayable));
+    const carriedForward2026Due = Math.max(0, Math.round(summary.carriedForward2026Due));
+    const currentYearTotalSalary = Math.max(0, Math.round(summary.currentYearSalaryTotal));
+    const isLatest = matchIdx < 0 || matchIdx === combined.length - 1;
+    const remainingDue = isLatest
+      ? Math.max(0, Math.round(summary.dueAmount))
+      : Math.max(0, Math.round(totalPayable - cumulativePaidUpToCurrent));
+
+    return {
+      paymentHistory,
+      cumulativeTotalPaid: cumulativePaidUpToCurrent,
+      totalPayable,
+      carriedForward2026Due,
+      currentYearTotalSalary,
+      remainingDue,
+    };
+  };
+
   const handleConfirmSaveSalaryPayment = async () => {
     if (!pendingSalaryPayConfirm || !canManageTeacherSalary || savingSalaryPayment) return;
     const req = pendingSalaryPayConfirm;
@@ -2011,6 +2279,15 @@ export const EconomicAccountPage: React.FC = () => {
               String(e.expenseDate || '').startsWith(req.session))
         ).length || 1;
       const voucherNo = buildSalaryVoucherNo(req.session, salaryCountInYear);
+      const historyData = buildTeacherPaymentHistoryForVoucher(
+        req.teacher,
+        req.session,
+        mergedExpenses,
+        created.id,
+        paymentDateISO,
+        req.paidAmount,
+        updatedSummary
+      );
 
       const voucherPayload: TeacherSalaryVoucherData = {
         voucherNo,
@@ -2025,13 +2302,16 @@ export const EconomicAccountPage: React.FC = () => {
         month: req.month,
         payableAmount: req.payableAmount,
         paidAmount: req.paidAmount,
-        totalPayable: updatedSummary.totalPayable,
-        cumulativeTotalPaid: updatedSummary.totalPaid,
-        remainingDue: updatedSummary.dueAmount,
+        totalPayable: historyData.totalPayable,
+        currentYearTotalSalary: historyData.currentYearTotalSalary,
+        carriedForward2026Due: historyData.carriedForward2026Due,
+        cumulativeTotalPaid: historyData.cumulativeTotalPaid,
+        remainingDue: historyData.remainingDue,
         advanceAmount: updatedSummary.advanceAmount,
         paymentMethod: req.paymentMethod,
         notes: req.notes,
         paidByName: created.recordedByName || currentProfile?.fullName || 'Md. Sohel Rana',
+        paymentHistory: historyData.paymentHistory,
       };
 
       const nextRemainingDue = Math.max(0, Math.round(updatedSummary.dueAmount));
@@ -2083,10 +2363,20 @@ export const EconomicAccountPage: React.FC = () => {
     const cleanedType = row.title.includes(' - ')
       ? row.title.split(' - ')[0].trim()
       : row.title || 'Salary Payment';
+    const rowDate = row.expenseDate || getTodayISO();
+    const historyData = buildTeacherPaymentHistoryForVoucher(
+      selectedSalaryTeacher,
+      rowYear,
+      schoolExpenses,
+      row.id,
+      rowDate,
+      Math.round(row.amount),
+      summaryForRowYear
+    );
     return {
       voucherNo: buildSalaryVoucherNo(rowYear, indexFromBottom > 0 ? indexFromBottom : row.id),
       voucherId: row.id,
-      date: row.expenseDate || getTodayISO(),
+      date: rowDate,
       staffId: selectedSalaryTeacher.id,
       staffName: selectedSalaryTeacher.fullName,
       staffNameBn: selectedSalaryTeacher.fullNameBn,
@@ -2096,13 +2386,16 @@ export const EconomicAccountPage: React.FC = () => {
       month: row.periodMonth || `${rowYear} Due`,
       payableAmount: Math.round(row.amount),
       paidAmount: Math.round(row.amount),
-      totalPayable: summaryForRowYear.totalPayable,
-      cumulativeTotalPaid: summaryForRowYear.totalPaid,
-      remainingDue: summaryForRowYear.dueAmount,
+      totalPayable: historyData.totalPayable,
+      currentYearTotalSalary: historyData.currentYearTotalSalary,
+      carriedForward2026Due: historyData.carriedForward2026Due,
+      cumulativeTotalPaid: historyData.cumulativeTotalPaid,
+      remainingDue: historyData.remainingDue,
       advanceAmount: summaryForRowYear.advanceAmount,
       paymentMethod: row.paymentMethod,
       notes: row.notes,
       paidByName: row.recordedByName || 'Md. Sohel Rana',
+      paymentHistory: historyData.paymentHistory,
     };
   };
 
@@ -2744,6 +3037,103 @@ export const EconomicAccountPage: React.FC = () => {
             </div>
           </section>
 
+          {/* January 2027+ Automatic Carry-Forward 4-Part Financial Breakdown */}
+          {Number(selectedEduYear) >= 2027 && (
+            <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#0B3B8C]">
+                  {tx(
+                    language,
+                    `${selectedEduYear} Student Fee Financial Breakdown`,
+                    `${fmtDigits(selectedEduYear, 'bn')} শিক্ষাবর্ষের শিক্ষার্থী ফি সারসংক্ষেপ`
+                  )}
+                </h2>
+                {classWiseDueSummary.totalCarried2026Due > 0 && (
+                  <span className="text-xs font-extrabold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-lg tabular-nums">
+                    Due 2026: ৳{fmtDigits(classWiseDueSummary.totalCarried2026Due.toLocaleString(), language)}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`grid gap-2.5 ${
+                  classWiseDueSummary.totalCarried2026Due > 0
+                    ? 'grid-cols-2 lg:grid-cols-4'
+                    : 'grid-cols-1 sm:grid-cols-3'
+                }`}
+              >
+                {classWiseDueSummary.totalCarried2026Due > 0 && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
+                    </p>
+                    <p className="text-lg sm:text-xl font-extrabold text-amber-900 mt-0.5 tabular-nums">
+                      Due 2026: ৳{fmtDigits(classWiseDueSummary.totalCarried2026Due.toLocaleString(), language)}
+                    </p>
+                    <p className="text-[10.5px] text-amber-800/80 mt-0.5">
+                      {tx(language, 'Carried forward from 2026', '২০২৬ থেকে জের আনা হয়েছে')}
+                    </p>
+                  </div>
+                )}
+                <div className="rounded-xl bg-blue-50/70 border border-blue-200 p-3">
+                  <p className="text-[11px] font-bold text-[#0B3B8C]">
+                    {tx(
+                      language,
+                      `Yearly Total Fee (${selectedEduYear})`,
+                      `বাৎসরিক মোট ফি (${fmtDigits(selectedEduYear, 'bn')})`
+                    )}
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                    ৳{fmtDigits(classWiseDueSummary.totalYearlyFee.toLocaleString(), language)}
+                  </p>
+                  <p className="text-[10.5px] text-slate-500 mt-0.5 tabular-nums">
+                    {fmtDigits(classWiseDueSummary.totalEnrolledStudents, language)}{' '}
+                    {tx(language, 'enrolled student(s)', 'জন শিক্ষার্থী')}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                  <p className="text-[11px] font-bold text-emerald-800">
+                    {tx(language, 'Total Paid (মোট প্রদানকৃত)', 'মোট প্রদানকৃত')}
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                    ৳{fmtDigits(classWiseDueSummary.totalPaidAll.toLocaleString(), language)}
+                  </p>
+                  <p className="text-[10.5px] text-emerald-700/80 mt-0.5">
+                    {tx(language, 'Paid to date', 'এ পর্যন্ত মোট জমা')}
+                  </p>
+                </div>
+                <div
+                  className={`rounded-xl border p-3 ${
+                    classWiseDueSummary.totalOverallDue > 0
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-emerald-50 border-emerald-200'
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] font-bold ${
+                      classWiseDueSummary.totalOverallDue > 0 ? 'text-rose-800' : 'text-emerald-800'
+                    }`}
+                  >
+                    {tx(language, 'Net Remaining Due (মোট বকেয়া)', 'মোট বকেয়া')}
+                  </p>
+                  <p
+                    className={`text-lg sm:text-xl font-extrabold mt-0.5 tabular-nums ${
+                      classWiseDueSummary.totalOverallDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {classWiseDueSummary.totalOverallDue > 0
+                      ? `৳${fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}`
+                      : tx(language, 'Paid / Clear (৳0)', 'পরিশোধিত (৳০)')}
+                  </p>
+                  <p className="text-[10.5px] text-slate-600 mt-0.5">
+                    {classWiseDueSummary.totalCarried2026Due > 0
+                      ? tx(language, '(Due 2026 + Yearly Fee) − Paid', '(বকেয়া ২০২৬ + বার্ষিক ফি) − প্রদান')
+                      : tx(language, 'Yearly Fee − Total Paid', 'বাৎসরিক ফি − মোট প্রদানকৃত')}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* B. Class-Wise Due Summary Card (Right Below Collection Cards) */}
           <section className="bg-white rounded-2xl border border-[#DCE3EE] shadow-xs overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -2771,14 +3161,18 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
               <div className="text-left sm:text-right">
                 <p className="text-[11px] font-semibold text-slate-500">
-                  {tx(language, 'Total School Pending Due', 'স্কুলের মোট বকেয়া')}
+                  {selectedEduYear === '2026' && classWiseDueSummary.totalOverallDue > 0
+                    ? tx(language, 'Total School Due 2026', 'স্কুলের মোট বকেয়া ২০২৬')
+                    : tx(language, 'Total School Pending Due', 'স্কুলের মোট বকেয়া')}
                 </p>
                 <p
                   className={`text-lg sm:text-xl font-extrabold tabular-nums ${
                     classWiseDueSummary.totalOverallDue > 0 ? 'text-rose-700' : 'text-emerald-700'
                   }`}
                 >
-                  ৳{fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}
+                  {selectedEduYear === '2026' && classWiseDueSummary.totalOverallDue > 0
+                    ? `Due 2026: ৳${fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}`
+                    : `৳${fmtDigits(classWiseDueSummary.totalOverallDue.toLocaleString(), language)}`}
                 </p>
               </div>
             </div>
@@ -3005,36 +3399,53 @@ export const EconomicAccountPage: React.FC = () => {
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span
-                            className={`text-xs font-extrabold tabular-nums whitespace-nowrap ${
-                              quickSummary.balanceStatus === 'due'
-                                ? 'text-rose-700'
-                                : quickSummary.balanceStatus === 'advance'
-                                  ? 'text-blue-700'
-                                  : quickSummary.balanceStatus === 'no_due_added'
-                                    ? 'text-slate-500'
-                                    : quickSummary.balanceStatus === 'not_set'
-                                      ? 'text-amber-800'
-                                      : 'text-emerald-700'
-                            }`}
-                          >
-                            {quickSummary.balanceStatus === 'due'
-                              ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
-                                  Math.round(quickSummary.accruedDueAmount).toLocaleString(),
-                                  language
-                                )}`
-                              : quickSummary.balanceStatus === 'advance'
-                                ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                                    Math.round(quickSummary.advanceAmount).toLocaleString(),
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            {Number(selectedEduYear) >= 2027 &&
+                              quickSummary.carriedForward2026Due > 0 && (
+                                <span className="block text-[10.5px] font-extrabold text-amber-800 tabular-nums whitespace-nowrap">
+                                  Due 2026: ৳
+                                  {fmtDigits(
+                                    Math.round(quickSummary.carriedForward2026Due).toLocaleString(),
                                     language
-                                  )}`
-                                : quickSummary.balanceStatus === 'no_due_added'
-                                  ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
-                                  : quickSummary.balanceStatus === 'not_set'
-                                    ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
-                                    : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
-                          </span>
+                                  )}
+                                </span>
+                              )}
+                            <span
+                              className={`text-xs font-extrabold tabular-nums whitespace-nowrap ${
+                                quickSummary.balanceStatus === 'due'
+                                  ? 'text-rose-700'
+                                  : quickSummary.balanceStatus === 'advance'
+                                    ? 'text-blue-700'
+                                    : quickSummary.balanceStatus === 'no_due_added'
+                                      ? 'text-slate-500'
+                                      : quickSummary.balanceStatus === 'not_set'
+                                        ? 'text-amber-800'
+                                        : 'text-emerald-700'
+                              }`}
+                            >
+                              {quickSummary.balanceStatus === 'due'
+                                ? selectedEduYear === '2026'
+                                  ? `Due 2026: ৳${fmtDigits(
+                                      Math.round(quickSummary.accruedDueAmount).toLocaleString(),
+                                      language
+                                    )}`
+                                  : `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
+                                      Math.round(quickSummary.accruedDueAmount).toLocaleString(),
+                                      language
+                                    )}`
+                                : quickSummary.balanceStatus === 'advance'
+                                  ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                                      Math.round(quickSummary.advanceAmount).toLocaleString(),
+                                      language
+                                    )}`
+                                  : quickSummary.balanceStatus === 'no_due_added'
+                                    ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                    : quickSummary.balanceStatus === 'not_set'
+                                      ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
+                                      : tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')}
+                            </span>
+                          </div>
                           <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                         </div>
                       </button>
@@ -3303,59 +3714,90 @@ export const EconomicAccountPage: React.FC = () => {
               </button>
             </div>
 
-            {/* 4-Card Summary (2026 Manual Due Only | 2027+ Auto Monthly Through December) */}
+            {/* 4-Card Summary (2026 Manual Due Only | 2027+ 4-Part Carry-Forward Breakdown) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-              <div
-                className={`rounded-xl border p-3 text-center ${
-                  selectedStudentSummary.isManualDueOnlyYear
-                    ? 'bg-slate-50 border-slate-200'
-                    : selectedStudentSummary.isMonthlyFeeConfigured
-                      ? 'bg-blue-50/70 border-blue-200'
-                      : 'bg-amber-50/80 border-amber-200'
-                }`}
-              >
-                <p className="text-[11px] font-semibold text-slate-600">
-                  {selectedStudentSummary.isManualDueOnlyYear
-                    ? tx(language, `${selectedEduYear} Fee Mode`, `${fmtDigits(selectedEduYear, 'bn')} ফি মোড`)
-                    : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
-                </p>
-                {selectedStudentSummary.isManualDueOnlyYear ? (
-                  <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-1">
-                    {tx(language, 'Manual Due Only', 'শুধু যোগকৃত বকেয়া')}
+              {!selectedStudentSummary.isManualDueOnlyYear &&
+              selectedStudentSummary.carriedForward2026Due > 0 ? (
+                <div className="rounded-xl border bg-amber-50 border-amber-300 p-3 text-center">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
                   </p>
-                ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
-                  <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
-                    ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      /{tx(language, 'mo', 'মাস')}
-                    </span>
+                  <p className="text-base sm:text-lg font-extrabold text-amber-900 mt-0.5 tabular-nums">
+                    Due 2026: ৳
+                    {fmtDigits(
+                      Math.round(selectedStudentSummary.carriedForward2026Due).toLocaleString(),
+                      language
+                    )}
                   </p>
-                ) : (
-                  <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
-                    {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                  <p className="text-[10px] text-amber-800/90 mt-0.5">
+                    {tx(language, 'Carried forward from 2026', '২০২৬ থেকে জের আনা হয়েছে')}
                   </p>
-                )}
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  {selectedStudentSummary.isManualDueOnlyYear
-                    ? tx(language, 'Auto monthly starts Jan 2027', 'স্বয়ংক্রিয় মাসিক শুরু জানু ২০২৭')
-                    : selectedStudentSummary.isMonthlyFeeConfigured
-                      ? tx(
-                          language,
-                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
-                          `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
-                        )
-                      : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
-                </p>
-              </div>
+                </div>
+              ) : (
+                <div
+                  className={`rounded-xl border p-3 text-center ${
+                    selectedStudentSummary.isManualDueOnlyYear
+                      ? 'bg-slate-50 border-slate-200'
+                      : selectedStudentSummary.isMonthlyFeeConfigured
+                        ? 'bg-blue-50/70 border-blue-200'
+                        : 'bg-amber-50/80 border-amber-200'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold text-slate-600">
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, `${selectedEduYear} Fee Mode`, `${fmtDigits(selectedEduYear, 'bn')} ফি মোড`)
+                      : tx(language, 'Monthly Fee Rate', 'মাসিক বেতন হার')}
+                  </p>
+                  {selectedStudentSummary.isManualDueOnlyYear ? (
+                    <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-1">
+                      {tx(language, 'Manual Due Only', 'শুধু যোগকৃত বকেয়া')}
+                    </p>
+                  ) : selectedStudentSummary.isMonthlyFeeConfigured ? (
+                    <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                      ৳{fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        /{tx(language, 'mo', 'মাস')}
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
+                      {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {selectedStudentSummary.isManualDueOnlyYear
+                      ? tx(language, 'Auto monthly starts Jan 2027', 'স্বয়ংক্রিয় মাসিক শুরু জানু ২০২৭')
+                      : selectedStudentSummary.isMonthlyFeeConfigured
+                        ? tx(
+                            language,
+                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
+                            `${fmtDigits(selectedStudentSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                          )
+                        : tx(language, 'Pending fee setup', 'ফি সেটআপ বাকি')}
+                  </p>
+                </div>
+              )}
 
               <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
                 <p className="text-[11px] font-semibold text-slate-600">
                   {selectedStudentSummary.isManualDueOnlyYear
                     ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
-                    : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
+                    : tx(
+                        language,
+                        `Yearly Total Fee (${selectedEduYear})`,
+                        `বাৎসরিক মোট ফি (${fmtDigits(selectedEduYear, 'bn')})`
+                      )}
                 </p>
                 <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
-                  ৳{fmtDigits(Math.round(selectedStudentSummary.accruedPayable).toLocaleString(), language)}
+                  ৳
+                  {fmtDigits(
+                    Math.round(
+                      selectedStudentSummary.isManualDueOnlyYear
+                        ? selectedStudentSummary.accruedPayable
+                        : selectedStudentSummary.currentYearFeeTotal
+                    ).toLocaleString(),
+                    language
+                  )}
                 </p>
                 {selectedStudentSummary.isManualDueOnlyYear ? (
                   <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
@@ -3366,9 +3808,9 @@ export const EconomicAccountPage: React.FC = () => {
                     )}
                   </p>
                 ) : selectedStudentSummary.carriedForward2026Due > 0 ? (
-                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
-                    {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
-                    {fmtDigits(Math.round(selectedStudentSummary.carriedForward2026Due).toLocaleString(), language)}
+                  <p className="text-[10px] text-slate-600 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Total incl. 2026:', '২০২৬ সহ মোট:')} ৳
+                    {fmtDigits(Math.round(selectedStudentSummary.yearlyTotal).toLocaleString(), language)}
                   </p>
                 ) : selectedStudentSummary.extraDuesTotal > 0 ? (
                   <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
@@ -3376,19 +3818,21 @@ export const EconomicAccountPage: React.FC = () => {
                     {fmtDigits(Math.round(selectedStudentSummary.extraDuesTotal).toLocaleString(), language)}
                   </p>
                 ) : (
-                  <p className="text-[10px] text-slate-500 mt-0.5">
-                    {tx(
-                      language,
-                      `Jan – Dec ${selectedEduYear}`,
-                      `জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')}`
-                    )}
+                  <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                    {selectedStudentSummary.isMonthlyFeeConfigured
+                      ? `৳${fmtDigits(Math.round(selectedStudentSummary.applicableMonthlyFee).toLocaleString(), language)}/${tx(language, 'mo', 'মাস')} · ${fmtDigits(selectedStudentSummary.billableMonthsInYear, language)} ${tx(language, 'mo', 'মাস')}`
+                      : tx(
+                          language,
+                          `Jan – Dec ${selectedEduYear}`,
+                          `জানু – ডিসে ${fmtDigits(selectedEduYear, 'bn')}`
+                        )}
                   </p>
                 )}
               </div>
 
               <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
                 <p className="text-[11px] font-semibold text-emerald-700">
-                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                  {tx(language, 'Total Paid (মোট প্রদানকৃত)', 'মোট প্রদানকৃত')}
                 </p>
                 <p className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
                   ৳{fmtDigits(Math.round(selectedStudentSummary.totalPaid).toLocaleString(), language)}
@@ -3430,9 +3874,10 @@ export const EconomicAccountPage: React.FC = () => {
                 >
                   {selectedStudentSummary.balanceStatus === 'advance'
                     ? tx(language, 'Advance Credit', 'অগ্রিম জমা')
-                    : selectedStudentSummary.isManualDueOnlyYear
-                      ? tx(language, 'Due Balance', 'বকেয়া স্থিতি')
-                      : tx(language, 'Due (Up to Dec)', 'বাকি (ডিসেম্বর পর্যন্ত)')}
+                    : selectedStudentSummary.isManualDueOnlyYear &&
+                        selectedStudentSummary.accruedDueAmount > 0
+                      ? tx(language, 'Due 2026', 'বকেয়া ২০২৬ (Due 2026)')
+                      : tx(language, 'Net Remaining Due (মোট বকেয়া)', 'মোট বকেয়া')}
                 </p>
                 <p
                   className={`text-base sm:text-xl font-extrabold mt-0.5 tabular-nums ${
@@ -3452,7 +3897,12 @@ export const EconomicAccountPage: React.FC = () => {
                     ? '—'
                     : selectedStudentSummary.balanceStatus === 'advance'
                       ? `৳${fmtDigits(Math.round(selectedStudentSummary.advanceAmount).toLocaleString(), language)}`
-                      : `৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`}
+                      : selectedStudentSummary.balanceStatus === 'paid'
+                        ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                        : selectedStudentSummary.isManualDueOnlyYear &&
+                            selectedStudentSummary.accruedDueAmount > 0
+                          ? `Due 2026: ৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`
+                          : `৳${fmtDigits(Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(), language)}`}
                 </p>
                 <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
                   {selectedStudentSummary.balanceStatus === 'no_due_added'
@@ -3460,10 +3910,12 @@ export const EconomicAccountPage: React.FC = () => {
                     : selectedStudentSummary.balanceStatus === 'not_set'
                       ? tx(language, 'Fee Not Added', 'ফি নির্ধারিত নয়')
                       : selectedStudentSummary.balanceStatus === 'paid'
-                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                        ? tx(language, 'Paid / Clear (৳0)', 'পরিশোধিত (৳০)')
                         : selectedStudentSummary.balanceStatus === 'advance'
                           ? tx(language, 'Overpaid / Advance', 'অগ্রিম ব্যালেন্স')
-                          : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
+                          : selectedStudentSummary.carriedForward2026Due > 0
+                            ? tx(language, '(Due 2026 + Yearly Fee) − Paid', '(বকেয়া ২০২৬ + বার্ষিক ফি) − প্রদান')
+                            : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
                 </p>
               </div>
             </div>
@@ -3512,10 +3964,15 @@ export const EconomicAccountPage: React.FC = () => {
                   >
                     ·{' '}
                     {selectedStudentSummary.balanceStatus === 'due'
-                      ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
-                          Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
-                          language
-                        )}`
+                      ? selectedEduYear === '2026'
+                        ? `Due 2026: ৳${fmtDigits(
+                            Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
+                            language
+                          )}`
+                        : `${tx(language, 'Net Due', 'মোট বকেয়া')}: ৳${fmtDigits(
+                            Math.round(selectedStudentSummary.accruedDueAmount).toLocaleString(),
+                            language
+                          )}`
                       : selectedStudentSummary.balanceStatus === 'advance'
                         ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
                             Math.round(selectedStudentSummary.advanceAmount).toLocaleString(),
@@ -3525,7 +3982,7 @@ export const EconomicAccountPage: React.FC = () => {
                           ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
                           : selectedStudentSummary.balanceStatus === 'not_set'
                             ? tx(language, 'Fee Not Added / Pending Setup', 'ফি নির্ধারিত নয় / সেটআপ বাকি')
-                            : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                            : tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600">
@@ -4120,25 +4577,45 @@ export const EconomicAccountPage: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Student', 'শিক্ষার্থী')}
+                    {tx(language, 'Yearly Total Fee', 'বাৎসরিক মোট ফি')}
                   </span>
-                  <span className="font-extrabold text-slate-900 block truncate">
-                    {latestIssuedReceipt.studentName}
+                  <span className="text-base font-extrabold text-slate-900 tabular-nums">
+                    ৳
+                    {fmtDigits(
+                      Math.round(
+                        latestIssuedReceipt.currentYearTotalFee ??
+                          Math.max(
+                            0,
+                            latestIssuedReceipt.totalPayable -
+                              (latestIssuedReceipt.carriedForward2026Due || 0)
+                          )
+                      ).toLocaleString(),
+                      language
+                    )}
                   </span>
-                  <span className="text-[11px] text-slate-500 tabular-nums">
-                    {localizeClassName(latestIssuedReceipt.className, language)} · Roll{' '}
-                    {latestIssuedReceipt.rollNumber || '—'}
-                  </span>
+                  {Number(latestIssuedReceipt.carriedForward2026Due) > 0 ? (
+                    <span className="text-[10.5px] font-bold text-amber-800 block tabular-nums">
+                      + Due 2026: ৳
+                      {fmtDigits(
+                        Math.round(Number(latestIssuedReceipt.carriedForward2026Due)).toLocaleString(),
+                        language
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 block truncate">
+                      {latestIssuedReceipt.studentName} · {localizeClassName(latestIssuedReceipt.className, language)}
+                    </span>
+                  )}
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Paid Amount', 'পরিশোধিত টাকা')}
+                    {tx(language, 'Payment Date & Paid', 'প্রদানের তারিখ ও জমা')}
                   </span>
                   <span className="text-base font-extrabold text-emerald-700 tabular-nums">
                     ৳{fmtDigits(Math.round(latestIssuedReceipt.totalPaid).toLocaleString(), language)}
                   </span>
-                  <span className="text-[11px] text-slate-500 block">
-                    {latestIssuedReceipt.paymentMethod}
+                  <span className="text-[11px] text-slate-500 block tabular-nums">
+                    {formatDateDMY(latestIssuedReceipt.date, language)} · {latestIssuedReceipt.paymentMethod}
                     {Number(latestIssuedReceipt.discountApplied) > 0
                       ? ` · ${tx(language, 'Waiver', 'ছাড়')} ৳${fmtDigits(
                           Math.round(Number(latestIssuedReceipt.discountApplied)).toLocaleString(),
@@ -4149,39 +4626,77 @@ export const EconomicAccountPage: React.FC = () => {
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                    {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
                   </span>
-                  <span
-                    className={`text-base font-extrabold tabular-nums ${
-                      (latestIssuedReceipt.accruedDueAmount ?? latestIssuedReceipt.remainingDue) > 0
-                        ? 'text-rose-700'
-                        : 'text-emerald-700'
-                    }`}
-                  >
+                  <span className="text-base font-extrabold text-[#0B3B8C] tabular-nums">
                     ৳
                     {fmtDigits(
-                      Math.round(
-                        latestIssuedReceipt.accruedDueAmount ?? latestIssuedReceipt.remainingDue
-                      ).toLocaleString(),
+                      Math.round(latestIssuedReceipt.cumulativeTotalPaid).toLocaleString(),
                       language
                     )}
                   </span>
-                  <span className="text-[11px] text-slate-500 block">
+                  <span className="text-[11px] text-slate-500 block truncate">
                     {latestIssuedReceipt.items[0]?.label || 'Fee Payment'}
                   </span>
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Collected By', 'সংগ্রহকারী')}
+                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
                   </span>
-                  <span className="font-extrabold text-slate-900 block truncate">
+                  {(() => {
+                    const remDue = Math.max(
+                      0,
+                      Math.round(
+                        latestIssuedReceipt.accruedDueAmount ?? latestIssuedReceipt.remainingDue
+                      )
+                    );
+                    const is2026 = String(latestIssuedReceipt.session || '').startsWith('2026');
+                    return (
+                      <span
+                        className={`text-base font-extrabold tabular-nums ${
+                          remDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {remDue === 0
+                          ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                          : is2026
+                            ? `Due 2026: ৳${fmtDigits(remDue.toLocaleString(), language)}`
+                            : `৳${fmtDigits(remDue.toLocaleString(), language)}`}
+                      </span>
+                    );
+                  })()}
+                  <span className="text-[11px] text-slate-500 block truncate">
+                    {tx(language, 'Collected By:', 'সংগ্রহকারী:')}{' '}
                     {latestIssuedReceipt.collectedByName || htDisplayName}
-                  </span>
-                  <span className="text-[11px] text-slate-500 block">
-                    {tx(language, 'Headteacher:', 'প্রধান শিক্ষক:')} {htDisplayName}
                   </span>
                 </div>
               </div>
+
+              {Array.isArray(latestIssuedReceipt.paymentHistory) &&
+                latestIssuedReceipt.paymentHistory.length > 0 && (
+                  <div className="rounded-xl bg-white/90 border border-emerald-200/80 p-2.5">
+                    <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
+                      {tx(language, 'Payment History Log', 'জমার তারিখ ও পরিমাণের তালিকা')} (
+                      {fmtDigits(latestIssuedReceipt.paymentHistory.length, language)})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {latestIssuedReceipt.paymentHistory.map((h, hIdx) => (
+                        <span
+                          key={`${h.receiptNo || h.date}-${hIdx}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums border ${
+                            h.isCurrent
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {formatDateDMY(h.date, 'en')} · ৳
+                          {fmtDigits(Math.round(h.amount).toLocaleString(), language)}
+                          {h.isCurrent ? ` (${tx(language, 'Current', 'বর্তমান')})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -4394,6 +4909,24 @@ export const EconomicAccountPage: React.FC = () => {
                 </p>
               </div>
             </div>
+            <div className="shrink-0">
+              <select
+                aria-label={tx(language, 'Education Year', 'শিক্ষাবর্ষ')}
+                value={selectedSalaryEduYear}
+                onChange={(e) => {
+                  const yr = e.target.value;
+                  setSelectedSalaryEduYear(yr);
+                  setSalaryMonthLabel(getCurrentMonthLabel(yr));
+                }}
+                className="px-2.5 py-1.5 rounded-xl border border-[#CED0D4] bg-white text-xs sm:text-sm font-extrabold text-[#0B3B8C] focus:outline-none focus:border-[#0B3B8C]"
+              >
+                {educationYearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {tx(language, 'Year', 'বর্ষ')} {fmtDigits(yr, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
           </header>
 
           {/* A. Top Summary Cards (Total Teachers' Monthly Salary, Total Salary Paid, Remaining Salary Due) */}
@@ -4452,7 +4985,9 @@ export const EconomicAccountPage: React.FC = () => {
                     : 'text-emerald-700'
                 }`}
               >
-                {tx(language, 'Remaining Salary Due', 'অবশিষ্ট বকেয়া বেতন')}
+                {selectedSalaryEduYear === '2026' && teacherWiseDueSummary.totalPendingDue > 0
+                  ? tx(language, 'Remaining Salary Due (Due 2026)', 'অবশিষ্ট বকেয়া বেতন (Due 2026)')
+                  : tx(language, 'Remaining Salary Due', 'অবশিষ্ট বকেয়া বেতন')}
               </p>
               <p
                 className={`text-2xl font-extrabold mt-1 tabular-nums ${
@@ -4461,11 +4996,15 @@ export const EconomicAccountPage: React.FC = () => {
                     : 'text-emerald-700'
                 }`}
               >
-                ৳
-                {fmtDigits(
-                  Math.round(teacherWiseDueSummary.totalPendingDue).toLocaleString(),
-                  language
-                )}
+                {selectedSalaryEduYear === '2026' && teacherWiseDueSummary.totalPendingDue > 0
+                  ? `Due 2026: ৳${fmtDigits(
+                      Math.round(teacherWiseDueSummary.totalPendingDue).toLocaleString(),
+                      language
+                    )}`
+                  : `৳${fmtDigits(
+                      Math.round(teacherWiseDueSummary.totalPendingDue).toLocaleString(),
+                      language
+                    )}`}
               </p>
               <p className="text-xs text-slate-500 mt-1 tabular-nums">
                 {fmtDigits(teacherWiseDueSummary.teachersWithDue, language)} /{' '}
@@ -4474,6 +5013,116 @@ export const EconomicAccountPage: React.FC = () => {
               </p>
             </div>
           </section>
+
+          {/* January 2027+ Automatic Carry-Forward 4-Part Teacher Salary Breakdown */}
+          {Number(selectedSalaryEduYear) >= 2027 && (
+            <section className="bg-white rounded-2xl border border-[#DCE3EE] p-4 shadow-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#0B3B8C]">
+                  {tx(
+                    language,
+                    `${selectedSalaryEduYear} Teacher Salary Financial Breakdown`,
+                    `${fmtDigits(selectedSalaryEduYear, 'bn')} শিক্ষাবর্ষের শিক্ষক বেতন সারসংক্ষেপ`
+                  )}
+                </h3>
+                {teacherWiseDueSummary.totalCarried2026Due > 0 && (
+                  <span className="text-xs font-extrabold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-lg tabular-nums">
+                    Due 2026: ৳
+                    {fmtDigits(teacherWiseDueSummary.totalCarried2026Due.toLocaleString(), language)}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`grid gap-2.5 ${
+                  teacherWiseDueSummary.totalCarried2026Due > 0
+                    ? 'grid-cols-2 lg:grid-cols-4'
+                    : 'grid-cols-1 sm:grid-cols-3'
+                }`}
+              >
+                {teacherWiseDueSummary.totalCarried2026Due > 0 && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
+                    </p>
+                    <p className="text-lg sm:text-xl font-extrabold text-amber-900 mt-0.5 tabular-nums">
+                      Due 2026: ৳
+                      {fmtDigits(
+                        teacherWiseDueSummary.totalCarried2026Due.toLocaleString(),
+                        language
+                      )}
+                    </p>
+                    <p className="text-[10.5px] text-amber-800/80 mt-0.5">
+                      {tx(language, 'Carried forward from 2026', '২০২৬ থেকে জের আনা হয়েছে')}
+                    </p>
+                  </div>
+                )}
+                <div className="rounded-xl bg-blue-50/70 border border-blue-200 p-3">
+                  <p className="text-[11px] font-bold text-[#0B3B8C]">
+                    {tx(
+                      language,
+                      `Yearly Total Salary (${selectedSalaryEduYear})`,
+                      `বাৎসরিক মোট বেতন (${fmtDigits(selectedSalaryEduYear, 'bn')})`
+                    )}
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                    ৳{fmtDigits(teacherWiseDueSummary.totalYearlySalary.toLocaleString(), language)}
+                  </p>
+                  <p className="text-[10.5px] text-slate-500 mt-0.5 tabular-nums">
+                    {fmtDigits(teacherWiseDueSummary.rows.length, language)}{' '}
+                    {tx(language, 'active teacher(s)', 'জন সক্রিয় শিক্ষক')}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                  <p className="text-[11px] font-bold text-emerald-800">
+                    {tx(language, 'Total Paid (মোট প্রদানকৃত)', 'মোট প্রদানকৃত')}
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                    ৳{fmtDigits(teacherWiseDueSummary.totalPaidAll.toLocaleString(), language)}
+                  </p>
+                  <p className="text-[10.5px] text-emerald-700/80 mt-0.5">
+                    {tx(language, 'Paid to date', 'এ পর্যন্ত মোট প্রদান')}
+                  </p>
+                </div>
+                <div
+                  className={`rounded-xl border p-3 ${
+                    teacherWiseDueSummary.totalPendingDue > 0
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-emerald-50 border-emerald-200'
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] font-bold ${
+                      teacherWiseDueSummary.totalPendingDue > 0
+                        ? 'text-rose-800'
+                        : 'text-emerald-800'
+                    }`}
+                  >
+                    {tx(language, 'Net Remaining Due (মোট বকেয়া)', 'মোট বকেয়া')}
+                  </p>
+                  <p
+                    className={`text-lg sm:text-xl font-extrabold mt-0.5 tabular-nums ${
+                      teacherWiseDueSummary.totalPendingDue > 0
+                        ? 'text-rose-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {teacherWiseDueSummary.totalPendingDue > 0
+                      ? `৳${fmtDigits(teacherWiseDueSummary.totalPendingDue.toLocaleString(), language)}`
+                      : tx(language, 'Paid / Clear (৳0)', 'পরিশোধিত (৳০)')}
+                  </p>
+                  <p className="text-[10.5px] text-slate-600 mt-0.5">
+                    {teacherWiseDueSummary.totalCarried2026Due > 0
+                      ? tx(
+                          language,
+                          '(Due 2026 + Yearly Salary) − Paid',
+                          '(বকেয়া ২০২৬ + বার্ষিক বেতন) − প্রদান'
+                        )
+                      : tx(language, 'Yearly Salary − Total Paid', 'বাৎসরিক বেতন − মোট প্রদানকৃত')}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Headteacher-Only Notice for Admin / Read-Only Viewers */}
           {!canManageTeacherSalary && (
@@ -4538,11 +5187,13 @@ export const EconomicAccountPage: React.FC = () => {
                 const monthlyRate = Math.max(0, Math.round(Number(member.monthlySalary) || 0));
                 const statusTag =
                   summary?.status === 'due'
-                    ? `${tx(language, 'Due', 'বাকি')}: ৳${Math.round(summary.dueAmount).toLocaleString()}`
+                    ? selectedSalaryEduYear === '2026'
+                      ? `Due 2026: ৳${Math.round(summary.dueAmount).toLocaleString()}`
+                      : `${tx(language, 'Due', 'বাকি')}: ৳${Math.round(summary.dueAmount).toLocaleString()}`
                     : summary?.status === 'advance'
                       ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${Math.round(summary.advanceAmount).toLocaleString()}`
                       : summary?.status === 'paid'
-                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত')
+                        ? tx(language, 'Paid / Clear', 'পরিশোধিত')
                         : summary?.status === 'no_due_added'
                           ? tx(language, 'No Due Added', 'বকেয়া নেই')
                           : tx(language, 'Rate Not Set', 'বেতন নির্ধারিত নয়');
@@ -4661,37 +5312,55 @@ export const EconomicAccountPage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`text-xs sm:text-sm font-extrabold tabular-nums whitespace-nowrap ${
-                            status === 'due'
-                              ? 'text-rose-700'
-                              : status === 'advance'
-                                ? 'text-blue-700'
-                                : status === 'paid'
-                                  ? 'text-emerald-700'
-                                  : status === 'no_due_added'
-                                    ? 'text-slate-600'
-                                    : 'text-amber-700'
-                          }`}
-                        >
-                          {status === 'due'
-                            ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
-                                Math.round(summary?.dueAmount || 0).toLocaleString(),
-                                language
-                              )}`
-                            : status === 'advance'
-                              ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
-                                  Math.round(summary?.advanceAmount || 0).toLocaleString(),
+                        <div className="text-right">
+                          {Number(selectedSalaryEduYear) >= 2027 &&
+                            summary &&
+                            summary.carriedForward2026Due > 0 && (
+                              <span className="block text-[10.5px] font-extrabold text-amber-800 tabular-nums whitespace-nowrap">
+                                Due 2026: ৳
+                                {fmtDigits(
+                                  Math.round(summary.carriedForward2026Due).toLocaleString(),
                                   language
-                                )}`
-                              : status === 'paid'
-                                ? isResigned
-                                  ? tx(language, 'Settled', 'নিষ্পন্ন')
-                                  : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
-                                : status === 'no_due_added'
-                                  ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
-                                  : tx(language, 'Salary Not Set', 'বেতন নির্ধারিত নয়')}
-                        </span>
+                                )}
+                              </span>
+                            )}
+                          <span
+                            className={`text-xs sm:text-sm font-extrabold tabular-nums whitespace-nowrap ${
+                              status === 'due'
+                                ? 'text-rose-700'
+                                : status === 'advance'
+                                  ? 'text-blue-700'
+                                  : status === 'paid'
+                                    ? 'text-emerald-700'
+                                    : status === 'no_due_added'
+                                      ? 'text-slate-600'
+                                      : 'text-amber-700'
+                            }`}
+                          >
+                            {status === 'due'
+                              ? selectedSalaryEduYear === '2026'
+                                ? `Due 2026: ৳${fmtDigits(
+                                    Math.round(summary?.dueAmount || 0).toLocaleString(),
+                                    language
+                                  )}`
+                                : `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(
+                                    Math.round(summary?.dueAmount || 0).toLocaleString(),
+                                    language
+                                  )}`
+                              : status === 'advance'
+                                ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
+                                    Math.round(summary?.advanceAmount || 0).toLocaleString(),
+                                    language
+                                  )}`
+                                : status === 'paid'
+                                  ? isResigned
+                                    ? tx(language, 'Settled', 'নিষ্পন্ন')
+                                    : tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')
+                                  : status === 'no_due_added'
+                                    ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
+                                    : tx(language, 'Salary Not Set', 'বেতন নির্ধারিত নয়')}
+                          </span>
+                        </div>
                         <ChevronRight className="w-4 h-4 text-slate-400" />
                       </div>
                     </button>
@@ -5355,66 +6024,93 @@ export const EconomicAccountPage: React.FC = () => {
               </button>
             </div>
 
-            {/* 4-Card Summary (2026 Manual Due Only | 2027+ Monthly Salary Through Dec / Resignation Date) */}
+            {/* 4-Card Summary (2026 Manual Due Only | 2027+ 4-Part Carry-Forward Breakdown) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-              <div
-                className={`rounded-xl border p-3 text-center ${
-                  selectedTeacherAccountSummary.hasConfiguredSalary
-                    ? 'bg-blue-50/70 border-blue-200'
-                    : 'bg-amber-50/80 border-amber-200'
-                }`}
-              >
-                <p className="text-[11px] font-semibold text-slate-600">
-                  {tx(language, 'Monthly Salary Rate', 'মাসিক বেতন হার')}
-                </p>
-                {selectedTeacherAccountSummary.hasConfiguredSalary ? (
-                  <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
-                    ৳
+              {!selectedTeacherAccountSummary.isManualDueOnlyYear &&
+              selectedTeacherAccountSummary.carriedForward2026Due > 0 ? (
+                <div className="rounded-xl border bg-amber-50 border-amber-300 p-3 text-center">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
+                  </p>
+                  <p className="text-base sm:text-lg font-extrabold text-amber-900 mt-0.5 tabular-nums">
+                    Due 2026: ৳
                     {fmtDigits(
-                      Math.round(selectedTeacherAccountSummary.monthlyRate).toLocaleString(),
+                      Math.round(
+                        selectedTeacherAccountSummary.carriedForward2026Due
+                      ).toLocaleString(),
                       language
                     )}
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      /{tx(language, 'mo', 'মাস')}
-                    </span>
                   </p>
-                ) : (
-                  <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
-                    {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                  <p className="text-[10px] text-amber-800/90 mt-0.5">
+                    {tx(language, 'Carried forward from 2026', '২০২৬ থেকে জের আনা হয়েছে')}
                   </p>
-                )}
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  {selectedTeacherAccountSummary.isManualDueOnlyYear
-                    ? tx(language, '2026: Manual Due Only (auto from 2027)', '২০২৬: শুধু যোগকৃত বকেয়া (স্বয়ংক্রিয় ২০২৭)')
-                    : selectedTeacherAccountSummary.isResigned &&
-                        selectedTeacherAccountSummary.resignationDate
-                      ? tx(
-                          language,
-                          `Stopped ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'en')}`,
-                          `স্থগিত ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'bn')}`
-                        )
-                      : selectedTeacherAccountSummary.hasConfiguredSalary
+                </div>
+              ) : (
+                <div
+                  className={`rounded-xl border p-3 text-center ${
+                    selectedTeacherAccountSummary.hasConfiguredSalary
+                      ? 'bg-blue-50/70 border-blue-200'
+                      : 'bg-amber-50/80 border-amber-200'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold text-slate-600">
+                    {tx(language, 'Monthly Salary Rate', 'মাসিক বেতন হার')}
+                  </p>
+                  {selectedTeacherAccountSummary.hasConfiguredSalary ? (
+                    <p className="text-base sm:text-lg font-extrabold text-[#0B3B8C] mt-0.5 tabular-nums">
+                      ৳
+                      {fmtDigits(
+                        Math.round(selectedTeacherAccountSummary.monthlyRate).toLocaleString(),
+                        language
+                      )}
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        /{tx(language, 'mo', 'মাস')}
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-sm sm:text-base font-extrabold text-amber-800 mt-1">
+                      {tx(language, 'Not Set', 'নির্ধারিত নয়')}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {selectedTeacherAccountSummary.isManualDueOnlyYear
+                      ? tx(language, '2026: Manual Due Only (auto from 2027)', '২০২৬: শুধু যোগকৃত বকেয়া (স্বয়ংক্রিয় ২০২৭)')
+                      : selectedTeacherAccountSummary.isResigned &&
+                          selectedTeacherAccountSummary.resignationDate
                         ? tx(
                             language,
-                            `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
-                            `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                            `Stopped ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'en')}`,
+                            `স্থগিত ${formatDateDMY(selectedTeacherAccountSummary.resignationDate, 'bn')}`
                           )
-                        : tx(language, 'Set in Teacher Profile', 'শিক্ষক প্রোফাইল থেকে নির্ধারণ করুন')}
-                </p>
-              </div>
+                        : selectedTeacherAccountSummary.hasConfiguredSalary
+                          ? tx(
+                              language,
+                              `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, language)} mo (Jan – Dec)`,
+                              `${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, 'bn')} মাস (জানু – ডিসে)`
+                            )
+                          : tx(language, 'Set in Teacher Profile', 'শিক্ষক প্রোফাইল থেকে নির্ধারণ করুন')}
+                  </p>
+                </div>
+              )}
 
               <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
                 <p className="text-[11px] font-semibold text-slate-600">
                   {selectedTeacherAccountSummary.isManualDueOnlyYear
                     ? tx(language, 'Total Payable (Added Dues)', 'মোট প্রদেয় (যোগকৃত বকেয়া)')
-                    : selectedTeacherAccountSummary.isResigned
-                      ? tx(language, 'Total Payable (Up to Resign)', 'মোট প্রদেয় (পদত্যাগ পর্যন্ত)')
-                      : tx(language, 'Total Payable (Up to Dec)', 'মোট প্রদেয় (ডিসেম্বর পর্যন্ত)')}
+                    : tx(
+                        language,
+                        `Yearly Total Salary (${selectedSalaryEduYear})`,
+                        `বাৎসরিক মোট বেতন (${fmtDigits(selectedSalaryEduYear, 'bn')})`
+                      )}
                 </p>
                 <p className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
                   ৳
                   {fmtDigits(
-                    Math.round(selectedTeacherAccountSummary.totalPayable).toLocaleString(),
+                    Math.round(
+                      selectedTeacherAccountSummary.isManualDueOnlyYear
+                        ? selectedTeacherAccountSummary.totalPayable
+                        : selectedTeacherAccountSummary.currentYearSalaryTotal
+                    ).toLocaleString(),
                     language
                   )}
                 </p>
@@ -5427,10 +6123,10 @@ export const EconomicAccountPage: React.FC = () => {
                     )}
                   </p>
                 ) : selectedTeacherAccountSummary.carriedForward2026Due > 0 ? (
-                  <p className="text-[10px] text-amber-700 font-semibold mt-0.5 tabular-nums">
-                    {tx(language, 'Incl. 2026 Due', '২০২৬ বকেয়াসহ')} ৳
+                  <p className="text-[10px] text-slate-600 font-semibold mt-0.5 tabular-nums">
+                    {tx(language, 'Total incl. 2026:', '২০২৬ সহ মোট:')} ৳
                     {fmtDigits(
-                      Math.round(selectedTeacherAccountSummary.carriedForward2026Due).toLocaleString(),
+                      Math.round(selectedTeacherAccountSummary.totalPayable).toLocaleString(),
                       language
                     )}
                   </p>
@@ -5443,19 +6139,21 @@ export const EconomicAccountPage: React.FC = () => {
                     )}
                   </p>
                 ) : (
-                  <p className="text-[10px] text-slate-500 mt-0.5">
-                    {tx(
-                      language,
-                      `Jan – Dec ${selectedSalaryEduYear}`,
-                      `জানু – ডিসে ${fmtDigits(selectedSalaryEduYear, 'bn')}`
-                    )}
+                  <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                    {selectedTeacherAccountSummary.hasConfiguredSalary
+                      ? `৳${fmtDigits(Math.round(selectedTeacherAccountSummary.monthlyRate).toLocaleString(), language)}/${tx(language, 'mo', 'মাস')} · ${fmtDigits(selectedTeacherAccountSummary.billableMonthsInYear, language)} ${tx(language, 'mo', 'মাস')}`
+                      : tx(
+                          language,
+                          `Jan – Dec ${selectedSalaryEduYear}`,
+                          `জানু – ডিসে ${fmtDigits(selectedSalaryEduYear, 'bn')}`
+                        )}
                   </p>
                 )}
               </div>
 
               <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
                 <p className="text-[11px] font-semibold text-emerald-700">
-                  {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                  {tx(language, 'Total Paid (মোট প্রদানকৃত)', 'মোট প্রদানকৃত')}
                 </p>
                 <p className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
                   ৳
@@ -5501,7 +6199,10 @@ export const EconomicAccountPage: React.FC = () => {
                 >
                   {selectedTeacherAccountSummary.status === 'advance'
                     ? tx(language, 'Advance Paid', 'অগ্রিম প্রদান')
-                    : tx(language, 'Due Balance', 'বকেয়া স্থিতি')}
+                    : selectedTeacherAccountSummary.isManualDueOnlyYear &&
+                        selectedTeacherAccountSummary.dueAmount > 0
+                      ? tx(language, 'Due 2026', 'বকেয়া ২০২৬ (Due 2026)')
+                      : tx(language, 'Net Remaining Due (মোট বকেয়া)', 'মোট বকেয়া')}
                 </p>
                 <p
                   className={`text-base sm:text-xl font-extrabold mt-0.5 tabular-nums ${
@@ -5524,10 +6225,18 @@ export const EconomicAccountPage: React.FC = () => {
                           Math.round(selectedTeacherAccountSummary.advanceAmount).toLocaleString(),
                           language
                         )}`
-                      : `৳${fmtDigits(
-                          Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
-                          language
-                        )}`}
+                      : selectedTeacherAccountSummary.status === 'paid'
+                        ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                        : selectedTeacherAccountSummary.isManualDueOnlyYear &&
+                            selectedTeacherAccountSummary.dueAmount > 0
+                          ? `Due 2026: ৳${fmtDigits(
+                              Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                              language
+                            )}`
+                          : `৳${fmtDigits(
+                              Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                              language
+                            )}`}
                 </p>
                 <p className="text-[10px] font-semibold mt-0.5 text-slate-600">
                   {selectedTeacherAccountSummary.status === 'no_due_added'
@@ -5535,10 +6244,16 @@ export const EconomicAccountPage: React.FC = () => {
                     : selectedTeacherAccountSummary.status === 'not_configured'
                       ? tx(language, 'Salary Not Set', 'বেতন নির্ধারিত নয়')
                       : selectedTeacherAccountSummary.status === 'paid'
-                        ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                        ? tx(language, 'Paid / Clear (৳0)', 'পরিশোধিত (৳০)')
                         : selectedTeacherAccountSummary.status === 'advance'
                           ? tx(language, 'Advance Credit', 'অগ্রিম ব্যালেন্স')
-                          : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
+                          : selectedTeacherAccountSummary.carriedForward2026Due > 0
+                            ? tx(
+                                language,
+                                '(Due 2026 + Yearly Salary) − Paid',
+                                '(বকেয়া ২০২৬ + বার্ষিক বেতন) − প্রদান'
+                              )
+                            : tx(language, 'Unpaid balance', 'বকেয়া রয়েছে')}
                 </p>
               </div>
             </div>
@@ -5586,10 +6301,15 @@ export const EconomicAccountPage: React.FC = () => {
                 >
                   ·{' '}
                   {selectedTeacherAccountSummary.status === 'due'
-                    ? `${tx(language, 'Due', 'বকেয়া')}: ৳${fmtDigits(
-                        Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
-                        language
-                      )}`
+                    ? selectedSalaryEduYear === '2026'
+                      ? `Due 2026: ৳${fmtDigits(
+                          Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                          language
+                        )}`
+                      : `${tx(language, 'Net Due', 'মোট বকেয়া')}: ৳${fmtDigits(
+                          Math.round(selectedTeacherAccountSummary.dueAmount).toLocaleString(),
+                          language
+                        )}`
                     : selectedTeacherAccountSummary.status === 'advance'
                       ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
                           Math.round(selectedTeacherAccountSummary.advanceAmount).toLocaleString(),
@@ -5599,7 +6319,7 @@ export const EconomicAccountPage: React.FC = () => {
                         ? tx(language, 'No Due Added', 'কোনো বকেয়া যোগ করা হয়নি')
                         : selectedTeacherAccountSummary.status === 'not_configured'
                           ? tx(language, 'Salary Not Configured', 'বেতন নির্ধারিত নয়')
-                          : tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')}
+                          : tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')}
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-1">
@@ -6109,38 +6829,55 @@ export const EconomicAccountPage: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Teacher', 'শিক্ষক')}
+                    {tx(language, 'Yearly Total Salary', 'বাৎসরিক মোট বেতন')}
                   </span>
-                  <span className="font-extrabold text-slate-900 block truncate">
-                    {latestSalaryVoucher.staffName}
+                  <span className="text-base font-extrabold text-slate-900 tabular-nums">
+                    ৳
+                    {fmtDigits(
+                      Math.round(
+                        latestSalaryVoucher.currentYearTotalSalary ??
+                          Math.max(
+                            0,
+                            latestSalaryVoucher.totalPayable -
+                              (latestSalaryVoucher.carriedForward2026Due || 0)
+                          )
+                      ).toLocaleString(),
+                      language
+                    )}
                   </span>
-                  <span className="text-[11px] text-slate-500 block truncate">
-                    {latestSalaryVoucher.designation || tx(language, 'Teacher', 'শিক্ষক')}
-                  </span>
+                  {Number(latestSalaryVoucher.carriedForward2026Due) > 0 ? (
+                    <span className="text-[10.5px] font-bold text-amber-800 block tabular-nums">
+                      + Due 2026: ৳
+                      {fmtDigits(
+                        Math.round(Number(latestSalaryVoucher.carriedForward2026Due)).toLocaleString(),
+                        language
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 block truncate">
+                      {latestSalaryVoucher.staffName}
+                    </span>
+                  )}
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Paid Amount', 'পরিশোধিত টাকা')}
+                    {tx(language, 'Payment Date & Paid', 'প্রদানের তারিখ ও পরিমাণ')}
                   </span>
                   <span className="text-base font-extrabold text-emerald-700 tabular-nums">
                     ৳{fmtDigits(Math.round(latestSalaryVoucher.paidAmount).toLocaleString(), language)}
                   </span>
-                  <span className="text-[11px] text-slate-500 block">
-                    {latestSalaryVoucher.paymentMethod}
+                  <span className="text-[11px] text-slate-500 block tabular-nums">
+                    {formatDateDMY(latestSalaryVoucher.date, language)} · {latestSalaryVoucher.paymentMethod}
                   </span>
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                    {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
                   </span>
-                  <span
-                    className={`text-base font-extrabold tabular-nums ${
-                      latestSalaryVoucher.remainingDue > 0 ? 'text-rose-700' : 'text-emerald-700'
-                    }`}
-                  >
+                  <span className="text-base font-extrabold text-[#0B3B8C] tabular-nums">
                     ৳
                     {fmtDigits(
-                      Math.round(latestSalaryVoucher.remainingDue).toLocaleString(),
+                      Math.round(latestSalaryVoucher.cumulativeTotalPaid).toLocaleString(),
                       language
                     )}
                   </span>
@@ -6150,16 +6887,56 @@ export const EconomicAccountPage: React.FC = () => {
                 </div>
                 <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    {tx(language, 'Authorized By', 'অনুমোদনকারী')}
+                    {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
                   </span>
-                  <span className="font-extrabold text-slate-900 block truncate">
-                    {htDisplayName}
-                  </span>
-                  <span className="text-[11px] text-slate-500 block">
-                    {tx(language, 'Headteacher', 'প্রধান শিক্ষক')}
+                  {(() => {
+                    const remDue = Math.max(0, Math.round(latestSalaryVoucher.remainingDue));
+                    const is2026 = String(latestSalaryVoucher.session || '').startsWith('2026');
+                    return (
+                      <span
+                        className={`text-base font-extrabold tabular-nums ${
+                          remDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {remDue === 0
+                          ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                          : is2026
+                            ? `Due 2026: ৳${fmtDigits(remDue.toLocaleString(), language)}`
+                            : `৳${fmtDigits(remDue.toLocaleString(), language)}`}
+                      </span>
+                    );
+                  })()}
+                  <span className="text-[11px] text-slate-500 block truncate">
+                    {tx(language, 'Headteacher:', 'প্রধান শিক্ষক:')} {htDisplayName}
                   </span>
                 </div>
               </div>
+
+              {Array.isArray(latestSalaryVoucher.paymentHistory) &&
+                latestSalaryVoucher.paymentHistory.length > 0 && (
+                  <div className="rounded-xl bg-white/90 border border-emerald-200/80 p-2.5">
+                    <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
+                      {tx(language, 'Payment History Log', 'বেতন প্রদানের তারিখ ও পরিমাণের তালিকা')} (
+                      {fmtDigits(latestSalaryVoucher.paymentHistory.length, language)})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {latestSalaryVoucher.paymentHistory.map((h, hIdx) => (
+                        <span
+                          key={`${h.date}-${hIdx}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums border ${
+                            h.isCurrent
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {formatDateDMY(h.date, 'en')} · ৳
+                          {fmtDigits(Math.round(h.amount).toLocaleString(), language)}
+                          {h.isCurrent ? ` (${tx(language, 'Current', 'বর্তমান')})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -6407,6 +7184,11 @@ export const EconomicAccountPage: React.FC = () => {
                 <p className="text-xl font-extrabold font-mono-num text-amber-950 mt-0.5">
                   ৳{fmtDigits(Math.round(leftArchiveStats.totalUnpaidDue).toLocaleString(), language)}
                 </p>
+                {leftArchiveStats.totalDue2026 > 0 && (
+                  <p className="text-[11px] font-extrabold text-amber-900 mt-0.5 tabular-nums">
+                    Due 2026: ৳{fmtDigits(Math.round(leftArchiveStats.totalDue2026).toLocaleString(), language)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -6605,7 +7387,7 @@ export const EconomicAccountPage: React.FC = () => {
                       {/* Exact Unpaid Due Badge + Action Buttons */}
                       <div className="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-2.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
                         <div
-                          className={`rounded-xl px-3.5 py-2 border text-right min-w-[138px] ${
+                          className={`rounded-xl px-3.5 py-2 border text-right min-w-[148px] ${
                             row.unpaidDue > 0
                               ? 'bg-rose-50 border-rose-200'
                               : 'bg-emerald-50 border-emerald-200'
@@ -6617,7 +7399,9 @@ export const EconomicAccountPage: React.FC = () => {
                             }`}
                           >
                             {row.unpaidDue > 0
-                              ? tx(language, 'Exact Unpaid Due', 'অপরিশোধিত বকেয়া')
+                              ? row.eduYear === '2026'
+                                ? tx(language, 'Unpaid Due 2026', 'অপরিশোধিত বকেয়া ২০২৬')
+                                : tx(language, 'Exact Unpaid Due', 'অপরিশোধিত বকেয়া')
                               : tx(language, 'Due Status', 'বকেয়া অবস্থা')}
                           </p>
                           <p
@@ -6626,9 +7410,16 @@ export const EconomicAccountPage: React.FC = () => {
                             }`}
                           >
                             {row.unpaidDue > 0
-                              ? `৳${fmtDigits(row.unpaidDue.toLocaleString(), language)}`
-                              : tx(language, 'Cleared (৳0)', 'পরিশোধিত (৳০)')}
+                              ? row.eduYear === '2026'
+                                ? `Due 2026: ৳${fmtDigits(row.unpaidDue.toLocaleString(), language)}`
+                                : `৳${fmtDigits(row.unpaidDue.toLocaleString(), language)}`
+                              : tx(language, 'Paid / Clear (৳0)', 'পরিশোধিত (৳০)')}
                           </p>
+                          {row.eduYear !== '2026' && row.due2026 > 0 && (
+                            <p className="text-[10.5px] font-extrabold text-amber-800 font-mono-num mt-0.5">
+                              Due 2026: ৳{fmtDigits(row.due2026.toLocaleString(), language)}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -7029,76 +7820,125 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
 
                     {/* 4-Box Summary Strip */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
-                        <span className="text-slate-600 font-semibold block text-[10px]">
-                          {tx(language, 'Total Payable', 'মোট প্রদেয়')}
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-slate-900 tabular-nums">
-                          ৳
-                          {fmtDigits(
-                            Math.round(activeReceipt.totalPayable).toLocaleString(),
-                            language
+                    {(() => {
+                      const modalCarried2026 = Math.max(
+                        0,
+                        Math.round(Number(activeReceipt.carriedForward2026Due) || 0)
+                      );
+                      const modalYearlyFee = Math.max(
+                        0,
+                        Math.round(
+                          activeReceipt.currentYearTotalFee ??
+                            Math.max(0, activeReceipt.totalPayable - modalCarried2026)
+                        )
+                      );
+                      const modalRemDue = Math.max(
+                        0,
+                        Math.round(activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue)
+                      );
+                      const modalIs2026 = String(activeReceipt.session || '').startsWith('2026');
+                      const modalHistory = Array.isArray(activeReceipt.paymentHistory)
+                        ? activeReceipt.paymentHistory
+                        : [];
+                      return (
+                        <>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                            <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                              <span className="text-slate-600 font-semibold block text-[10px]">
+                                {tx(language, 'Yearly Total Fee', 'বাৎসরিক মোট ফি')}
+                              </span>
+                              <span className="text-xs sm:text-sm font-extrabold text-slate-900 tabular-nums">
+                                ৳{fmtDigits(modalYearlyFee.toLocaleString(), language)}
+                              </span>
+                              {modalCarried2026 > 0 && (
+                                <span className="block text-[9.5px] font-extrabold text-amber-800 tabular-nums">
+                                  + Due 2026: ৳{fmtDigits(modalCarried2026.toLocaleString(), language)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2">
+                              <span className="text-emerald-800 font-semibold block text-[10px]">
+                                {tx(language, 'Paid Now', 'জমা')} (
+                                {formatDateDMY(activeReceipt.date, 'en')})
+                              </span>
+                              <span className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums">
+                                ৳
+                                {fmtDigits(
+                                  Math.round(activeReceipt.totalPaid).toLocaleString(),
+                                  language
+                                )}
+                              </span>
+                            </div>
+                            <div className="rounded-lg bg-blue-50 border border-blue-200 p-2">
+                              <span className="text-[#0B3B8C] font-semibold block text-[10px]">
+                                {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
+                              </span>
+                              <span className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] tabular-nums">
+                                ৳
+                                {fmtDigits(
+                                  Math.round(activeReceipt.cumulativeTotalPaid).toLocaleString(),
+                                  language
+                                )}
+                              </span>
+                            </div>
+                            <div
+                              className={`rounded-lg border p-2 ${
+                                modalRemDue > 0
+                                  ? 'bg-rose-50 border-rose-200'
+                                  : 'bg-emerald-50 border-emerald-200'
+                              }`}
+                            >
+                              <span
+                                className={`font-semibold block text-[10px] ${
+                                  modalRemDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {tx(language, 'Remaining Due', 'অবশিষ্ট বকেয়া')}
+                              </span>
+                              <span
+                                className={`text-xs sm:text-sm font-extrabold tabular-nums ${
+                                  modalRemDue > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {modalRemDue === 0
+                                  ? tx(language, 'Paid / Clear', 'পরিশোধিত')
+                                  : modalIs2026
+                                    ? `Due 2026: ৳${fmtDigits(modalRemDue.toLocaleString(), language)}`
+                                    : `৳${fmtDigits(modalRemDue.toLocaleString(), language)}`}
+                              </span>
+                            </div>
+                          </div>
+
+                          {modalHistory.length > 0 && (
+                            <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+                              <p className="text-[10px] font-extrabold text-slate-600 mb-1">
+                                {tx(
+                                  language,
+                                  'Payment History Log (Date & Amount)',
+                                  'জমার তালিকা (তারিখ ও পরিমাণ)'
+                                )}
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {modalHistory.map((h, hIdx) => (
+                                  <span
+                                    key={`${h.receiptNo || h.date}-${hIdx}`}
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums border ${
+                                      h.isCurrent
+                                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                                        : 'bg-white border-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    {formatDateDMY(h.date, 'en')} · ৳
+                                    {fmtDigits(Math.round(h.amount).toLocaleString(), language)}
+                                    {h.isCurrent ? ` (${tx(language, 'Current', 'বর্তমান')})` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
                           )}
-                        </span>
-                      </div>
-                      <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2">
-                        <span className="text-emerald-800 font-semibold block text-[10px]">
-                          {tx(language, 'Paid Now', 'এখন জমা')}
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums">
-                          ৳
-                          {fmtDigits(
-                            Math.round(activeReceipt.totalPaid).toLocaleString(),
-                            language
-                          )}
-                        </span>
-                      </div>
-                      <div className="rounded-lg bg-blue-50 border border-blue-200 p-2">
-                        <span className="text-[#0B3B8C] font-semibold block text-[10px]">
-                          {tx(language, 'Total Paid', 'মোট জমা')}
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#0B3B8C] tabular-nums">
-                          ৳
-                          {fmtDigits(
-                            Math.round(activeReceipt.cumulativeTotalPaid).toLocaleString(),
-                            language
-                          )}
-                        </span>
-                      </div>
-                      <div
-                        className={`rounded-lg border p-2 ${
-                          (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
-                            ? 'bg-rose-50 border-rose-200'
-                            : 'bg-emerald-50 border-emerald-200'
-                        }`}
-                      >
-                        <span
-                          className={`font-semibold block text-[10px] ${
-                            (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
-                              ? 'text-rose-700'
-                              : 'text-emerald-700'
-                          }`}
-                        >
-                          {tx(language, 'Remaining Due', 'অবশিষ্ট বাকি')}
-                        </span>
-                        <span
-                          className={`text-xs sm:text-sm font-extrabold tabular-nums ${
-                            (activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue) > 0
-                              ? 'text-rose-700'
-                              : 'text-emerald-700'
-                          }`}
-                        >
-                          ৳
-                          {fmtDigits(
-                            Math.round(
-                              activeReceipt.accruedDueAmount ?? activeReceipt.remainingDue
-                            ).toLocaleString(),
-                            language
-                          )}
-                        </span>
-                      </div>
-                    </div>
+                        </>
+                      );
+                    })()}
 
                     {activeReceipt.notes && (
                       <p className="text-xs text-slate-600">

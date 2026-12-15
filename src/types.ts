@@ -897,6 +897,15 @@ export interface EconomicReceiptItem {
   month?: string;
 }
 
+export interface ReceiptPaymentHistoryEntry {
+  receiptNo?: string;
+  date: string;
+  amount: number;
+  paymentMethod?: string;
+  label?: string;
+  isCurrent?: boolean;
+}
+
 export interface EconomicMoneyReceiptData {
   receiptNo: string;
   receiptId?: string;
@@ -914,6 +923,8 @@ export interface EconomicMoneyReceiptData {
   discountApplied?: number;
   cumulativeTotalPaid: number;
   totalPayable: number;
+  currentYearTotalFee?: number;
+  carriedForward2026Due?: number;
   previousDue: number;
   remainingDue: number;
   accruedPayable?: number;
@@ -921,6 +932,7 @@ export interface EconomicMoneyReceiptData {
   advanceAmount?: number;
   balanceStatus?: 'due' | 'paid' | 'advance' | 'not_set' | 'no_due_added';
   elapsedMonths?: number;
+  paymentHistory?: ReceiptPaymentHistoryEntry[];
   notes?: string;
   collectedByName: string;
 }

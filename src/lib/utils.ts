@@ -2496,6 +2496,8 @@ export interface StudentFeeSummary {
   educationYear: string;
   isManualDueOnlyYear: boolean;
   carriedForward2026Due: number;
+  due2026: number;
+  currentYearFeeTotal: number;
   monthlyRate: number;
   classDefaultMonthlyFee: number;
   applicableMonthlyFee: number;
@@ -3436,9 +3438,9 @@ export function calculateStudentFeeSummary(
   const extraDuesPaid = extraDueRows.reduce((s, r) => s + r.paid, 0);
   const extraDuesDue = extraDueRows.reduce((s, r) => s + r.due, 0);
 
-  // Starting in 2027, automatically carry forward any unpaid 2026 manually added due balance
+  // Starting from January 2027 (Education Year 2027 and onward), automatically carry forward any unpaid 2026 due balance
   const carriedForward2026Due = (() => {
-    if (eduYearNum !== 2027) return 0;
+    if (eduYearNum < 2027) return 0;
     const dues2026 = (Array.isArray(student.extraDues) ? student.extraDues : [])
       .filter((d) => {
         if (!d || typeof d !== 'object') return false;
@@ -3456,7 +3458,24 @@ export function calculateStudentFeeSummary(
         (sum, f) => sum + Math.max(0, Number(f.amount) || 0) + getReceiptWaiverCredit(f),
         0
       );
-    return Math.max(0, dues2026 - settled2026);
+    let unpaid2026 = Math.max(0, dues2026 - settled2026);
+    if (unpaid2026 > 0 && eduYearNum > 2027) {
+      // Deduct any explicit 2026 carry-forward payments recorded in intervening years (2027 .. targetYear-1)
+      const interveningCarrySettled = allFees
+        .filter((f) => {
+          if (f.studentId !== student.id) return false;
+          const yr = Number(extractEducationYear(f.session || activeYear)) || 0;
+          if (yr < 2027 || yr >= eduYearNum) return false;
+          const desc = `${f.feeType || ''} ${f.month || ''} ${f.notes || ''}`.toLowerCase();
+          return desc.includes('2026') || desc.includes('previous') || desc.includes('extra due');
+        })
+        .reduce(
+          (sum, f) => sum + Math.max(0, Number(f.amount) || 0) + getReceiptWaiverCredit(f),
+          0
+        );
+      unpaid2026 = Math.max(0, unpaid2026 - interveningCarrySettled);
+    }
+    return unpaid2026;
   })();
 
   if (carriedForward2026Due > 0) {
@@ -3467,8 +3486,8 @@ export function calculateStudentFeeSummary(
       previousDueItems.push({
         id: 'carried-forward-2026-due',
         category: 'extra_due',
-        labelEn: 'Carried-Forward 2026 Due Balance',
-        labelBn: '২০২৬ সালের বকেয়া জের',
+        labelEn: 'Due 2026 (Carried-Forward Balance)',
+        labelBn: 'বকেয়া ২০২৬ (Due 2026 জের)',
         payable: carriedForward2026Due,
         paid: paidTowardsCarry,
         due: carryDueRemaining,
@@ -3636,10 +3655,20 @@ export function calculateStudentFeeSummary(
       : []),
   ];
 
+  const currentYearFeeTotal = isManualDueOnlyYear
+    ? extraDuesTotal
+    : Math.max(0, yearlyTotal - carriedForward2026Due);
+  const due2026 =
+    educationYear === '2026'
+      ? Math.max(0, Math.round(accruedDueAmount))
+      : Math.max(0, Math.round(carriedForward2026Due));
+
   return {
     educationYear,
     isManualDueOnlyYear,
     carriedForward2026Due,
+    due2026,
+    currentYearFeeTotal,
     monthlyRate: applicableMonthlyFee,
     classDefaultMonthlyFee: classDefault,
     applicableMonthlyFee,

@@ -323,7 +323,9 @@ export interface TeacherAccountSalarySummary {
   manualDueTotal: number; // Manually added due salary entries for the selected year
   manualDueCount: number;
   manualDueRows: TeacherManualDueRow[];
-  carriedForward2026Due: number; // Unpaid 2026 manual due carried forward into 2027
+  carriedForward2026Due: number; // Unpaid 2026 manual due carried forward into 2027+
+  due2026: number; // Explicit 2026 unpaid due (in 2026: remaining due; in 2027+: carriedForward2026Due)
+  currentYearSalaryTotal: number; // monthlyAccruedPayable + manualDueTotal (active year salary without 2026 carry-forward)
   totalPayable: number; // monthlyAccruedPayable + manualDueTotal + carriedForward2026Due
   totalPaid: number;
   dueAmount: number; // Remaining payable due
@@ -460,11 +462,30 @@ export function calculateTeacherAccountSummary(
   const manualDueRows = yearLedger.dueRows;
   const manualDueCount = manualDueRows.length;
 
-  // Carry forward unpaid 2026 manual due into 2027 (matching Student Fee 2026 -> 2027 rule)
+  // Carry forward unpaid 2026 manual due into 2027+ (matching Student Fee 2026 -> 2027+ rule)
   let carriedForward2026Due = 0;
-  if (targetYear === '2027') {
+  if (targetYearNum >= 2027) {
     const ledger2026 = computeYearLedgers('2026');
     carriedForward2026Due = Math.max(0, ledger2026.manualTotal - ledger2026.paid);
+    if (carriedForward2026Due > 0 && targetYearNum > 2027) {
+      let intervening2026Paid = 0;
+      for (const exp of schoolExpenses) {
+        if (exp.category !== 'teacher_salary') continue;
+        const matchesStaff =
+          (exp.staffId && exp.staffId === member.id) ||
+          (!exp.staffId &&
+            normalizedMemberName &&
+            (exp.recipientName || '').trim().toLowerCase() === normalizedMemberName);
+        if (!matchesStaff) continue;
+        const entryYr = Number(extractEntryYear(exp.periodMonth, exp.expenseDate, '2026')) || 0;
+        if (entryYr < 2027 || entryYr >= targetYearNum) continue;
+        const desc = `${exp.periodMonth || ''} ${exp.recipientName || ''}`.toLowerCase();
+        if (desc.includes('2026') || desc.includes('due')) {
+          intervening2026Paid += Math.max(0, Math.round(Number(exp.amount) || 0));
+        }
+      }
+      carriedForward2026Due = Math.max(0, carriedForward2026Due - intervening2026Paid);
+    }
   }
 
   const yearStartYM = `${targetYear}-01`;
@@ -575,6 +596,12 @@ export function calculateTeacherAccountSummary(
     }
   }
 
+  const currentYearSalaryTotal = monthlyAccruedPayable + manualDueTotal;
+  const due2026 =
+    targetYear === '2026'
+      ? Math.max(0, Math.round(dueAmount))
+      : Math.max(0, Math.round(carriedForward2026Due));
+
   return {
     staffId: member.id,
     educationYear: targetYear,
@@ -598,6 +625,8 @@ export function calculateTeacherAccountSummary(
     manualDueCount,
     manualDueRows,
     carriedForward2026Due,
+    due2026,
+    currentYearSalaryTotal,
     totalPayable,
     totalPaid,
     dueAmount,

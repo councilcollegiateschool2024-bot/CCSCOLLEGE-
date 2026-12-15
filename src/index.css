@@ -19,6 +19,7 @@
     min-height: 100vh;
     height: auto;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -32,6 +33,7 @@
     margin: 0;
     padding: 0;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
   }
 

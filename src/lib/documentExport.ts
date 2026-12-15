@@ -1497,8 +1497,13 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   const items = Array.isArray(receipt.items) && receipt.items.length > 0 ? receipt.items : [];
   const rowHeight = 46;
   const tableRowsH = Math.max(1, items.length) * rowHeight;
+  const paymentHistory = Array.isArray(receipt.paymentHistory) ? receipt.paymentHistory : [];
+  const hasHistoryStrip = paymentHistory.length > 0;
   const W = 1100;
-  const H = Math.max(880, 620 + tableRowsH + (receipt.notes ? 44 : 0));
+  const H = Math.max(
+    900,
+    635 + tableRowsH + (hasHistoryStrip ? 46 : 0) + (receipt.notes ? 44 : 0)
+  );
   const margin = 52;
 
   const canvas = document.createElement('canvas');
@@ -1754,47 +1759,72 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   cursorY += totalRowH + 20;
 
   // Prominent 4-Item Summary Box:
-  // 1. Total Yearly Fee | 2. Current Paid (এখন জমা) | 3. Total Paid (মোট জমা) | 4. Remaining Due (বাকি)
+  // 1. Yearly Total Fee (+ Due 2026 if any) | 2. Paid Now (Date) | 3. Total Paid | 4. Remaining Due (Paid/Clear)
   const cardGap = 12;
   const cardW = (tableW - cardGap * 3) / 4;
-  const cardH = 82;
+  const cardH = 84;
+  const is2026Session = String(receipt.session || '').trim().startsWith('2026');
+  const carried2026Due = Math.max(0, Math.round(Number(receipt.carriedForward2026Due) || 0));
+  const yearlyFeeDisplay =
+    typeof receipt.currentYearTotalFee === 'number' && Number.isFinite(receipt.currentYearTotalFee)
+      ? Math.max(0, Math.round(receipt.currentYearTotalFee))
+      : Math.max(0, Math.round(receipt.totalPayable) - carried2026Due);
   const cumulativePaidVal =
     typeof receipt.cumulativeTotalPaid === 'number' && Number.isFinite(receipt.cumulativeTotalPaid)
       ? receipt.cumulativeTotalPaid
       : Math.max(receipt.totalPaid, Math.max(0, receipt.totalPayable - receipt.remainingDue));
+  const remDueVal = Math.max(0, Math.round(receipt.accruedDueAmount ?? receipt.remainingDue));
+  const receiptDateDmy = formatDateDMY(receipt.date, 'en');
 
   const summaryCards = [
     {
-      label: language === 'bn' ? 'মোট বার্ষিক ফি' : 'Total Yearly Fee',
-      sub: language === 'bn' ? 'Total Yearly Fee' : 'বার্ষিক মোট ফি',
-      value: `৳${fmtDigits(Math.round(receipt.totalPayable).toLocaleString(), language)}`,
+      label: language === 'bn' ? 'বাৎসরিক মোট ফি' : 'Yearly Total Fee',
+      sub:
+        carried2026Due > 0
+          ? `+ Due 2026: ৳${fmtDigits(carried2026Due.toLocaleString(), language)}`
+          : language === 'bn'
+            ? 'Yearly Total Fee'
+            : 'বাৎসরিক মোট ফি',
+      value: `৳${fmtDigits(yearlyFeeDisplay.toLocaleString(), language)}`,
       bg: '#F8FAFC',
       border: '#CBD5E1',
       color: '#0F172A',
     },
     {
-      label: 'Current Paid (এখন জমা)',
-      sub: language === 'bn' ? 'এই রসিদে জমা' : 'Paid Now',
+      label: `${language === 'bn' ? 'জমা' : 'Paid Now'} (${receiptDateDmy})`,
+      sub: language === 'bn' ? 'প্রদানের তারিখ ও জমা' : 'Payment Date & Paid',
       value: `৳${fmtDigits(Math.round(receipt.totalPaid).toLocaleString(), language)}`,
       bg: '#ECFDF5',
       border: '#34D399',
       color: '#047857',
     },
     {
-      label: 'Total Paid (মোট জমা)',
-      sub: language === 'bn' ? 'সর্বমোট জমা' : 'Cumulative Paid',
+      label: 'Total Paid (মোট প্রদানকৃত)',
+      sub: language === 'bn' ? 'সর্বমোট প্রদানকৃত' : 'Cumulative Paid',
       value: `৳${fmtDigits(Math.round(cumulativePaidVal).toLocaleString(), language)}`,
       bg: '#EFF6FF',
       border: '#93C5FD',
       color: '#1D4ED8',
     },
     {
-      label: 'Remaining Due (বাকি)',
-      sub: language === 'bn' ? 'অবশিষ্ট বকেয়া' : 'Balance Due',
-      value: `৳${fmtDigits(Math.round(receipt.remainingDue).toLocaleString(), language)}`,
-      bg: receipt.remainingDue > 0 ? '#FFF1F2' : '#ECFDF5',
-      border: receipt.remainingDue > 0 ? '#FDA4AF' : '#6EE7B7',
-      color: receipt.remainingDue > 0 ? '#BE123C' : '#047857',
+      label: 'Remaining Due (অবশিষ্ট বকেয়া)',
+      sub:
+        remDueVal === 0
+          ? language === 'bn'
+            ? 'পরিশোধিত (৳০)'
+            : 'Balance Cleared (৳0)'
+          : language === 'bn'
+            ? 'অবশিষ্ট বকেয়া'
+            : 'Balance Due',
+      value:
+        remDueVal === 0
+          ? 'Paid / Clear'
+          : is2026Session
+            ? `Due 2026: ৳${fmtDigits(remDueVal.toLocaleString(), language)}`
+            : `৳${fmtDigits(remDueVal.toLocaleString(), language)}`,
+      bg: remDueVal > 0 ? '#FFF1F2' : '#ECFDF5',
+      border: remDueVal > 0 ? '#FDA4AF' : '#6EE7B7',
+      color: remDueVal > 0 ? '#BE123C' : '#047857',
     },
   ];
 
@@ -1810,37 +1840,63 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#334155';
-    ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
-    ctx.fillText(sc.label, cx + cardW / 2, cursorY + 24, cardW - 12);
+    ctx.font = '700 12px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.label, cx + cardW / 2, cursorY + 23, cardW - 12);
 
     ctx.fillStyle = sc.color;
-    ctx.font = '800 20px Inter, "Noto Sans Bengali", sans-serif';
-    ctx.fillText(sc.value, cx + cardW / 2, cursorY + 54, cardW - 12);
+    ctx.font = '800 19px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.value, cx + cardW / 2, cursorY + 53, cardW - 12);
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '600 10.5px Inter, "Noto Sans Bengali", sans-serif';
-    ctx.fillText(sc.sub, cx + cardW / 2, cursorY + 72, cardW - 12);
+    ctx.fillStyle = carried2026Due > 0 && idx === 0 ? '#B45309' : '#64748B';
+    ctx.font = carried2026Due > 0 && idx === 0 ? '700 10.5px Inter, "Noto Sans Bengali", sans-serif' : '600 10.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(sc.sub, cx + cardW / 2, cursorY + 73, cardW - 12);
   });
 
-  cursorY += cardH + 12;
+  cursorY += cardH + 10;
+
+  // Compact Payment History Log Strip
+  if (hasHistoryStrip) {
+    const histItems = paymentHistory.slice(-6).map((h) => {
+      const d = formatDateDMY(h.date, 'en');
+      const a = Math.max(0, Math.round(Number(h.amount) || 0)).toLocaleString();
+      return `${d}: ৳${a}${h.isCurrent ? ' (Now)' : ''}`;
+    });
+    const prefix =
+      paymentHistory.length > 6 ? `+${paymentHistory.length - 6} earlier | ` : '';
+    const historyLine = `${language === 'bn' ? 'জমার ইতিহাস:' : 'Payment History:'} ${prefix}${histItems.join('  •  ')}`;
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(tableX, cursorY, tableW, 34, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#334155';
+    ctx.font = '700 12px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillText(historyLine, tableX + 14, cursorY + 21, tableW - 28);
+    cursorY += 42;
+  }
 
   // Live Accrued Monthly Balance Status Strip (Due / Paid Clear / Advance)
   if (receipt.balanceStatus) {
+    const dueLabelStr = is2026Session
+      ? `Due 2026: ৳${fmtDigits(remDueVal.toLocaleString(), language)}`
+      : `Due: ৳${fmtDigits(remDueVal.toLocaleString(), language)}`;
     const statusText =
       receipt.balanceStatus === 'due'
-        ? `${language === 'bn' ? 'ডিসেম্বর পর্যন্ত হিসাব স্থিতি:' : 'Balance Status (Up to Dec):'} Due: ৳${fmtDigits(
-            Math.round(receipt.accruedDueAmount || 0).toLocaleString(),
-            language
-          )}${
+        ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${dueLabelStr}${
             receipt.accruedPayable !== undefined
-              ? ` (${language === 'bn' ? 'ডিসেম্বর পর্যন্ত প্রদেয়' : 'Payable to Dec'}: ৳${fmtDigits(
+              ? ` (${language === 'bn' ? 'মোট প্রদেয়' : 'Total Payable'}: ৳${fmtDigits(
                   Math.round(receipt.accruedPayable).toLocaleString(),
                   language
                 )})`
               : ''
           }`
         : receipt.balanceStatus === 'advance'
-          ? `${language === 'bn' ? 'ডিসেম্বর পর্যন্ত হিসাব স্থিতি:' : 'Balance Status (Up to Dec):'} Advance: ৳${fmtDigits(
+          ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} Advance: ৳${fmtDigits(
               Math.round(receipt.advanceAmount || 0).toLocaleString(),
               language
             )}`
@@ -1848,7 +1904,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
             ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${language === 'bn' ? 'কোনো বকেয়া যুক্ত নেই (No Due Added)' : 'No Due Added'}`
             : receipt.balanceStatus === 'not_set'
               ? `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} ${language === 'bn' ? 'ফি যুক্ত করা হয়নি (Fee Not Added)' : 'Fee Not Added / Pending Setup'}`
-              : `${language === 'bn' ? 'ডিসেম্বর পর্যন্ত হিসাব স্থিতি:' : 'Balance Status (Up to Dec):'} Paid (Clear)`;
+              : `${language === 'bn' ? 'হিসাব স্থিতি:' : 'Balance Status:'} Paid / Clear`;
 
     const stripBg =
       receipt.balanceStatus === 'due'

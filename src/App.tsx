@@ -395,8 +395,9 @@ const PortalShell: React.FC = () => {
     }
   };
 
+  const isAuthenticated = Boolean(authUser?.uid);
   useEffect(() => {
-    if (!authUser) {
+    if (!isAuthenticated) {
       setActiveTab('home');
       setActiveSubPage(null);
       setSearchOpen(false);
@@ -404,7 +405,7 @@ const PortalShell: React.FC = () => {
     } else {
       setPendingSiblingChoices(null);
     }
-  }, [authUser]);
+  }, [isAuthenticated]);
 
   const handleSmartPhoneChange = (rawVal: string) => {
     const parsed = parseSmartPhoneInput(rawVal, phoneCode);
@@ -642,7 +643,7 @@ const PortalShell: React.FC = () => {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (tab === 'home') {
-      void refreshAppData();
+      void refreshAppData({ silentToast: true });
     }
   };
 

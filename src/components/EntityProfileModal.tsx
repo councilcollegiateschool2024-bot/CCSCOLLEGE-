@@ -842,16 +842,21 @@ export const EntityProfileModal: React.FC = () => {
                             }`}
                           >
                             {sal.dueAmount > 0
-                              ? `${tx(language, 'Payable Due', 'পরিশোধযোগ্য')}: ৳${fmtDigits(
-                                  Math.round(sal.dueAmount).toLocaleString('en-US'),
-                                  language
-                                )}`
+                              ? sal.educationYear === '2026'
+                                ? `Due 2026: ৳${fmtDigits(
+                                    Math.round(sal.dueAmount).toLocaleString('en-US'),
+                                    language
+                                  )}`
+                                : `${tx(language, 'Payable Due', 'পরিশোধযোগ্য')}: ৳${fmtDigits(
+                                    Math.round(sal.dueAmount).toLocaleString('en-US'),
+                                    language
+                                  )}`
                               : sal.advanceAmount > 0
                                 ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(
                                     Math.round(sal.advanceAmount).toLocaleString('en-US'),
                                     language
                                   )}`
-                                : tx(language, 'Settled (Clear)', 'নিষ্পন্ন (ক্লিয়ার)')}
+                                : tx(language, 'Paid / Clear', 'নিষ্পন্ন (ক্লিয়ার)')}
                           </p>
                         </div>
                       </div>
@@ -871,15 +876,22 @@ export const EntityProfileModal: React.FC = () => {
                       </div>
                       <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
                         <p className="text-[11px] text-amber-800">
-                          {tx(language, 'Added / Previous Due', 'যোগকৃত / পূর্বের বকেয়া')}
+                          {sal.carriedForward2026Due > 0
+                            ? tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')
+                            : tx(language, 'Added / Previous Due', 'যোগকৃত / পূর্বের বকেয়া')}
                         </p>
                         <p className="text-sm font-extrabold font-mono-num text-amber-800 mt-0.5">
-                          ৳{fmtDigits(sal.manualDueTotal.toLocaleString('en-US'), language)}
+                          {sal.carriedForward2026Due > 0
+                            ? `Due 2026: ৳${fmtDigits(
+                                Math.round(sal.carriedForward2026Due).toLocaleString('en-US'),
+                                language
+                              )}`
+                            : `৳${fmtDigits(sal.manualDueTotal.toLocaleString('en-US'), language)}`}
                         </p>
                       </div>
                       <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
                         <p className="text-[11px] text-emerald-800">
-                          {tx(language, 'Total Paid', 'মোট পরিশোধিত')}
+                          {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
                         </p>
                         <p className="text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
                           ৳{fmtDigits(sal.totalPaid.toLocaleString('en-US'), language)}
@@ -897,7 +909,9 @@ export const EntityProfileModal: React.FC = () => {
                         }`}
                       >
                         <p className="text-[11px] text-slate-700 font-semibold">
-                          {tx(language, 'Current Status', 'বর্তমান অবস্থা')}
+                          {sal.status === 'due' && sal.educationYear === '2026'
+                            ? tx(language, 'Due 2026', 'বকেয়া ২০২৬ (Due 2026)')
+                            : tx(language, 'Net Remaining Due', 'মোট বকেয়া')}
                         </p>
                         <p
                           className={`text-sm font-extrabold font-mono-num mt-0.5 ${
@@ -911,11 +925,13 @@ export const EntityProfileModal: React.FC = () => {
                           }`}
                         >
                           {sal.status === 'due'
-                            ? `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(sal.dueAmount.toLocaleString('en-US'), language)}`
+                            ? sal.educationYear === '2026'
+                              ? `Due 2026: ৳${fmtDigits(sal.dueAmount.toLocaleString('en-US'), language)}`
+                              : `${tx(language, 'Due', 'বাকি')}: ৳${fmtDigits(sal.dueAmount.toLocaleString('en-US'), language)}`
                             : sal.status === 'advance'
                               ? `${tx(language, 'Advance', 'অগ্রিম')}: ৳${fmtDigits(sal.advanceAmount.toLocaleString('en-US'), language)}`
                               : sal.status === 'paid'
-                                ? tx(language, 'Paid (Clear)', 'পরিশোধিত (ক্লিয়ার)')
+                                ? tx(language, 'Paid / Clear', 'পরিশোধিত (ক্লিয়ার)')
                                 : sal.status === 'no_due_added'
                                   ? tx(language, 'No Due Added', 'কোনো বকেয়া নেই')
                                   : tx(language, 'Not Set', 'নির্ধারিত নয়')}
