@@ -1221,7 +1221,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
   if (loading) {
     return (
-      <div className="min-h-screen w-full bg-white flex flex-col items-center justify-center p-6 gap-3">
+      <div className="min-h-dvh overflow-x-hidden overflow-y-auto w-full bg-white flex flex-col items-center justify-center p-6 gap-3">
         <Loader2 className="w-9 h-9 animate-spin text-[#1877F2]" />
         <p className="text-sm font-bold text-[#050505]">Preparing Official A4 Document...</p>
         <p className="text-xs text-[#65676B]">Council Collegiate School and College</p>
@@ -1231,7 +1231,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
   if (error || !docState) {
     return (
-      <div className="min-h-screen w-full bg-[#F0F2F5] flex items-center justify-center p-4">
+      <div className="min-h-dvh overflow-x-hidden overflow-y-auto w-full bg-[#F0F2F5] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-md p-6 text-center space-y-3 border border-slate-200">
           <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
@@ -1251,7 +1251,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   const logoFallback = resolveSchoolLogoUrl('') || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
 
   return (
-    <div id="pdf-print-preview-root" className="min-h-screen w-full bg-white flex flex-col">
+    <div id="pdf-print-preview-root" className="min-h-dvh overflow-x-hidden overflow-y-auto w-full bg-white flex flex-col pb-24">
       {/* Prominent Floating Action Bar (Automatically hidden during window.print() via .no-print) */}
       <header className="no-print sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-6 py-3 shadow-sm">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 flex-wrap">

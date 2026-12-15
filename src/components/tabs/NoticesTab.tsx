@@ -109,7 +109,7 @@ export const NoticesTab: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-28">
       {/* Notice Composer */}
       {canPost && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4">

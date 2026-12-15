@@ -616,7 +616,7 @@ export const ExamRoutinePage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5 pb-8">
+    <div className="space-y-5 pb-28">
       {/* 1. Official Examination Schedule Setup (6 Dates + Two-Stage Approval) */}
       <div className="no-print">
         <ExamScheduleManager />

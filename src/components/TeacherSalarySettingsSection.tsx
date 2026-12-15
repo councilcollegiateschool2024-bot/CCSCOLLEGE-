@@ -300,7 +300,7 @@ export const TeacherSalarySettingsSection: React.FC = () => {
           </span>
         </div>
       ) : (
-        <div className="space-y-2 max-h-[520px] overflow-y-auto pr-0.5">
+        <div className="space-y-2 sm:max-h-[520px] sm:overflow-y-auto touch-pan-y overscroll-y-auto pr-0.5">
           {filteredTeachers.map((member) => {
             const draft = drafts[member.id] || {
               rate:

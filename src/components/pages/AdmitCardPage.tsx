@@ -275,7 +275,7 @@ export const AdmitCardPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* Controls (Hidden on Print) */}
       <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">

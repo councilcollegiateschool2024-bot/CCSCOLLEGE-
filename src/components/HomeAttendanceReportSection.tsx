@@ -1803,7 +1803,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
                 )}
               </p>
             ) : (
-              <div className="max-h-60 overflow-y-auto divide-y divide-[#E4E6EB]">
+              <div className="max-h-72 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-auto divide-y divide-[#E4E6EB]">
                 {matchingClassStudents.map((stu) => {
                   const displayName = isBn && stu.fullNameBn ? stu.fullNameBn : stu.fullName;
                   return (
@@ -1837,7 +1837,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
       {/* 3. TODAY'S DAILY ABSENCE LIST (HIDDEN COMPLETELY WHEN AN INDIVIDUAL REPORT IS OPEN) */}
       {!selectedPerson && (
-        <section className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+        <section className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-x-hidden overflow-y-visible">
           <div className="p-4 sm:p-5 border-b border-[#E4E6EB] space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>

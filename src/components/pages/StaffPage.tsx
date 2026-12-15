@@ -518,7 +518,7 @@ export const StaffPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* Search + Role Filter + Add Button */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row gap-2.5">

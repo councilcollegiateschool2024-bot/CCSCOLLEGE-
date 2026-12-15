@@ -857,7 +857,7 @@ export const AdmissionPage: React.FC = () => {
     }`;
 
   return (
-    <div className="space-y-4 pb-8" ref={confirmationTopRef}>
+    <div className="space-y-4 pb-28" ref={confirmationTopRef}>
       {/* ================================================================== */}
       {/* POST-SUBMISSION CONFIRMATION & FILLED A4 ADMISSION FORM SCREEN     */}
       {/* ================================================================== */}
@@ -2262,7 +2262,11 @@ export const AdmissionPage: React.FC = () => {
       {/* ADMIN / HEADTEACHER REVIEW & FIX RED-MARKED ERRORS MODAL           */}
       {/* ================================================================== */}
       {reviewTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+          role="dialog"
+          aria-modal="true"
+        >
           <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[100dvh] sm:max-h-[92dvh] flex flex-col my-auto">
             <div className="px-5 py-4 border-b border-[#E4E6EB] flex items-center justify-between gap-3 shrink-0">
               <div>

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
@@ -8,6 +8,7 @@ import {
   isAndroidWebView,
   isCapacitorNative,
 } from '../lib/universalDownload';
+import { restoreBodyScroll } from '../lib/scrollRecovery';
 
 interface UniversalDocumentPreviewModalProps {
   open: boolean;
@@ -44,6 +45,15 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [saveImageHint, setSaveImageHint] = useState(false);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      restoreBodyScroll();
+    }
+    return () => {
+      restoreBodyScroll();
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -133,7 +143,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-black/75 flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="no-print fixed inset-0 z-50 bg-black/75 flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -201,7 +211,7 @@ export const UniversalDocumentPreviewModal: React.FC<UniversalDocumentPreviewMod
         </div>
 
         {/* Rendered Document Stage — Real HTML <img> so Android users can long-press & tap "Download image" */}
-        <div className="flex-1 min-h-0 overflow-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain bg-slate-100 p-4 sm:p-6 pb-12 flex flex-col items-center justify-start gap-3 min-h-[340px] rounded-b-2xl">
+        <div className="flex-1 min-h-0 overflow-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain bg-slate-100 p-4 sm:p-6 pb-[110px] flex flex-col items-center justify-start gap-3 min-h-[340px] rounded-b-2xl">
           {loading ? (
             <div className="flex flex-col items-center justify-center flex-1 gap-2.5 text-slate-600 py-12">
               <Loader2 className="w-8 h-8 animate-spin text-[#0B3B8C]" />

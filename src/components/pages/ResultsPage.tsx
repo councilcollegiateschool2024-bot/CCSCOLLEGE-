@@ -1886,7 +1886,7 @@ export const ResultsPage: React.FC = () => {
   const printableMeta = getOfficialPrintableMeta(settings);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* Sub-navigation */}
       <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex gap-1.5 flex-wrap">
         {canEnterMarks && (
@@ -3018,7 +3018,7 @@ export const ResultsPage: React.FC = () => {
 
       {/* Tabulation Sheet — Supports Tabulation-1 (Roll Order) & Tabulation-2 (Merit Order) */}
       {mode === 'tabulation' && (
-        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-x-hidden overflow-y-visible">
           <div className="no-print px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between flex-wrap gap-3">
             <div>
               <h3 className="text-sm font-bold text-[#050505] flex items-center gap-2 flex-wrap">
@@ -3541,7 +3541,7 @@ export const ResultsPage: React.FC = () => {
           </div>
 
           {/* Student File List (Search Results — clickable document cards + All-Class Bulk Download) */}
-          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-x-hidden overflow-y-visible">
             <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-[#DC2626] shrink-0" />

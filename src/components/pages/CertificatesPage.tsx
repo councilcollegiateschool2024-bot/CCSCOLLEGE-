@@ -644,7 +644,7 @@ export const CertificatesPage: React.FC = () => {
   const hasBanglaRemarksWarning = /[\u0980-\u09FF]/.test(remarks);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* Unpaid Due Lock Banner for Left School Students */}
       {(displayCertDueBlock.blocked || selectedStudentDueBlock.blocked) && (
         <div className="no-print rounded-2xl bg-rose-50 border-2 border-rose-300 p-4 flex items-start gap-3">

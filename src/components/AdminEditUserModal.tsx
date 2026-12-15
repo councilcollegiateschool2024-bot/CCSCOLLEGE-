@@ -737,17 +737,17 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className="bg-[#F0F2F5] rounded-2xl w-full max-w-2xl max-h-[96dvh] flex flex-col shadow-2xl my-auto overflow-hidden"
+        className="bg-[#F0F2F5] rounded-2xl w-full max-w-2xl max-h-[92dvh] flex flex-col shadow-2xl my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+        <div className="bg-white border-b border-[#E4E6EB] rounded-t-2xl px-4 py-3 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-8 h-8 rounded-xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center shrink-0">
               <ShieldCheck className="w-4 h-4" />
@@ -776,7 +776,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         {/* Scrollable Edit Form */}
         <form
           onSubmit={handleSubmit}
-          className="flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain p-3.5 sm:p-5 space-y-3.5"
+          className="flex-1 min-h-0 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain p-3.5 sm:p-5 pb-[110px] space-y-3.5 rounded-b-2xl"
         >
           {/* Profile Photo Picker (Web + Capacitor Android WebView Safe) */}
           <div className="bg-white rounded-xl border border-[#E4E6EB] p-3.5 space-y-2.5">

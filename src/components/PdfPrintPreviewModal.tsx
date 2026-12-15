@@ -8,6 +8,7 @@ import {
   subscribePdfPrintPreview,
   type PdfPrintPreviewPayload,
 } from '../lib/universalDownload';
+import { restoreBodyScroll } from '../lib/scrollRecovery';
 
 /**
  * Global Full-Screen "Open or Save PDF" Modal (MarkSheet, Certificate, Admission Form, Routine, etc.).
@@ -36,6 +37,7 @@ export const PdfPrintPreviewModal: React.FC = () => {
   useEffect(() => {
     if (!payload) {
       document.body.classList.remove('pdf-print-preview-active', 'pdf-print-landscape');
+      restoreBodyScroll();
       return;
     }
     document.body.classList.add('pdf-print-preview-active');
@@ -52,6 +54,7 @@ export const PdfPrintPreviewModal: React.FC = () => {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       document.body.classList.remove('pdf-print-preview-active', 'pdf-print-landscape');
+      restoreBodyScroll();
     };
   }, [payload]);
 
@@ -97,7 +100,7 @@ export const PdfPrintPreviewModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label={payload.title || 'Open or Save Document PDF'}
-      className="fixed inset-0 z-[1200] bg-slate-900/95 flex flex-col overflow-hidden"
+      className="fixed inset-0 z-[1200] bg-slate-900/95 flex flex-col overflow-x-hidden overflow-y-auto touch-pan-y"
     >
       {/* Top Action Bar: Primary "Open in Browser to Save PDF" + Secondary "Save Image" + Close */}
       <div className="no-print shrink-0 bg-white border-b border-slate-200 px-3 sm:px-5 py-3 flex items-center justify-between gap-2.5 flex-wrap shadow-sm">
@@ -160,7 +163,7 @@ export const PdfPrintPreviewModal: React.FC = () => {
       </div>
 
       {/* Scrollable A4 Document Stage — Real HTML <img> elements for native Android long-press "Download image" */}
-      <div className="pdf-print-scroll-stage flex-1 overflow-auto [-webkit-overflow-scrolling:touch] p-3 sm:p-6 flex flex-col items-center gap-4 bg-slate-800/85">
+      <div className="pdf-print-scroll-stage flex-1 min-h-0 overflow-y-auto overflow-x-auto touch-pan-y [-webkit-overflow-scrolling:touch] p-3 sm:p-6 pb-[110px] flex flex-col items-center gap-4 bg-slate-800/85">
         <div
           className={`no-print w-full max-w-[794px] rounded-xl border px-3.5 py-2.5 text-xs font-semibold text-center transition-colors ${
             saveImageHint

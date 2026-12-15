@@ -117,7 +117,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
     const studentView = mode === 'holidays' ? 'holidays' : 'report';
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pb-28">
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -286,7 +286,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-28">
       {/* 3-Option Attendance Switcher: 1. QR Scanner | 2. Report & Calendar | 3. Gov. Holidays */}
       <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 grid grid-cols-3 gap-1.5">
         <button

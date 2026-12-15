@@ -47,6 +47,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { PdfPrintPreviewModal } from './components/PdfPrintPreviewModal';
+import { restoreBodyScroll } from './lib/scrollRecovery';
 import { AdmissionPage } from './components/pages/AdmissionPage';
 import { AdmitCardPage } from './components/pages/AdmitCardPage';
 import { CertificatesPage } from './components/pages/CertificatesPage';
@@ -247,6 +248,36 @@ const PortalShell: React.FC = () => {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [forgotResendTimer]);
+
+  // Immediately restore document.body vertical scrolling whenever any modal, popup, or drawer closes or route/view changes
+  useEffect(() => {
+    restoreBodyScroll();
+    let hadDialog = Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+    const observer = new MutationObserver(() => {
+      const hasDialog = Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+      if (hadDialog && !hasDialog) {
+        restoreBodyScroll();
+      } else if (
+        !hasDialog &&
+        (document.body.style.overflow === 'hidden' ||
+          document.body.style.overflowY === 'hidden' ||
+          document.documentElement.style.overflowY === 'hidden')
+      ) {
+        restoreBodyScroll();
+      }
+      hadDialog = hasDialog;
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class'],
+    });
+    return () => {
+      observer.disconnect();
+      restoreBodyScroll();
+    };
+  }, [activeTab, activeSubPage, menuSettingsOpen, searchOpen]);
 
   const openForgotPasswordFlow = () => {
     setAuthMode('forgot');
@@ -672,7 +703,7 @@ const PortalShell: React.FC = () => {
   // Loading state
   if (authLoading) {
     return (
-      <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col items-center justify-center p-6 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
+      <div className="min-h-screen w-full bg-[#F0F2F5] overflow-x-clip flex flex-col items-center justify-center p-6 pb-28 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
         <div className="w-20 h-20 rounded-full bg-white p-1.5 shadow-md border-2 border-[#D4A017] overflow-hidden flex items-center justify-center">
           {schoolLogoUrl && !logoLoadFailed ? (
             <img
@@ -704,7 +735,7 @@ const PortalShell: React.FC = () => {
   // Signed-out Mobile Number & Password Login / Register Screen
   if (!authUser) {
     return (
-      <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col items-center justify-start sm:justify-center px-4 pb-[120px] pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
+      <div className="min-h-screen w-full bg-[#F0F2F5] overflow-x-clip flex flex-col items-center justify-start sm:justify-center px-4 pb-28 pt-[max(env(safe-area-inset-top),1.5rem)] gap-4">
         <div className="w-full max-w-md bg-white rounded-2xl shadow-sm p-5 sm:p-7 space-y-5">
           {/* Top-right Strict Language Switcher (EN / বাংলা) */}
           <div className="flex justify-end -mb-2">
@@ -1822,9 +1853,9 @@ const PortalShell: React.FC = () => {
   const isFullPageSettings = !activeSubPage && activeTab === 'menu' && menuSettingsOpen;
 
   return (
-    <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col">
+    <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col overflow-x-clip">
       {isFullPageSettings ? null : activeSubPage ? (
-        <header className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)] px-3 sm:px-5">
+        <header className="no-print sticky top-0 z-40 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)] px-3 sm:px-5">
           <div className="max-w-7xl w-full mx-auto h-14 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
@@ -1959,7 +1990,7 @@ const PortalShell: React.FC = () => {
           </div>
         </header>
       ) : (
-        <div className="no-print sticky top-0 z-30 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
+        <div className="no-print sticky top-0 z-40 w-full max-w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
           <div className="max-w-7xl mx-auto px-3 sm:px-5 min-h-[58px] py-1.5 flex items-center justify-between gap-2 sm:gap-4">
             {/* Left: School Logo + School Name + ESTD-2024 & School Codes */}
             <div className="flex items-center gap-2 min-w-0 flex-1 lg:flex-initial">
@@ -2277,8 +2308,8 @@ const PortalShell: React.FC = () => {
       <main
         className={
           isFullPageSettings
-            ? 'flex-1 w-full min-w-0'
-            : 'flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-[120px]'
+            ? 'flex-1 w-full min-w-0 pb-28'
+            : 'flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 pt-4 pb-28'
         }
       >
         <div

@@ -721,7 +721,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         effectiveRole === 'headteacher'));
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-28">
       {canReviewActions && (pendingAdminApprovals.length > 0 || processedAdminApprovals.length > 0) && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden border border-[#E4E6EB]">
           <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2">

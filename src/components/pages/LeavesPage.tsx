@@ -86,7 +86,7 @@ export const LeavesPage: React.FC = () => {
   }, [leaves, reportMonth, reportScope, reportYear]);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
       {/* Mode Switch */}
       <div className="no-print bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex gap-1.5">
         <button

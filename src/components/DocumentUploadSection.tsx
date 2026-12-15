@@ -236,7 +236,7 @@ export const DocumentPreviewModal: React.FC<{
             </button>
           </div>
         </div>
-        <div className="flex-1 min-h-0 overflow-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain bg-slate-100 p-4 pb-12 flex flex-col items-center justify-center min-h-[320px] gap-3 rounded-b-2xl">
+        <div className="flex-1 min-h-0 overflow-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain bg-slate-100 p-4 pb-[110px] flex flex-col items-center justify-center min-h-[320px] gap-3 rounded-b-2xl">
           {isPdf ? (
             <>
               <iframe

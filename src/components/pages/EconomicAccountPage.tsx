@@ -3135,7 +3135,7 @@ export const EconomicAccountPage: React.FC = () => {
           )}
 
           {/* B. Class-Wise Due Summary Card (Right Below Collection Cards) */}
-          <section className="bg-white rounded-2xl border border-[#DCE3EE] shadow-xs overflow-hidden">
+          <section className="bg-white rounded-2xl border border-[#DCE3EE] shadow-xs overflow-x-hidden overflow-y-visible">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
@@ -7585,13 +7585,13 @@ export const EconomicAccountPage: React.FC = () => {
          ===================================================================== */}
       {activeReceipt && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/70 flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden my-auto">
+          <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl my-auto">
             {/* Modal Top Action Bar (hidden during print) */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#0B3B8C] text-white">
+            <div className="no-print shrink-0 rounded-t-2xl flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#0B3B8C] text-white">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-amber-300" />
                 <h3 className="text-sm sm:text-base font-extrabold">
@@ -7652,7 +7652,7 @@ export const EconomicAccountPage: React.FC = () => {
             </div>
 
             {/* Printable Dual-Copy Money Receipt Sheet (OFFICE COPY + Cut Line + STUDENT / GUARDIAN COPY) */}
-            <div className="p-4 sm:p-5 bg-white space-y-4 max-h-[76vh] overflow-y-auto">
+            <div className="flex-1 min-h-0 p-4 sm:p-5 pb-[110px] bg-white space-y-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] rounded-b-2xl">
               {(
                 [
                   { label: 'OFFICE COPY', badgeCls: 'bg-[#0B3B8C]' },
@@ -8041,12 +8041,12 @@ export const EconomicAccountPage: React.FC = () => {
       {/* Edit Money Receipt Modal */}
       {editingReceipt && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden my-auto">
-            <div className="flex items-center justify-between px-5 py-4 bg-[#0B3B8C] text-white">
+          <div className="w-full max-w-md max-h-[92dvh] flex flex-col bg-white rounded-2xl shadow-2xl my-auto">
+            <div className="shrink-0 rounded-t-2xl flex items-center justify-between px-5 py-4 bg-[#0B3B8C] text-white">
               <div>
                 <h3 className="text-base font-extrabold">
                   {tx(language, 'Edit Money Receipt', 'মানি রসিদ এডিট করুন')}
@@ -8066,7 +8066,7 @@ export const EconomicAccountPage: React.FC = () => {
             </div>
 
             {!isStrictAdmin && (
-              <div className="mx-5 mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-900">
+              <div className="shrink-0 mx-5 mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-900">
                 <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <p>
                   {tx(
@@ -8078,7 +8078,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleSubmitEditReceiptForm} className="p-5 space-y-3.5">
+            <form onSubmit={handleSubmitEditReceiptForm} className="flex-1 min-h-0 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] p-5 pb-[110px] space-y-3.5 rounded-b-2xl">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {tx(language, 'Fee Category', 'ফির ধরন')}

@@ -353,7 +353,7 @@ export const MenuTab: React.FC<MenuTabProps> = ({
   ].filter((item) => item.visible);
 
   return (
-    <div className="space-y-4 pb-[120px] w-full max-w-full">
+    <div className="space-y-4 pb-28 w-full max-w-full">
       {/* Quick One-Tap Sibling / Linked Account Switcher (Siblings or Teacher + Children Sharing One Mobile) */}
       {siblingAccounts.length > 1 && (
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-3.5 space-y-2.5 border border-blue-100">

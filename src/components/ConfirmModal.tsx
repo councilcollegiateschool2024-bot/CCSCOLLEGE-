@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { tx } from '../lib/i18n';
+import { restoreBodyScroll } from '../lib/scrollRecovery';
 
 interface ConfirmModalProps {
   open: boolean;
@@ -27,6 +28,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
 }) => {
   const { language } = useSchool();
+  useEffect(() => {
+    if (!open) {
+      restoreBodyScroll();
+    }
+    return () => {
+      restoreBodyScroll();
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const resolvedConfirm = confirmLabel || tx(language, 'Confirm', 'নিশ্চিত করুন');
@@ -34,7 +44,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"

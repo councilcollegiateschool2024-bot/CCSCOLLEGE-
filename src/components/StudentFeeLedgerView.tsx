@@ -1042,7 +1042,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 </div>
               )
             ) : (
-              <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-0.5">
+              <div className="space-y-1.5 sm:max-h-[280px] sm:overflow-y-auto touch-pan-y overscroll-y-auto pr-0.5">
                 {summary.previousDueItems.map((item) => (
                   <div
                     key={item.id}

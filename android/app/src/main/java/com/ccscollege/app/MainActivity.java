@@ -414,6 +414,11 @@ public class MainActivity extends BridgeActivity {
                 ? WebSettings.LOAD_NO_CACHE
                 : WebSettings.LOAD_CACHE_ELSE_NETWORK
         );
+        webView.setVerticalScrollBarEnabled(true);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setScrollContainer(true);
+        webView.setNestedScrollingEnabled(true);
+        webView.setOverScrollMode(WebView.OVER_SCROLL_IF_CONTENT_SCROLLS);
     }
 
     private String getLocalBundleUrl() {

@@ -957,7 +957,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
   if (isStandalone) {
     return (
-      <div className="min-h-screen w-full bg-[#F1F5F9] overflow-y-auto [-webkit-overflow-scrolling:touch] py-4 px-2 sm:px-4 pb-[96px]">
+      <div className="min-h-screen w-full bg-[#F1F5F9] overflow-x-clip py-4 px-2 sm:px-4 pb-28">
         {content}
       </div>
     );
@@ -965,7 +965,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-[#0F172A]/90 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain flex items-start justify-center p-2 sm:p-5 pb-[120px]"
+      className="fixed inset-0 z-[100] bg-[#0F172A]/90 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain flex items-start justify-center p-2 sm:p-5 pb-[120px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

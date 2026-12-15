@@ -603,7 +603,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4 pb-28">
           {/* Headteacher Only: Pending Class Teacher Student Profile Edit Approvals */}
           {effectiveRole === 'headteacher' && pendingStudentEditRequests.length > 0 && (
             <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border-2 border-amber-300 overflow-hidden">

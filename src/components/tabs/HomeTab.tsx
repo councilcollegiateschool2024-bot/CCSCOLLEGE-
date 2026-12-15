@@ -74,7 +74,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     if (typeof window === 'undefined' || typeof document === 'undefined') return false;
     const winY = window.scrollY || window.pageYOffset || 0;
     const docY = Math.max(document.documentElement.scrollTop || 0, document.body.scrollTop || 0);
-    if (winY !== 0 || docY !== 0) return false;
+    if (winY > 0 || docY > 0) return false;
     let node: HTMLElement | null = containerRef.current;
     while (node) {
       if (node.scrollTop > 0) return false;
@@ -484,7 +484,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        className="w-full max-w-full"
+        className="w-full max-w-full pb-28"
       >
         {renderPullRefreshIndicator()}
         <div className="space-y-4">
@@ -652,7 +652,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
-      className="w-full max-w-full"
+      className="w-full max-w-full pb-28"
     >
       {renderPullRefreshIndicator()}
       <div className="space-y-4">

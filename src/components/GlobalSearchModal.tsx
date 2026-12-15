@@ -301,7 +301,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label={tx(language, 'Global School Search', 'বিদ্যালয় অনুসন্ধান')}

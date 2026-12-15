@@ -198,7 +198,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   // INTERACTIVE EDIT MODE FOR ALL USER ROLES (Admin, Headteacher, Teacher, Staff, Accountant, Student)
   if (isEditing) {
     return (
-      <div className="pb-6 w-full max-w-full">
+      <div className="pb-28 w-full max-w-full">
         <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden">
           <div className="px-5 py-4 flex items-center justify-between gap-3 bg-white">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -303,7 +303,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     );
 
     return (
-      <div className="pb-6 w-full max-w-full space-y-3">
+      <div className="pb-28 w-full max-w-full space-y-3">
         {justSavedBanner && (
           <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-emerald-800">
             <span className="inline-flex items-center gap-2">
@@ -764,7 +764,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
   ];
 
   return (
-    <div className="pb-6 w-full max-w-full space-y-3">
+    <div className="pb-28 w-full max-w-full space-y-3">
       {justSavedBanner && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-emerald-800">
           <span className="inline-flex items-center gap-2">

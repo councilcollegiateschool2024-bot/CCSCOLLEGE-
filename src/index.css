@@ -14,39 +14,62 @@
     --fb-red: #E41E3F;
   }
 
-  html {
-    width: 100%;
-    min-height: 100vh;
-    height: auto;
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-
   body {
     font-family: 'DM Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--fb-bg);
     color: var(--fb-text);
-    width: 100%;
-    min-height: 100vh;
-    height: auto;
     margin: 0;
     padding: 0;
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  #root {
-    width: 100%;
-    min-height: 100vh;
-    height: auto;
-    overflow: visible;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', sans-serif;
   }
+}
+
+html {
+  width: 100%;
+  height: auto;
+  min-height: 100%;
+  overflow-x: clip;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body {
+  width: 100%;
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
+  overflow-y: visible;
+  -webkit-overflow-scrolling: touch;
+}
+
+#root {
+  width: 100%;
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: visible;
+}
+
+/* Ensure nested horizontally scrollable tables and modals scroll smoothly on mobile without trapping vertical page scroll */
+.overflow-y-auto,
+.overflow-auto {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior-y: auto;
+}
+
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
+
+@layer base {
 
   .font-mono-num {
     font-family: 'JetBrains Mono', monospace;
