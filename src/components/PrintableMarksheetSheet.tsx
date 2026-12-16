@@ -203,7 +203,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
           data-keep-overflow-hidden="true"
           className="relative overflow-hidden border border-[#C59B27] px-4 py-3.5 bg-[#FFFFFF]"
         >
-          {/* Subtle Centered Institutional Logo Watermark */}
+          {/* Centered Official Institutional Logo Watermark */}
           <img
             src={resolvedLogoSrc}
             alt=""
@@ -215,19 +215,19 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
             onError={() => setLogoBroken(true)}
             style={{
               position: 'absolute',
-              top: '52%',
+              top: '54%',
               left: '50%',
               transform: 'translate(-50%, -50%)',
-              width: '295px',
-              height: '295px',
+              width: '280px',
+              height: '280px',
               objectFit: 'contain',
-              opacity: 0.08,
+              opacity: 0.12,
               pointerEvents: 'none',
               zIndex: 0,
             }}
           />
 
-          <div className="relative z-10 space-y-2.5">
+          <div className="relative z-10 space-y-2.5" style={{ position: 'relative', zIndex: 10 }}>
           {/* 1. Official Top Header */}
           <header className="pb-2.5 border-b-2 border-[#1B365D]">
             {/* Top Code Strip */}
@@ -457,8 +457,11 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
           </section>
 
           {/* 3. Formal 6-Column Subject-Wise Marks Table (All Active Class Subjects | NO Written/Oral/Practical Split) */}
-          <section className="w-full">
-            <table className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]">
+          <section className="w-full" style={{ position: 'relative', zIndex: 10 }}>
+            <table
+              className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]"
+              style={{ backgroundColor: 'transparent' }}
+            >
               <thead>
                 <tr className="bg-[#1B365D] text-[#FFFFFF] font-extrabold">
                   <th
@@ -559,18 +562,17 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody style={{ backgroundColor: 'transparent' }}>
                 {resolvedSubjectRows.map((sub, i) => (
                   <tr
                     key={`${sub.subjectCode}-${sub.subject}-${i}`}
-                    style={{
-                      backgroundColor: i % 2 === 0 ? 'transparent' : 'rgba(248, 250, 252, 0.72)',
-                    }}
+                    style={{ backgroundColor: 'transparent' }}
                   >
                     <td
                       className={`border border-[#94A3B8] px-2 ${
                         compactRow ? 'py-1' : 'py-1.5'
                       } text-center font-mono-num font-semibold text-[#334155]`}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       {i + 1}
                     </td>
@@ -578,7 +580,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                       className={`marksheet-subject-cell border border-[#94A3B8] px-3 ${
                         compactRow ? 'py-1' : 'py-1.5'
                       } text-left font-bold text-[#0F172A]`}
-                      style={{ textAlign: 'left' }}
+                      style={{ textAlign: 'left', backgroundColor: 'transparent' }}
                     >
                       {sub.subject}
                     </td>
@@ -586,6 +588,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                       className={`border border-[#94A3B8] px-2 ${
                         compactRow ? 'py-1' : 'py-1.5'
                       } text-center font-mono-num text-[#334155]`}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       {sub.fullMarks}
                     </td>
@@ -595,6 +598,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                       } text-center font-mono-num font-extrabold ${
                         sub.isAttempted ? 'text-[#0F172A]' : 'text-[#94A3B8]'
                       }`}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       {sub.isAttempted && sub.obtainedMarks !== null ? sub.obtainedMarks : '—'}
                     </td>
@@ -608,6 +612,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                             ? 'text-[#DC2626]'
                             : 'text-[#047857]'
                       }`}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       {sub.isAttempted ? sub.grade : '—'}
                     </td>
@@ -617,6 +622,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                       } text-center font-mono-num font-bold ${
                         sub.isAttempted ? 'text-[#1B365D]' : 'text-[#94A3B8]'
                       }`}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       {sub.isAttempted && sub.gpa !== null ? sub.gpa.toFixed(2) : '—'}
                     </td>
@@ -624,7 +630,10 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                 ))}
               </tbody>
               <tfoot>
-                <tr className="bg-[#EFF6FF] font-extrabold text-[#0F172A]">
+                <tr
+                  className="font-extrabold text-[#0F172A]"
+                  style={{ backgroundColor: 'rgba(239, 246, 255, 0.55)' }}
+                >
                   <td
                     colSpan={2}
                     className="marksheet-subject-cell border border-[#334155] px-3 py-1.5 text-left text-[#1B365D]"

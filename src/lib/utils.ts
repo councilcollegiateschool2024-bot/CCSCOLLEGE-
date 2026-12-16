@@ -121,9 +121,9 @@ export function optimizeLogoImageFile(file: File): Promise<string> {
 }
 
 export const PROFILE_PHOTO_TARGET_PX = 300;
-export const PROFILE_PHOTO_MAX_BYTES = 100 * 1024; // 100 KB strict limit
-export const PROFILE_PHOTO_HELPER_NOTE_EN = 'Required: 300×300 px, Max 100 KB (JPG/PNG)';
-export const PROFILE_PHOTO_HELPER_NOTE_BN = 'প্রয়োজনীয়: ৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB (JPG/PNG)';
+export const PROFILE_PHOTO_MAX_BYTES = 80 * 1024; // 80 KB strict limit for lightweight storage
+export const PROFILE_PHOTO_HELPER_NOTE_EN = 'Auto-compressed: 300×300 px, Max 80 KB (JPG/PNG/WEBP)';
+export const PROFILE_PHOTO_HELPER_NOTE_BN = 'স্বয়ংক্রিয় কম্প্রেশন: ৩০০×৩০০ পিক্সেল, সর্বোচ্চ ৮০ KB (JPG/PNG/WEBP)';
 
 const ALLOWED_PROFILE_PHOTO_MIME_SET = new Set([
   'image/jpeg',
@@ -160,7 +160,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (!file || file.size <= 0) {
       reject(
         new Error(
-          'Photo rejected: Selected file is empty or unreadable. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+          'Photo rejected: Selected file is empty or unreadable. Only JPG, PNG, or WEBP images (300x300 px, max 80 KB) are allowed.'
         )
       );
       return;
@@ -169,7 +169,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (!isImageFileCandidate(file)) {
       reject(
         new Error(
-          'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+          'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 80 KB) are allowed.'
         )
       );
       return;
@@ -179,7 +179,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (file.size > 25 * 1024 * 1024) {
       reject(
         new Error(
-          'Photo rejected: File size exceeds 100 KB limit and is too large to process. Please choose a smaller image.'
+          'Photo rejected: File size is too large to process. Please choose a smaller image.'
         )
       );
       return;
@@ -197,20 +197,21 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
             'Photo rejected: Image file is corrupted or has invalid dimensions. Please choose a valid JPG, PNG, or WEBP photo.'
           );
         }
-        // Center-crop to square and scale cleanly to exact 300x300 px
+        // Center-crop to square and scale cleanly to max 300x300 px
         const cropSize = Math.min(naturalW, naturalH);
         const sx = Math.max(0, Math.floor((naturalW - cropSize) / 2));
         const sy = Math.max(0, Math.floor((naturalH - cropSize) / 2));
+        const targetDim = Math.min(PROFILE_PHOTO_TARGET_PX, cropSize);
 
         const canvas = document.createElement('canvas');
-        canvas.width = PROFILE_PHOTO_TARGET_PX;
-        canvas.height = PROFILE_PHOTO_TARGET_PX;
+        canvas.width = targetDim;
+        canvas.height = targetDim;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           throw new Error('Photo rejected: Device canvas is unavailable to process this image.');
         }
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, PROFILE_PHOTO_TARGET_PX, PROFILE_PHOTO_TARGET_PX);
+        ctx.fillRect(0, 0, targetDim, targetDim);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(
@@ -221,15 +222,19 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
           cropSize,
           0,
           0,
-          PROFILE_PHOTO_TARGET_PX,
-          PROFILE_PHOTO_TARGET_PX
+          targetDim,
+          targetDim
         );
-        return canvas.toDataURL('image/jpeg', quality);
+        const encoded = canvas.toDataURL('image/jpeg', quality);
+        // Release temporary canvas memory immediately on mobile WebView
+        canvas.width = 0;
+        canvas.height = 0;
+        return encoded;
       };
 
       try {
-        // Step JPEG quality down cleanly until decoded binary size is strictly <= 100 KB (and target <= 60 KB when achievable)
-        const qualities = [0.85, 0.78, 0.7, 0.62, 0.54, 0.45, 0.36, 0.28];
+        // Compress at quality 0.75 first, stepping down cleanly until strictly under 80 KB (targeting <= 55 KB)
+        const qualities = [0.75, 0.68, 0.6, 0.52, 0.44, 0.36, 0.28];
         let bestDataUrl = '';
         let bestBytes = Number.POSITIVE_INFINITY;
 
@@ -241,8 +246,8 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
             bestBytes = bytes;
             bestDataUrl = candidate;
           }
-          // Stop early once nicely compact (<= 65 KB) while keeping crisp 300x300 clarity
-          if (bytes <= 65 * 1024) {
+          // Stop early once crisp and compact (<= 55 KB) or well within 80 KB limit
+          if (bytes <= 55 * 1024) {
             break;
           }
         }
@@ -255,7 +260,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
 
         if (bestBytes > PROFILE_PHOTO_MAX_BYTES) {
           throw new Error(
-            'Photo rejected: File size exceeds 100 KB limit. Please choose a smaller image.'
+            'Photo rejected: File size exceeds 80 KB limit. Please choose a smaller image.'
           );
         }
 

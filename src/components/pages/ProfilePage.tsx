@@ -805,6 +805,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
               <img
                 src={displayAvatar}
                 alt={displayFullNameBn || displayFullNameEn}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-18 h-18 sm:w-20 sm:h-20 rounded-2xl object-cover border border-[#E4E6EB] shrink-0"
               />
@@ -1007,6 +1009,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                   <img
                     src={displaySignature}
                     alt={tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+                    loading="lazy"
+                    decoding="async"
                     className="h-12 max-w-[200px] object-contain border-b border-[#CED0D4] pb-1"
                   />
                 </dd>
@@ -1063,6 +1067,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                 <img
                   src={qrPreviewUrl}
                   alt={tx(language, 'Personal Attendance QR Code', 'ব্যক্তিগত উপস্থিতি QR কোড')}
+                  loading="lazy"
+                  decoding="async"
                   className="w-24 h-24 rounded-xl border border-[#E4E6EB] p-1 bg-white shrink-0"
                 />
               ) : (

@@ -174,20 +174,35 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const onConsumeSettingsJumpRef = useRef(onConsumeSettingsJump);
+  onConsumeSettingsJumpRef.current = onConsumeSettingsJump;
+  const lastConsumedPasswordNonceRef = useRef(0);
+  const lastConsumedPersonalNonceRef = useRef(0);
+
   // Direct jump shortcuts from Profile or Default Password banner
   useEffect(() => {
-    if (openChangePasswordNonce > 0) {
-      openSettingsPage('password_security');
-      onConsumeSettingsJump?.();
+    if (openChangePasswordNonce === 0) {
+      lastConsumedPasswordNonceRef.current = 0;
+      return;
     }
-  }, [openChangePasswordNonce, openSettingsPage, onConsumeSettingsJump]);
+    if (lastConsumedPasswordNonceRef.current !== openChangePasswordNonce) {
+      lastConsumedPasswordNonceRef.current = openChangePasswordNonce;
+      openSettingsPage('password_security');
+      onConsumeSettingsJumpRef.current?.();
+    }
+  }, [openChangePasswordNonce, openSettingsPage]);
 
   useEffect(() => {
-    if (openPersonalInfoNonce > 0) {
-      openSettingsPage('personal_info');
-      onConsumeSettingsJump?.();
+    if (openPersonalInfoNonce === 0) {
+      lastConsumedPersonalNonceRef.current = 0;
+      return;
     }
-  }, [openPersonalInfoNonce, openSettingsPage, onConsumeSettingsJump]);
+    if (lastConsumedPersonalNonceRef.current !== openPersonalInfoNonce) {
+      lastConsumedPersonalNonceRef.current = openPersonalInfoNonce;
+      openSettingsPage('personal_info');
+      onConsumeSettingsJumpRef.current?.();
+    }
+  }, [openPersonalInfoNonce, openSettingsPage]);
 
   const canEditSettings = effectiveRole === 'headteacher' || effectiveRole === 'admin';
   const pendingUsersCount = users.filter((u) => u.status === 'pending').length;
@@ -427,6 +442,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
                       <img
                         src={sib.avatarUrl}
                         alt={sib.fullName}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-9 h-9 rounded-full object-cover border border-[#CBD5E1] shrink-0"
                       />

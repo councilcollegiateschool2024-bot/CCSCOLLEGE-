@@ -63,6 +63,7 @@ import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSe
 import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
 import { findExistingSiblingsByPhone, findSiblingsForStudent } from '../../lib/siblings';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 
 interface StudentsPageProps {
   initialClassFilter?: string | null;
@@ -148,6 +149,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   );
   const [yearFilter, setYearFilter] = useState<string>(defaultYear);
   const [searchText, setSearchText] = useState('');
+  const debouncedSearchText = useDebouncedValue(searchText, 250);
+  const [visibleCount, setVisibleCount] = useState(24);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentRecord | null>(null);
@@ -266,7 +269,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   };
 
   const filteredStudents = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = debouncedSearchText.trim().toLowerCase();
     const classOrder = (cls: string) => {
       const idx = CLASS_LIST.indexOf(cls as (typeof CLASS_LIST)[number]);
       return idx >= 0 ? idx : CLASS_LIST.length + 1;
@@ -301,7 +304,37 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           classOrder(a.className) - classOrder(b.className) ||
           compareRollAsc(a.rollNumber, b.rollNumber)
       );
-  }, [classFilter, searchText, settings.academicSession, students, yearFilter]);
+  }, [classFilter, debouncedSearchText, settings.academicSession, students, yearFilter]);
+
+  React.useEffect(() => {
+    setVisibleCount(24);
+  }, [classFilter, yearFilter, debouncedSearchText]);
+
+  const visibleStudents = useMemo(
+    () => filteredStudents.slice(0, visibleCount),
+    [filteredStudents, visibleCount]
+  );
+
+  const visibleStudentCardMeta = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        addrSummary: string;
+        nidDocs: ReturnType<typeof collectPersonNidDocuments>;
+        attStats: ReturnType<typeof computePersonAttendanceStats>;
+        studentSiblings: ReturnType<typeof findSiblingsForStudent>;
+      }
+    >();
+    for (const s of visibleStudents) {
+      map.set(s.id, {
+        addrSummary: formatStructuredAddress(s.presentAddress) || s.address || '',
+        nidDocs: collectPersonNidDocuments(s),
+        attStats: computePersonAttendanceStats(attendance, leaves, 'student', [s.id]),
+        studentSiblings: findSiblingsForStudent(s, students),
+      });
+    }
+    return map;
+  }, [attendance, leaves, students, visibleStudents]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -841,6 +874,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   <img
                     src={form.avatarUrl}
                     alt={form.fullName || 'Student'}
+                    loading="lazy"
+                    decoding="async"
                     className="w-12 h-12 rounded-full object-cover border border-[#CED0D4] shrink-0"
                   />
                 ) : (
@@ -1406,11 +1441,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 {tx(language, 'No students match your filter.', 'আপনার অনুসন্ধানের সাথে কোনো শিক্ষার্থী পাওয়া যায়নি।')}
               </div>
             ) : (
-              filteredStudents.map((s) => {
-                const addrSummary = formatStructuredAddress(s.presentAddress) || s.address || '';
-                const nidDocs = collectPersonNidDocuments(s);
-                const attStats = computePersonAttendanceStats(attendance, leaves, 'student', [s.id]);
-                const studentSiblings = findSiblingsForStudent(s, students);
+              visibleStudents.map((s) => {
+                const meta = visibleStudentCardMeta.get(s.id);
+                const addrSummary = meta?.addrSummary || '';
+                const nidDocs = meta?.nidDocs || [];
+                const attStats = meta?.attStats || { totalDays: 0, presentPercent: 0 };
+                const studentSiblings = meta?.studentSiblings || [];
                 const primaryName = s.fullNameBn || s.fullName || '';
                 const secondaryName = s.fullNameBn && s.fullName ? s.fullName : '';
                 const paddedRoll = /^\d+$/.test(s.rollNumber.trim())
@@ -1436,6 +1472,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                             <img
                               src={s.avatarUrl}
                               alt={primaryName}
+                              loading="lazy"
+                              decoding="async"
                               className="w-11 h-11 rounded-full object-cover border border-[#E4E6EB]"
                             />
                           ) : (
@@ -1631,10 +1669,26 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 );
               })
             )}
+            {filteredStudents.length > visibleCount && (
+              <div className="pt-1 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 24)}
+                  className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#1877F2] shadow-xs transition-colors"
+                >
+                  {tx(
+                    language,
+                    `Load More (${filteredStudents.length - visibleCount} remaining)`,
+                    `আরও দেখুন (${fmtDigits(filteredStudents.length - visibleCount, language)} জন বাকি)`
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
-      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
+      {deleteTarget && (
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title={tx(
@@ -1696,6 +1750,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           }
         }}
       />
+      )}
     </div>
   );
 };

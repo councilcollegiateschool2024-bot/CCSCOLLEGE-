@@ -19,6 +19,7 @@ import {
   sortPersonnelHeadteacherFirst,
 } from '../lib/utils';
 import { CLASS_LIST } from '../types';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 
 interface GlobalSearchModalProps {
   open: boolean;
@@ -63,6 +64,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   } = useSchool();
 
   const [queryText, setQueryText] = useState('');
+  const debouncedQueryText = useDebouncedValue(queryText, 250);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -176,7 +178,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   }, [authUser?.uid, currentProfile, effectiveRole, language, linkedStudents, settings, staff, students]);
 
   const results = useMemo(() => {
-    const raw = queryText.trim();
+    const raw = debouncedQueryText.trim();
     const q = raw.toLowerCase();
 
     const classEntries = permissions.permittedClasses.map((cls) => {
@@ -270,7 +272,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       students: matchedStudents.slice(0, 25),
       staff: matchedStaff.slice(0, 25),
     };
-  }, [language, permissions, queryText, settings.classTeachers, staff]);
+  }, [debouncedQueryText, language, permissions, settings.classTeachers, staff]);
 
   if (!open) return null;
 
@@ -301,7 +303,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="no-print fixed inset-0 z-50 bg-black/45 flex flex-col items-center px-2 sm:px-4 pt-2 sm:pt-3 pb-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label={tx(language, 'Global School Search', 'বিদ্যালয় অনুসন্ধান')}
@@ -439,6 +441,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                           <img
                             src={s.avatarUrl}
                             alt={s.fullName}
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-10 h-10 rounded-full object-cover border border-[#E4E6EB] shrink-0"
                           />
@@ -499,6 +503,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                           <img
                             src={m.avatarUrl}
                             alt={m.fullName}
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-10 h-10 rounded-full object-cover border border-[#E4E6EB] shrink-0"
                           />

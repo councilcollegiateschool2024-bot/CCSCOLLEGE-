@@ -603,7 +603,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
             }`}
           >
             {!summary.isManualDueOnlyYear && summary.carriedForward2026Due > 0 && (
-              <div className="rounded-lg bg-amber-400/25 border border-amber-200/50 backdrop-blur-sm px-2.5 py-2">
+              <div className="rounded-lg bg-amber-400/25 border border-amber-200/50 px-2.5 py-2">
                 <div className="text-[10.5px] font-semibold text-amber-100">
                   {tx(language, 'Previous Due (Due 2026)', 'পূর্ববর্তী বকেয়া (Due 2026)')}
                 </div>
@@ -612,7 +612,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 </div>
               </div>
             )}
-            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+            <div className="rounded-lg bg-white/15 px-2.5 py-2">
               <div className="text-[10.5px] font-semibold text-white/80">
                 {summary.isManualDueOnlyYear
                   ? tx(language, 'Fee Mode', 'ফি মোড')
@@ -630,7 +630,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                     : tx(language, 'Not Set', 'নির্ধারিত নয়')}
               </div>
             </div>
-            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+            <div className="rounded-lg bg-white/15 px-2.5 py-2">
               <div className="text-[10.5px] font-semibold text-white/80">
                 {tx(language, 'Total Paid', 'মোট প্রদানকৃত')}
               </div>
@@ -638,7 +638,7 @@ export const StudentFeeLedgerView: React.FC<StudentFeeLedgerViewProps> = ({
                 {formatTk(summary.totalPaid)}
               </div>
             </div>
-            <div className="rounded-lg bg-white/15 backdrop-blur-sm px-2.5 py-2">
+            <div className="rounded-lg bg-white/15 px-2.5 py-2">
               <div className="text-[10.5px] font-semibold text-white/80">
                 {summary.balanceStatus === 'advance'
                   ? tx(language, 'Advance', 'অগ্রিম')

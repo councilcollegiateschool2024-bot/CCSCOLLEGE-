@@ -1067,6 +1067,8 @@ export const AdmissionPage: React.FC = () => {
                 <img
                   src={schoolLogoUrl}
                   alt={settings.schoolName || 'Council Collegiate School and College'}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full rounded-full object-contain"
                 />
@@ -1124,6 +1126,8 @@ export const AdmissionPage: React.FC = () => {
                         <img
                           src={form.studentPhotoUrl}
                           alt="Student preview"
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-12 h-12 rounded-lg object-cover border border-[#E4E6EB] shrink-0"
                         />
@@ -1915,6 +1919,8 @@ export const AdmissionPage: React.FC = () => {
                         <img
                           src={adm.studentPhotoUrl}
                           alt={adm.applicantName}
+                          loading="lazy"
+                          decoding="async"
                           className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
                         />
                       )}
@@ -2280,7 +2286,7 @@ export const AdmissionPage: React.FC = () => {
       {/* ================================================================== */}
       {reviewTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+          className="fixed inset-0 z-50 bg-slate-900/65 flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           role="dialog"
           aria-modal="true"
         >
@@ -2745,82 +2751,86 @@ export const AdmissionPage: React.FC = () => {
         />
       )}
 
-      {/* Official Auto-Filled A4 Admission Form Preview + PDF Download Modal */}
-      <UniversalDocumentPreviewModal
-        open={pdfPreviewOpen}
-        title={tx(language, 'Official A4 Admission Form', 'অফিসিয়াল A4 ভর্তি ফরম')}
-        subtitle={pdfSubtitle}
-        orientationBadge="A4 PORTRAIT PDF"
-        imageDataUrl={pdfRendered?.pngDataUrl || null}
-        filename={pdfFilename.replace(/\.pdf$/i, '.png')}
-        loading={pdfPreviewLoading}
-        externalPrintUrl={pdfExternalPrintUrl}
-        onDownloadPdf={async () => {
-          if (!pdfRendered) return;
-          const outcome = await downloadAdmissionFormPdf(
-            pdfRendered,
-            pdfFilename,
-            pdfExternalPrintUrl
-          );
-          if (outcome !== 'cancelled') {
-            pushToast(
-              'success',
-              tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+      {/* Official Auto-Filled A4 Admission Form Preview + PDF Download Modal (Mounted On Demand) */}
+      {pdfPreviewOpen && (
+        <UniversalDocumentPreviewModal
+          open={pdfPreviewOpen}
+          title={tx(language, 'Official A4 Admission Form', 'অফিসিয়াল A4 ভর্তি ফরম')}
+          subtitle={pdfSubtitle}
+          orientationBadge="A4 PORTRAIT PDF"
+          imageDataUrl={pdfRendered?.pngDataUrl || null}
+          filename={pdfFilename.replace(/\.pdf$/i, '.png')}
+          loading={pdfPreviewLoading}
+          externalPrintUrl={pdfExternalPrintUrl}
+          onDownloadPdf={async () => {
+            if (!pdfRendered) return;
+            const outcome = await downloadAdmissionFormPdf(
+              pdfRendered,
+              pdfFilename,
+              pdfExternalPrintUrl
             );
-          }
-        }}
-        downloadPdfLabel={tx(
-          language,
-          'Download Filled Admission Form (PDF)',
-          'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
-        )}
-        onClose={() => setPdfPreviewOpen(false)}
-      />
+            if (outcome !== 'cancelled') {
+              pushToast(
+                'success',
+                tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
+              );
+            }
+          }}
+          downloadPdfLabel={tx(
+            language,
+            'Download Filled Admission Form (PDF)',
+            'পূরণকৃত ভর্তি ফরম ডাউনলোড করুন (PDF)'
+          )}
+          onClose={() => setPdfPreviewOpen(false)}
+        />
+      )}
 
-      {/* Generated Admission Fee Payment Receipt Preview & PDF Download Modal */}
-      <UniversalDocumentPreviewModal
-        open={receiptPreview.open}
-        title={tx(language, 'Admission Fee Payment Receipt', 'ভর্তি ফি পরিশোধের রসিদ')}
-        subtitle={
-          receiptPreview.receipt
-            ? `${receiptPreview.receipt.receiptNo} · ${receiptPreview.receipt.studentName} · ৳${fmtDigits(receiptPreview.receipt.amount, language)} (${receiptPreview.receipt.paymentMethod})`
-            : ''
-        }
-        orientationBadge="OFFICIAL RECEIPT"
-        imageDataUrl={receiptPreview.imageDataUrl}
-        filename={
-          receiptPreview.receipt
-            ? `Admission_Fee_Receipt_${receiptPreview.receipt.receiptNo}.png`
-            : 'Admission_Fee_Receipt.png'
-        }
-        loading={receiptPreview.loading}
-        externalPrintUrl={
-          receiptPreview.receipt
-            ? buildFeeReceiptPrintUrl({
-                receipt: receiptPreview.receipt,
-                settings,
-                language,
-                localizedFeeType: tx(language, 'Admission Fee', 'ভর্তি ফি'),
-                localizedPaymentMethod: receiptPreview.receipt.paymentMethod || 'Cash',
-              })
-            : undefined
-        }
-        onDownloadPdf={async () => {
-          if (receiptPreview.receipt) {
-            await handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);
+      {/* Generated Admission Fee Payment Receipt Preview & PDF Download Modal (Mounted On Demand) */}
+      {receiptPreview.open && (
+        <UniversalDocumentPreviewModal
+          open={receiptPreview.open}
+          title={tx(language, 'Admission Fee Payment Receipt', 'ভর্তি ফি পরিশোধের রসিদ')}
+          subtitle={
+            receiptPreview.receipt
+              ? `${receiptPreview.receipt.receiptNo} · ${receiptPreview.receipt.studentName} · ৳${fmtDigits(receiptPreview.receipt.amount, language)} (${receiptPreview.receipt.paymentMethod})`
+              : ''
           }
-        }}
-        downloadPdfLabel={tx(
-          language,
-          'Download Admission Fee Receipt (PDF)',
-          'ভর্তি ফি রসিদ ডাউনলোড করুন (PDF)'
-        )}
-        onClose={() =>
-          setReceiptPreview({ open: false, receipt: null, imageDataUrl: null, loading: false })
-        }
-      />
+          orientationBadge="OFFICIAL RECEIPT"
+          imageDataUrl={receiptPreview.imageDataUrl}
+          filename={
+            receiptPreview.receipt
+              ? `Admission_Fee_Receipt_${receiptPreview.receipt.receiptNo}.png`
+              : 'Admission_Fee_Receipt.png'
+          }
+          loading={receiptPreview.loading}
+          externalPrintUrl={
+            receiptPreview.receipt
+              ? buildFeeReceiptPrintUrl({
+                  receipt: receiptPreview.receipt,
+                  settings,
+                  language,
+                  localizedFeeType: tx(language, 'Admission Fee', 'ভর্তি ফি'),
+                  localizedPaymentMethod: receiptPreview.receipt.paymentMethod || 'Cash',
+                })
+              : undefined
+          }
+          onDownloadPdf={async () => {
+            if (receiptPreview.receipt) {
+              await handleDownloadAdmissionReceiptPdf(receiptPreview.receipt);
+            }
+          }}
+          downloadPdfLabel={tx(
+            language,
+            'Download Admission Fee Receipt (PDF)',
+            'ভর্তি ফি রসিদ ডাউনলোড করুন (PDF)'
+          )}
+          onClose={() =>
+            setReceiptPreview({ open: false, receipt: null, imageDataUrl: null, loading: false })
+          }
+        />
+      )}
 
-      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
       {/* Confirmation Alert + Permanent Deletion on Reject */}
       <ConfirmModal

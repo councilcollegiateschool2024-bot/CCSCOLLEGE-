@@ -2954,7 +2954,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
   return (
     <div className="min-h-screen w-full bg-[#F0F2F5] flex flex-col overflow-x-clip">
       {/* Facebook-style Sticky Top Header (Level 1: Settings & Privacy | Level 2: Exact Setting Title) */}
-      <header className="no-print sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
+      <header className="no-print sticky top-0 z-40 w-full bg-white border-b border-[#E4E6EB] pt-[env(safe-area-inset-top)]">
         <div className="max-w-3xl mx-auto h-14 px-2 sm:px-4 flex items-center gap-2">
           <button
             type="button"

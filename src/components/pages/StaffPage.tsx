@@ -72,6 +72,7 @@ import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 import { SignaturePad } from '../SignaturePad';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 
 export const StaffPage: React.FC = () => {
   const {
@@ -105,6 +106,8 @@ export const StaffPage: React.FC = () => {
 
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [searchText, setSearchText] = useState('');
+  const debouncedSearchText = useDebouncedValue(searchText, 250);
+  const [visibleCount, setVisibleCount] = useState(24);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StaffMember | null>(null);
@@ -271,7 +274,7 @@ export const StaffPage: React.FC = () => {
   );
 
   const filtered = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = debouncedSearchText.trim().toLowerCase();
     const list = enrichedStaff
       .filter((m) => {
         if (roleFilter === 'all') return true;
@@ -302,7 +305,66 @@ export const StaffPage: React.FC = () => {
           .some((v) => String(v).toLowerCase().includes(q));
       });
     return sortPersonnelHeadteacherFirst(list);
-  }, [enrichedStaff, roleFilter, searchText]);
+  }, [debouncedSearchText, enrichedStaff, roleFilter]);
+
+  React.useEffect(() => {
+    setVisibleCount(24);
+  }, [roleFilter, debouncedSearchText]);
+
+  const visibleStaff = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount]
+  );
+
+  const visibleStaffCardMeta = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        linkedUser: ReturnType<typeof findLinkedUserForStaff>;
+        classTeacherFor: string[];
+        perf: ReturnType<typeof evaluateTeacherPerformance>;
+        attStats: ReturnType<typeof computePersonAttendanceStats>;
+        nidDocs: ReturnType<typeof collectPersonNidDocuments>;
+        academicDocs: ReturnType<typeof collectPersonAcademicCertificates>;
+      }
+    >();
+    for (const m of visibleStaff) {
+      const linkedUser = findLinkedUserForStaff(m, users);
+      const classTeacherFor: string[] = [];
+      if (settings.classTeachers) {
+        for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+          if (
+            (m.id && ct.staffId === m.id) ||
+            (linkedUser?.uid && ct.userId === linkedUser.uid)
+          ) {
+            classTeacherFor.push(cls);
+          }
+        }
+      }
+      map.set(m.id, {
+        linkedUser,
+        classTeacherFor,
+        perf: evaluateTeacherPerformance({
+          staffMember: m,
+          linkedUser,
+          attendance,
+          leaves,
+          results,
+          notices,
+          settings,
+        }),
+        attStats: computePersonAttendanceStats(
+          attendance,
+          leaves,
+          'staff',
+          [m.id, linkedUser?.uid || ''].filter(Boolean)
+        ),
+        nidDocs: collectPersonNidDocuments(m),
+        academicDocs: collectPersonAcademicCertificates(m),
+      });
+    }
+    return map;
+  }, [attendance, leaves, notices, results, settings, users, visibleStaff]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -599,6 +661,8 @@ export const StaffPage: React.FC = () => {
               <img
                 src={form.avatarUrl}
                 alt={form.fullName || 'Profile'}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-12 h-12 rounded-full object-cover border border-[#CED0D4] shrink-0"
               />
@@ -991,45 +1055,23 @@ export const StaffPage: React.FC = () => {
             {tx(language, 'No personnel records found.', 'কোনো শিক্ষক বা কর্মচারীর তথ্য পাওয়া যায়নি।')}
           </div>
         ) : (
-          filtered.map((m) => {
+          visibleStaff.map((m) => {
+            const meta = visibleStaffCardMeta.get(m.id);
             const isHeadteacherCard = m.roleType === 'headteacher';
             const isSoleHeadteacher = isHeadteacherCard && activeHeadteacherCount <= 1;
             const displayMobile = formatDisplayMobile(m.normalizedPhone, m.phoneNumber);
             const hasBio = Boolean(m.bio && m.bio.trim());
             const addrLine = formatStructuredAddress(m.presentAddress) || m.address || '';
-            const linkedUser = findLinkedUserForStaff(m, users);
-            const classTeacherFor: string[] = [];
-            if (settings.classTeachers) {
-              for (const [cls, ct] of Object.entries(settings.classTeachers)) {
-                if (
-                  (m.id && ct.staffId === m.id) ||
-                  (linkedUser?.uid && ct.userId === linkedUser.uid)
-                ) {
-                  classTeacherFor.push(cls);
-                }
-              }
-            }
+            const linkedUser = meta?.linkedUser;
+            const classTeacherFor = meta?.classTeacherFor || [];
             const combinedClasses = Array.from(
               new Set([...(m.assignedClasses || []), ...classTeacherFor])
             );
             const subjectsList = m.subjects || [];
-            const perf = evaluateTeacherPerformance({
-              staffMember: m,
-              linkedUser,
-              attendance,
-              leaves,
-              results,
-              notices,
-              settings,
-            });
-            const attStats = computePersonAttendanceStats(
-              attendance,
-              leaves,
-              'staff',
-              [m.id, linkedUser?.uid || ''].filter(Boolean)
-            );
-            const nidDocs = collectPersonNidDocuments(m);
-            const academicDocs = collectPersonAcademicCertificates(m);
+            const perf = meta?.perf ?? null;
+            const attStats = meta?.attStats || { totalDays: 0, presentPercent: 0 };
+            const nidDocs = meta?.nidDocs || [];
+            const academicDocs = meta?.academicDocs || [];
             const totalDocs = nidDocs.length + academicDocs.length;
             const primaryName = m.fullNameBn || m.fullName || '';
             const secondaryName = m.fullNameBn && m.fullName ? m.fullName : '';
@@ -1059,6 +1101,8 @@ export const StaffPage: React.FC = () => {
                         <img
                           src={m.avatarUrl}
                           alt={primaryName}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className={`w-14 h-14 rounded-2xl object-cover border-2 ${
                             isHeadteacherCard ? 'border-[#1877F2]' : 'border-[#E4E6EB]'
@@ -1292,6 +1336,8 @@ export const StaffPage: React.FC = () => {
                         <img
                           src={m.signatureDataUrl}
                           alt={tx(language, 'Signature', 'স্বাক্ষর')}
+                          loading="lazy"
+                          decoding="async"
                           className="h-5 max-w-[72px] object-contain"
                         />
                       </span>
@@ -1324,12 +1370,28 @@ export const StaffPage: React.FC = () => {
             );
           })
         )}
+        {filtered.length > visibleCount && (
+          <div className="pt-1 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + 24)}
+              className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#1877F2] shadow-xs transition-colors"
+            >
+              {tx(
+                language,
+                `Load More (${filtered.length - visibleCount} remaining)`,
+                `আরও দেখুন (${fmtDigits(filtered.length - visibleCount, language)} জন বাকি)`
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Document Preview Modal */}
-      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
       {/* Admin Approval Delete Confirmation Modal */}
+      {deleteTarget && (
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title={tx(
@@ -1386,6 +1448,7 @@ export const StaffPage: React.FC = () => {
           }
         }}
       />
+      )}
     </div>
   );
 };

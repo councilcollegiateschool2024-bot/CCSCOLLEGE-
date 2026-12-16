@@ -144,7 +144,7 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-900/65 p-3 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       role="dialog"
       aria-modal="true"
     >

@@ -65,6 +65,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   } = useSchool();
 
   const [downloadingNoticeId, setDownloadingNoticeId] = useState('');
+  const [visibleFeedCount, setVisibleFeedCount] = useState(20);
   const t = getUiText(language);
   const today = getTodayISO();
 
@@ -380,7 +381,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           </p>
         </div>
       ) : (
-        noticeBoardFeed.slice(0, 15).map((item) => {
+        <>
+          {noticeBoardFeed.slice(0, visibleFeedCount).map((item) => {
           if (item.kind === 'exam_routine') {
             return <PublishedExamRoutinePostCard key={item.id} sheet={item.sheet} />;
           }
@@ -414,6 +416,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                   <img
                     src={schoolLogoUrl}
                     alt={schoolMeta.primaryName}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full rounded-full object-contain"
                   />
@@ -533,7 +537,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               />
             </article>
           );
-        })
+        })}
+          {noticeBoardFeed.length > visibleFeedCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleFeedCount((prev) => prev + 20)}
+                className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-extrabold text-[#1877F2] shadow-xs transition-colors cursor-pointer"
+              >
+                {tx(
+                  language,
+                  `Load More (${noticeBoardFeed.length - visibleFeedCount} remaining)`,
+                  `আরও দেখুন (বাকি ${fmtDigits(noticeBoardFeed.length - visibleFeedCount, 'bn')}টি)`
+                )}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -568,6 +588,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                 <img
                   src={currentProfile.avatarUrl}
                   alt={stuDisplayName || 'Student'}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-14 h-14 rounded-full object-cover border-2 border-[#1877F2] shrink-0"
                 />
@@ -694,27 +716,48 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   }
 
   // ============================================================================
-  // HEADTEACHER / ADMIN / TEACHER / STAFF / ACCOUNTANT DASHBOARD
+  // HEADTEACHER / ADMIN / TEACHER / STAFF / ACCOUNTANT DASHBOARD (Memoized KPIs)
   // ============================================================================
-  const teacherCount = staff.filter(
-    (s) => s.roleType === 'teacher' || s.roleType === 'headteacher'
-  ).length;
-  const presentTodayCount = attendance.filter(
-    (a) => a.date === today && (a.status === 'present' || a.status === 'late')
-  ).length;
-  const pendingAdmissions = admissions.filter((a) => a.status === 'pending').length;
-  const pendingLeaves = leaves.filter((l) => l.status === 'pending').length;
-  const pendingExamSchedules = examSchedules.filter(
-    (s) =>
-      (effectiveRole === 'headteacher' && s.status === 'pending_headteacher') ||
-      (effectiveRole === 'admin' && s.status === 'pending_admin')
-  ).length;
-  const pendingExamRoutines =
-    effectiveRole === 'headteacher'
-      ? examRoutineSheets.filter((s) => s.status === 'pending_headteacher').length
-      : 0;
-  const totalPending =
-    pendingAdmissions + pendingLeaves + pendingExamSchedules + pendingExamRoutines;
+  const adminKpiMetrics = useMemo(() => {
+    const teacherCount = staff.filter(
+      (s) => s.roleType === 'teacher' || s.roleType === 'headteacher'
+    ).length;
+    const presentTodayCount = attendance.filter(
+      (a) => a.date === today && (a.status === 'present' || a.status === 'late')
+    ).length;
+    const pendingAdmissions = admissions.filter((a) => a.status === 'pending').length;
+    const pendingLeaves = leaves.filter((l) => l.status === 'pending').length;
+    const pendingExamSchedules = examSchedules.filter(
+      (s) =>
+        (effectiveRole === 'headteacher' && s.status === 'pending_headteacher') ||
+        (effectiveRole === 'admin' && s.status === 'pending_admin')
+    ).length;
+    const pendingExamRoutines =
+      effectiveRole === 'headteacher'
+        ? examRoutineSheets.filter((s) => s.status === 'pending_headteacher').length
+        : 0;
+    const totalPending =
+      pendingAdmissions + pendingLeaves + pendingExamSchedules + pendingExamRoutines;
+    return {
+      teacherCount,
+      presentTodayCount,
+      pendingAdmissions,
+      pendingLeaves,
+      pendingExamSchedules,
+      pendingExamRoutines,
+      totalPending,
+    };
+  }, [admissions, attendance, effectiveRole, examRoutineSheets, examSchedules, leaves, staff, today]);
+
+  const {
+    teacherCount,
+    presentTodayCount,
+    pendingAdmissions,
+    pendingLeaves,
+    pendingExamSchedules,
+    pendingExamRoutines,
+    totalPending,
+  } = adminKpiMetrics;
 
   return (
     <div

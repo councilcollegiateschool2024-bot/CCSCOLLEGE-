@@ -261,11 +261,11 @@ function buildSingleCopyMarkup(params: {
   const itemRowsHtml = items
     .map(
       (item, idx) => `
-      <tr style="background:transparent;border-bottom:1px solid #e2e8f0;">
-        <td style="padding:5px 8px;color:#475569;font-weight:600;width:34px;">${String(idx + 1).padStart(2, '0')}</td>
-        <td style="padding:5px 8px;color:#0f172a;font-weight:700;">${escapeHtml(item.label)}</td>
-        <td style="padding:5px 8px;color:#475569;">${escapeHtml(item.month || receipt.session)}</td>
-        <td style="padding:5px 8px;text-align:right;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${Math.round(item.amount).toLocaleString()}</td>
+      <tr style="background-color:transparent;border-bottom:1px solid #e2e8f0;">
+        <td style="background-color:transparent;padding:5px 8px;color:#475569;font-weight:600;width:34px;">${String(idx + 1).padStart(2, '0')}</td>
+        <td style="background-color:transparent;padding:5px 8px;color:#0f172a;font-weight:700;">${escapeHtml(item.label)}</td>
+        <td style="background-color:transparent;padding:5px 8px;color:#475569;">${escapeHtml(item.month || receipt.session)}</td>
+        <td style="background-color:transparent;padding:5px 8px;text-align:right;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${Math.round(item.amount).toLocaleString()}</td>
       </tr>`
     )
     .join('');
@@ -273,11 +273,11 @@ function buildSingleCopyMarkup(params: {
   const discountRowHtml =
     discountApplied > 0
       ? `
-      <tr style="background:#fffbeb;border-bottom:1px solid #fde68a;">
-        <td colspan="3" style="padding:4px 8px;color:#92400e;font-weight:700;">
+      <tr style="background-color:transparent;border-bottom:1px solid #fde68a;">
+        <td colspan="3" style="background-color:transparent;padding:4px 8px;color:#92400e;font-weight:700;">
           Discount / Waiver${payableAmount > 0 ? ` (Payable: ৳${payableAmount.toLocaleString()})` : ''}
         </td>
-        <td style="padding:4px 8px;text-align:right;color:#92400e;font-weight:800;font-variant-numeric:tabular-nums;">−৳${discountApplied.toLocaleString()}</td>
+        <td style="background-color:transparent;padding:4px 8px;text-align:right;color:#92400e;font-weight:800;font-variant-numeric:tabular-nums;">−৳${discountApplied.toLocaleString()}</td>
       </tr>`
       : '';
 
@@ -294,7 +294,7 @@ function buildSingleCopyMarkup(params: {
 
   return `
     <div data-keep-overflow-hidden="true" style="position:relative;overflow:hidden;border:2px solid #0B3B8C;border-radius:10px;padding:10px 14px;background:#ffffff;box-sizing:border-box;">
-      <!-- Subtle Centered Official School Logo Watermark -->
+      <!-- Centered Official School Logo Watermark -->
       <img
         src="${escapeHtml(schoolLogoUrl)}"
         alt=""
@@ -303,7 +303,7 @@ function buildSingleCopyMarkup(params: {
         data-pdf-watermark="true"
         crossorigin="anonymous"
         referrerpolicy="no-referrer"
-        style="position:absolute;top:52%;left:50%;transform:translate(-50%,-50%);width:240px;height:240px;object-fit:contain;opacity:0.08;pointer-events:none;z-index:0;"
+        style="position:absolute;top:54%;left:50%;transform:translate(-50%,-50%);width:280px;height:280px;object-fit:contain;opacity:0.12;pointer-events:none;z-index:0;"
       />
       <div style="position:relative;z-index:10;">
       <!-- Top Codes & Copy Strip -->
@@ -342,7 +342,7 @@ function buildSingleCopyMarkup(params: {
       </div>
 
       <!-- Student Details Grid -->
-      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background:rgba(248,250,252,0.72);border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
+      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background-color:transparent;border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
         <div>
           <div style="font-size:9px;color:#64748b;font-weight:600;">Student Name</div>
           <div style="font-size:11.5px;color:#0f172a;font-weight:800;">${escapeHtml(receipt.studentName)}</div>
@@ -362,7 +362,7 @@ function buildSingleCopyMarkup(params: {
       </div>
 
       <!-- Itemized Fee Table -->
-      <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:10.5px;margin-bottom:7px;">
+      <table class="money-receipt-table" style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:10.5px;margin-bottom:7px;background-color:transparent;">
         <thead>
           <tr style="background:#0B3B8C;color:#ffffff;">
             <th style="padding:4px 8px;text-align:left;font-weight:700;width:34px;">SL</th>
@@ -371,12 +371,12 @@ function buildSingleCopyMarkup(params: {
             <th style="padding:4px 8px;text-align:right;font-weight:700;">Amount (৳)</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody style="background-color:transparent;">
           ${itemRowsHtml}
           ${discountRowHtml}
         </tbody>
         <tfoot>
-          <tr style="background:rgba(236,253,245,0.78);border-top:2px solid #10b981;">
+          <tr style="background:rgba(236,253,245,0.45);border-top:2px solid #10b981;">
             <td colspan="3" style="padding:5px 8px;font-weight:800;color:#065f46;">TOTAL PAID ON ${dateStr} (THIS RECEIPT)</td>
             <td style="padding:5px 8px;text-align:right;font-size:12.5px;font-weight:800;color:#047857;font-variant-numeric:tabular-nums;">৳${totalPaid.toLocaleString()}</td>
           </tr>
@@ -385,7 +385,7 @@ function buildSingleCopyMarkup(params: {
 
       <!-- Balance Summary Strip -->
       <div style="display:grid;grid-template-columns:1.15fr 0.95fr 0.9fr 1fr;gap:5px;text-align:center;margin-bottom:6px;">
-        <div style="border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;padding:4px 5px;">
+        <div style="border:1px solid #cbd5e1;border-radius:6px;background:rgba(248,250,252,0.55);padding:4px 5px;">
           <div style="font-size:8.5px;color:#475569;font-weight:700;">Yearly Total Fee / বাৎসরিক মোট ফি</div>
           <div style="font-size:11.5px;color:#0f172a;font-weight:800;font-variant-numeric:tabular-nums;">৳${currentYearTotalFee.toLocaleString()}</div>
           ${
@@ -394,15 +394,15 @@ function buildSingleCopyMarkup(params: {
               : ''
           }
         </div>
-        <div style="border:1px solid #6ee7b7;border-radius:6px;background:#ecfdf5;padding:4px 5px;">
+        <div style="border:1px solid #6ee7b7;border-radius:6px;background:rgba(236,253,245,0.55);padding:4px 5px;">
           <div style="font-size:8.5px;color:#065f46;font-weight:700;">Paid Now (${dateStr})</div>
           <div style="font-size:11.5px;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${totalPaid.toLocaleString()}</div>
         </div>
-        <div style="border:1px solid #93c5fd;border-radius:6px;background:#eff6ff;padding:4px 5px;">
+        <div style="border:1px solid #93c5fd;border-radius:6px;background:rgba(239,246,255,0.55);padding:4px 5px;">
           <div style="font-size:8.5px;color:#1e40af;font-weight:700;">Total Paid (মোট জমা)</div>
           <div style="font-size:11.5px;color:#0B3B8C;font-weight:800;font-variant-numeric:tabular-nums;">৳${cumulativeTotalPaid.toLocaleString()}</div>
         </div>
-        <div style="border:1px solid ${remainingDue > 0 ? '#fda4af' : '#6ee7b7'};border-radius:6px;background:${remainingDue > 0 ? '#fff1f2' : '#ecfdf5'};padding:4px 5px;">
+        <div style="border:1px solid ${remainingDue > 0 ? '#fda4af' : '#6ee7b7'};border-radius:6px;background:${remainingDue > 0 ? 'rgba(255,241,242,0.55)' : 'rgba(236,253,245,0.55)'};padding:4px 5px;">
           <div style="font-size:8.5px;color:${remainingDue > 0 ? '#be123c' : '#047857'};font-weight:700;">Remaining Due (অবশিষ্ট বকেয়া)</div>
           ${remainingDueDisplay}
         </div>

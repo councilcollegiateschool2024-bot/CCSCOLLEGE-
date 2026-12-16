@@ -1279,12 +1279,12 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
-  // Subtle centered official school logo watermark (8% opacity)
+  // Centered official school logo watermark (12% opacity, completely visible behind receipt content)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = 340;
-    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.52 - wmSize / 2, wmSize, wmSize);
+    ctx.globalAlpha = 0.12;
+    const wmSize = 352;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
   }
 
@@ -1355,17 +1355,15 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   ctx.lineTo(W - margin, 162);
   ctx.stroke();
 
-  // Details Card
+  // Details Card (transparent interior so centered logo watermark stays completely visible)
   const boxX = margin;
   const boxY = 192;
   const boxW = W - margin * 2;
   const boxH = 310;
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(boxX, boxY, boxW, boxH, 12);
-  ctx.fill();
   ctx.stroke();
 
   const amountStr = fmtDigits(Number(receipt.amount || 0).toLocaleString(), language);
@@ -1538,12 +1536,12 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
-  // Subtle centered official school logo watermark (8% opacity)
+  // Centered official school logo watermark (12% opacity, completely visible behind fee rows)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = 380;
-    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.52 - wmSize / 2, wmSize, wmSize);
+    ctx.globalAlpha = 0.12;
+    const wmSize = 388;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
   }
 
@@ -1639,17 +1637,15 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   ctx.lineTo(W - margin, 178);
   ctx.stroke();
 
-  // Student info card
+  // Student info card (transparent interior so watermark stays visible)
   const infoX = margin;
   const infoY = 198;
   const infoW = W - margin * 2;
   const infoH = 116;
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(infoX, infoY, infoW, infoH, 10);
-  ctx.fill();
   ctx.stroke();
 
   const col1X = infoX + 24;
@@ -1713,10 +1709,6 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
 
   let cursorY = tableY + headerH;
   items.forEach((item, idx) => {
-    if (idx % 2 !== 0) {
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.68)';
-      ctx.fillRect(tableX, cursorY, tableW, rowHeight);
-    }
     ctx.strokeStyle = '#E2E8F0';
     ctx.lineWidth = 1;
     ctx.strokeRect(tableX, cursorY, tableW, rowHeight);
@@ -1751,9 +1743,9 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     cursorY += rowHeight;
   });
 
-  // Total Paid Row
+  // Total Paid Row (translucent tint so watermark remains uninterrupted)
   const totalRowH = 52;
-  ctx.fillStyle = '#ECFDF5';
+  ctx.fillStyle = 'rgba(236, 253, 245, 0.5)';
   ctx.fillRect(tableX, cursorY, tableW, totalRowH);
   ctx.strokeStyle = '#059669';
   ctx.lineWidth = 1.6;

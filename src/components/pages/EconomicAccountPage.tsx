@@ -68,6 +68,7 @@ import {
   formatSalaryVoucherCopyText,
   type TeacherSalaryVoucherData,
 } from '../../lib/salaryVoucherExport';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import {
   CLASS_LIST,
   type EconomicMoneyReceiptData,
@@ -244,6 +245,9 @@ export const EconomicAccountPage: React.FC = () => {
   // --- Student Fee state ---
   const [selectedClass, setSelectedClass] = useState<string>('All');
   const [studentSearch, setStudentSearch] = useState<string>('');
+  const debouncedStudentSearch = useDebouncedValue(studentSearch, 250);
+  const [visibleStudentsCount, setVisibleStudentsCount] = useState<number>(25);
+  const [visibleStudentReceiptsCount, setVisibleStudentReceiptsCount] = useState<number>(20);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [selectedEduYear, setSelectedEduYear] = useState<string>(defaultEduYear);
   const [feeTypeSelect, setFeeTypeSelect] = useState<string>(() =>
@@ -304,6 +308,8 @@ export const EconomicAccountPage: React.FC = () => {
 
   // Money Receipt History Search + Edit / Delete Approval Flow
   const [receiptHistorySearch, setReceiptHistorySearch] = useState<string>('');
+  const debouncedReceiptHistorySearch = useDebouncedValue(receiptHistorySearch, 250);
+  const [visibleReceiptsCount, setVisibleReceiptsCount] = useState<number>(25);
   const [editingReceipt, setEditingReceipt] = useState<FeeReceiptRecord | null>(null);
   const [editFeeType, setEditFeeType] = useState<string>('Monthly Fee');
   const [editAmount, setEditAmount] = useState<string>('');
@@ -344,6 +350,8 @@ export const EconomicAccountPage: React.FC = () => {
   const [savingExpense, setSavingExpense] = useState<boolean>(false);
   const [expenseFilter, setExpenseFilter] = useState<'all' | SchoolExpenseCategory>('all');
   const [expenseSearch, setExpenseSearch] = useState<string>('');
+  const debouncedExpenseSearch = useDebouncedValue(expenseSearch, 250);
+  const [visibleExpensesCount, setVisibleExpensesCount] = useState<number>(25);
   const [pendingExpenseDeleteConfirm, setPendingExpenseDeleteConfirm] = useState<{
     id: string;
     title: string;
@@ -357,6 +365,8 @@ export const EconomicAccountPage: React.FC = () => {
   const [salaryReturnTo, setSalaryReturnTo] = useState<'home' | 'school_expenses'>('home');
   const [selectedSalaryEduYear, setSelectedSalaryEduYear] = useState<string>(defaultEduYear);
   const [teacherSalarySearch, setTeacherSalarySearch] = useState<string>('');
+  const debouncedTeacherSalarySearch = useDebouncedValue(teacherSalarySearch, 250);
+  const [visibleTeacherPaymentsCount, setVisibleTeacherPaymentsCount] = useState<number>(20);
   const [selectedSalaryStaffId, setSelectedSalaryStaffId] = useState<string>('');
   const [resignFormOpen, setResignFormOpen] = useState<boolean>(false);
   const [resignDateInput, setResignDateInput] = useState<string>(() => getTodayISO());
@@ -406,6 +416,8 @@ export const EconomicAccountPage: React.FC = () => {
 
   // --- Left / Due Archive state ---
   const [leftArchiveSearch, setLeftArchiveSearch] = useState<string>('');
+  const debouncedLeftArchiveSearch = useDebouncedValue(leftArchiveSearch, 250);
+  const [visibleLeftArchiveCount, setVisibleLeftArchiveCount] = useState<number>(24);
   const [leftArchiveFilter, setLeftArchiveFilter] = useState<'unpaid' | 'all'>('unpaid');
   const [collectingLeftStudentId, setCollectingLeftStudentId] = useState<string | null>(null);
   const [leftDuePayAmount, setLeftDuePayAmount] = useState<string>('');
@@ -552,13 +564,11 @@ export const EconomicAccountPage: React.FC = () => {
   }, [leftArchiveRows]);
 
   const filteredLeftArchiveRows = useMemo(() => {
-    const q = leftArchiveSearch.trim().toLowerCase();
+    const q = debouncedLeftArchiveSearch.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
     return leftArchiveRows.filter((row) => {
       if (!q && leftArchiveFilter === 'unpaid' && row.unpaidDue <= 0) return false;
       if (q && leftArchiveFilter === 'unpaid' && row.unpaidDue <= 0) {
-        // Still allow searching a cleared returning student only when filter is 'all', OR match both?
-        // Let's keep strict filter behavior when filter === 'unpaid', unless user toggles 'All Left Students'
         return false;
       }
       if (!q) return true;
@@ -594,7 +604,11 @@ export const EconomicAccountPage: React.FC = () => {
       }
       return false;
     });
-  }, [leftArchiveFilter, leftArchiveRows, leftArchiveSearch]);
+  }, [debouncedLeftArchiveSearch, leftArchiveFilter, leftArchiveRows]);
+
+  useEffect(() => {
+    setVisibleLeftArchiveCount(24);
+  }, [debouncedLeftArchiveSearch, leftArchiveFilter]);
 
   const handleOpenLeftDueCollectForm = (stu: StudentRecord, suggestedDue: number) => {
     if (collectingLeftStudentId === stu.id) {
@@ -852,7 +866,7 @@ export const EconomicAccountPage: React.FC = () => {
   }, [activeStudents, selectedEduYear, settings.academicSession, studentSummaryMap]);
 
   const filteredStudents = useMemo(() => {
-    const q = studentSearch.trim().toLowerCase();
+    const q = debouncedStudentSearch.trim().toLowerCase();
     return activeStudents.filter((s) => {
       if (!isStudentEnrolledInYear(s, selectedEduYear, settings.academicSession)) return false;
       if (selectedClass !== 'All' && s.className !== selectedClass) return false;
@@ -864,7 +878,11 @@ export const EconomicAccountPage: React.FC = () => {
         String(s.phoneNumber || '').toLowerCase().includes(q)
       );
     });
-  }, [activeStudents, selectedClass, selectedEduYear, settings.academicSession, studentSearch]);
+  }, [activeStudents, debouncedStudentSearch, selectedClass, selectedEduYear, settings.academicSession]);
+
+  useEffect(() => {
+    setVisibleStudentsCount(25);
+  }, [debouncedStudentSearch, selectedClass, selectedEduYear]);
 
   const selectedStudent: StudentRecord | null = useMemo(
     () => activeStudents.find((s) => s.id === selectedStudentId) || null,
@@ -884,9 +902,12 @@ export const EconomicAccountPage: React.FC = () => {
     if (!selectedStudent) return [];
     return fees
       .filter((f) => f.studentId === selectedStudent.id)
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-      .slice(0, 40);
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }, [fees, selectedStudent]);
+
+  useEffect(() => {
+    setVisibleStudentReceiptsCount(20);
+  }, [selectedStudentId]);
 
   const handleBackToEconomicHome = () => {
     setSelectedCategory('');
@@ -1098,7 +1119,7 @@ export const EconomicAccountPage: React.FC = () => {
 
   // All Money Receipts / Fee Transaction History (searchable)
   const filteredAllReceipts = useMemo(() => {
-    const q = receiptHistorySearch.trim().toLowerCase();
+    const q = debouncedReceiptHistorySearch.trim().toLowerCase();
     return [...fees]
       .filter((f) => {
         if (selectedClass !== 'All' && f.className !== selectedClass) return false;
@@ -1111,9 +1132,12 @@ export const EconomicAccountPage: React.FC = () => {
           (f.month || '').toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-      .slice(0, 40);
-  }, [fees, receiptHistorySearch, selectedClass]);
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }, [debouncedReceiptHistorySearch, fees, selectedClass]);
+
+  useEffect(() => {
+    setVisibleReceiptsCount(25);
+  }, [debouncedReceiptHistorySearch, selectedClass]);
 
   const openEditReceiptModal = (receipt: FeeReceiptRecord) => {
     setEditingReceipt(receipt);
@@ -1707,7 +1731,7 @@ export const EconomicAccountPage: React.FC = () => {
   }, [salaryStaffList, calendarMonthKey, schoolExpenses, selectedSalaryEduYear, teacherSalaries]);
 
   const filteredSalaryStaff = useMemo(() => {
-    const q = teacherSalarySearch.trim().toLowerCase();
+    const q = debouncedTeacherSalarySearch.trim().toLowerCase();
     if (!q) return salaryStaffList;
     return salaryStaffList.filter(
       (m) =>
@@ -1716,7 +1740,11 @@ export const EconomicAccountPage: React.FC = () => {
         (m.designation || '').toLowerCase().includes(q) ||
         (m.resignationDate || '').toLowerCase().includes(q)
     );
-  }, [salaryStaffList, teacherSalarySearch]);
+  }, [debouncedTeacherSalarySearch, salaryStaffList]);
+
+  useEffect(() => {
+    setVisibleTeacherPaymentsCount(20);
+  }, [selectedSalaryStaffId]);
 
   // Real-time Teacher Salary Payout Summary (Daily, Monthly, Yearly for Selected Education Year)
   const teacherSalaryDashboardStats = useMemo(() => {
@@ -2695,7 +2723,7 @@ export const EconomicAccountPage: React.FC = () => {
       String(b.expenseDate || '').localeCompare(String(a.expenseDate || ''))
     );
 
-    const q = expenseSearch.trim().toLowerCase();
+    const q = debouncedExpenseSearch.trim().toLowerCase();
     return combined.filter((row) => {
       if (expenseFilter !== 'all' && row.category !== expenseFilter) return false;
       if (!q) return true;
@@ -2706,7 +2734,11 @@ export const EconomicAccountPage: React.FC = () => {
         row.expenseDate.toLowerCase().includes(q)
       );
     });
-  }, [expenseFilter, expenseSearch, schoolExpenses, unlinkedSalaryPayouts]);
+  }, [debouncedExpenseSearch, expenseFilter, schoolExpenses, unlinkedSalaryPayouts]);
+
+  useEffect(() => {
+    setVisibleExpensesCount(25);
+  }, [debouncedExpenseSearch, expenseFilter]);
 
   const categoryBadgeMeta = (cat: SchoolExpenseCategory) => {
     if (cat === 'teacher_salary') {
@@ -2793,7 +2825,7 @@ export const EconomicAccountPage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {/* Total Student Fee Collected */}
-              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
+              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className="text-xs font-semibold text-emerald-200">
                     {tx(language, 'Total Student Fee Collected', 'মোট শিক্ষার্থী ফি আদায়')}
@@ -2810,7 +2842,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
 
               {/* Total School Expenses */}
-              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 backdrop-blur-sm">
+              <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className="text-xs font-semibold text-rose-200">
                     {tx(language, 'Total School Expenses', 'মোট স্কুল খরচ')}
@@ -2832,7 +2864,7 @@ export const EconomicAccountPage: React.FC = () => {
 
               {/* Total Net Balance / নিট হিসাব */}
               <div
-                className={`rounded-xl border p-3.5 backdrop-blur-sm ${
+                className={`rounded-xl border p-3.5 ${
                   totalNetBalance >= 0
                     ? 'bg-emerald-500/20 border-emerald-300/40'
                     : 'bg-rose-500/25 border-rose-300/40'
@@ -2928,7 +2960,7 @@ export const EconomicAccountPage: React.FC = () => {
       {selectedCategory === 'student_fee' && !isStudentFeeDetailOpen && (
         <div className="no-print space-y-4">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -3372,7 +3404,7 @@ export const EconomicAccountPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                  {filteredStudents.map((stu) => {
+                  {filteredStudents.slice(0, visibleStudentsCount).map((stu) => {
                     const quickSummary =
                       studentSummaryMap.get(stu.id) ||
                       calculateStudentFeeSummary(stu, fees, settings, selectedEduYear);
@@ -3451,6 +3483,21 @@ export const EconomicAccountPage: React.FC = () => {
                       </button>
                     );
                   })}
+                  {filteredStudents.length > visibleStudentsCount && (
+                    <div className="p-3 bg-slate-50 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleStudentsCount((prev) => prev + 25)}
+                        className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                      >
+                        {tx(
+                          language,
+                          `Load More (${filteredStudents.length - visibleStudentsCount} remaining)`,
+                          `আরও দেখুন (${fmtDigits(filteredStudents.length - visibleStudentsCount, language)} জন বাকি)`
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -3505,7 +3552,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {filteredAllReceipts.map((r) => {
+                {filteredAllReceipts.slice(0, visibleReceiptsCount).map((r) => {
                   const pendingReqType = pendingReceiptApprovals.get(r.id);
                   return (
                     <div
@@ -3601,6 +3648,21 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
                   );
                 })}
+                {filteredAllReceipts.length > visibleReceiptsCount && (
+                  <div className="p-3 bg-slate-50 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleReceiptsCount((prev) => prev + 25)}
+                      className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${filteredAllReceipts.length - visibleReceiptsCount} remaining)`,
+                        `আরও দেখুন (${fmtDigits(filteredAllReceipts.length - visibleReceiptsCount, language)} টি বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -3613,7 +3675,7 @@ export const EconomicAccountPage: React.FC = () => {
       {isStudentFeeDetailOpen && selectedStudent && selectedStudentSummary && (
         <div className="no-print space-y-4 pb-28">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-3">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -4778,7 +4840,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {studentRecentReceipts.map((r) => {
+                {studentRecentReceipts.slice(0, visibleStudentReceiptsCount).map((r) => {
                   const pendingReqType = pendingReceiptApprovals.get(r.id);
                   return (
                     <div
@@ -4875,6 +4937,21 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
                   );
                 })}
+                {studentRecentReceipts.length > visibleStudentReceiptsCount && (
+                  <div className="p-3 bg-slate-50 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleStudentReceiptsCount((prev) => prev + 20)}
+                      className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${studentRecentReceipts.length - visibleStudentReceiptsCount} remaining)`,
+                        `আরও দেখুন (${fmtDigits(studentRecentReceipts.length - visibleStudentReceiptsCount, language)} টি বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -4887,7 +4964,7 @@ export const EconomicAccountPage: React.FC = () => {
       {selectedCategory === 'teacher_salary' && !isTeacherSalaryDetailOpen && (
         <div className="no-print space-y-4 pb-28">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -5378,7 +5455,7 @@ export const EconomicAccountPage: React.FC = () => {
       {selectedCategory === 'school_expenses' && (
         <div className="no-print space-y-4 pb-28">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -5724,7 +5801,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {unifiedExpenseRows.map((row) => {
+                {unifiedExpenseRows.slice(0, visibleExpensesCount).map((row) => {
                   const badge = categoryBadgeMeta(row.category);
                   const isPendingExpenseDelete = pendingExpenseDeleteIds.has(row.id);
                   return (
@@ -5786,6 +5863,21 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
                   );
                 })}
+                {unifiedExpenseRows.length > visibleExpensesCount && (
+                  <div className="p-3 bg-slate-50 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleExpensesCount((prev) => prev + 25)}
+                      className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${unifiedExpenseRows.length - visibleExpensesCount} remaining)`,
+                        `আরও দেখুন (${fmtDigits(unifiedExpenseRows.length - visibleExpensesCount, language)} টি বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -5798,7 +5890,7 @@ export const EconomicAccountPage: React.FC = () => {
       {isTeacherSalaryDetailOpen && selectedSalaryTeacher && selectedTeacherAccountSummary && (
         <div className="no-print space-y-4 pb-28">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-2.5">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-sm flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -7006,7 +7098,7 @@ export const EconomicAccountPage: React.FC = () => {
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {selectedTeacherPayments.map((row, idx) => {
+                {selectedTeacherPayments.slice(0, visibleTeacherPaymentsCount).map((row, idx) => {
                   const isPendingDelete = pendingExpenseDeleteIds.has(row.id);
                   const seqNum = selectedTeacherPayments.length - idx;
                   const rowVoucher = buildVoucherFromPaymentRow(row, seqNum);
@@ -7098,6 +7190,21 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
                   );
                 })}
+                {selectedTeacherPayments.length > visibleTeacherPaymentsCount && (
+                  <div className="p-3 bg-slate-50 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleTeacherPaymentsCount((prev) => prev + 20)}
+                      className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${selectedTeacherPayments.length - visibleTeacherPaymentsCount} remaining)`,
+                        `আরও দেখুন (${fmtDigits(selectedTeacherPayments.length - visibleTeacherPaymentsCount, language)} টি বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -7110,7 +7217,7 @@ export const EconomicAccountPage: React.FC = () => {
       {selectedCategory === 'left_due_archive' && (
         <div className="no-print space-y-4">
           {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+          <header className="sticky top-0 z-20 bg-white border border-[#DCE3EE] rounded-2xl px-3.5 sm:px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -7292,7 +7399,7 @@ export const EconomicAccountPage: React.FC = () => {
                 )}
               </div>
             ) : (
-              filteredLeftArchiveRows.map((row) => {
+              filteredLeftArchiveRows.slice(0, visibleLeftArchiveCount).map((row) => {
                 const stu = row.student;
                 const telHref = row.phoneDisplay
                   ? `tel:${row.phoneDisplay.replace(/[^\d+]/g, '')}`
@@ -7576,6 +7683,21 @@ export const EconomicAccountPage: React.FC = () => {
                 );
               })
             )}
+            {filteredLeftArchiveRows.length > visibleLeftArchiveCount && (
+              <div className="pt-1 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLeftArchiveCount((prev) => prev + 24)}
+                  className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-[#0B3B8C]"
+                >
+                  {tx(
+                    language,
+                    `Load More (${filteredLeftArchiveRows.length - visibleLeftArchiveCount} remaining)`,
+                    `আরও দেখুন (${fmtDigits(filteredLeftArchiveRows.length - visibleLeftArchiveCount, language)} জন বাকি)`
+                  )}
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -7673,7 +7795,7 @@ export const EconomicAccountPage: React.FC = () => {
                     data-keep-overflow-hidden="true"
                     className="relative overflow-hidden border-2 border-[#0B3B8C] rounded-xl p-3.5 sm:p-4 bg-white"
                   >
-                    {/* Subtle Centered Official School Logo Watermark */}
+                    {/* Centered Official School Logo Watermark */}
                     <img
                       src={schoolLogoUrl}
                       alt=""
@@ -7684,18 +7806,18 @@ export const EconomicAccountPage: React.FC = () => {
                       referrerPolicy="no-referrer"
                       style={{
                         position: 'absolute',
-                        top: '52%',
+                        top: '54%',
                         left: '50%',
                         transform: 'translate(-50%, -50%)',
-                        width: '240px',
-                        height: '240px',
+                        width: '280px',
+                        height: '280px',
                         objectFit: 'contain',
-                        opacity: 0.08,
+                        opacity: 0.12,
                         pointerEvents: 'none',
                         zIndex: 0,
                       }}
                     />
-                    <div className="relative z-10 space-y-3">
+                    <div className="relative z-10 space-y-3" style={{ position: 'relative', zIndex: 10 }}>
                     {/* School Codes & Copy Label */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
                       <span>School Code: {settings.schoolCode || '491957'}</span>
@@ -7740,7 +7862,7 @@ export const EconomicAccountPage: React.FC = () => {
                     {/* Student Info */}
                     <div
                       className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-slate-200 p-2.5 text-xs"
-                      style={{ backgroundColor: 'rgba(248, 250, 252, 0.74)' }}
+                      style={{ backgroundColor: 'transparent' }}
                     >
                       <div>
                         <span className="text-[10px] text-slate-500 font-semibold block">
@@ -7780,8 +7902,8 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
 
                     {/* Itemized Fee Table */}
-                    <div className="overflow-hidden rounded-lg border border-slate-200">
-                      <table className="w-full text-xs">
+                    <div className="overflow-hidden rounded-lg border border-slate-200" style={{ backgroundColor: 'transparent' }}>
+                      <table className="money-receipt-table w-full text-xs" style={{ backgroundColor: 'transparent' }}>
                         <thead className="bg-[#0B3B8C] text-white">
                           <tr>
                             <th className="py-1.5 px-2.5 text-left font-bold">SL</th>
@@ -7796,32 +7918,36 @@ export const EconomicAccountPage: React.FC = () => {
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-slate-200" style={{ backgroundColor: 'transparent' }}>
                           {activeReceipt.items.map((item, idx) => (
-                            <tr key={`${item.label}-${idx}`} className="bg-transparent">
-                              <td className="py-1.5 px-2.5 font-semibold text-slate-500 tabular-nums">
+                            <tr key={`${item.label}-${idx}`} style={{ backgroundColor: 'transparent' }}>
+                              <td className="py-1.5 px-2.5 font-semibold text-slate-500 tabular-nums" style={{ backgroundColor: 'transparent' }}>
                                 {String(idx + 1).padStart(2, '0')}
                               </td>
-                              <td className="py-1.5 px-2.5 font-bold text-slate-900">
+                              <td className="py-1.5 px-2.5 font-bold text-slate-900" style={{ backgroundColor: 'transparent' }}>
                                 {item.label}
                               </td>
-                              <td className="py-1.5 px-2.5 text-slate-600">
+                              <td className="py-1.5 px-2.5 text-slate-600" style={{ backgroundColor: 'transparent' }}>
                                 {item.month || activeReceipt.session}
                               </td>
-                              <td className="py-1.5 px-2.5 text-right font-extrabold text-emerald-700 tabular-nums">
+                              <td className="py-1.5 px-2.5 text-right font-extrabold text-emerald-700 tabular-nums" style={{ backgroundColor: 'transparent' }}>
                                 ৳{fmtDigits(Math.round(item.amount).toLocaleString(), language)}
                               </td>
                             </tr>
                           ))}
                           {Number(activeReceipt.discountApplied) > 0 && (
-                            <tr className="bg-amber-50/70">
+                            <tr style={{ backgroundColor: 'transparent' }}>
                               <td
                                 colSpan={3}
                                 className="py-1.5 px-2.5 font-bold text-amber-900"
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {tx(language, 'Discount / Waiver', 'ছাড় / মওকুফ')}
                               </td>
-                              <td className="py-1.5 px-2.5 text-right font-extrabold text-amber-800 tabular-nums">
+                              <td
+                                className="py-1.5 px-2.5 text-right font-extrabold text-amber-800 tabular-nums"
+                                style={{ backgroundColor: 'transparent' }}
+                              >
                                 −৳
                                 {fmtDigits(
                                   Math.round(Number(activeReceipt.discountApplied)).toLocaleString(),
@@ -7832,7 +7958,10 @@ export const EconomicAccountPage: React.FC = () => {
                           )}
                         </tbody>
                         <tfoot>
-                          <tr className="bg-emerald-50 border-t-2 border-emerald-500">
+                          <tr
+                            className="border-t-2 border-emerald-500"
+                            style={{ backgroundColor: 'rgba(236, 253, 245, 0.5)' }}
+                          >
                             <td colSpan={3} className="py-2 px-2.5 font-extrabold text-emerald-900">
                               {tx(language, 'TOTAL PAID (THIS RECEIPT)', 'মোট পরিশোধিত')}
                             </td>
@@ -8071,7 +8200,7 @@ export const EconomicAccountPage: React.FC = () => {
       {/* Edit Money Receipt Modal */}
       {editingReceipt && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+          className="fixed inset-0 z-50 bg-black/60 flex items-start sm:items-center justify-center p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
           role="dialog"
           aria-modal="true"
         >
@@ -8362,25 +8491,19 @@ export const EconomicAccountPage: React.FC = () => {
         }}
       />
 
-      {/* Universal Document Preview Modal for WebView / APK fallback */}
-      <UniversalDocumentPreviewModal
-        open={universalPreviewOpen && Boolean(activeReceipt)}
-        title={tx(language, 'Money Receipt (Received Copy)', 'মানি রসিদ (রিসিভড কপি)')}
-        subtitle={
-          activeReceipt
-            ? `${activeReceipt.studentName} · ${activeReceipt.receiptNo}`
-            : undefined
-        }
-        orientationBadge="Portrait"
-        imageDataUrl={receiptPngUrl}
-        filename={
-          activeReceipt
-            ? `Money_Receipt_${activeReceipt.studentName.replace(/[^a-zA-Z0-9]+/g, '_')}_${activeReceipt.receiptNo.replace(/[^a-zA-Z0-9-]+/g, '')}.pdf`
-            : 'Money_Receipt.pdf'
-        }
-        loading={generatingReceiptImg}
-        onClose={() => setUniversalPreviewOpen(false)}
-      />
+      {/* Universal Document Preview Modal for WebView / APK fallback — mounted on demand */}
+      {universalPreviewOpen && activeReceipt && (
+        <UniversalDocumentPreviewModal
+          open={true}
+          title={tx(language, 'Money Receipt (Received Copy)', 'মানি রসিদ (রিসিভড কপি)')}
+          subtitle={`${activeReceipt.studentName} · ${activeReceipt.receiptNo}`}
+          orientationBadge="Portrait"
+          imageDataUrl={receiptPngUrl}
+          filename={`Money_Receipt_${activeReceipt.studentName.replace(/[^a-zA-Z0-9]+/g, '_')}_${activeReceipt.receiptNo.replace(/[^a-zA-Z0-9-]+/g, '')}.pdf`}
+          loading={generatingReceiptImg}
+          onClose={() => setUniversalPreviewOpen(false)}
+        />
+      )}
     </div>
   );
 };

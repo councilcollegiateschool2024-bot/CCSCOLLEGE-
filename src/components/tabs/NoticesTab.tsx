@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, Download, Loader2, Megaphone, Paperclip, Pin, Send, Share2 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
-import { tx } from '../../lib/i18n';
+import { fmtDigits, tx } from '../../lib/i18n';
 import { formatTimestamp, getOfficialPrintableMeta, getRoleLabel } from '../../lib/utils';
 import { NoticePostLikeBar } from '../NoticePostLikeBar';
 import {
@@ -32,6 +32,7 @@ export const NoticesTab: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [downloadingNoticeId, setDownloadingNoticeId] = useState('');
   const [filter, setFilter] = useState<string>('All');
+  const [visibleCount, setVisibleCount] = useState<number>(20);
 
   const canPost = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
   const canManage = ['headteacher', 'admin'].includes(effectiveRole);
@@ -126,6 +127,8 @@ export const NoticesTab: React.FC = () => {
                 <img
                   src={schoolLogoUrl}
                   alt={getOfficialPrintableMeta(settings).primaryName}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full rounded-full object-contain"
                 />
@@ -270,7 +273,10 @@ export const NoticesTab: React.FC = () => {
             <button
               key={cat}
               type="button"
-              onClick={() => setFilter(cat)}
+              onClick={() => {
+                setFilter(cat);
+                setVisibleCount(20);
+              }}
               className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
                 filter === cat
                   ? 'bg-[#1877F2] text-white'
@@ -294,7 +300,8 @@ export const NoticesTab: React.FC = () => {
             )}
           </div>
         ) : (
-          filteredNotices.map((notice) => {
+          <>
+            {filteredNotices.slice(0, visibleCount).map((notice) => {
             const cardId = `notice-card-${notice.id}`;
             const schoolMeta = getOfficialPrintableMeta(settings);
             const handleDownloadNoticePdf = async () => {
@@ -322,6 +329,8 @@ export const NoticesTab: React.FC = () => {
                     <img
                       src={schoolLogoUrl}
                       alt={schoolMeta.primaryName}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full rounded-full object-contain"
                     />
@@ -439,7 +448,23 @@ export const NoticesTab: React.FC = () => {
                 </div>
               </article>
             );
-          })
+          })}
+            {filteredNotices.length > visibleCount && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 20)}
+                  className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-extrabold text-[#1877F2] shadow-xs transition-colors cursor-pointer"
+                >
+                  {tx(
+                    language,
+                    `Load More (${filteredNotices.length - visibleCount} remaining)`,
+                    `আরও দেখুন (বাকি ${fmtDigits(filteredNotices.length - visibleCount, 'bn')}টি)`
+                  )}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -92,8 +92,9 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
     return studentPersonalAttendance.filter((r) => r.date.startsWith(selectedMonth));
   }, [selectedMonth, studentPersonalAttendance]);
 
-  // Student / Guardian Personal Attendance View (Strictly No QR Scanner / No QR Code)
-  if (effectiveRole === 'student') {
+  const [visiblePersonalCount, setVisiblePersonalCount] = useState(25);
+
+  const personalAttendanceMetrics = useMemo(() => {
     const classifiedRecords = filteredPersonalAttendance.map((r) => ({
       rec: r,
       effectiveStatus: classifyAttendanceByTime(r, settings),
@@ -105,6 +106,12 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
       classifiedRecords.length > 0
         ? Math.round(((myPresent + myLate) / classifiedRecords.length) * 100)
         : 0;
+    return { classifiedRecords, myPresent, myLate, myAbsent, myRate };
+  }, [filteredPersonalAttendance, settings]);
+
+  // Student / Guardian Personal Attendance View (Strictly No QR Scanner / No QR Code)
+  if (effectiveRole === 'student') {
+    const { classifiedRecords, myPresent, myLate, myAbsent, myRate } = personalAttendanceMetrics;
     const studentName =
       language === 'bn'
         ? linkedStudent?.fullNameBn ||
@@ -175,7 +182,10 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
 
           <select
             value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
+            onChange={(e) => {
+              setSelectedMonth(e.target.value);
+              setVisiblePersonalCount(25);
+            }}
             aria-label={tx(language, 'Filter attendance by month', 'মাস অনুযায়ী হাজিরা ফিল্টার করুন')}
             className="h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-semibold text-[#050505]"
           >
@@ -234,7 +244,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-[#E4E6EB]">
-              {classifiedRecords.map(({ rec, effectiveStatus }) => (
+              {classifiedRecords.slice(0, visiblePersonalCount).map(({ rec, effectiveStatus }) => (
                 <div
                   key={rec.id}
                   className="px-4 py-3 flex items-center justify-between gap-3"
@@ -276,6 +286,21 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
                   </div>
                 </div>
               ))}
+              {classifiedRecords.length > visiblePersonalCount && (
+                <div className="p-3 flex justify-center bg-[#FAFBFD]">
+                  <button
+                    type="button"
+                    onClick={() => setVisiblePersonalCount((prev) => prev + 25)}
+                    className="min-h-[38px] px-4 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-extrabold text-[#1877F2] transition-colors cursor-pointer"
+                  >
+                    {tx(
+                      language,
+                      `Load More (${classifiedRecords.length - visiblePersonalCount} remaining)`,
+                      `আরও দেখুন (বাকি ${fmtDigits(classifiedRecords.length - visiblePersonalCount, 'bn')}টি)`
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

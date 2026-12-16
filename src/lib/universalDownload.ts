@@ -1147,6 +1147,22 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       break-inside: avoid !important;
       page-break-inside: avoid !important;
     }
+    .pdf-export-root [data-pdf-watermark="true"] {
+      display: block !important;
+      position: absolute !important;
+      pointer-events: none !important;
+      z-index: 0 !important;
+    }
+    .pdf-export-root .marksheet-table,
+    .pdf-export-root .marksheet-table tbody,
+    .pdf-export-root .marksheet-table tbody tr,
+    .pdf-export-root .marksheet-table tbody td,
+    .pdf-export-root .money-receipt-table,
+    .pdf-export-root .money-receipt-table tbody,
+    .pdf-export-root .money-receipt-table tbody tr,
+    .pdf-export-root .money-receipt-table tbody td {
+      background-color: transparent !important;
+    }
     .pdf-export-root .marksheet-table thead th {
       display: table-cell !important;
       vertical-align: middle !important;

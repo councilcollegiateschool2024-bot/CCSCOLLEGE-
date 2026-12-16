@@ -423,12 +423,12 @@ export async function renderMarksheetToPngDataUrl(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle centered official school logo watermark (8% opacity)
+  // Centered official school logo watermark (12% opacity, clearly visible behind marks table)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = 600;
-    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.52 - wmSize / 2, wmSize, wmSize);
+    ctx.globalAlpha = 0.12;
+    const wmSize = 564;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
   }
 
@@ -818,10 +818,6 @@ export async function renderMarksheetToPngDataUrl(
   const rowH = Math.min(58, Math.max(42, Math.floor(660 / Math.max(resolvedSubjects.length, 6))));
   for (let i = 0; i < resolvedSubjects.length; i++) {
     const sub = resolvedSubjects[i];
-    if (i % 2 !== 0) {
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
-      ctx.fillRect(tableX, y, tableW, rowH);
-    }
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(tableX, y, tableW, rowH);
@@ -870,9 +866,9 @@ export async function renderMarksheetToPngDataUrl(
     y += rowH;
   }
 
-  // Grand Total Row
+  // Grand Total Row (translucent tint so watermark remains uninterrupted if near bottom edge)
   const sumH = 60;
-  ctx.fillStyle = '#EFF6FF';
+  ctx.fillStyle = 'rgba(239, 246, 255, 0.55)';
   ctx.fillRect(tableX, y, tableW, sumH);
   ctx.strokeStyle = '#1B365D';
   ctx.lineWidth = 2;

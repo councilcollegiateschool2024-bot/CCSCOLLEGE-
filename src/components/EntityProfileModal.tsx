@@ -443,7 +443,7 @@ export const EntityProfileModal: React.FC = () => {
 
     return (
       <div
-        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+        className="fixed inset-0 z-50 bg-slate-900/65 flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
         onClick={closeEntityProfile}
         role="dialog"
         aria-modal="true"
@@ -490,6 +490,8 @@ export const EntityProfileModal: React.FC = () => {
                 <img
                   src={avatarUrl}
                   alt={fullNameBn || fullNameEn}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
                 />
@@ -1677,6 +1679,8 @@ export const EntityProfileModal: React.FC = () => {
                       <img
                         src={signatureDataUrl}
                         alt={tx(language, 'Digital Signature', 'ডিজিটাল স্বাক্ষর')}
+                        loading="lazy"
+                        decoding="async"
                         className="h-14 max-w-[220px] object-contain"
                       />
                     </div>
@@ -1687,7 +1691,7 @@ export const EntityProfileModal: React.FC = () => {
           </div>
         </div>
 
-        <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+        {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
         {editProfileOpen && canAdminEditProfile && (
           <AdminEditUserModal
             user={u}
@@ -1787,7 +1791,7 @@ export const EntityProfileModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="fixed inset-0 z-50 bg-slate-900/65 flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={closeEntityProfile}
       role="dialog"
       aria-modal="true"
@@ -2009,6 +2013,8 @@ export const EntityProfileModal: React.FC = () => {
               <img
                 src={s.avatarUrl}
                 alt={s.fullNameBn || s.fullName}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
               />

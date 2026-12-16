@@ -98,6 +98,31 @@ import {
 import { MarkEditPanel } from '../MarkEditPanel';
 import { MarkSystemEditor } from '../MarkSystemEditor';
 import { PromotionDemotionPanel } from '../PromotionDemotionPanel';
+
+const getMarksheetContentFingerprint = (rec: ExamResultRecord | null | undefined): string => {
+  if (!rec) return '';
+  const subjectsSig = (rec.subjects || [])
+    .map(
+      (s) =>
+        `${s.subjectCode || ''}|${s.subject || ''}|${s.fullMarks ?? ''}|${s.obtainedMarks ?? ''}|${s.writtenMarks ?? ''}|${s.oralMarks ?? ''}|${s.practicalMarks ?? ''}|${s.grade || ''}|${s.gpa ?? ''}|${s.absent ? '1' : '0'}`
+    )
+    .join(';');
+  return [
+    rec.id,
+    rec.studentId,
+    rec.studentName,
+    rec.rollNumber,
+    rec.className,
+    rec.examName,
+    rec.session,
+    rec.obtainedTotal,
+    rec.totalMarks,
+    rec.gpa,
+    rec.letterGrade,
+    String(rec.updatedAt || ''),
+    subjectsSig,
+  ].join('||');
+};
 import { ResultPublicationControlPanel } from '../ResultPublicationControlPanel';
 import {
   formatCountdown,
@@ -113,6 +138,7 @@ import {
   readMarkDraftBucket,
   saveStudentMarkDraft,
 } from '../../lib/markDraftStorage';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 
 interface StudentSubjectDraft {
   written: string;
@@ -272,6 +298,8 @@ export const ResultsPage: React.FC = () => {
   );
   const [msExamKey, setMsExamKey] = useState<string>('');
   const [msSearchQuery, setMsSearchQuery] = useState<string>('');
+  const debouncedMsSearchQuery = useDebouncedValue(msSearchQuery, 250);
+  const [visibleMsCount, setVisibleMsCount] = useState<number>(24);
 
   const [activeMarksheet, setActiveMarksheet] = useState<ExamResultRecord | null>(null);
   const [busy, setBusy] = useState(false);
@@ -285,41 +313,41 @@ export const ResultsPage: React.FC = () => {
     setMsYear((prev) => prev || defaultEducationYear);
   }, [defaultEducationYear]);
 
+  // Keep latest context callbacks in refs so effects only react to intentional filter/view changes
+  const syncLiveMarksNowRef = React.useRef(syncLiveMarksNow);
+  syncLiveMarksNowRef.current = syncLiveMarksNow;
+  const refreshAppDataRef = React.useRef(refreshAppData);
+  refreshAppDataRef.current = refreshAppData;
+  const syncMarksheetSnapshotRef = React.useRef(syncMarksheetSnapshot);
+  syncMarksheetSnapshotRef.current = syncMarksheetSnapshot;
+  const activeMarksheetRef = React.useRef(activeMarksheet);
+  activeMarksheetRef.current = activeMarksheet;
+
   // Immediately pull & sync live cloud marks whenever opening Tabulation Sheet or MarkSheet
   // or switching Academic Year / Exam / Class so saved marks from any device appear instantly.
   useEffect(() => {
     if (mode !== 'tabulation' && mode !== 'marksheet') return;
-    void syncLiveMarksNow();
-  }, [mode, educationYear, tabExamKey, tabClass, msYear, msExamKey, msClass, syncLiveMarksNow]);
+    void syncLiveMarksNowRef.current();
+  }, [mode, educationYear, tabExamKey, tabClass, msYear, msExamKey, msClass]);
 
-  // Keep an opened Marksheet live-synced whenever updated marks arrive from the cloud
-  useEffect(() => {
-    if (!activeMarksheet) return;
-    const latest = results.find(
-      (r) =>
-        r.id === activeMarksheet.id ||
-        (r.studentId === activeMarksheet.studentId &&
-          normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className) &&
-          normalizeExamKey(r.examName) === normalizeExamKey(activeMarksheet.examName) &&
-          extractResultYear(r) === extractResultYear(activeMarksheet))
-    );
-    if (!latest) return;
-    const prevKey = `${activeMarksheet.obtainedTotal}|${activeMarksheet.totalMarks}|${activeMarksheet.gpa}|${activeMarksheet.subjects.length}|${String(activeMarksheet.updatedAt || '')}`;
-    const nextKey = `${latest.obtainedTotal}|${latest.totalMarks}|${latest.gpa}|${latest.subjects.length}|${String(latest.updatedAt || '')}`;
-    if (nextKey !== prevKey) {
-      setActiveMarksheet(latest);
-    }
-  }, [activeMarksheet, results]);
+  // Live 1-second clock ONLY while at least one future-scheduled Result Publication countdown is active
+  const hasFutureScheduledPublication = useMemo(() => {
+    const rules = settings.resultPublications || [];
+    return rules.some((rule) => {
+      if (rule.status !== 'published' || !rule.publishAtIso) return false;
+      const ts = Date.parse(rule.publishAtIso);
+      return Number.isFinite(ts) && ts > nowMs;
+    });
+  }, [nowMs, settings.resultPublications]);
 
-  // Live 1-second clock for scheduled Result Publication countdowns & exact-second unlock
-  const hasPublishedOrScheduledRules = Boolean(
-    settings.resultPublications && settings.resultPublications.length > 0
-  );
   useEffect(() => {
-    if (!isStudent && !hasPublishedOrScheduledRules) return;
+    if (!hasFutureScheduledPublication) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasPublishedOrScheduledRules, isStudent]);
+  }, [hasFutureScheduledPublication]);
+
+  // Only pass the ticking clock into student-gated result memos so staff/admin views never churn on timer ticks
+  const studentPublicationClockMs = isStudent ? nowMs : 0;
 
   // Auto-refresh app data at the exact second a future-scheduled publication unlocks for a Student/Guardian
   const pendingUnlockIdsRef = React.useRef<Set<string>>(new Set());
@@ -341,9 +369,9 @@ export const ResultsPage: React.FC = () => {
     }
     pendingUnlockIdsRef.current = currentPendingIds;
     if (newlyUnlocked && isStudent) {
-      void refreshAppData();
+      void refreshAppDataRef.current();
     }
-  }, [isStudent, linkedStudent?.className, nowMs, refreshAppData, settings]);
+  }, [isStudent, linkedStudent?.className, nowMs, settings]);
 
   // Ensure an opened MarkSheet immediately closes if the Headteacher holds/unpublishes it while a Student is viewing
   useEffect(() => {
@@ -365,18 +393,24 @@ export const ResultsPage: React.FC = () => {
 
   // Generate verifiable MarkSheet QR code lazily ONLY for the currently viewed single student
   // and debounce public snapshot sync so rapid Previous/Next switching never blocks the UI thread.
+  const activeMarksheetFingerprint = useMemo(
+    () => getMarksheetContentFingerprint(activeMarksheet),
+    [activeMarksheet]
+  );
+
   useEffect(() => {
-    if (!activeMarksheet) {
+    const current = activeMarksheetRef.current;
+    if (!current || !activeMarksheetFingerprint) {
       setMarksheetQrUrl('');
       return;
     }
     let cancelled = false;
     setMarksheetQrUrl('');
     const verifyUrl = buildMarksheetVerifyUrl({
-      resultId: activeMarksheet.id,
-      studentId: activeMarksheet.studentId,
-      examName: activeMarksheet.examName,
-      session: activeMarksheet.session,
+      resultId: current.id,
+      studentId: current.studentId,
+      examName: current.examName,
+      session: current.session,
     });
     QRCode.toDataURL(verifyUrl, {
       width: 220,
@@ -393,7 +427,7 @@ export const ResultsPage: React.FC = () => {
 
     const syncTimer = window.setTimeout(() => {
       if (!cancelled) {
-        void syncMarksheetSnapshot(activeMarksheet);
+        void syncMarksheetSnapshotRef.current(current);
       }
     }, 450);
 
@@ -401,7 +435,7 @@ export const ResultsPage: React.FC = () => {
       cancelled = true;
       window.clearTimeout(syncTimer);
     };
-  }, [activeMarksheet, syncMarksheetSnapshot]);
+  }, [activeMarksheetFingerprint]);
 
   // Strict separation: Tutorial Examination requires Exam Date & supports inline Total/Pass Mark editing
   const isTutorialExam = selectedExamKey === 'tutorial';
@@ -448,12 +482,13 @@ export const ResultsPage: React.FC = () => {
   }, [educationYear, results, tabClass, tabExamKey]);
 
   useEffect(() => {
+    if (mode === 'entry') return;
     if (tabExamKey !== 'tutorial') {
-      setTabTutorialDate('');
+      if (tabTutorialDate) setTabTutorialDate('');
     } else if (tabTutorialDate && !recordedTutorialDates.includes(tabTutorialDate)) {
       setTabTutorialDate('');
     }
-  }, [recordedTutorialDates, tabExamKey, tabTutorialDate]);
+  }, [mode, recordedTutorialDates, tabExamKey, tabTutorialDate]);
 
   const classRules = useMemo<ClassSubjectMarkRule[]>(
     () => (selectedClass ? markSystem.classes[selectedClass] || [] : []),
@@ -1236,7 +1271,8 @@ export const ResultsPage: React.FC = () => {
     const filteredRaw = isStudent
       ? results.filter(
           (r) =>
-            linkedIdSet.has(r.studentId) && isExamResultPublishedForStudent(r, settings, nowMs)
+            linkedIdSet.has(r.studentId) &&
+            isExamResultPublishedForStudent(r, settings, studentPublicationClockMs)
         )
       : results.filter((r) =>
           matchesExamFilter(r, {
@@ -1300,9 +1336,9 @@ export const ResultsPage: React.FC = () => {
     isStudent,
     linkedStudents,
     markSystem,
-    nowMs,
     results,
     settings,
+    studentPublicationClockMs,
     students,
     tabClass,
     tabExamKey,
@@ -1332,7 +1368,7 @@ export const ResultsPage: React.FC = () => {
     const matchingClassYearResults = results.filter((r) => {
       if (isStudent) {
         if (!linkedIdSet.has(r.studentId)) return false;
-        if (!isExamResultPublishedForStudent(r, settings, nowMs)) return false;
+        if (!isExamResultPublishedForStudent(r, settings, studentPublicationClockMs)) return false;
       }
       if (
         targetClass &&
@@ -1415,9 +1451,9 @@ export const ResultsPage: React.FC = () => {
     markSystem.gradeScale,
     msClass,
     msYear,
-    nowMs,
     results,
     settings,
+    studentPublicationClockMs,
     students,
   ]);
 
@@ -1438,7 +1474,7 @@ export const ResultsPage: React.FC = () => {
     const filteredRaw = results.filter((r) => {
       if (isStudent) {
         if (!linkedIdSet.has(r.studentId)) return false;
-        if (!isExamResultPublishedForStudent(r, settings, nowMs)) return false;
+        if (!isExamResultPublishedForStudent(r, settings, studentPublicationClockMs)) return false;
       }
       if (
         targetClass &&
@@ -1493,9 +1529,9 @@ export const ResultsPage: React.FC = () => {
     msExamKey,
     msExamOptions,
     msYear,
-    nowMs,
     results,
     settings,
+    studentPublicationClockMs,
     students,
   ]);
 
@@ -1550,18 +1586,61 @@ export const ResultsPage: React.FC = () => {
     settings.resultPublications,
   ]);
 
-  // Real-time search filter over matching student file cards (name or roll)
+  // Pre-indexed student lookups to avoid repeated O(n) scans inside list cards
+  const studentLookupMaps = useMemo(() => {
+    const byId = new Map<string, (typeof students)[number]>();
+    const byClassRoll = new Map<string, (typeof students)[number]>();
+    for (const s of students) {
+      byId.set(s.id, s);
+      const key = `${normalizeClassNameKey(s.className)}__${String(s.rollNumber).trim()}`;
+      if (!byClassRoll.has(key)) byClassRoll.set(key, s);
+    }
+    return { byId, byClassRoll };
+  }, [students]);
+
+  // Real-time debounced search filter over matching student file cards (name or roll)
   const msFilteredResults = useMemo(() => {
-    const q = msSearchQuery.trim().toLowerCase();
+    const q = debouncedMsSearchQuery.trim().toLowerCase();
     if (!q) return msClassResults;
     return msClassResults.filter((rec) => {
-      const stu = students.find((s) => s.id === rec.studentId);
+      const stu = studentLookupMaps.byId.get(rec.studentId);
       const nameEn = String(stu?.fullName || rec.studentName || '').toLowerCase();
       const nameBn = String(stu?.fullNameBn || '').toLowerCase();
       const roll = String(rec.rollNumber || stu?.rollNumber || '').toLowerCase();
       return nameEn.includes(q) || nameBn.includes(q) || roll.includes(q);
     });
-  }, [msClassResults, msSearchQuery, students]);
+  }, [debouncedMsSearchQuery, msClassResults, studentLookupMaps.byId]);
+
+  useEffect(() => {
+    setVisibleMsCount(24);
+  }, [msYear, msClass, msExamKey, debouncedMsSearchQuery]);
+
+  const visibleMsResults = useMemo(
+    () => msFilteredResults.slice(0, visibleMsCount),
+    [msFilteredResults, visibleMsCount]
+  );
+
+  const visibleMsCardMeta = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        stu?: (typeof students)[number];
+        dueBlock: ReturnType<typeof getLeftStudentUnpaidDueBlock>;
+      }
+    >();
+    for (const res of visibleMsResults) {
+      const stu =
+        studentLookupMaps.byId.get(res.studentId) ||
+        studentLookupMaps.byClassRoll.get(
+          `${normalizeClassNameKey(res.className)}__${String(res.rollNumber).trim()}`
+        );
+      map.set(res.id, {
+        stu,
+        dueBlock: getLeftStudentUnpaidDueBlock(stu, fees, settings),
+      });
+    }
+    return map;
+  }, [fees, settings, studentLookupMaps, visibleMsResults]);
 
   // Lightweight count of active students eligible for All-Class Bulk PDF export
   // (Full marksheet records, photos, and QR codes are built lazily ONLY on Download click)
@@ -1861,22 +1940,29 @@ export const ResultsPage: React.FC = () => {
     }
   };
 
-  // Auto-refresh open MarkSheet whenever newly saved marks update results
+  // Single unified auto-refresh for an open MarkSheet whenever newly saved or cloud-synced marks change its actual content
   useEffect(() => {
     if (!activeMarksheet) return;
-    const sourceList = msClassResults.length > 0 ? msClassResults : classResults;
-    const refreshed = sourceList.find(
-      (r) =>
-        r.id === activeMarksheet.id ||
-        (r.studentId &&
-          r.studentId === activeMarksheet.studentId &&
-          normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className) &&
-          normalizeExamKey(r.examName) === normalizeExamKey(activeMarksheet.examName))
-    );
-    if (refreshed && refreshed !== activeMarksheet) {
+    const matchRecord = (r: ExamResultRecord) =>
+      r.id === activeMarksheet.id ||
+      (Boolean(r.studentId) &&
+        r.studentId === activeMarksheet.studentId &&
+        normalizeClassNameKey(r.className) === normalizeClassNameKey(activeMarksheet.className) &&
+        normalizeExamKey(r.examName) === normalizeExamKey(activeMarksheet.examName) &&
+        extractResultYear(r) === extractResultYear(activeMarksheet));
+
+    const refreshed =
+      msClassResults.find(matchRecord) ||
+      classResults.find(matchRecord) ||
+      results.find(matchRecord);
+
+    if (
+      refreshed &&
+      getMarksheetContentFingerprint(refreshed) !== getMarksheetContentFingerprint(activeMarksheet)
+    ) {
       setActiveMarksheet(refreshed);
     }
-  }, [activeMarksheet, classResults, msClassResults]);
+  }, [activeMarksheet, classResults, msClassResults, results]);
 
   const activeMarksheetDueBlock = useMemo(() => {
     if (!activeMarksheet) return { blocked: false, dueAmount: 0, leftDate: '' };
@@ -3936,18 +4022,13 @@ export const ResultsPage: React.FC = () => {
               </div>
             ) : (
               <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {msFilteredResults.map((res) => {
-                  const stu =
-                    students.find((s) => s.id === res.studentId) ||
-                    students.find(
-                      (s) =>
-                        normalizeClassNameKey(s.className) === normalizeClassNameKey(res.className) &&
-                        String(s.rollNumber).trim() === String(res.rollNumber).trim()
-                    );
+                {visibleMsResults.map((res) => {
+                  const meta = visibleMsCardMeta.get(res.id);
+                  const stu = meta?.stu;
                   const isFailed = res.letterGrade === 'F' || res.gpa <= 0;
                   const meritRank = msMeritRankById.get(res.id);
                   const displayStudentName = stu?.fullName || res.studentName;
-                  const cardDueBlock = getLeftStudentUnpaidDueBlock(stu, fees, settings);
+                  const cardDueBlock = meta?.dueBlock || { blocked: false, dueAmount: 0 };
                   return (
                     <button
                       key={res.id}
@@ -4024,6 +4105,21 @@ export const ResultsPage: React.FC = () => {
                     </button>
                   );
                 })}
+                {msFilteredResults.length > visibleMsCount && (
+                  <div className="sm:col-span-2 pt-1 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleMsCount((prev) => prev + 24)}
+                      className="min-h-[40px] px-5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#1877F2] transition-colors"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${msFilteredResults.length - visibleMsCount} remaining)`,
+                        `আরও দেখুন (${fmtDigits(msFilteredResults.length - visibleMsCount, language)} জন বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4222,12 +4318,11 @@ export const ResultsPage: React.FC = () => {
                 data-keep-overflow-hidden="true"
                 className="relative overflow-hidden border border-[#C59B27] px-4 py-3.5 bg-[#FFFFFF]"
               >
-                {/* Subtle Centered Institutional Logo Watermark */}
+                {/* Centered Official Institutional Logo Watermark */}
                 <img
                   src={schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
                   alt=""
                   aria-hidden="true"
-                  loading="lazy"
                   data-pdf-logo="true"
                   data-pdf-watermark="true"
                   crossOrigin="anonymous"
@@ -4238,18 +4333,18 @@ export const ResultsPage: React.FC = () => {
                   }}
                   style={{
                     position: 'absolute',
-                    top: '52%',
+                    top: '54%',
                     left: '50%',
                     transform: 'translate(-50%, -50%)',
-                    width: '295px',
-                    height: '295px',
+                    width: '280px',
+                    height: '280px',
                     objectFit: 'contain',
-                    opacity: 0.08,
+                    opacity: 0.12,
                     pointerEvents: 'none',
                     zIndex: 0,
                   }}
                 />
-                <div className="relative z-10 space-y-2.5">
+                <div className="relative z-10 space-y-2.5" style={{ position: 'relative', zIndex: 10 }}>
               {(() => {
                 const msStudent =
                   students.find((s) => s.id === activeMarksheet.studentId) ||
@@ -4628,8 +4723,11 @@ export const ResultsPage: React.FC = () => {
                     </div>
 
                     {/* 3. Formal 6-Column Marks Table (All Active Class Subjects | NO Written/Oral/Practical Columns) */}
-                    <div className="w-full">
-                      <table className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]">
+                    <div className="w-full" style={{ position: 'relative', zIndex: 10 }}>
+                      <table
+                        className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]"
+                        style={{ backgroundColor: 'transparent' }}
+                      >
                         <thead>
                           <tr className="bg-[#1B365D] text-[#FFFFFF] font-extrabold">
                             <th
@@ -4730,19 +4828,17 @@ export const ResultsPage: React.FC = () => {
                             </th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody style={{ backgroundColor: 'transparent' }}>
                           {resolvedSubjectRows.map((sub, i) => (
                             <tr
                               key={`${sub.subjectCode}-${sub.subject}-${i}`}
-                              style={{
-                                backgroundColor:
-                                  i % 2 === 0 ? 'transparent' : 'rgba(248, 250, 252, 0.72)',
-                              }}
+                              style={{ backgroundColor: 'transparent' }}
                             >
                               <td
                                 className={`border border-[#94A3B8] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
                                 } text-center font-mono-num font-semibold text-[#334155]`}
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {i + 1}
                               </td>
@@ -4750,7 +4846,7 @@ export const ResultsPage: React.FC = () => {
                                 className={`marksheet-subject-cell border border-[#94A3B8] px-3 ${
                                   compactRow ? 'py-1' : 'py-1.5'
                                 } text-left font-bold text-[#0F172A]`}
-                                style={{ textAlign: 'left' }}
+                                style={{ textAlign: 'left', backgroundColor: 'transparent' }}
                               >
                                 {sub.subject}
                               </td>
@@ -4758,6 +4854,7 @@ export const ResultsPage: React.FC = () => {
                                 className={`border border-[#94A3B8] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
                                 } text-center font-mono-num text-[#334155]`}
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.fullMarks}
                               </td>
@@ -4767,6 +4864,7 @@ export const ResultsPage: React.FC = () => {
                                 } text-center font-mono-num font-extrabold ${
                                   sub.isAttempted ? 'text-[#0F172A]' : 'text-[#94A3B8]'
                                 }`}
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.isAttempted && sub.obtainedMarks !== null
                                   ? sub.obtainedMarks
@@ -4782,6 +4880,7 @@ export const ResultsPage: React.FC = () => {
                                       ? 'text-[#DC2626]'
                                       : 'text-[#047857]'
                                 }`}
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.isAttempted ? sub.grade : '—'}
                               </td>
@@ -4791,6 +4890,7 @@ export const ResultsPage: React.FC = () => {
                                 } text-center font-mono-num font-bold ${
                                   sub.isAttempted ? 'text-[#1B365D]' : 'text-[#94A3B8]'
                                 }`}
+                                style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.isAttempted && sub.gpa !== null ? sub.gpa.toFixed(2) : '—'}
                               </td>
@@ -4798,7 +4898,10 @@ export const ResultsPage: React.FC = () => {
                           ))}
                         </tbody>
                         <tfoot>
-                          <tr className="bg-[#EFF6FF] font-extrabold text-[#0F172A]">
+                          <tr
+                            className="font-extrabold text-[#0F172A]"
+                            style={{ backgroundColor: 'rgba(239, 246, 255, 0.55)' }}
+                          >
                             <td
                               colSpan={2}
                               className="marksheet-subject-cell border border-[#334155] px-3 py-1.5 text-left text-[#1B365D]"

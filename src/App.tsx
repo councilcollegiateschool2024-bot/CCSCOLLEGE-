@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -45,26 +45,60 @@ import {
   resolveEffectiveGdriveUrl,
 } from './lib/googleDriveSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { PdfPrintPreviewModal } from './components/PdfPrintPreviewModal';
 import { restoreBodyScroll } from './lib/scrollRecovery';
-import { AdmissionPage } from './components/pages/AdmissionPage';
-import { AdmitCardPage } from './components/pages/AdmitCardPage';
-import { CertificatesPage } from './components/pages/CertificatesPage';
-import { EconomicAccountPage } from './components/pages/EconomicAccountPage';
-import { ExamRoutinePage } from './components/pages/ExamRoutinePage';
-import { LeavesPage } from './components/pages/LeavesPage';
 import { ProfilePage } from './components/pages/ProfilePage';
-import { QrScannerPage } from './components/pages/QrScannerPage';
-import { ResultsPage } from './components/pages/ResultsPage';
-import { StaffPage } from './components/pages/StaffPage';
-import { StudentsPage } from './components/pages/StudentsPage';
 import { AttendanceTab } from './components/tabs/AttendanceTab';
 import { HomeTab } from './components/tabs/HomeTab';
 import { MenuTab } from './components/tabs/MenuTab';
-import { NoticesTab } from './components/tabs/NoticesTab';
 import { NotificationsTab } from './components/tabs/NotificationsTab';
 import { SchoolProvider, useSchool } from './context/SchoolContext';
+
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const EntityProfileModal = lazy(() =>
+  import('./components/EntityProfileModal').then((m) => ({ default: m.EntityProfileModal }))
+);
+const MarksheetVerifyView = lazy(() =>
+  import('./components/MarksheetVerifyView').then((m) => ({ default: m.MarksheetVerifyView }))
+);
+const StandalonePrintDocView = lazy(() =>
+  import('./components/StandalonePrintDocView').then((m) => ({ default: m.StandalonePrintDocView }))
+);
+const AdmissionPage = lazy(() =>
+  import('./components/pages/AdmissionPage').then((m) => ({ default: m.AdmissionPage }))
+);
+const AdmitCardPage = lazy(() =>
+  import('./components/pages/AdmitCardPage').then((m) => ({ default: m.AdmitCardPage }))
+);
+const CertificatesPage = lazy(() =>
+  import('./components/pages/CertificatesPage').then((m) => ({ default: m.CertificatesPage }))
+);
+const EconomicAccountPage = lazy(() =>
+  import('./components/pages/EconomicAccountPage').then((m) => ({ default: m.EconomicAccountPage }))
+);
+const ExamRoutinePage = lazy(() =>
+  import('./components/pages/ExamRoutinePage').then((m) => ({ default: m.ExamRoutinePage }))
+);
+const LeavesPage = lazy(() =>
+  import('./components/pages/LeavesPage').then((m) => ({ default: m.LeavesPage }))
+);
+const QrScannerPage = lazy(() =>
+  import('./components/pages/QrScannerPage').then((m) => ({ default: m.QrScannerPage }))
+);
+const ResultsPage = lazy(() =>
+  import('./components/pages/ResultsPage').then((m) => ({ default: m.ResultsPage }))
+);
+const StaffPage = lazy(() =>
+  import('./components/pages/StaffPage').then((m) => ({ default: m.StaffPage }))
+);
+const StudentsPage = lazy(() =>
+  import('./components/pages/StudentsPage').then((m) => ({ default: m.StudentsPage }))
+);
+const NoticesTab = lazy(() =>
+  import('./components/tabs/NoticesTab').then((m) => ({ default: m.NoticesTab }))
+);
 import {
   checkForgotPasswordPhoneApi,
   resetForgotPasswordApi,
@@ -100,9 +134,6 @@ import {
   type TabId,
   type TeacherClassSubjectAssignment,
 } from './types';
-import { EntityProfileModal } from './components/EntityProfileModal';
-import { MarksheetVerifyView } from './components/MarksheetVerifyView';
-import { StandalonePrintDocView } from './components/StandalonePrintDocView';
 import {
   buildMarksheetVerifyQueryFromSearch,
   type MarksheetVerifyQuery,
@@ -173,6 +204,7 @@ const PortalShell: React.FC = () => {
     leaves,
     toasts,
     dismissToast,
+    activeEntityProfile,
     siblingAccounts,
     loginWithMobile,
     switchSiblingAccount,
@@ -699,6 +731,15 @@ const PortalShell: React.FC = () => {
     setActiveSubPage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const handleConsumeSettingsJump = useCallback(() => {
+    setOpenPasswordSettingsNonce(0);
+    setOpenPersonalInfoNonce(0);
+  }, []);
+
+  const handleCloseGlobalSearch = useCallback(() => {
+    setSearchOpen(false);
+  }, []);
 
   // Loading state
   if (authLoading) {
@@ -2185,6 +2226,8 @@ const PortalShell: React.FC = () => {
                                 <img
                                   src={sib.avatarUrl}
                                   alt={sib.fullName}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
                                   className="w-8 h-8 rounded-full object-cover border border-[#CBD5E1] shrink-0"
                                 />
@@ -2333,6 +2376,8 @@ const PortalShell: React.FC = () => {
                   <img
                     src={currentProfile.avatarUrl}
                     alt={currentProfile.fullName}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-9 h-9 rounded-full object-cover border border-[#E4E6EB] shrink-0"
                   />
@@ -2377,40 +2422,48 @@ const PortalShell: React.FC = () => {
                 : 'lg:col-span-6 w-full min-w-0'
             }
           >
-            {activeSubPage ? (
-              renderSubPage(activeSubPage)
-            ) : activeTab === 'home' ? (
-              <HomeTab
-                onNavigateTab={handleSelectTab}
-                onOpenSubPage={handleOpenSubPage}
-              />
-            ) : activeTab === 'profile' ? (
-              <ProfilePage onOpenPersonalSettings={handleOpenPersonalSettings} />
-            ) : activeTab === 'attendance' || activeTab === 'qr_scanner' ? (
-              <AttendanceTab
-                initialView={
-                  activeTab === 'qr_scanner' && effectiveRole !== 'student' ? 'qr' : attendanceView
-                }
-                viewNonce={attendanceViewNonce}
-              />
-            ) : activeTab === 'notifications' ? (
-              <NotificationsTab
-                onNavigateTab={handleSelectTab}
-                onOpenSubPage={handleOpenSubPage}
-              />
-            ) : (
-              <MenuTab
-                onNavigateTab={handleSelectTab}
-                onOpenSubPage={handleOpenSubPage}
-                openChangePasswordNonce={openPasswordSettingsNonce}
-                openPersonalInfoNonce={openPersonalInfoNonce}
-                onConsumeSettingsJump={() => {
-                  setOpenPasswordSettingsNonce(0);
-                  setOpenPersonalInfoNonce(0);
-                }}
-                onSettingsActiveChange={setMenuSettingsOpen}
-              />
-            )}
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-10 flex flex-col items-center justify-center gap-2.5 text-[#65676B]">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#1877F2]" />
+                  <p className="text-xs font-semibold">
+                    {tx(language, 'Loading section...', 'লোড হচ্ছে...')}
+                  </p>
+                </div>
+              }
+            >
+              {activeSubPage ? (
+                renderSubPage(activeSubPage)
+              ) : activeTab === 'home' ? (
+                <HomeTab
+                  onNavigateTab={handleSelectTab}
+                  onOpenSubPage={handleOpenSubPage}
+                />
+              ) : activeTab === 'profile' ? (
+                <ProfilePage onOpenPersonalSettings={handleOpenPersonalSettings} />
+              ) : activeTab === 'attendance' || activeTab === 'qr_scanner' ? (
+                <AttendanceTab
+                  initialView={
+                    activeTab === 'qr_scanner' && effectiveRole !== 'student' ? 'qr' : attendanceView
+                  }
+                  viewNonce={attendanceViewNonce}
+                />
+              ) : activeTab === 'notifications' ? (
+                <NotificationsTab
+                  onNavigateTab={handleSelectTab}
+                  onOpenSubPage={handleOpenSubPage}
+                />
+              ) : (
+                <MenuTab
+                  onNavigateTab={handleSelectTab}
+                  onOpenSubPage={handleOpenSubPage}
+                  openChangePasswordNonce={openPasswordSettingsNonce}
+                  openPersonalInfoNonce={openPersonalInfoNonce}
+                  onConsumeSettingsJump={handleConsumeSettingsJump}
+                  onSettingsActiveChange={setMenuSettingsOpen}
+                />
+              )}
+            </Suspense>
           </div>
 
           {/* Right Desktop Rail (Institutional Quick Glance on >= 1024px) */}
@@ -2502,16 +2555,20 @@ const PortalShell: React.FC = () => {
         </div>
       </main>
 
-      {/* Global Search Modal */}
-      <GlobalSearchModal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        onOpenClassList={(cls) => {
-          setStudentsInitialClass(cls);
-          setStudentsClassNonce((n) => n + 1);
-          setActiveSubPage('students');
-        }}
-      />
+      {/* Global Search Modal — Mounted ONLY when opened */}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={searchOpen}
+            onClose={handleCloseGlobalSearch}
+            onOpenClassList={(cls) => {
+              setStudentsInitialClass(cls);
+              setStudentsClassNonce((n) => n + 1);
+              setActiveSubPage('students');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Non-intrusive Toast Feedback Stack */}
       <div
@@ -2544,8 +2601,12 @@ const PortalShell: React.FC = () => {
           </div>
         ))}
       </div>
-      {/* Global Full Profile View Modal for Teachers, Staff & Students */}
-      <EntityProfileModal />
+      {/* Global Full Profile View Modal — Mounted ONLY when an entity profile is opened */}
+      {activeEntityProfile && (
+        <Suspense fallback={null}>
+          <EntityProfileModal />
+        </Suspense>
+      )}
     </div>
   );
 };
@@ -2583,7 +2644,16 @@ export default function App() {
   if (printDocRoute) {
     return (
       <ErrorBoundary>
-        <StandalonePrintDocView route={printDocRoute} />
+        <Suspense
+          fallback={
+            <div className="min-h-dvh w-full bg-white flex flex-col items-center justify-center p-6 gap-2.5">
+              <Loader2 className="w-8 h-8 animate-spin text-[#1877F2]" />
+              <p className="text-xs font-bold text-[#65676B]">Preparing document...</p>
+            </div>
+          }
+        >
+          <StandalonePrintDocView route={printDocRoute} />
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -2591,12 +2661,21 @@ export default function App() {
   if (verifyMarksheetParam.active) {
     return (
       <ErrorBoundary>
-        <MarksheetVerifyView
-          resultId={verifyMarksheetParam.id}
-          verifyQuery={verifyMarksheetParam.query}
-          language={standaloneLanguage}
-          isStandalone
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-dvh w-full bg-white flex flex-col items-center justify-center p-6 gap-2.5">
+              <Loader2 className="w-8 h-8 animate-spin text-[#1877F2]" />
+              <p className="text-xs font-bold text-[#65676B]">Loading verification...</p>
+            </div>
+          }
+        >
+          <MarksheetVerifyView
+            resultId={verifyMarksheetParam.id}
+            verifyQuery={verifyMarksheetParam.query}
+            language={standaloneLanguage}
+            isStandalone
+          />
+        </Suspense>
         <PdfPrintPreviewModal />
       </ErrorBoundary>
     );

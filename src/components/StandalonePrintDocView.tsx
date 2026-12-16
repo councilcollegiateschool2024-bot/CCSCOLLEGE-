@@ -1274,7 +1274,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   return (
     <div id="pdf-print-preview-root" className="min-h-dvh overflow-x-hidden overflow-y-auto w-full bg-white flex flex-col pb-24">
       {/* Prominent Floating Action Bar (Automatically hidden during window.print() via .no-print) */}
-      <header className="no-print sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-6 py-3 shadow-sm">
+      <header className="no-print sticky top-0 z-50 bg-white border-b border-slate-200 px-3 sm:px-6 py-3 shadow-sm">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 flex-wrap">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">

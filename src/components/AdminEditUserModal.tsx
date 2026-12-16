@@ -737,7 +737,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
+      className="fixed inset-0 z-[70] bg-slate-900/65 flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-contain"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

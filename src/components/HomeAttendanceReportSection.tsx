@@ -45,6 +45,7 @@ import {
   type StaffMember,
   type StudentRecord,
 } from '../types';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 
 type ReportPeriod = 'daily' | 'monthly' | 'yearly';
 type LookupRole = '' | 'teacher' | 'student';
@@ -400,6 +401,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
   const [studentSessionYear, setStudentSessionYear] = useState<string>(defaultSessionYear);
   const [selectedStudentClass, setSelectedStudentClass] = useState<string>('');
   const [studentSearch, setStudentSearch] = useState<string>('');
+  const debouncedStudentSearch = useDebouncedValue(studentSearch, 250);
+  const [visibleClassStudentsCount, setVisibleClassStudentsCount] = useState<number>(25);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
 
   // Individual Report Period Navigation State
@@ -412,6 +415,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
   // Today's Daily Absence List Filter & Search State
   const [absentFilter, setAbsentFilter] = useState<AbsentListFilter>('all');
   const [absentSearch, setAbsentSearch] = useState<string>('');
+  const debouncedAbsentSearch = useDebouncedValue(absentSearch, 250);
+  const [visibleAbsentCount, setVisibleAbsentCount] = useState<number>(25);
 
   const cutoffState = useMemo(
     () => evaluateAttendanceCutoffState(settings, liveHHMM),
@@ -736,7 +741,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
   // Filtered students for Step 3 (Student Search Box inside selected Education Year + Class)
   const matchingClassStudents = useMemo(() => {
     if (!selectedStudentClass) return [];
-    const q = studentSearch.trim().toLowerCase();
+    const q = debouncedStudentSearch.trim().toLowerCase();
     return activeStudents.filter((stu) => {
       if (stu.className !== selectedStudentClass) return false;
       if (!isStudentEnrolledInYear(stu, studentSessionYear, settings.academicSession)) return false;
@@ -751,11 +756,15 @@ export const HomeAttendanceReportSection: React.FC = () => {
     });
   }, [
     activeStudents,
+    debouncedStudentSearch,
     selectedStudentClass,
     settings.academicSession,
-    studentSearch,
     studentSessionYear,
   ]);
+
+  useEffect(() => {
+    setVisibleClassStudentsCount(25);
+  }, [selectedStudentClass, studentSessionYear, debouncedStudentSearch]);
 
   // Resolve the currently selected individual (if any)
   const selectedPerson: SelectedPersonInfo | null = useMemo(() => {
@@ -934,7 +943,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
 
   // Filtered Today's Daily Absence List
   const filteredAbsenceList = useMemo(() => {
-    const q = absentSearch.trim().toLowerCase();
+    const q = debouncedAbsentSearch.trim().toLowerCase();
     return todayAbsenceList.filter((item) => {
       if (absentFilter !== 'all' && item.kind !== absentFilter) return false;
       if (!q) return true;
@@ -944,7 +953,11 @@ export const HomeAttendanceReportSection: React.FC = () => {
         item.phoneDisplay.toLowerCase().includes(q)
       );
     });
-  }, [absentFilter, absentSearch, todayAbsenceList]);
+  }, [absentFilter, debouncedAbsentSearch, todayAbsenceList]);
+
+  useEffect(() => {
+    setVisibleAbsentCount(25);
+  }, [absentFilter, debouncedAbsentSearch]);
 
   const statusLabel = (st: DayAttendanceStatus): { text: string; colorClass: string; cellBg: string } => {
     switch (st) {
@@ -1064,6 +1077,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
               <img
                 src={selectedPerson.avatarUrl}
                 alt={selectedPerson.name}
+                loading="lazy"
+                decoding="async"
                 className="w-11 h-11 rounded-full object-cover border border-[#E4E6EB] shrink-0"
               />
             ) : (
@@ -1804,7 +1819,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
               </p>
             ) : (
               <div className="max-h-72 overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] overscroll-y-auto divide-y divide-[#E4E6EB]">
-                {matchingClassStudents.map((stu) => {
+                {matchingClassStudents.slice(0, visibleClassStudentsCount).map((stu) => {
                   const displayName = isBn && stu.fullNameBn ? stu.fullNameBn : stu.fullName;
                   return (
                     <button
@@ -1826,6 +1841,21 @@ export const HomeAttendanceReportSection: React.FC = () => {
                     </button>
                   );
                 })}
+                {matchingClassStudents.length > visibleClassStudentsCount && (
+                  <div className="p-2.5 flex justify-center bg-[#F7F8FA]">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleClassStudentsCount((prev) => prev + 25)}
+                      className="min-h-[36px] px-4 rounded-lg bg-white hover:bg-[#E7F3FF] border border-[#CED0D4] text-xs font-bold text-[#1877F2]"
+                    >
+                      {tx(
+                        language,
+                        `Load More (${matchingClassStudents.length - visibleClassStudentsCount} remaining)`,
+                        `আরও দেখুন (${fmtNum(matchingClassStudents.length - visibleClassStudentsCount)} জন বাকি)`
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1953,7 +1983,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
             </div>
           ) : (
             <div className="divide-y divide-[#E4E6EB]">
-              {filteredAbsenceList.map((entry) => (
+              {filteredAbsenceList.slice(0, visibleAbsentCount).map((entry) => (
                 <div
                   key={entry.key}
                   className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F7F8FA] transition-colors"
@@ -2020,6 +2050,21 @@ export const HomeAttendanceReportSection: React.FC = () => {
                   </div>
                 </div>
               ))}
+              {filteredAbsenceList.length > visibleAbsentCount && (
+                <div className="p-3 flex justify-center bg-[#F7F8FA]">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleAbsentCount((prev) => prev + 25)}
+                    className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-[#E7F3FF] border border-[#CED0D4] text-xs font-bold text-[#1877F2] transition-colors"
+                  >
+                    {tx(
+                      language,
+                      `Load More (${filteredAbsenceList.length - visibleAbsentCount} remaining)`,
+                      `আরও দেখুন (${fmtNum(filteredAbsenceList.length - visibleAbsentCount)} জন বাকি)`
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>
