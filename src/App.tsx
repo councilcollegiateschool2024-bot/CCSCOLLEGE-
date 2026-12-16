@@ -215,7 +215,10 @@ const PortalShell: React.FC = () => {
     autoRestoringFromDrive,
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
-    refreshAppData,
+    homeSyncStatus,
+    appUpdateStatus,
+    syncLatestChanges,
+    checkAndApplyAppUpdate,
   } = useSchool();
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
@@ -706,7 +709,7 @@ const PortalShell: React.FC = () => {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (tab === 'home') {
-      void refreshAppData({ silentToast: true });
+      void syncLatestChanges({ source: 'home' });
     }
   };
 
@@ -1742,19 +1745,31 @@ const PortalShell: React.FC = () => {
   const renderTabIcon = (tabId: TabId, active: boolean) => {
     if (tabId === 'home') {
       return (
-        <span
-          className={`w-6 h-6 rounded-full bg-white overflow-hidden inline-flex items-center justify-center transition-all ${
-            active
-              ? 'ring-2 ring-[#1877F2] scale-105'
-              : 'ring-1 ring-[#CED0D4] opacity-90'
-          }`}
-        >
-          <img
-            src={schoolLogoUrl}
-            alt="Home"
-            referrerPolicy="no-referrer"
-            className="w-full h-full rounded-full object-contain"
-          />
+        <span className="relative inline-flex items-center justify-center">
+          <span
+            className={`w-6 h-6 rounded-full bg-white overflow-hidden inline-flex items-center justify-center transition-all ${
+              active
+                ? 'ring-2 ring-[#1877F2] scale-105'
+                : 'ring-1 ring-[#CED0D4] opacity-90'
+            }`}
+          >
+            <img
+              src={schoolLogoUrl}
+              alt="Home"
+              referrerPolicy="no-referrer"
+              className="w-full h-full rounded-full object-contain"
+            />
+          </span>
+          {homeSyncStatus === 'syncing' && (
+            <span className="absolute -bottom-1 -right-1.5 w-4 h-4 rounded-full bg-[#1877F2] text-white flex items-center justify-center shadow-xs ring-2 ring-white">
+              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+            </span>
+          )}
+          {homeSyncStatus === 'synced' && (
+            <span className="absolute -bottom-1 -right-1.5 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs ring-2 ring-white">
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+          )}
         </span>
       );
     }
@@ -2020,6 +2035,41 @@ const PortalShell: React.FC = () => {
               )}
               <button
                 type="button"
+                disabled={appUpdateStatus === 'checking'}
+                onClick={() => void checkAndApplyAppUpdate()}
+                className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full border text-xs font-bold shrink-0 transition-colors ${
+                  appUpdateStatus === 'updated'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : appUpdateStatus === 'checking'
+                      ? 'bg-[#E7F3FF] border-blue-200 text-[#1877F2]'
+                      : 'bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] border-[#E4E6EB] text-[#050505]'
+                }`}
+                aria-label={tx(language, 'Update app & sync latest changes', 'অ্যাপ আপডেট ও সর্বশেষ তথ্য সিঙ্ক')}
+                title={
+                  appUpdateStatus === 'checking'
+                    ? tx(language, 'Checking for updates...', 'আপডেট খোঁজা হচ্ছে...')
+                    : appUpdateStatus === 'updated'
+                      ? tx(language, 'Updated to latest version', 'সর্বশেষ সংস্করণে আপডেট হয়েছে')
+                      : tx(language, 'Update', 'আপডেট')
+                }
+              >
+                {appUpdateStatus === 'updated' ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                ) : (
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${appUpdateStatus === 'checking' ? 'animate-spin' : ''}`}
+                  />
+                )}
+                <span className="hidden sm:inline whitespace-nowrap">
+                  {appUpdateStatus === 'checking'
+                    ? tx(language, 'Checking...', 'খোঁজা হচ্ছে...')
+                    : appUpdateStatus === 'updated'
+                      ? tx(language, 'Updated', 'আপডেট সম্পন্ন')
+                      : tx(language, 'Update', 'আপডেট')}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setSearchOpen(true)}
                 className="w-9 h-9 rounded-full bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] flex items-center justify-center text-[#050505] shrink-0 transition-colors border border-[#E4E6EB]"
                 aria-label={tx(language, 'Search', 'অনুসন্ধান')}
@@ -2076,7 +2126,11 @@ const PortalShell: React.FC = () => {
                   >
                     {renderTabIcon(tab.id, active)}
                     <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
-                      {tab.label}
+                      {tab.id === 'home' && homeSyncStatus === 'syncing'
+                        ? tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')
+                        : tab.id === 'home' && homeSyncStatus === 'synced'
+                          ? tx(language, 'Synced', 'সিঙ্ক হয়েছে')
+                          : tab.label}
                     </span>
                     {active && (
                       <span className="absolute -bottom-1 left-2 right-2 h-[3px] rounded-t-full bg-[#1877F2]" />
@@ -2262,6 +2316,41 @@ const PortalShell: React.FC = () => {
               )}
               <button
                 type="button"
+                disabled={appUpdateStatus === 'checking'}
+                onClick={() => void checkAndApplyAppUpdate()}
+                className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full border text-xs font-bold shrink-0 transition-colors ${
+                  appUpdateStatus === 'updated'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : appUpdateStatus === 'checking'
+                      ? 'bg-[#E7F3FF] border-blue-200 text-[#1877F2]'
+                      : 'bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] border-[#E4E6EB] text-[#050505]'
+                }`}
+                aria-label={tx(language, 'Update app & sync latest changes', 'অ্যাপ আপডেট ও সর্বশেষ তথ্য সিঙ্ক')}
+                title={
+                  appUpdateStatus === 'checking'
+                    ? tx(language, 'Checking for updates...', 'আপডেট খোঁজা হচ্ছে...')
+                    : appUpdateStatus === 'updated'
+                      ? tx(language, 'Updated to latest version', 'সর্বশেষ সংস্করণে আপডেট হয়েছে')
+                      : tx(language, 'Update', 'আপডেট')
+                }
+              >
+                {appUpdateStatus === 'updated' ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                ) : (
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${appUpdateStatus === 'checking' ? 'animate-spin' : ''}`}
+                  />
+                )}
+                <span className="whitespace-nowrap">
+                  {appUpdateStatus === 'checking'
+                    ? tx(language, 'Checking...', 'খোঁজা হচ্ছে...')
+                    : appUpdateStatus === 'updated'
+                      ? tx(language, 'Updated', 'আপডেট')
+                      : tx(language, 'Update', 'আপডেট')}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setSearchOpen(true)}
                 className="w-9 h-9 rounded-full bg-[#F0F2F5] hover:bg-[#E7F3FF] hover:text-[#1877F2] flex items-center justify-center text-[#050505] shrink-0 transition-colors border border-[#E4E6EB]"
                 aria-label={tx(language, 'Search students, teachers, classes', 'শিক্ষার্থী, শিক্ষক ও শ্রেণি খুঁজুন')}
@@ -2293,7 +2382,11 @@ const PortalShell: React.FC = () => {
                 >
                   {renderTabIcon(tab.id, active)}
                   <span className="text-[10px] sm:text-[11px] font-semibold leading-none whitespace-nowrap truncate max-w-full">
-                    {tab.label}
+                    {tab.id === 'home' && homeSyncStatus === 'syncing'
+                      ? tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')
+                      : tab.id === 'home' && homeSyncStatus === 'synced'
+                        ? tx(language, 'Synced', 'সিঙ্ক হয়েছে')
+                        : tab.label}
                   </span>
                   {active && (
                     <span className="absolute bottom-0 left-1.5 right-1.5 h-[3px] rounded-t-full bg-[#1877F2]" />

@@ -22,7 +22,8 @@ let lastRemoteVersionCheckAt = 0;
 export function appendCacheBustParams(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return trimmed;
-  const bust = `_v=${encodeURIComponent(APP_BUILD_VERSION)}&_t=${Date.now()}`;
+  const ts = Date.now();
+  const bust = `v=${ts}&_v=${encodeURIComponent(APP_BUILD_VERSION)}`;
   const hashIndex = trimmed.indexOf('#');
   const basePart = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
   const hashPart = hashIndex >= 0 ? trimmed.slice(hashIndex) : '';
@@ -110,6 +111,101 @@ function setSafeSessionStorageItem(key: string, value: string): void {
   } catch {
     // Ignore storage restriction errors
   }
+}
+
+export interface InPlaceAppUpdateResult {
+  clearedCaches: boolean;
+  manifestFetched: boolean;
+  remoteVersion: string;
+  previousVersion: string;
+  hasNewerVersion: boolean;
+  checkedAt: string;
+}
+
+/**
+ * Performs a safe, non-destructive in-place app update triggered by the Update button:
+ * 1. Unregisters outdated Service Workers and deletes all HTTP Cache Storage buckets
+ *    WITHOUT ever touching localStorage or IndexedDB school records / login credentials.
+ * 2. Re-fetches the latest manifest (`./manifest.json?v=<ts>`) and version metadata
+ *    (`./version.json?v=<ts>` / `/api/version?v=<ts>`) with `cache: 'no-store'`.
+ * 3. Updates the recorded version marker without forcing a disruptive full-page reload.
+ */
+export async function performInPlaceAppUpdate(): Promise<InPlaceAppUpdateResult> {
+  const previousVersion = getSafeLocalStorageItem(STORAGE_KEY_APP_BUILD_VERSION) || APP_BUILD_VERSION;
+  const clearedCaches = await clearServiceWorkersAndCaches();
+
+  if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return {
+      clearedCaches,
+      manifestFetched: false,
+      remoteVersion: previousVersion,
+      previousVersion,
+      hasNewerVersion: false,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  const ts = Date.now();
+  const noCacheInit: RequestInit = {
+    method: 'GET',
+    cache: 'no-store',
+    headers: {
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+    },
+  };
+
+  let manifestFetched = false;
+  let remoteVersion = APP_BUILD_VERSION;
+
+  const [manifestRes, versionRes] = await Promise.allSettled([
+    fetch(`./manifest.json?v=${ts}`, noCacheInit),
+    fetch(`./version.json?v=${ts}`, noCacheInit).then(async (res) => {
+      if (res.ok && (res.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+        return res;
+      }
+      return fetch(`/api/version?v=${ts}`, noCacheInit);
+    }),
+  ]);
+
+  if (manifestRes.status === 'fulfilled' && manifestRes.value.ok) {
+    try {
+      await manifestRes.value.json();
+      manifestFetched = true;
+    } catch {
+      manifestFetched = true;
+    }
+  }
+
+  if (versionRes.status === 'fulfilled' && versionRes.value.ok) {
+    try {
+      const contentType = (versionRes.value.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('application/json')) {
+        const payload = (await versionRes.value.json()) as { app_build_version?: unknown };
+        const parsedVersion =
+          typeof payload?.app_build_version === 'string' ? payload.app_build_version.trim() : '';
+        if (parsedVersion) {
+          remoteVersion = parsedVersion;
+        }
+      }
+    } catch {
+      // Keep current version label if JSON parse fails
+    }
+  }
+
+  const hasNewerVersion = Boolean(remoteVersion && remoteVersion !== previousVersion);
+  if (remoteVersion) {
+    setSafeLocalStorageItem(STORAGE_KEY_APP_BUILD_VERSION, remoteVersion);
+  }
+
+  return {
+    clearedCaches,
+    manifestFetched,
+    remoteVersion,
+    previousVersion,
+    hasNewerVersion,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 /**

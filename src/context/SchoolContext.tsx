@@ -126,11 +126,129 @@ import {
   normalizeEducationalYear,
 } from '../lib/documentExport';
 import { DOWNLOAD_TOAST_EVENT } from '../lib/universalDownload';
+import { performInPlaceAppUpdate } from '../lib/appVersion';
 import {
   getCurrentYYYYMM,
   isValidISODate,
   isValidYYYYMM,
 } from '../lib/salaryUtils';
+
+type RecordWithId = { id?: string; uid?: string; updatedAt?: unknown; createdAt?: unknown };
+
+function getRecordStableKey(item: RecordWithId): string {
+  return String(item.id || item.uid || '');
+}
+
+function getRecordTimestampMs(item: RecordWithId): number {
+  const raw = item.updatedAt ?? item.createdAt;
+  if (!raw) return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const anyTs = raw as { toMillis?: () => number; seconds?: number };
+    if (typeof anyTs.toMillis === 'function') {
+      try {
+        return anyTs.toMillis();
+      } catch {
+        return 0;
+      }
+    }
+    if (typeof anyTs.seconds === 'number') {
+      return anyTs.seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Compares two record arrays and returns the previous reference if identical,
+ * or merges newly added / modified records cleanly without unnecessary React re-renders.
+ */
+function reconcileListIncremental<T extends RecordWithId>(
+  prev: T[],
+  incoming: T[],
+  opts?: { preserveLocalMissing?: boolean; deletedIds?: Set<string> }
+): T[] {
+  const deletedIds = opts?.deletedIds;
+  const filteredIncoming = deletedIds && deletedIds.size > 0
+    ? incoming.filter((item) => {
+        const key = getRecordStableKey(item);
+        return !key || !deletedIds.has(key);
+      })
+    : incoming;
+
+  if (prev.length === 0 && filteredIncoming.length === 0) return prev;
+
+  const prevByKey = new Map<string, T>();
+  for (const item of prev) {
+    const key = getRecordStableKey(item);
+    if (key) prevByKey.set(key, item);
+  }
+
+  let changed = false;
+  const nextItems: T[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const nextItem of filteredIncoming) {
+    const key = getRecordStableKey(nextItem);
+    if (key) seenKeys.add(key);
+    const existing = key ? prevByKey.get(key) : undefined;
+    if (!existing) {
+      changed = true;
+      nextItems.push(nextItem);
+      continue;
+    }
+    const existingTs = getRecordTimestampMs(existing);
+    const incomingTs = getRecordTimestampMs(nextItem);
+    if (opts?.preserveLocalMissing && existingTs > incomingTs && incomingTs > 0) {
+      nextItems.push(existing);
+      continue;
+    }
+    if (existing === nextItem) {
+      nextItems.push(existing);
+      continue;
+    }
+    let sameContent = false;
+    try {
+      sameContent = JSON.stringify(existing) === JSON.stringify(nextItem);
+    } catch {
+      sameContent = false;
+    }
+    if (sameContent) {
+      nextItems.push(existing);
+    } else {
+      changed = true;
+      nextItems.push(nextItem);
+    }
+  }
+
+  if (opts?.preserveLocalMissing) {
+    for (const oldItem of prev) {
+      const key = getRecordStableKey(oldItem);
+      if (key && deletedIds?.has(key)) {
+        changed = true;
+        continue;
+      }
+      if (!key || !seenKeys.has(key)) {
+        nextItems.push(oldItem);
+      }
+    }
+  } else if (nextItems.length !== prev.length) {
+    changed = true;
+  } else if (!changed) {
+    for (let i = 0; i < prev.length; i += 1) {
+      if (prev[i] !== nextItems[i]) {
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  return changed ? nextItems : prev;
+}
 import {
   ensureInitialMarksWipedAsync,
   ensureInitialMarksWipedSync,
@@ -770,9 +888,20 @@ interface SchoolContextValue {
   syncNowToGoogleDrive: () => Promise<void>;
   restoreFromGoogleDrive: (urlOverride?: string) => Promise<void>;
   isRefreshingAppData: boolean;
+  homeSyncStatus: 'idle' | 'syncing' | 'synced';
+  appUpdateStatus: 'idle' | 'checking' | 'updated';
+  lastSyncedAt: string;
   marksSyncing: boolean;
   syncLiveMarksNow: (opts?: { force?: boolean }) => Promise<void>;
-  refreshAppData: (opts?: { silentToast?: boolean }) => Promise<void>;
+  syncLatestChanges: (opts?: {
+    silentToast?: boolean;
+    source?: 'home' | 'update' | 'pull' | 'auto';
+  }) => Promise<void>;
+  refreshAppData: (opts?: {
+    silentToast?: boolean;
+    source?: 'home' | 'update' | 'pull' | 'auto';
+  }) => Promise<void>;
+  checkAndApplyAppUpdate: () => Promise<void>;
   activeEntityProfile: EntityProfileTarget | null;
   openEntityProfile: (target: EntityProfileTarget) => void;
   closeEntityProfile: () => void;
@@ -824,8 +953,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
   const [cloudSyncError, setCloudSyncError] = useState<string>('');
   const [isRefreshingAppData, setIsRefreshingAppData] = useState(false);
+  const [homeSyncStatus, setHomeSyncStatus] = useState<'idle' | 'syncing' | 'synced'>('idle');
+  const [appUpdateStatus, setAppUpdateStatus] = useState<'idle' | 'checking' | 'updated'>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [marksSyncing, setMarksSyncing] = useState(false);
   const refreshInFlightRef = useRef(false);
+  const appUpdateInFlightRef = useRef(false);
+  const homeSyncResetTimerRef = useRef<number | null>(null);
+  const appUpdateResetTimerRef = useRef<number | null>(null);
   const lastLiveSyncAtRef = useRef<number>(0);
   const syncHydratedRef = useRef(false);
   const lastSyncedFingerprintRef = useRef<string>('');
@@ -1411,34 +1546,53 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     }
 
-    setUsers(hydratedUsers);
-    setStudents(hydratedStudents);
-    setSiblingAccounts(Array.isArray(data.siblingAccounts) ? data.siblingAccounts : []);
-    setFamilySiblings(Array.isArray(data.familySiblings) ? data.familySiblings : []);
-    setStaff(hydratedStaff);
-    setAttendance(hydratedAttendance);
-    setNotices(hydratedNotices);
-    setAdmissions(hydratedAdmissions);
-    setExamRoutines(hydratedExamRoutines);
-    setExamRoutineSheets(hydratedExamRoutineSheets);
-    setExamSchedules(hydratedExamSchedules);
-    setResults(incomingResults);
+    setUsers((prev) => reconcileListIncremental(prev, hydratedUsers, { deletedIds: deletedSet }));
+    setStudents((prev) => reconcileListIncremental(prev, hydratedStudents, { deletedIds: deletedSet }));
+    setSiblingAccounts((prev) =>
+      reconcileListIncremental(
+        prev as unknown as RecordWithId[],
+        (Array.isArray(data.siblingAccounts) ? data.siblingAccounts : []) as unknown as RecordWithId[]
+      ) as unknown as SiblingAccountSummary[]
+    );
+    setFamilySiblings((prev) =>
+      reconcileListIncremental(
+        prev as unknown as RecordWithId[],
+        (Array.isArray(data.familySiblings) ? data.familySiblings : []) as unknown as RecordWithId[]
+      ) as unknown as SiblingAccountSummary[]
+    );
+    setStaff((prev) => reconcileListIncremental(prev, hydratedStaff, { deletedIds: deletedSet }));
+    setAttendance((prev) => reconcileListIncremental(prev, hydratedAttendance, { deletedIds: deletedSet }));
+    setNotices((prev) => reconcileListIncremental(prev, hydratedNotices, { deletedIds: deletedSet }));
+    setAdmissions((prev) => reconcileListIncremental(prev, hydratedAdmissions, { deletedIds: deletedSet }));
+    setExamRoutines((prev) => reconcileListIncremental(prev, hydratedExamRoutines, { deletedIds: deletedSet }));
+    setExamRoutineSheets((prev) =>
+      reconcileListIncremental(prev, hydratedExamRoutineSheets, { deletedIds: deletedSet })
+    );
+    setExamSchedules((prev) => reconcileListIncremental(prev, hydratedExamSchedules, { deletedIds: deletedSet }));
+    setResults((prev) => reconcileListIncremental(prev, incomingResults, { deletedIds: deletedSet }));
     void persistResultsLocally(incomingResults);
-    setFees(hydratedFees);
-    setTeacherSalaries(hydratedTeacherSalaries);
-    setSchoolExpenses(hydratedSchoolExpenses);
-    setLeaves(hydratedLeaves);
+    setFees((prev) => reconcileListIncremental(prev, hydratedFees, { deletedIds: deletedSet }));
+    setTeacherSalaries((prev) =>
+      reconcileListIncremental(prev, hydratedTeacherSalaries, { deletedIds: deletedSet })
+    );
+    setSchoolExpenses((prev) =>
+      reconcileListIncremental(prev, hydratedSchoolExpenses, { deletedIds: deletedSet })
+    );
+    setLeaves((prev) => reconcileListIncremental(prev, hydratedLeaves, { deletedIds: deletedSet }));
     if (Array.isArray(data.adminApprovalRequests)) {
       setAdminApprovalRequests((prev) => {
         const merged = mergeAdminApprovalRequests(prev, data.adminApprovalRequests || []);
-        saveAdminApprovalRequests(merged);
-        return merged;
+        const next = reconcileListIncremental(prev, merged);
+        if (next !== prev) {
+          saveAdminApprovalRequests(next);
+        }
+        return next;
       });
     }
-    setCertificates(hydratedCertificates);
+    setCertificates((prev) => reconcileListIncremental(prev, hydratedCertificates, { deletedIds: deletedSet }));
     const mergedNotifications = mergeIncomingNotifications(hydratedNotifications);
     setNotificationsIfChanged(mergedNotifications);
-    setPhoneRegistry(data.phoneRegistry || []);
+    setPhoneRegistry((prev) => reconcileListIncremental(prev, data.phoneRegistry || []));
 
     // Persist complete snapshot to both localStorage and IndexedDB for permanent survival
     void persistSchoolSnapshotLocally({
@@ -11156,32 +11310,200 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [pushToast, restoreSchoolBackup, settings.googleDriveBackupUrl]
   );
 
-  // Unified live refresh for Home Pull-to-Refresh and Home Tab tap:
-  // Re-fetches latest backend state + Google Drive cloud sync (when online), updates localStorage/IndexedDB
-  // immediately without hard-reloading or clearing login state, and shows a subtle confirmation toast.
-  const refreshAppData = useCallback(
-    async (opts?: { silentToast?: boolean }) => {
+  // Fast Incremental Live Sync for Home button tap, pull-to-refresh, and Update button:
+  // Fetches and merges ONLY newly added or modified records across notices, attendance, marks,
+  // mark-edit approvals, admissions, fee receipts, and profile updates without full page reloads
+  // or losing active login sessions / unsaved form drafts.
+  const syncLatestChanges = useCallback(
+    async (opts?: { silentToast?: boolean; source?: 'home' | 'update' | 'pull' | 'auto' }) => {
       if (refreshInFlightRef.current) return;
       refreshInFlightRef.current = true;
+      const source = opts?.source || 'auto';
+      const showHomeBadge = source === 'home' || source === 'pull';
+
       setIsRefreshingAppData(true);
+      if (showHomeBadge) {
+        if (homeSyncResetTimerRef.current !== null) {
+          window.clearTimeout(homeSyncResetTimerRef.current);
+          homeSyncResetTimerRef.current = null;
+        }
+        setHomeSyncStatus('syncing');
+      }
 
       const minDisplayDelay = new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 420);
+        window.setTimeout(resolve, source === 'home' ? 280 : 360);
       });
 
       try {
-        // 1. Re-fetch latest live records from backend / local store first
+        const onlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+        // 1A. Express / Mobile Mode: fetch latest backend state with cache-busting (?v=Date.now())
+        //     and reconcile incrementally so unchanged slices never disturb UI or unsaved drafts.
         if (isMobileMode) {
           try {
             await refreshServerState();
           } catch {
             // Fall through gracefully to Google Drive / local cache if offline
           }
+        } else if (firebaseUser && onlineNow) {
+          // 1B. Firebase Mode: parallel incremental pull of school collections
+          const deletedSet = new Set<string>(getExplicitDeletedIdsSync());
+          const canReadFinance =
+            actualRole === 'headteacher' ||
+            actualRole === 'admin' ||
+            actualRole === 'accountant';
+
+          const fetchCol = async <T,>(colName: string): Promise<T[] | null> => {
+            try {
+              const snap = await getDocs(
+                query(collection(db, colName), where('schoolId', '==', SCHOOL_ID))
+              );
+              return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as T);
+            } catch {
+              return null;
+            }
+          };
+
+          const [
+            settingsSnapRes,
+            noticesRes,
+            attendanceRes,
+            marksRes,
+            resultsRes,
+            approvalsRes,
+            admissionsRes,
+            usersRes,
+            studentsRes,
+            staffRes,
+            leavesRes,
+            certsRes,
+            notificationsRes,
+            feesRes,
+            salariesRes,
+            expensesRes,
+          ] = await Promise.all([
+            getDoc(doc(db, 'settings', SCHOOL_ID)).catch(() => null),
+            fetchCol<NoticeRecord>('notices'),
+            fetchCol<AttendanceRecord>('attendance'),
+            fetchCol<SubjectMarkCloudDoc>('marks'),
+            fetchCol<ExamResultRecord>('results'),
+            fetchCol<AdminApprovalRequest>('adminApprovalRequests'),
+            fetchCol<AdmissionRecord>('admissions'),
+            fetchCol<UserProfile>('users'),
+            fetchCol<StudentRecord>('students'),
+            fetchCol<StaffMember>('staff'),
+            fetchCol<LeaveRecord>('leaves'),
+            fetchCol<CertificateRecord>('certificates'),
+            fetchCol<NotificationRecord>('notifications'),
+            canReadFinance ? fetchCol<FeeReceiptRecord>('fees') : Promise.resolve(null),
+            canReadFinance ? fetchCol<TeacherSalaryTransaction>('teacherSalaries') : Promise.resolve(null),
+            canReadFinance ? fetchCol<SchoolExpenseRecord>('schoolExpenses') : Promise.resolve(null),
+          ]);
+
+          if (settingsSnapRes && settingsSnapRes.exists()) {
+            const rawSettings = settingsSnapRes.data() as Partial<SchoolSettings>;
+            setSettings((prev) => {
+              const mergedSettings: SchoolSettings = {
+                ...DEFAULT_SCHOOL_SETTINGS,
+                ...prev,
+                ...rawSettings,
+                schoolLogoUrl: resolveSchoolLogoUrl(
+                  rawSettings.schoolLogoUrl || prev.schoolLogoUrl || SCHOOL_LOGO_URL
+                ),
+                language: uiLanguageRef.current,
+              };
+              void persistSchoolSettingsLocally(mergedSettings);
+              return mergedSettings;
+            });
+          }
+
+          if (noticesRes) {
+            setNotices((prev) => reconcileListIncremental(prev, noticesRes, { deletedIds: deletedSet }));
+          }
+          if (attendanceRes) {
+            setAttendance((prev) => reconcileListIncremental(prev, attendanceRes, { deletedIds: deletedSet }));
+          }
+          if (marksRes) {
+            setAtomicMarks((prev) => reconcileListIncremental(prev, marksRes, { deletedIds: deletedSet }));
+          }
+          if (resultsRes) {
+            setResults((prev) => {
+              const merged = mergeExamResultLists(resultsRes, prev, markSystem.gradeScale, deletedSet);
+              const next = reconcileListIncremental(prev, merged, { deletedIds: deletedSet });
+              if (next !== prev) {
+                void persistResultsLocally(next);
+              }
+              return next;
+            });
+          }
+          if (approvalsRes) {
+            setAdminApprovalRequests((prev) => {
+              const merged = mergeAdminApprovalRequests(prev, approvalsRes);
+              const next = reconcileListIncremental(prev, merged);
+              if (next !== prev) {
+                saveAdminApprovalRequests(next);
+              }
+              return next;
+            });
+          }
+          if (admissionsRes) {
+            setAdmissions((prev) => reconcileListIncremental(prev, admissionsRes, { deletedIds: deletedSet }));
+          }
+          if (usersRes) {
+            const cachedMedia = getLocalProfileMediaSync();
+            const cleanUsers = usersRes.filter(
+              (u) => !isBlockedTabassumName(u.fullName) && !isBlockedTabassumName(u.fullNameBn)
+            );
+            setUsers((prev) => reconcileListIncremental(prev, cleanUsers, { deletedIds: deletedSet }));
+            if (currentProfile) {
+              const matched = cleanUsers.find(
+                (u) =>
+                  (currentProfile.uid && u.uid === currentProfile.uid) ||
+                  (currentProfile.id && u.id === currentProfile.id)
+              );
+              if (matched) {
+                setCurrentProfile((prev) =>
+                  mergeUserProfilePreservingSession(prev, matched, cachedMedia)
+                );
+              }
+            }
+          }
+          if (studentsRes) {
+            setStudents((prev) => reconcileListIncremental(prev, studentsRes, { deletedIds: deletedSet }));
+          }
+          if (staffRes) {
+            const cleanStaff = staffRes.filter(
+              (m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn)
+            );
+            setStaff((prev) => reconcileListIncremental(prev, cleanStaff, { deletedIds: deletedSet }));
+          }
+          if (leavesRes) {
+            setLeaves((prev) => reconcileListIncremental(prev, leavesRes, { deletedIds: deletedSet }));
+          }
+          if (certsRes) {
+            setCertificates((prev) => reconcileListIncremental(prev, certsRes, { deletedIds: deletedSet }));
+          }
+          if (notificationsRes) {
+            const mergedNotifs = mergeIncomingNotifications(notificationsRes);
+            setNotificationsIfChanged(mergedNotifs);
+          }
+          if (feesRes) {
+            setFees((prev) => reconcileListIncremental(prev, feesRes, { deletedIds: deletedSet }));
+          }
+          if (salariesRes) {
+            setTeacherSalaries((prev) =>
+              reconcileListIncremental(prev, salariesRes, { deletedIds: deletedSet })
+            );
+          }
+          if (expensesRes) {
+            setSchoolExpenses((prev) =>
+              reconcileListIncremental(prev, expensesRes, { deletedIds: deletedSet })
+            );
+          }
         }
 
         // 2. Sync with Google Drive Backup Sync API when online & configured
         const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
-        const onlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
 
         if (onlineNow && isValidGoogleDriveWebhookUrl(activeUrl)) {
           // If local edits are waiting to be pushed, flush them up first so no local changes are lost
@@ -11206,11 +11528,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
 
-          // Pull latest cloud snapshot (bounded by an 8s timeout so slow networks never stall UI)
+          // Pull latest cloud snapshot (bounded by 4.5s timeout on Home tap so UI stays fast & snappy)
+          const driveTimeoutMs = source === 'update' ? 7500 : 4500;
           try {
             const driveResult = await Promise.race([
               fetchBackupFromGoogleDrive(activeUrl),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8000)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), driveTimeoutMs)),
             ]);
 
             if (driveResult && backupHasMeaningfulRecords(driveResult.parsed)) {
@@ -11335,26 +11658,29 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (nextSettings.schoolLogoUrl) {
                 setCachedSchoolLogo(resolveSchoolLogoUrl(nextSettings.schoolLogoUrl));
               }
-              setUsers(nextUsers);
-              setStudents(nextStudents);
-              setStaff(nextStaff);
-              setAttendance(nextAttendance);
-              setNotices(nextNotices);
-              setAdmissions(nextAdmissions);
-              setExamRoutines(nextExamRoutines);
-              setExamRoutineSheets(nextExamRoutineSheets);
-              setExamSchedules(nextExamSchedules);
-              setResults(nextResults);
-              setFees(nextFees);
-              setTeacherSalaries(nextTeacherSalaries);
-              setSchoolExpenses(nextSchoolExpenses);
-              setLeaves(nextLeaves);
-              setCertificates(nextCertificates);
+              setUsers((prev) => reconcileListIncremental(prev, nextUsers));
+              setStudents((prev) => reconcileListIncremental(prev, nextStudents));
+              setStaff((prev) => reconcileListIncremental(prev, nextStaff));
+              setAttendance((prev) => reconcileListIncremental(prev, nextAttendance));
+              setNotices((prev) => reconcileListIncremental(prev, nextNotices));
+              setAdmissions((prev) => reconcileListIncremental(prev, nextAdmissions));
+              setExamRoutines((prev) => reconcileListIncremental(prev, nextExamRoutines));
+              setExamRoutineSheets((prev) => reconcileListIncremental(prev, nextExamRoutineSheets));
+              setExamSchedules((prev) => reconcileListIncremental(prev, nextExamSchedules));
+              setResults((prev) => reconcileListIncremental(prev, nextResults));
+              setFees((prev) => reconcileListIncremental(prev, nextFees));
+              setTeacherSalaries((prev) => reconcileListIncremental(prev, nextTeacherSalaries));
+              setSchoolExpenses((prev) => reconcileListIncremental(prev, nextSchoolExpenses));
+              setLeaves((prev) => reconcileListIncremental(prev, nextLeaves));
+              setCertificates((prev) => reconcileListIncremental(prev, nextCertificates));
               const mergedNotifications = mergeIncomingNotifications(nextNotifications);
               setNotificationsIfChanged(mergedNotifications);
-              saveAdminApprovalRequests(nextApprovals);
-              setAdminApprovalRequests(nextApprovals);
-              setPhoneRegistry(nextPhoneRegistry);
+              setAdminApprovalRequests((prev) => {
+                const next = reconcileListIncremental(prev, nextApprovals);
+                if (next !== prev) saveAdminApprovalRequests(next);
+                return next;
+              });
+              setPhoneRegistry((prev) => reconcileListIncremental(prev, nextPhoneRegistry));
 
               const mergedSnapshotPayload = {
                 version: 2,
@@ -11441,20 +11767,30 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else if (latestSnapshotRef.current) {
           saveLocalDbSnapshot(latestSnapshotRef.current);
         }
+
+        setLastSyncedAt(new Date().toISOString());
       } finally {
         await minDisplayDelay;
         setIsRefreshingAppData(false);
         refreshInFlightRef.current = false;
+        if (showHomeBadge) {
+          setHomeSyncStatus('synced');
+          homeSyncResetTimerRef.current = window.setTimeout(() => {
+            setHomeSyncStatus('idle');
+            homeSyncResetTimerRef.current = null;
+          }, 2200);
+        }
       }
 
       if (!opts?.silentToast) {
         pushToast(
           'success',
-          uiLanguageRef.current === 'bn' ? 'তথ্য আপডেট হয়েছে' : 'Updated'
+          uiLanguageRef.current === 'bn' ? 'সিঙ্ক সম্পন্ন' : 'Synced'
         );
       }
     },
     [
+      actualRole,
       adminApprovalRequests,
       admissions,
       attendance,
@@ -11465,9 +11801,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       examSchedules,
       executeGoogleDrivePush,
       fees,
+      firebaseUser,
       isMobileMode,
       leaves,
       markSystem.gradeScale,
+      mergeIncomingNotifications,
       mergeUserProfilePreservingSession,
       notices,
       notifications,
@@ -11476,6 +11814,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       refreshServerState,
       results,
       schoolExpenses,
+      setNotificationsIfChanged,
       settings,
       staff,
       students,
@@ -11483,6 +11822,62 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       users,
     ]
   );
+
+  // Preserve backward-compatible refreshAppData alias pointing to fast incremental syncLatestChanges
+  const refreshAppData = syncLatestChanges;
+
+  // Non-destructive Update Button handler:
+  // 1. Unregisters outdated Service Workers & deletes HTTP Cache Storage buckets
+  //    WITHOUT touching localStorage or IndexedDB school records / login credentials.
+  // 2. Re-fetches fresh manifest.json & version.json with ?v=<timestamp> & cache: 'no-store'.
+  // 3. Merges all latest school records immediately into running React state without page reload.
+  // 4. Displays clear feedback: "Checking for updates..." -> "Updated to latest version".
+  const checkAndApplyAppUpdate = useCallback(async () => {
+    if (appUpdateInFlightRef.current) return;
+    appUpdateInFlightRef.current = true;
+    if (appUpdateResetTimerRef.current !== null) {
+      window.clearTimeout(appUpdateResetTimerRef.current);
+      appUpdateResetTimerRef.current = null;
+    }
+
+    setAppUpdateStatus('checking');
+    pushToast(
+      'info',
+      uiLanguageRef.current === 'bn' ? 'আপডেট খোঁজা হচ্ছে...' : 'Checking for updates...'
+    );
+
+    const minUpdateDelay = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 480);
+    });
+
+    try {
+      await performInPlaceAppUpdate();
+      await syncLatestChanges({ silentToast: true, source: 'update' });
+      await minUpdateDelay;
+      setAppUpdateStatus('updated');
+      pushToast(
+        'success',
+        uiLanguageRef.current === 'bn'
+          ? 'সর্বশেষ সংস্করণে আপডেট হয়েছে'
+          : 'Updated to latest version'
+      );
+      appUpdateResetTimerRef.current = window.setTimeout(() => {
+        setAppUpdateStatus('idle');
+        appUpdateResetTimerRef.current = null;
+      }, 3500);
+    } catch {
+      await minUpdateDelay;
+      setAppUpdateStatus('idle');
+      pushToast(
+        'info',
+        uiLanguageRef.current === 'bn'
+          ? 'অফলাইন অবস্থায় সংরক্ষিত তথ্য অক্ষত রাখা হয়েছে'
+          : 'Saved local data preserved while offline'
+      );
+    } finally {
+      appUpdateInFlightRef.current = false;
+    }
+  }, [pushToast, syncLatestChanges]);
 
   // Instant live marks sync for Tabulation Sheet (Tabulation-1 & Tabulation-2) & MarkSheet views.
   // In Firestore mode, fetches fresh `/marks` and `/results` from the cloud; in Mobile mode,
@@ -11697,9 +12092,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
     isRefreshingAppData,
+    homeSyncStatus,
+    appUpdateStatus,
+    lastSyncedAt,
     marksSyncing,
     syncLiveMarksNow,
+    syncLatestChanges,
     refreshAppData,
+    checkAndApplyAppUpdate,
     activeEntityProfile,
     openEntityProfile,
     closeEntityProfile,

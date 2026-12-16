@@ -12200,6 +12200,37 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Live cache-busted version endpoints (works identically in both dev and production)
+  const sendFreshVersionJson = (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    const distVersionPath = path.resolve(__dirname, 'dist', 'version.json');
+    try {
+      if (fs.existsSync(distVersionPath)) {
+        const parsed = JSON.parse(fs.readFileSync(distVersionPath, 'utf-8')) as Record<string, unknown>;
+        res.json({
+          app_build_version:
+            typeof parsed.app_build_version === 'string' && parsed.app_build_version.trim()
+              ? parsed.app_build_version.trim()
+              : 'ccs-live-v2',
+          built_at: typeof parsed.built_at === 'string' ? parsed.built_at : new Date().toISOString(),
+          server_time: Date.now(),
+        });
+        return;
+      }
+    } catch {
+      // Fallback to live runtime version payload
+    }
+    res.json({
+      app_build_version: process.env.APP_BUILD_VERSION || 'ccs-live-v2',
+      built_at: new Date().toISOString(),
+      server_time: Date.now(),
+    });
+  };
+  app.get('/version.json', sendFreshVersionJson);
+  app.get('/api/version', sendFreshVersionJson);
+
   // Mount API routes before Vite / static fallback
   app.use('/api', buildApiRouter());
 

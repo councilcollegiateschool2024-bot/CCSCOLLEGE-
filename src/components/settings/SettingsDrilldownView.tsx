@@ -199,6 +199,8 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     saveAndTestGoogleDriveSync,
     syncNowToGoogleDrive,
     restoreFromGoogleDrive,
+    appUpdateStatus,
+    checkAndApplyAppUpdate,
     pushToast,
   } = useSchool();
 
@@ -2866,6 +2868,26 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     {tx(language, 'Backup Now', 'এখনই ব্যাকআপ করুন')}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={appUpdateStatus === 'checking'}
+                  onClick={() => void checkAndApplyAppUpdate()}
+                  className={`min-h-[44px] px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                    appUpdateStatus === 'updated'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-white hover:bg-[#F0F2F5] border-[#CBD5E1] text-[#050505]'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${appUpdateStatus === 'checking' ? 'animate-spin text-[#1877F2]' : ''}`}
+                  />
+                  {appUpdateStatus === 'checking'
+                    ? tx(language, 'Checking for updates...', 'আপডেট খোঁজা হচ্ছে...')
+                    : appUpdateStatus === 'updated'
+                      ? tx(language, 'Updated to latest version', 'সর্বশেষ সংস্করণে আপডেট হয়েছে')
+                      : tx(language, 'Update App', 'অ্যাপ আপডেট করুন')}
+                </button>
               </div>
 
               <div className="pt-3 border-t border-[#E4E6EB]">

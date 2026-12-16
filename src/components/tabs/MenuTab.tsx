@@ -14,6 +14,7 @@ import {
   LogOut,
   Megaphone,
   QrCode,
+  RefreshCw,
   Settings,
   UserPlus,
   Users,
@@ -60,6 +61,8 @@ export const MenuTab: React.FC<MenuTabProps> = ({
     users,
     siblingAccounts,
     switchSiblingAccount,
+    appUpdateStatus,
+    checkAndApplyAppUpdate,
     logout,
   } = useSchool();
 
@@ -364,6 +367,28 @@ export const MenuTab: React.FC<MenuTabProps> = ({
       onClick: openSettingsHome,
       visible: true,
       badgeCount: canEditSettings && pendingUsersCount > 0 ? pendingUsersCount : 0,
+    },
+    {
+      id: 'app_update',
+      label:
+        appUpdateStatus === 'checking'
+          ? tx(language, 'Checking for updates...', 'আপডেট খোঁজা হচ্ছে...')
+          : appUpdateStatus === 'updated'
+            ? tx(language, 'Updated to latest', 'সর্বশেষ সংস্করণে আপডেট')
+            : tx(language, 'Update App', 'অ্যাপ আপডেট'),
+      icon:
+        appUpdateStatus === 'updated' ? (
+          <Check className="w-5 h-5 text-emerald-600 shrink-0" />
+        ) : (
+          <RefreshCw
+            className={`w-5 h-5 text-[#1877F2] shrink-0 ${
+              appUpdateStatus === 'checking' ? 'animate-spin' : ''
+            }`}
+          />
+        ),
+      onClick: () => void checkAndApplyAppUpdate(),
+      visible: true,
+      active: appUpdateStatus !== 'idle',
     },
   ].filter((item) => item.visible);
 

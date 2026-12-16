@@ -60,7 +60,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     leaves,
     results,
     isRefreshingAppData,
-    refreshAppData,
+    homeSyncStatus,
+    syncLatestChanges,
     pushToast,
   } = useSchool();
 
@@ -200,14 +201,14 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     setPullDistance(0);
     setPullReady(false);
     if (shouldRefresh) {
-      void refreshAppData();
+      void syncLatestChanges({ source: 'pull' });
     }
   };
 
   const renderPullRefreshIndicator = () => {
-    const isVisible = isRefreshingAppData || pullDistance > 8;
+    const isVisible = isRefreshingAppData || homeSyncStatus === 'synced' || pullDistance > 8;
     const readyToRelease = pullReady;
-    const containerHeightClass = isRefreshingAppData
+    const containerHeightClass = isRefreshingAppData || homeSyncStatus === 'synced'
       ? 'h-12 opacity-100 mb-1'
       : pullReady
         ? 'h-14 opacity-100 mb-1'
@@ -232,14 +233,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
         {isVisible && (
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.12)] border border-[#E4E6EB]">
             <RefreshCw
-              className={`w-4 h-4 text-[#1877F2] transition-transform duration-150 ${dragRotateClass}`}
+              className={`w-4 h-4 transition-transform duration-150 ${
+                homeSyncStatus === 'synced' && !isRefreshingAppData
+                  ? 'text-emerald-600'
+                  : `text-[#1877F2] ${dragRotateClass}`
+              }`}
             />
             <span className="text-xs font-semibold text-[#65676B]">
               {isRefreshingAppData
-                ? tx(language, 'Updating...', 'আপডেট হচ্ছে...')
-                : readyToRelease
-                  ? tx(language, 'Release to refresh', 'রিফ্রেশ করতে ছেড়ে দিন')
-                  : tx(language, 'Pull to refresh', 'রিফ্রেশ করতে নিচে টানুন')}
+                ? tx(language, 'Syncing...', 'সিঙ্ক হচ্ছে...')
+                : homeSyncStatus === 'synced'
+                  ? tx(language, 'Synced', 'সিঙ্ক হয়েছে')
+                  : readyToRelease
+                    ? tx(language, 'Release to sync', 'সিঙ্ক করতে ছেড়ে দিন')
+                    : tx(language, 'Pull to sync', 'সিঙ্ক করতে নিচে টানুন')}
             </span>
           </div>
         )}

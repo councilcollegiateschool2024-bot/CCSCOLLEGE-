@@ -689,13 +689,19 @@ async function apiJson<T>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
+    ...(method === 'GET'
+      ? {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        }
+      : {}),
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  const method = (options.method || 'GET').toUpperCase();
   const requestUrl = method === 'GET' ? appendCacheBustParams(url) : url;
 
   const res = await fetch(requestUrl, {
