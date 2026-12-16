@@ -271,7 +271,7 @@ function runDeterministicAdmissionChecks(input: {
   return issues;
 }
 const SCHOOL_ID = 'ccs_main';
-const DEFAULT_LOGO_URL = '/logo.png';
+const DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261203-WA0002_abfa1c4d.jpg';
 const SESSION_COOKIE_NAME = 'ccs_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
@@ -3665,14 +3665,7 @@ function buildApiRouter(): express.Router {
   router.get('/auth/session', (req: Request, res: Response) => {
     const authCtx = getAuthenticatedUser(req);
     const hasAnyUsers = dbState.users.length > 0;
-    const rawServerLogo =
-      typeof dbState.settings.schoolLogoUrl === 'string' ? dbState.settings.schoolLogoUrl.trim() : '';
-    const schoolLogoUrl =
-      rawServerLogo &&
-      !rawServerLogo.includes('ccs_official_crest_') &&
-      !rawServerLogo.includes('ccs_school_logo_')
-        ? rawServerLogo
-        : DEFAULT_LOGO_URL;
+    const schoolLogoUrl = DEFAULT_LOGO_URL;
     const siblingAccounts = authCtx
       ? getSiblingAccountSummariesForUserServer(authCtx.user, dbState, authCtx.verifiedUids)
       : [];
@@ -10262,12 +10255,19 @@ function buildApiRouter(): express.Router {
             res.status(400).json({ error: 'Please select one of the 11 official school subjects.' });
             return;
           }
+          const isStrictHeadteacherServer = user.role === 'headteacher';
+          const markLockedErrMsg =
+            'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.';
           const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
           const rawClearIds = Array.isArray(payload.clearStudentIds)
             ? payload.clearStudentIds
                 .map((id) => String(id || '').trim().slice(0, 128))
                 .filter(Boolean)
             : [];
+          if (!isStrictHeadteacherServer && rawClearIds.length > 0) {
+            res.status(403).json({ error: markLockedErrMsg });
+            return;
+          }
           if (rawEntries.length === 0 && rawClearIds.length === 0) {
             res.status(400).json({ error: 'No student marks provided to save or clear.' });
             return;
@@ -10513,6 +10513,10 @@ function buildApiRouter(): express.Router {
                 String(s.subject || '').trim().toLowerCase() === resolvedSub.name.trim().toLowerCase() ||
                 (subjectCode && String(s.subjectCode || '').trim() === subjectCode)
             );
+            // Non-Headteacher roles can only save blank/unsubmitted marks — never edit existing saved marks
+            if (!isStrictHeadteacherServer && subIdx >= 0) {
+              continue;
+            }
             if (subIdx >= 0) existingSubjects[subIdx] = subjectEntry;
             else existingSubjects.push(subjectEntry);
 
@@ -10550,6 +10554,11 @@ function buildApiRouter(): express.Router {
             if (existingIdx >= 0) dbState.results[existingIdx] = record;
             else dbState.results.push(record);
             updatedRecords.push(record);
+          }
+
+          if (!isStrictHeadteacherServer && rawEntries.length > 0 && updatedRecords.length === 0) {
+            res.status(403).json({ error: markLockedErrMsg });
+            return;
           }
 
           // Delete/clear subject marks for students marked Absent / Not Attempted (never save as 0)

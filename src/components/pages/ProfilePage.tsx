@@ -38,6 +38,7 @@ import {
 import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
 import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
 import { StudentFeeLedgerView } from '../StudentFeeLedgerView';
+import { StudentAdmissionHistoryCard } from '../StudentAdmissionHistoryCard';
 import { findSiblingsForStudent } from '../../lib/siblings';
 
 interface ProfilePageProps {
@@ -615,6 +616,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
                 canManageExtraDue={false}
                 canCollectFee={false}
                 showSixSummaryCards={false}
+              />
+            </div>
+          )}
+
+          {/* Section 2.6: Admission & Academic History (Preserved Form, Documents & A4 PDF) */}
+          {stu && (
+            <div className="no-print p-5 sm:p-6 bg-white border-t border-[#E4E6EB]">
+              <StudentAdmissionHistoryCard
+                student={stu}
+                linkedUser={currentProfile}
+                canSeeDocs={true}
+                canSeeFinancialSummary={true}
+                examResultsCount={results.filter((r) => r.studentId === stu.id).length}
               />
             </div>
           )}

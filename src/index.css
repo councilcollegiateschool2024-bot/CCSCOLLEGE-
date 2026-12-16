@@ -258,6 +258,15 @@ body {
     break-after: page !important;
   }
 
+  .tabulation-print-page thead {
+    display: table-header-group;
+  }
+
+  .tabulation-print-page tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
   .tabulation-print-page:last-child {
     page-break-after: auto !important;
     break-after: auto !important;

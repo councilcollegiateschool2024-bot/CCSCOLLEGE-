@@ -185,6 +185,185 @@ export function admissionRecordToPdfInput(adm: AdmissionRecord): AdmissionFormPd
   };
 }
 
+/**
+ * Matches an enrolled StudentRecord to its original approved AdmissionRecord (if any)
+ * so the student's complete admission form, documents, and A4 PDF remain preserved inside their Student Profile.
+ */
+export function findLinkedAdmissionForStudent(
+  student: Pick<
+    import('../types').StudentRecord,
+    | 'id'
+    | 'fullName'
+    | 'fatherName'
+    | 'motherName'
+    | 'className'
+    | 'session'
+    | 'admissionYear'
+    | 'normalizedPhone'
+    | 'birthCertificateNo'
+    | 'admissionFeeReceiptNo'
+  >,
+  admissions: AdmissionRecord[]
+): AdmissionRecord | null {
+  if (!admissions || admissions.length === 0) return null;
+
+  const normText = (v?: string) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const normDigits = (v?: string) => String(v || '').replace(/\D/g, '');
+  const stuName = normText(student.fullName);
+  const stuFather = normText(student.fatherName);
+  const stuMother = normText(student.motherName);
+  const stuPhone = normDigits(student.normalizedPhone);
+  const stuBirthNo = normText(student.birthCertificateNo);
+  const stuReceipt = normText(student.admissionFeeReceiptNo);
+  const stuClass = normText(student.className);
+  const stuYear = String(student.admissionYear || student.session || '').trim();
+
+  let best: { adm: AdmissionRecord; score: number } | null = null;
+
+  for (const adm of admissions) {
+    let score = 0;
+
+    if (stuReceipt && adm.admissionFeeReceiptNo && normText(adm.admissionFeeReceiptNo) === stuReceipt) {
+      score += 120;
+    }
+    if (stuBirthNo && adm.birthCertificateNo && normText(adm.birthCertificateNo) === stuBirthNo) {
+      score += 110;
+    }
+
+    const admName = normText(adm.applicantName);
+    const admPhone = normDigits(adm.normalizedPhone);
+    const nameMatches = Boolean(stuName && admName && stuName === admName);
+    const phoneMatches = Boolean(
+      stuPhone &&
+        admPhone &&
+        (stuPhone === admPhone ||
+          (stuPhone.length >= 10 && admPhone.length >= 10 && stuPhone.slice(-10) === admPhone.slice(-10)))
+    );
+
+    if (nameMatches && phoneMatches) {
+      score += 80;
+    } else if (nameMatches && stuFather && normText(adm.fatherName) === stuFather) {
+      score += 65;
+    } else if (nameMatches && stuMother && normText(adm.motherName) === stuMother) {
+      score += 55;
+    }
+
+    if (score === 0) continue;
+
+    if (stuFather && normText(adm.fatherName) === stuFather) score += 15;
+    if (stuMother && normText(adm.motherName) === stuMother) score += 15;
+    if (stuClass && normText(adm.appliedClass) === stuClass) score += 12;
+    if (stuYear && adm.admissionYear && String(adm.admissionYear).includes(stuYear)) score += 10;
+    if (adm.status === 'approved') score += 20;
+
+    if (!best || score > best.score) {
+      best = { adm, score };
+    }
+  }
+
+  return best && best.score >= 55 ? best.adm : null;
+}
+
+/**
+ * Builds a complete A4 Admission Form PDF payload for a Student Profile,
+ * combining the original AdmissionRecord (when present) with enrolled StudentRecord fields.
+ */
+export function studentRecordToAdmissionPdfInput(
+  student: import('../types').StudentRecord,
+  linkedAdmission?: AdmissionRecord | null
+): AdmissionFormPdfInput {
+  if (linkedAdmission) {
+    const base = admissionRecordToPdfInput(linkedAdmission);
+    return {
+      ...base,
+      status: 'approved',
+      studentPhotoUrl: base.studentPhotoUrl || student.avatarUrl || undefined,
+      applicantName: base.applicantName || student.fullName,
+      applicantNameBn: base.applicantNameBn || student.fullNameBn,
+      fatherName: base.fatherName || student.fatherName,
+      fatherNameBn: base.fatherNameBn || student.fatherNameBn,
+      motherName: base.motherName || student.motherName,
+      motherNameBn: base.motherNameBn || student.motherNameBn,
+      birthCertificateNo: base.birthCertificateNo || student.birthCertificateNo,
+      fatherNidNo: base.fatherNidNo || student.fatherNidNo,
+      motherNidNo: base.motherNidNo || student.motherNidNo,
+      dateOfBirth: base.dateOfBirth || student.dateOfBirth,
+      gender: base.gender || student.gender,
+      appliedClass: base.appliedClass || student.className,
+      admissionYear: base.admissionYear || student.admissionYear || student.session,
+      phoneCode: base.phoneCode || student.phoneCode,
+      phoneNumber: base.phoneNumber || student.phoneNumber,
+      normalizedPhone: base.normalizedPhone || student.normalizedPhone,
+      guardianType: base.guardianType || student.guardianType,
+      guardianName: base.guardianName || student.guardianName,
+      guardianRelation: base.guardianRelation || student.guardianRelation,
+      guardianPhoneCode: base.guardianPhoneCode || student.guardianPhoneCode,
+      guardianPhoneNumber: base.guardianPhoneNumber || student.guardianPhoneNumber,
+      guardianNormalizedPhone: base.guardianNormalizedPhone || student.guardianNormalizedPhone,
+      previousSchool: base.previousSchool || student.previousSchool,
+      previousClass: base.previousClass || student.previousClass,
+      previousRoll: base.previousRoll || student.previousRoll,
+      presentAddress: base.presentAddress || student.presentAddress,
+      permanentAddress: base.permanentAddress || student.permanentAddress,
+      sameAsPresentAddress: base.sameAsPresentAddress ?? student.sameAsPresentAddress,
+      address: base.address || student.address,
+      admissionFeeAmount: base.admissionFeeAmount ?? student.admissionFeeAmount,
+      admissionFeeDiscount: base.admissionFeeDiscount ?? student.admissionFeeDiscount,
+      admissionFeePaidAmount: base.admissionFeePaidAmount ?? student.admissionFeePaidAmount,
+      admissionFeeStatus: base.admissionFeeStatus || student.admissionFeeStatus,
+      admissionFeePaymentMethod: base.admissionFeePaymentMethod || student.admissionFeePaymentMethod,
+    };
+  }
+
+  const createdIso =
+    typeof student.createdAt === 'string'
+      ? student.createdAt
+      : student.createdAt && typeof student.createdAt === 'object' && 'toDate' in student.createdAt
+        ? (student.createdAt as { toDate: () => Date }).toDate().toISOString()
+        : undefined;
+
+  return {
+    id: student.id,
+    applicantName: student.fullName,
+    applicantNameBn: student.fullNameBn,
+    fatherName: student.fatherName,
+    fatherNameBn: student.fatherNameBn,
+    motherName: student.motherName,
+    motherNameBn: student.motherNameBn,
+    birthCertificateNo: student.birthCertificateNo,
+    fatherNidNo: student.fatherNidNo,
+    motherNidNo: student.motherNidNo,
+    studentPhotoUrl: student.avatarUrl || undefined,
+    dateOfBirth: student.dateOfBirth,
+    gender: student.gender,
+    appliedClass: student.className,
+    admissionYear: student.admissionYear || student.session,
+    phoneCode: student.phoneCode,
+    phoneNumber: student.phoneNumber,
+    normalizedPhone: student.normalizedPhone,
+    guardianType: student.guardianType,
+    guardianName: student.guardianName,
+    guardianRelation: student.guardianRelation,
+    guardianPhoneCode: student.guardianPhoneCode,
+    guardianPhoneNumber: student.guardianPhoneNumber,
+    guardianNormalizedPhone: student.guardianNormalizedPhone,
+    previousSchool: student.previousSchool,
+    previousClass: student.previousClass,
+    previousRoll: student.previousRoll,
+    address: student.address,
+    presentAddress: student.presentAddress,
+    permanentAddress: student.permanentAddress,
+    sameAsPresentAddress: student.sameAsPresentAddress,
+    status: 'approved',
+    admissionFeeAmount: student.admissionFeeAmount,
+    admissionFeeDiscount: student.admissionFeeDiscount,
+    admissionFeePaidAmount: student.admissionFeePaidAmount,
+    admissionFeeStatus: student.admissionFeeStatus,
+    admissionFeePaymentMethod: student.admissionFeePaymentMethod,
+    createdAt: createdIso,
+  };
+}
+
 function safeVal(val?: string | number | null, fallback = '—'): string {
   if (val === undefined || val === null) return fallback;
   const s = String(val).trim();

@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Loader2,
+  Lock,
   Pencil,
   RotateCcw,
   Save,
@@ -90,6 +91,13 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     saveSubjectMarksBatch,
     pushToast,
   } = useSchool();
+
+  const isStrictHeadteacher = effectiveRole === 'headteacher';
+  const markLockedNotice = tx(
+    language,
+    'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.',
+    'নম্বর এন্ট্রি করার পর লক হয়ে যায়। কোনো সংশোধনের প্রয়োজন হলে প্রধান শিক্ষক Md Sohel Rana-এর সাথে যোগাযোগ করুন।'
+  );
 
   const [editYear, setEditYear] = useState<string>(initialYear);
   const [editExamKey, setEditExamKey] = useState<string>(initialExamKey || 'first_terminal');
@@ -606,6 +614,10 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
   };
 
   const handleClearMarkInputs = () => {
+    if (!isStrictHeadteacher) {
+      pushToast('error', markLockedNotice);
+      return;
+    }
     isDraftDirtyRef.current = true;
     setSavedFeedback(null);
     setWrittenInput('');
@@ -622,6 +634,10 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
 
   const handleSaveEditedMark = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isStrictHeadteacher) {
+      pushToast('error', markLockedNotice);
+      return;
+    }
     if (!isExamReady || !resolvedExamName || !editClass || !selectedStudent || !activeRule) {
       pushToast(
         'error',
@@ -757,6 +773,22 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     }
   };
 
+  if (!isStrictHeadteacher) {
+    return (
+      <div className="bg-amber-50 rounded-2xl border-2 border-amber-200 p-5 sm:p-6 flex items-start gap-3">
+        <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+          <Lock className="w-5 h-5" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="text-sm sm:text-base font-extrabold text-amber-950">
+            {tx(language, 'Headteacher-Only Mark Editing', 'শুধুমাত্র প্রধান শিক্ষকের নম্বর সংশোধন অধিকার')}
+          </h3>
+          <p className="text-xs sm:text-sm font-semibold text-amber-900">{markLockedNotice}</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* Main Selection Card: Exam/Session Strip + 3 Cascading Dropdowns (1. Class -> 2. Student -> 3. Subject) */}
@@ -882,12 +914,10 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
               </option>
               {CLASS_LIST.map((cls) => {
                 const count = activeCountByClass.get(normalizeClassNameKey(cls)) || 0;
-                const isAssigned = effectiveRole === 'teacher' && teacherAssignments.classSet.has(cls);
                 const label = localizeClassName(cls, language);
                 return (
                   <option key={cls} value={cls}>
                     {label} ({fmtDigits(count, language)})
-                    {isAssigned ? ` ★` : ''}
                   </option>
                 );
               })}

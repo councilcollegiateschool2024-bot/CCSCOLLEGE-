@@ -885,50 +885,28 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
             <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
               <div className="w-20 h-20 rounded-full bg-white p-0.5 border-2 border-[#D4A017] overflow-hidden shrink-0 mx-auto sm:mx-0">
                 <img
-                  src={academicForm.schoolLogoUrl || SCHOOL_LOGO_URL}
+                  src={SCHOOL_LOGO_URL}
                   alt={tx(language, 'Official School Logo', 'বিদ্যালয়ের অফিসিয়াল লোগো')}
                   referrerPolicy="no-referrer"
                   className="w-full h-full rounded-full object-contain"
                 />
               </div>
               <div className="flex-1 min-w-0 space-y-1.5 text-center sm:text-left">
-                <h3 className="text-sm font-bold text-[#050505]">
-                  {tx(language, 'Official School Logo', 'বিদ্যালয়ের অফিসিয়াল লোগো')}
-                </h3>
+                <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                  <h3 className="text-sm font-bold text-[#050505]">
+                    {tx(language, 'Official School Logo & App Icon', 'বিদ্যালয়ের অফিসিয়াল লোগো ও অ্যাপ আইকন')}
+                  </h3>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold">
+                    {tx(language, 'Permanent', 'স্থায়ী')}
+                  </span>
+                </div>
                 <p className="text-xs text-[#65676B] leading-relaxed">
                   {tx(
                     language,
-                    'Displayed across the portal header, Home tab, MarkSheets, Admit Cards, and Certificates.',
-                    'পোর্টাল হেডার, হোম ট্যাব, মার্কশিট, প্রবেশপত্র ও সনদপত্রে ব্যবহৃত হয়।'
+                    'Permanently set as the official app icon and school logo across the portal header, Login, Home, Tabulation Sheets, MarkSheets, Admit Cards, Money Receipts, and Certificates.',
+                    'পোর্টাল হেডার, লগইন, হোম, ট্যাবুলেশন শিট, মার্কশিট, প্রবেশপত্র, রশিদ ও সনদপত্রে স্থায়ীভাবে বিদ্যালয়ের অফিসিয়াল লোগো ও অ্যাপ আইকন হিসেবে নির্ধারিত।'
                   )}
                 </p>
-                <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap pt-1">
-                  <label className="min-h-[40px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-[#1877F2] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5" />
-                    {processingLogo
-                      ? tx(language, 'Optimizing & Saving...', 'সংরক্ষণ হচ্ছে...')
-                      : tx(language, 'Upload Official Logo', 'অফিসিয়াল লোগো আপলোড')}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      disabled={processingLogo}
-                      onChange={(e) => void handleUploadOfficialLogo(e)}
-                      className="hidden"
-                    />
-                  </label>
-                  {academicForm.schoolLogoUrl !== SCHOOL_LOGO_URL && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setAcademicForm((p) => ({ ...p, schoolLogoUrl: SCHOOL_LOGO_URL }));
-                        await saveSettings({ ...academicForm, schoolLogoUrl: SCHOOL_LOGO_URL });
-                      }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-xs font-semibold transition-colors"
-                    >
-                      {tx(language, 'Reset Default Crest', 'ডিফল্ট লোগো ফিরিয়ে আনুন')}
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
 

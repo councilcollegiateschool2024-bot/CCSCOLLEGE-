@@ -1181,12 +1181,62 @@ async function captureElementInOffscreenA4(
       badge.style.paddingBottom = '6px';
     });
 
-  // Ensure table cells and headers inside tabulation/report pages never clip text during html2canvas capture
-  if (clonedEl.getAttribute('data-tabulation-page') === 'true') {
+  // Ensure table cells, headers, and summary badges inside tabulation/report pages never clip or drop onto bottom borders during html2canvas capture
+  const isTabulationPage = clonedEl.getAttribute('data-tabulation-page') === 'true';
+  if (isTabulationPage) {
+    clonedEl.classList.add('pdf-export-root');
     clonedEl
-      .querySelectorAll<HTMLElement>('table, thead, tbody, tr, th, td')
+      .querySelectorAll<HTMLElement>('table')
+      .forEach((tbl) => {
+        tbl.style.borderCollapse = 'collapse';
+        tbl.style.borderSpacing = '0';
+        tbl.style.overflow = 'visible';
+        tbl.style.maxHeight = 'none';
+        tbl.style.margin = '0';
+      });
+    clonedEl
+      .querySelectorAll<HTMLElement>('thead, tbody, tr')
+      .forEach((rowNode) => {
+        rowNode.style.overflow = 'visible';
+        rowNode.style.maxHeight = 'none';
+        rowNode.style.margin = '0';
+      });
+    clonedEl
+      .querySelectorAll<HTMLElement>('th, td')
       .forEach((cell) => {
         cell.style.overflow = 'visible';
+        cell.style.maxHeight = 'none';
+        cell.style.margin = '0';
+        cell.style.border = '1px solid #334155';
+        cell.style.verticalAlign = 'middle';
+        cell.style.lineHeight = '1.15';
+        cell.style.paddingTop = '2px';
+        cell.style.paddingBottom = '6px';
+        if (cell.classList.contains('student-name-cell')) {
+          cell.style.textAlign = 'left';
+          cell.style.paddingLeft = '6px';
+        } else {
+          cell.style.textAlign = 'center';
+        }
+        if (cell.tagName === 'TH') {
+          cell.style.fontWeight = '700';
+          if (!cell.style.color) cell.style.color = '#0f172a';
+          if (!cell.style.backgroundColor) cell.style.backgroundColor = '#f1f5f9';
+        }
+        if (cell.style.position === 'sticky') {
+          cell.style.position = 'static';
+          cell.style.left = '';
+          cell.style.boxShadow = '';
+        }
+      });
+    clonedEl
+      .querySelectorAll<HTMLElement>('[data-pdf-badge="true"], .pdf-badge')
+      .forEach((badge) => {
+        badge.style.display = 'inline-block';
+        badge.style.verticalAlign = 'middle';
+        badge.style.lineHeight = '1.15';
+        badge.style.paddingTop = '1px';
+        badge.style.paddingBottom = '5px';
       });
   }
 
@@ -1244,6 +1294,59 @@ async function captureElementInOffscreenA4(
       onclone: (clonedDoc, clonedHost) => {
         sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
         sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
+
+        // Override Tailwind Preflight baseline shift in html2canvas so table headers, cells, and summary badges sit dead-center vertically
+        if (isTabulationPage || clonedHost.querySelector('.pdf-export-root')) {
+          const fixStyle = clonedDoc.createElement('style');
+          fixStyle.setAttribute('data-pdf-export-baseline-fix', 'true');
+          fixStyle.textContent = `
+            .pdf-export-root * {
+              box-sizing: border-box !important;
+            }
+            .pdf-export-root img,
+            .pdf-export-root svg {
+              display: inline-block !important;
+              vertical-align: middle !important;
+            }
+            .pdf-export-root table {
+              border-collapse: collapse !important;
+              border-spacing: 0 !important;
+            }
+            .pdf-export-root thead,
+            .pdf-export-root tbody,
+            .pdf-export-root tr {
+              overflow: visible !important;
+              max-height: none !important;
+              margin: 0 !important;
+            }
+            .pdf-export-root th,
+            .pdf-export-root td {
+              vertical-align: middle !important;
+              text-align: center !important;
+              line-height: 1.15 !important;
+              padding-top: 2px !important;
+              padding-bottom: 6px !important;
+              border: 1px solid #334155 !important;
+              overflow: visible !important;
+              max-height: none !important;
+            }
+            .pdf-export-root th.student-name-cell,
+            .pdf-export-root td.student-name-cell {
+              text-align: left !important;
+              padding-left: 6px !important;
+              padding-right: 4px !important;
+            }
+            .pdf-export-root [data-pdf-badge="true"],
+            .pdf-export-root .pdf-badge {
+              display: inline-block !important;
+              vertical-align: middle !important;
+              line-height: 1.15 !important;
+              padding-top: 1px !important;
+              padding-bottom: 5px !important;
+            }
+          `;
+          clonedDoc.head.appendChild(fixStyle);
+        }
       },
     });
   } finally {

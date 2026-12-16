@@ -1055,10 +1055,10 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           { elements: tabNodes, orientation: 'landscape', marginMm: 4 },
           docState.filename,
           {
-            minCaptureWidth: 1122,
+            minCaptureWidth: 1120,
             containerPaddingPx: 0,
             scale: 2,
-            settleMs: 300,
+            settleMs: 250,
             directDownloadOnly: true,
             dialogTitle: docState.title,
             onPageProgress: (cur, tot) =>

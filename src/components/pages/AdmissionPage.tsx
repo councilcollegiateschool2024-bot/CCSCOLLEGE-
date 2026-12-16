@@ -242,10 +242,9 @@ export const AdmissionPage: React.FC = () => {
   }>({ open: false, receipt: null, imageDataUrl: null, loading: false });
 
   const canReviewAdmissions = effectiveRole === 'headteacher' || effectiveRole === 'admin';
-  const visibleAdmissions =
-    effectiveRole === 'student'
-      ? admissions.filter((a) => a.submittedBy === authUser?.uid)
-      : admissions;
+  const visibleAdmissions = admissions.filter(
+    (a) => a.status === 'pending' && (effectiveRole !== 'student' || a.submittedBy === authUser?.uid)
+  );
 
   const isPlayClass = form.appliedClass.trim().toLowerCase() === 'play';
 
@@ -1842,19 +1841,37 @@ export const AdmissionPage: React.FC = () => {
       {/* ================================================================== */}
       <div className="bg-white rounded-2xl border border-[#E4E6EB] shadow-xs p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h3 className="text-base font-extrabold text-[#050505]">
-            {tx(language, 'Admission Applications Queue', 'ভর্তি আবেদন তালিকা')} (
-            {fmtDigits(visibleAdmissions.length, language)})
-          </h3>
-          <span className="text-xs font-bold text-[#65676B]">
-            {fmtDigits(visibleAdmissions.filter((a) => a.status === 'pending').length, language)}{' '}
+          <div>
+            <h3 className="text-base font-extrabold text-[#050505]">
+              {tx(language, 'Pending Admission Applications', 'অপেক্ষমাণ ভর্তি আবেদন তালিকা')} (
+              {fmtDigits(visibleAdmissions.length, language)})
+            </h3>
+            <p className="text-[11px] text-[#65676B] mt-0.5">
+              {tx(
+                language,
+                'Only pending applications appear here. Approved students move automatically to Students -> Student Profile (Admission & Academic History).',
+                'শুধুমাত্র অপেক্ষমাণ আবেদনগুলো এখানে দেখানো হয়। অনুমোদিত শিক্ষার্থীদের ভর্তি ফরম ও কাগজপত্র Students -> Student Profile-এ সংরক্ষিত থাকে।'
+              )}
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
+            {fmtDigits(visibleAdmissions.length, language)}{' '}
             {tx(language, 'pending', 'অপেক্ষমাণ')}
           </span>
         </div>
 
         {visibleAdmissions.length === 0 ? (
-          <div className="text-center py-8 text-sm text-[#65676B]">
-            {tx(language, 'No admission applications yet.', 'এখনও কোনো ভর্তি আবেদন নেই।')}
+          <div className="text-center py-8 space-y-1">
+            <p className="text-sm font-bold text-[#050505]">
+              {tx(language, 'No pending admission applications.', 'কোনো অপেক্ষমাণ ভর্তি আবেদন নেই।')}
+            </p>
+            <p className="text-xs text-[#65676B]">
+              {tx(
+                language,
+                'Approved applications are preserved inside each enrolled student\'s Profile under Students.',
+                'অনুমোদিত ভর্তি আবেদন, ফরম ও কাগজপত্র Students তালিকায় সংশ্লিষ্ট শিক্ষার্থীর প্রোফাইলে সংরক্ষিত আছে।'
+              )}
+            </p>
           </div>
         ) : (
           <div className="space-y-3">

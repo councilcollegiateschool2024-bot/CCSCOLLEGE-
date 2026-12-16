@@ -1983,6 +1983,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'saveSubjectMarksBatch') {
       const activeUser =
         store.users.find((u) => u.uid === activeUid || u.id === activeUid) || store.users[0];
+      const isStrictHeadteacher = activeUser?.role === 'headteacher';
+      const lockedMsg =
+        'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.';
       const examName = String(payload.examName || '').trim();
       const session = String(payload.session || store.settings?.academicSession || '').trim();
       const className = String(payload.className || '').trim();
@@ -1998,6 +2001,12 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       const entries = Array.isArray(payload.entries)
         ? (payload.entries as Array<Record<string, unknown>>)
         : [];
+      const rawClearStudentIds = Array.isArray(payload.clearStudentIds)
+        ? (payload.clearStudentIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      if (!isStrictHeadteacher && rawClearStudentIds.length > 0) {
+        throw new Error(lockedMsg);
+      }
       const norm = (v: unknown) => String(v || '').trim().toLowerCase();
       const updatedRecords: ExamResultRecord[] = [];
       for (const entry of entries) {
@@ -2010,6 +2019,16 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             norm(r.session) === norm(session)
         );
         const existing = idx >= 0 ? store.results[idx] : null;
+        const prevSubs = Array.isArray(existing?.subjects) ? [...existing.subjects] : [];
+        const sIdx = prevSubs.findIndex(
+          (s) =>
+            (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
+            norm(s.subject) === norm(subjectName)
+        );
+        // Non-Headteacher roles cannot modify already-saved marks
+        if (!isStrictHeadteacher && sIdx >= 0) {
+          continue;
+        }
         const obtainedMarks = Number(entry.obtainedMarks ?? entry.obtained ?? 0);
         const written = entry.writtenMarks !== undefined ? Number(entry.writtenMarks) : undefined;
         const oral = entry.oralMarks !== undefined ? Number(entry.oralMarks) : undefined;
@@ -2031,12 +2050,6 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           ...(oral !== undefined ? { oralMarks: oral } : {}),
           ...(practical !== undefined ? { practicalMarks: practical } : {}),
         };
-        const prevSubs = Array.isArray(existing?.subjects) ? [...existing.subjects] : [];
-        const sIdx = prevSubs.findIndex(
-          (s) =>
-            (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
-            norm(s.subject) === norm(subjectName)
-        );
         if (sIdx >= 0) prevSubs[sIdx] = { ...prevSubs[sIdx], ...subObj };
         else prevSubs.push(subObj);
         const overall = calculateOverallResult(prevSubs);
@@ -2065,9 +2078,11 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         updatedRecords.push(rec);
       }
 
-      const clearStudentIds = Array.isArray(payload.clearStudentIds)
-        ? (payload.clearStudentIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
-        : [];
+      if (!isStrictHeadteacher && entries.length > 0 && updatedRecords.length === 0) {
+        throw new Error(lockedMsg);
+      }
+
+      const clearStudentIds = isStrictHeadteacher ? rawClearStudentIds : [];
       const savedSet = new Set(entries.map((e) => String(e.studentId || '').trim()));
       const deletedIds: string[] = [];
       let clearedCount = 0;

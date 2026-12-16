@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -54,6 +55,7 @@ import {
 } from '../../lib/printDocRoute';
 import {
   PrintableTabulationSheet,
+  TABULATION_ROWS_PER_PAGE,
   compareTabulationMeritDesc,
 } from '../PrintableTabulationSheet';
 import {
@@ -233,6 +235,13 @@ export const ResultsPage: React.FC = () => {
     'entry' | 'tabulation' | 'marksheet' | 'promotion' | 'mark_system' | 'publication'
   >(() => (canEnterMarks ? 'entry' : 'tabulation'));
   const [entrySubMode, setEntrySubMode] = useState<'bulk' | 'edit'>('bulk');
+
+  // Strict Headteacher-only access to Edit Entered Marks sub-mode
+  useEffect(() => {
+    if (!isStrictHeadteacher && entrySubMode === 'edit') {
+      setEntrySubMode('bulk');
+    }
+  }, [entrySubMode, isStrictHeadteacher]);
 
   // Dynamic Education Year & Exact 5 Official Examinations
   const [educationYear, setEducationYear] = useState<string>(defaultEducationYear);
@@ -883,17 +892,30 @@ export const ResultsPage: React.FC = () => {
     let failed = 0;
     let errors = 0;
     let cleared = 0;
+    let lockedCount = 0;
+    let unlockedNewCount = 0;
     for (const row of evaluatedRows) {
+      const isRowLocked = !isStrictHeadteacher && Boolean(row.draft.hasExisting);
+      if (isRowLocked) lockedCount += 1;
       if (row.hasError) errors += 1;
-      if (row.isMarkedCleared) cleared += 1;
+      if (!isRowLocked && row.isMarkedCleared) cleared += 1;
       if (row.hasAnyInput) {
         entered += 1;
+        if (!isRowLocked && !row.draft.hasExisting) {
+          unlockedNewCount += 1;
+        }
         if (row.passed === true) passed += 1;
         else if (row.passed === false) failed += 1;
       }
     }
-    return { entered, passed, failed, errors, cleared };
-  }, [evaluatedRows]);
+    return { entered, passed, failed, errors, cleared, lockedCount, unlockedNewCount };
+  }, [evaluatedRows, isStrictHeadteacher]);
+
+  const markLockedNoticeText = tx(
+    language,
+    'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.',
+    'নম্বর এন্ট্রি করার পর লক হয়ে যায়। কোনো সংশোধনের প্রয়োজন হলে প্রধান শিক্ষক Md Sohel Rana-এর সাথে যোগাযোগ করুন।'
+  );
 
   const updateStudentField = (
     studentId: string,
@@ -901,6 +923,11 @@ export const ResultsPage: React.FC = () => {
     value: string
   ) => {
     if (!draftContextKey) return;
+    const existingRow = (draftMarks[draftContextKey] || {})[studentId];
+    if (!isStrictHeadteacher && existingRow?.hasExisting) {
+      pushToast('info', markLockedNoticeText);
+      return;
+    }
     setSavedBanner(null);
     setDraftMarks((prev) => {
       const bucket = prev[draftContextKey] || {};
@@ -910,6 +937,9 @@ export const ResultsPage: React.FC = () => {
         practical: '',
         hasExisting: false,
       };
+      if (!isStrictHeadteacher && current.hasExisting) {
+        return prev;
+      }
       const updated: StudentSubjectDraft = {
         ...current,
         [field]: value,
@@ -933,6 +963,11 @@ export const ResultsPage: React.FC = () => {
 
   const clearStudentMark = (studentId: string) => {
     if (!draftContextKey) return;
+    const existingRow = (draftMarks[draftContextKey] || {})[studentId];
+    if (!isStrictHeadteacher && existingRow?.hasExisting) {
+      pushToast('info', markLockedNoticeText);
+      return;
+    }
     setSavedBanner(null);
     setDraftMarks((prev) => {
       const bucket = prev[draftContextKey] || {};
@@ -942,6 +977,9 @@ export const ResultsPage: React.FC = () => {
         practical: '',
         hasExisting: false,
       };
+      if (!isStrictHeadteacher && current.hasExisting) {
+        return prev;
+      }
       const updated: StudentSubjectDraft = {
         ...current,
         written: '',
@@ -1040,8 +1078,14 @@ export const ResultsPage: React.FC = () => {
       return;
     }
 
+    // Non-Headteacher roles can ONLY submit newly entered marks for blank rows —
+    // already-saved marks are locked and can never be modified or deleted by non-Headteacher roles.
     const entriesToSave = evaluatedRows
-      .filter((r) => r.hasAnyInput && r.gradeInfo)
+      .filter((r) => {
+        if (!r.hasAnyInput || !r.gradeInfo) return false;
+        if (!isStrictHeadteacher && r.draft.hasExisting) return false;
+        return true;
+      })
       .map((r) => ({
         studentId: r.student.id,
         studentName: r.student.fullName,
@@ -1054,18 +1098,20 @@ export const ResultsPage: React.FC = () => {
         gpa: r.gradeInfo!.gpa,
       }));
 
-    const clearStudentIds = evaluatedRows
-      .filter((r) => r.isMarkedCleared)
-      .map((r) => r.student.id);
+    const clearStudentIds = isStrictHeadteacher
+      ? evaluatedRows.filter((r) => r.isMarkedCleared).map((r) => r.student.id)
+      : [];
 
     if (entriesToSave.length === 0 && clearStudentIds.length === 0) {
       pushToast(
         'info',
-        tx(
-          language,
-          'Enter or clear marks for at least one student before saving.',
-          'সংরক্ষণের আগে অন্তত একজন শিক্ষার্থীর নম্বর লিখুন বা মুছে ফেলুন।'
-        )
+        !isStrictHeadteacher && entrySummary.lockedCount > 0
+          ? markLockedNoticeText
+          : tx(
+              language,
+              'Enter marks for at least one blank student row before saving.',
+              'সংরক্ষণের আগে অন্তত একজন ফাঁকা শিক্ষার্থীর নম্বর লিখুন।'
+            )
       );
       return;
     }
@@ -1734,13 +1780,67 @@ export const ResultsPage: React.FC = () => {
     if (!canDownloadBulkMarksheets || classResults.length === 0 || downloadingTabulationPdf) return;
     handleSyncTabulationSnapshots();
     setDownloadingTabulationPdf(true);
+
+    let offscreenHost: HTMLDivElement | null = null;
+    let offscreenRoot: ReturnType<typeof createRoot> | null = null;
+
     try {
+      // Mount a dedicated fixed-width (1120px) white off-screen container with
+      // paginateForPrint={true} so EVERY page (10 students/page) is captured cleanly
+      // at full A4 Landscape resolution without mobile viewport clipping or sticky offsets.
+      offscreenHost = document.createElement('div');
+      offscreenHost.setAttribute('data-tabulation-pdf-host', 'true');
+      offscreenHost.style.position = 'fixed';
+      offscreenHost.style.left = '-10000px';
+      offscreenHost.style.top = '0';
+      offscreenHost.style.width = '1120px';
+      offscreenHost.style.minWidth = '1120px';
+      offscreenHost.style.background = '#ffffff';
+      offscreenHost.style.pointerEvents = 'none';
+      offscreenHost.style.overflow = 'visible';
+      offscreenHost.style.zIndex = '-1';
+      document.body.appendChild(offscreenHost);
+
+      const formattedExamName =
+        tabExamKey === 'tutorial' && tabTutorialDate
+          ? `${tabExamName} (${formatDateDMY(tabTutorialDate, 'en')})`
+          : tabExamName;
+
+      offscreenRoot = createRoot(offscreenHost);
+      offscreenRoot.render(
+        <PrintableTabulationSheet
+          classNameLabel={tabClass}
+          examName={formattedExamName}
+          session={educationYear || defaultEducationYear}
+          rows={classResults}
+          subjectColumns={tabulationSubjects}
+          schoolCode={settings.schoolCode || '491957'}
+          emisCode={settings.emisCode || '0070240143'}
+          schoolName={settings.schoolName || 'Council Collegiate School and College'}
+          address={settings.address || 'Council Bazar, Ranishankail, Thakurgaon'}
+          establishedYear={settings.establishedYear || '2024'}
+          schoolLogoUrl={schoolLogoUrl || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
+          classTeacherName={tabulationClassTeacher?.name || ''}
+          classTeacherSignature={tabulationClassTeacher?.signatureDataUrl || ''}
+          headteacherSignature={settings.headteacherSignature || ''}
+          sortMode={tabulationMode}
+          paginateForPrint
+          rowsPerPage={TABULATION_ROWS_PER_PAGE}
+        />
+      );
+
+      // Allow React commit, layout, and embedded images/signatures to paint cleanly
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 160)))
+      );
+
       const tabNodes = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-tabulation-page="true"]')
+        offscreenHost.querySelectorAll<HTMLElement>('[data-tabulation-page="true"]')
       );
       if (tabNodes.length === 0) {
         throw new Error('Tabulation Sheet has not finished rendering yet.');
       }
+
       const modeTag = tabulationMode === 'roll' ? 'Tabulation_1_Roll_Order' : 'Tabulation_2_Merit_Order';
       const examPart =
         tabExamKey === 'tutorial' && tabTutorialDate
@@ -1754,10 +1854,10 @@ export const ResultsPage: React.FC = () => {
         { elements: tabNodes, orientation: 'landscape', marginMm: 4 },
         filename,
         {
-          minCaptureWidth: 1122,
+          minCaptureWidth: 1120,
           containerPaddingPx: 0,
           scale: 2,
-          settleMs: 300,
+          settleMs: 250,
           dialogTitle:
             tabulationMode === 'roll'
               ? `Tabulation-1 (Roll Order) - Class ${tabClass}`
@@ -1785,6 +1885,14 @@ export const ResultsPage: React.FC = () => {
             )
       );
     } finally {
+      try {
+        offscreenRoot?.unmount();
+      } catch {
+        // Ignore unmount errors during cleanup
+      }
+      if (offscreenHost && offscreenHost.parentNode) {
+        offscreenHost.parentNode.removeChild(offscreenHost);
+      }
       setDownloadingTabulationPdf(false);
     }
   };
@@ -1994,35 +2102,45 @@ export const ResultsPage: React.FC = () => {
          ======================================================================== */}
       {mode === 'entry' && canEnterMarks && (
         <div className="space-y-4">
-          {/* Sub-mode Toggle: Class Bulk Marks Entry vs Step-by-Step Edit Entered Marks */}
-          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setEntrySubMode('bulk')}
-              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
-                entrySubMode === 'bulk'
-                  ? 'bg-[#1877F2] text-white shadow-sm'
-                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
-              }`}
-            >
-              <ClipboardCheck className="w-4 h-4 shrink-0" />
-              {tx(language, 'Class Marks Entry', 'শ্রেণিভিত্তিক নম্বর এন্ট্রি')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setEntrySubMode('edit')}
-              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
-                entrySubMode === 'edit'
-                  ? 'bg-[#1877F2] text-white shadow-sm'
-                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
-              }`}
-            >
-              <Pencil className="w-4 h-4 shrink-0" />
-              {tx(language, 'Edit Entered Marks', 'এন্ট্রিকৃত নম্বর সংশোধন')}
-            </button>
+          {/* Sub-mode Toggle: Class Bulk Marks Entry vs Headteacher-Only Step-by-Step Edit Entered Marks */}
+          <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <button
+                type="button"
+                onClick={() => setEntrySubMode('bulk')}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
+                  entrySubMode === 'bulk'
+                    ? 'bg-[#1877F2] text-white shadow-sm'
+                    : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+                }`}
+              >
+                <ClipboardCheck className="w-4 h-4 shrink-0" />
+                {tx(language, 'Class Marks Entry', 'শ্রেণিভিত্তিক নম্বর এন্ট্রি')}
+              </button>
+              {isStrictHeadteacher && (
+                <button
+                  type="button"
+                  onClick={() => setEntrySubMode('edit')}
+                  className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
+                    entrySubMode === 'edit'
+                      ? 'bg-[#1877F2] text-white shadow-sm'
+                      : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+                  }`}
+                >
+                  <Pencil className="w-4 h-4 shrink-0" />
+                  {tx(language, 'Edit Entered Marks', 'এন্ট্রিকৃত নম্বর সংশোধন')}
+                </button>
+              )}
+            </div>
+            {!isStrictHeadteacher && (
+              <div className="w-full sm:w-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+                <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>{markLockedNoticeText}</span>
+              </div>
+            )}
           </div>
 
-          {entrySubMode === 'edit' && (
+          {entrySubMode === 'edit' && isStrictHeadteacher && (
             <MarkEditPanel
               effectiveRole={effectiveRole}
               teacherAssignments={teacherAssignments}
@@ -2511,6 +2629,25 @@ export const ResultsPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Strict Mark Edit Lock Banner for all non-Headteacher roles */}
+              {!isStrictHeadteacher && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-950">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-extrabold">{markLockedNoticeText}</p>
+                    {entrySummary.lockedCount > 0 && (
+                      <p className="text-[11px] text-amber-800">
+                        {tx(
+                          language,
+                          `${entrySummary.lockedCount} saved mark row${entrySummary.lockedCount > 1 ? 's are' : ' is'} locked. You can still enter marks for blank/unsubmitted students below.`,
+                          `${fmtDigits(entrySummary.lockedCount, 'bn')} জন শিক্ষার্থীর সংরক্ষিত নম্বর লক করা আছে। নিচের ফাঁকা ঘরগুলোতে নতুন নম্বর এন্ট্রি করা যাবে।`
+                        )}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {classStudents.length === 0 ? (
                 <div className="rounded-xl border border-[#E4E6EB] p-8 text-center text-sm text-[#65676B]">
                   {tx(
@@ -2595,28 +2732,42 @@ export const ResultsPage: React.FC = () => {
                             : 'practical';
                         const singleError =
                           row.writtenError || row.oralError || row.practicalError || row.totalError;
+                        const isRowLocked = !isStrictHeadteacher && Boolean(row.draft.hasExisting);
                         return (
                           <tr
                             key={row.student.id}
                             className={
-                              row.hasError
-                                ? 'bg-rose-50/70'
-                                : row.passed === true
-                                  ? 'bg-emerald-50/35'
-                                  : row.passed === false
-                                    ? 'bg-rose-50/45'
-                                    : 'bg-white'
+                              isRowLocked
+                                ? 'bg-slate-50/90'
+                                : row.hasError
+                                  ? 'bg-rose-50/70'
+                                  : row.passed === true
+                                    ? 'bg-emerald-50/35'
+                                    : row.passed === false
+                                      ? 'bg-rose-50/45'
+                                      : 'bg-white'
                             }
                           >
                             <td className="px-3 py-2.5 text-center font-mono-num font-extrabold text-[#1877F2]">
                               {fmtDigits(row.student.rollNumber, language)}
                             </td>
                             <td className="px-3 py-2.5">
-                              <p className="font-bold text-[#050505] leading-tight">
-                                {language === 'bn'
-                                  ? row.student.fullNameBn || row.student.fullName
-                                  : row.student.fullName}
-                              </p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="font-bold text-[#050505] leading-tight">
+                                  {language === 'bn'
+                                    ? row.student.fullNameBn || row.student.fullName
+                                    : row.student.fullName}
+                                </p>
+                                {isRowLocked && (
+                                  <span
+                                    title={markLockedNoticeText}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200/90 text-slate-700 text-[10px] font-bold"
+                                  >
+                                    <Lock className="w-2.5 h-2.5" />
+                                    {tx(language, 'Locked', 'লক')}
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-[11px] text-[#65676B]">
                                 {tx(language, 'Section', 'শাখা')} {row.student.section || 'A'}
                               </p>
@@ -2629,15 +2780,20 @@ export const ResultsPage: React.FC = () => {
                                   min={0}
                                   max={activeRule.fullMarks}
                                   placeholder=""
+                                  disabled={isRowLocked}
+                                  readOnly={isRowLocked}
+                                  title={isRowLocked ? markLockedNoticeText : undefined}
                                   aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Obtained Mark', 'প্রাপ্ত নম্বর')}`}
                                   value={row.draft[singleField]}
                                   onChange={(e) =>
                                     updateStudentField(row.student.id, singleField, e.target.value)
                                   }
                                   className={`w-24 h-9 px-2 rounded-lg font-mono-num text-xs sm:text-sm font-bold text-center border focus:outline-none focus:ring-2 focus:ring-[#1877F2] ${
-                                    singleError
-                                      ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
-                                      : 'bg-white border-[#CED0D4] text-[#050505]'
+                                    isRowLocked
+                                      ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                                      : singleError
+                                        ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
+                                        : 'bg-white border-[#CED0D4] text-[#050505]'
                                   }`}
                                 />
                                 {singleError && (
@@ -2655,15 +2811,20 @@ export const ResultsPage: React.FC = () => {
                                       min={0}
                                       max={activeRule.writtenMarks}
                                       placeholder=""
+                                      disabled={isRowLocked}
+                                      readOnly={isRowLocked}
+                                      title={isRowLocked ? markLockedNoticeText : undefined}
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Written Mark', 'লিখিত নম্বর')}`}
                                       value={row.draft.written}
                                       onChange={(e) =>
                                         updateStudentField(row.student.id, 'written', e.target.value)
                                       }
                                       className={`w-20 h-9 px-2 rounded-lg font-mono-num text-xs sm:text-sm font-bold text-center border focus:outline-none focus:ring-2 focus:ring-[#1877F2] ${
-                                        row.writtenError
-                                          ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
-                                          : 'bg-white border-[#CED0D4] text-[#050505]'
+                                        isRowLocked
+                                          ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                                          : row.writtenError
+                                            ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
+                                            : 'bg-white border-[#CED0D4] text-[#050505]'
                                       }`}
                                     />
                                     {row.writtenError && (
@@ -2680,15 +2841,20 @@ export const ResultsPage: React.FC = () => {
                                       min={0}
                                       max={activeRule.oralMarks}
                                       placeholder=""
+                                      disabled={isRowLocked}
+                                      readOnly={isRowLocked}
+                                      title={isRowLocked ? markLockedNoticeText : undefined}
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Oral Mark', 'মৌখিক নম্বর')}`}
                                       value={row.draft.oral}
                                       onChange={(e) =>
                                         updateStudentField(row.student.id, 'oral', e.target.value)
                                       }
                                       className={`w-20 h-9 px-2 rounded-lg font-mono-num text-xs sm:text-sm font-bold text-center border focus:outline-none focus:ring-2 focus:ring-[#1877F2] ${
-                                        row.oralError
-                                          ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
-                                          : 'bg-white border-[#CED0D4] text-[#050505]'
+                                        isRowLocked
+                                          ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                                          : row.oralError
+                                            ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
+                                            : 'bg-white border-[#CED0D4] text-[#050505]'
                                       }`}
                                     />
                                     {row.oralError && (
@@ -2705,6 +2871,9 @@ export const ResultsPage: React.FC = () => {
                                       min={0}
                                       max={activeRule.practicalMarks}
                                       placeholder=""
+                                      disabled={isRowLocked}
+                                      readOnly={isRowLocked}
+                                      title={isRowLocked ? markLockedNoticeText : undefined}
                                       aria-label={`${tx(language, 'Roll', 'রোল')} ${row.student.rollNumber} ${row.student.fullName} ${tx(language, 'Practical Marks', 'ব্যবহারিক নম্বর')}`}
                                       value={row.draft.practical}
                                       onChange={(e) =>
@@ -2715,9 +2884,11 @@ export const ResultsPage: React.FC = () => {
                                         )
                                       }
                                       className={`w-20 h-9 px-2 rounded-lg font-mono-num text-xs sm:text-sm font-bold text-center border focus:outline-none focus:ring-2 focus:ring-[#1877F2] ${
-                                        row.practicalError
-                                          ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
-                                          : 'bg-white border-[#CED0D4] text-[#050505]'
+                                        isRowLocked
+                                          ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                                          : row.practicalError
+                                            ? 'bg-rose-50 border-[#E41E3F] text-[#E41E3F]'
+                                            : 'bg-white border-[#CED0D4] text-[#050505]'
                                       }`}
                                     />
                                     {row.practicalError && (
@@ -2792,7 +2963,15 @@ export const ResultsPage: React.FC = () => {
                             </td>
 
                             <td className="px-2 py-2 text-center align-middle">
-                              {row.hasAnyInput ? (
+                              {isRowLocked ? (
+                                <span
+                                  title={markLockedNoticeText}
+                                  className="w-7 h-7 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 inline-flex items-center justify-center"
+                                  aria-label={markLockedNoticeText}
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                </span>
+                              ) : row.hasAnyInput ? (
                                 <button
                                   type="button"
                                   onClick={() => clearStudentMark(row.student.id)}
@@ -2899,14 +3078,31 @@ export const ResultsPage: React.FC = () => {
                   (isTutorialExam && !step4Validation.valid) ||
                   classStudents.length === 0 ||
                   entrySummary.errors > 0 ||
-                  (entrySummary.entered === 0 && entrySummary.cleared === 0)
+                  (isStrictHeadteacher
+                    ? entrySummary.entered === 0 && entrySummary.cleared === 0
+                    : entrySummary.unlockedNewCount === 0)
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-[#E4E6EB] disabled:text-[#65676B] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
               >
-                <Save className="w-4 h-4" />
-                {busy
-                  ? tx(language, 'Saving Marks...', 'নম্বর সংরক্ষণ হচ্ছে...')
-                  : `${tx(language, 'Save Marks', 'নম্বর সংরক্ষণ করুন')} (${fmtDigits(activeRule.code, language)} - ${activeRule.name})`}
+                {!isStrictHeadteacher &&
+                entrySummary.unlockedNewCount === 0 &&
+                entrySummary.lockedCount > 0 ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    {tx(
+                      language,
+                      'Saved Marks Locked (Headteacher Edit Only)',
+                      'সংরক্ষিত নম্বর লক করা আছে (শুধুমাত্র প্রধান শিক্ষক সংশোধন করতে পারবেন)'
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    {busy
+                      ? tx(language, 'Saving Marks...', 'নম্বর সংরক্ষণ হচ্ছে...')
+                      : `${tx(language, 'Save Marks', 'নম্বর সংরক্ষণ করুন')} (${fmtDigits(activeRule.code, language)} - ${activeRule.name})`}
+                  </>
+                )}
               </button>
             </form>
           )}
@@ -3195,7 +3391,7 @@ export const ResultsPage: React.FC = () => {
               )}
             </div>
           ) : !isStudent ? (
-            <div className="overflow-x-auto bg-slate-50/70 p-3 sm:p-4">
+            <div className="bg-slate-50/70 p-2 sm:p-4">
               <PrintableTabulationSheet
                 classNameLabel={tabClass}
                 examName={

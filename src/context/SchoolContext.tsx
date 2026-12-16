@@ -6661,6 +6661,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             avatarUrl: admission.studentPhotoUrl,
           });
         }
+        setAdmissions((prev) =>
+          prev.map((a) => (a.id === admission.id ? { ...a, status: 'approved' } : a))
+        );
         await refreshServerState();
         const admContacts = resolveStudentTargetContacts(null, admission.normalizedPhone);
         const admUserIds = [
@@ -7898,11 +7901,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveSubjectMarksBatch: SchoolContextValue['saveSubjectMarksBatch'] = useCallback(
     async (input) => {
-      const clearIds = Array.isArray(input.clearStudentIds)
+      const isStrictHeadteacherRole = effectiveRole === 'headteacher';
+      const lockedErrorMessage =
+        'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.';
+      const rawClearIds = Array.isArray(input.clearStudentIds)
         ? Array.from(
             new Set(input.clearStudentIds.map((id) => String(id || '').trim()).filter(Boolean))
           )
         : [];
+      if (!isStrictHeadteacherRole && rawClearIds.length > 0) {
+        throw new Error(lockedErrorMessage);
+      }
+      const clearIds = isStrictHeadteacherRole ? rawClearIds : [];
       if (!authUser || (input.entries.length === 0 && clearIds.length === 0)) return 0;
       const cleanExam = input.examName.trim().slice(0, 120);
       const session = (input.session || settings.academicSession || '2026').slice(0, 32);
@@ -7915,6 +7925,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         session,
       };
 
+      // Filter entries for non-Headteacher roles: allow ONLY blank/unsubmitted subject marks
+      const allowedEntries = isStrictHeadteacherRole
+        ? input.entries
+        : input.entries.filter((entry) => {
+            const matchingRecords = effectiveResults.filter(
+              (r) => r.studentId === entry.studentId && isSameExamBucket(r, targetBucket, session)
+            );
+            const alreadyHasSubjectMark = matchingRecords.some((rec) =>
+              (rec.subjects || []).some(
+                (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubjectKey
+              )
+            );
+            return !alreadyHasSubjectMark;
+          });
+
+      if (!isStrictHeadteacherRole && input.entries.length > 0 && allowedEntries.length === 0) {
+        throw new Error(lockedErrorMessage);
+      }
+
       // Compute updated records locally for immediate optimistic + localStorage/IndexedDB persistence
       const updatedMap = new Map<string, ExamResultRecord>();
       effectiveResults.forEach((r) => updatedMap.set(r.id, r));
@@ -7924,7 +7953,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const savedStudentIdSet = new Set<string>();
       const nowIso = new Date().toISOString();
 
-      for (const entry of input.entries) {
+      for (const entry of allowedEntries) {
         savedStudentIdSet.add(entry.studentId);
         // Match any existing record(s) for this student in the same normalized (class, exam, year) bucket
         const matchingRecords = effectiveResults.filter(
@@ -8086,7 +8115,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           writtenFull: input.writtenFull,
           oralFull: input.oralFull,
           practicalFull: input.practicalFull,
-          entries: input.entries,
+          entries: allowedEntries,
           ...(clearIds.length > 0 ? { clearStudentIds: clearIds } : {}),
         });
 
@@ -8127,7 +8156,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {
           // Local state + storage already committed
         }
-        const savedCount = input.entries.length;
+        const savedCount = allowedEntries.length;
         const clearedCount = res.clearedCount ?? optimisticClearedCount;
         notifyBatchMarksSaved(savedCount, clearedCount);
         const toastMsg =
@@ -8154,7 +8183,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updatePayload: Record<string, unknown>;
       }> = [];
 
-      for (const entry of input.entries) {
+      for (const entry of allowedEntries) {
         const markId = buildDeterministicMarkDocId({
           session,
           examName: cleanExam,
@@ -8463,7 +8492,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // Non-blocking snapshot sync
         }
       }
-      const savedCount = input.entries.length;
+      const savedCount = allowedEntries.length;
       const clearedCount = optimisticClearedCount;
       notifyBatchMarksSaved(savedCount, clearedCount);
       const toastMsg =
@@ -8480,6 +8509,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authUser,
       currentProfile?.fullName,
       effectiveResults,
+      effectiveRole,
       isMobileMode,
       markSystem.gradeScale,
       pushToast,

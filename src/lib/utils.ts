@@ -37,10 +37,13 @@ export { normalizeLocalPhone };
 const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
   ? import.meta.env.BASE_URL || '/'
   : `${import.meta.env.BASE_URL}/`;
-const DEFAULT_CREST_REL = 'logo.png';
+const DEFAULT_CREST_REL = 'assets/aistudio/IMG-20261203-WA0002_abfa1c4d.jpg';
 
 export const SCHOOL_LOGO_URL = `${BASE_URL}${DEFAULT_CREST_REL}`;
 export const LEGACY_DEFAULT_SCHOOL_LOGO_URLS = [
+  '/logo.png',
+  './logo.png',
+  'logo.png',
   '/src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg',
   'src/assets/images/ccs_official_crest_estd_2024_1796200280453.jpg',
   '/src/assets/images/ccs_official_crest_2024_1795963897214.jpg',
@@ -48,48 +51,22 @@ export const LEGACY_DEFAULT_SCHOOL_LOGO_URLS = [
   '/src/assets/images/ccs_school_logo_1795961114523.jpg',
   'src/assets/images/ccs_school_logo_1795961114523.jpg',
 ];
-export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v4';
+export const SCHOOL_LOGO_CACHE_KEY = 'ccs_official_school_logo_v5';
 export const SCHOOL_ID = 'ccs_main';
 export const BOOTSTRAPPED_HEADTEACHER_EMAIL = 'councilcollegiateschool2024@gmail.com';
 
-export function resolveSchoolLogoUrl(raw?: string | null): string {
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (
-    !trimmed ||
-    trimmed === '/logo.png' ||
-    trimmed === './logo.png' ||
-    trimmed === 'logo.png'
-  ) {
-    return SCHOOL_LOGO_URL;
-  }
-  if (
-    LEGACY_DEFAULT_SCHOOL_LOGO_URLS.includes(trimmed) ||
-    trimmed.includes('ccs_official_crest_') ||
-    trimmed.includes('ccs_school_logo_')
-  ) {
-    return SCHOOL_LOGO_URL;
-  }
-  return trimmed;
-}
-
-export function getCachedSchoolLogo(): string {
-  try {
-    const cached = window.localStorage.getItem(SCHOOL_LOGO_CACHE_KEY);
-    if (cached && cached.length > 0 && cached.length <= 350000) {
-      return resolveSchoolLogoUrl(cached);
-    }
-  } catch {
-    // Ignore storage restriction
-  }
+export function resolveSchoolLogoUrl(_raw?: string | null): string {
+  // Permanent official school logo for Council Collegiate School & College
   return SCHOOL_LOGO_URL;
 }
 
-export function setCachedSchoolLogo(url: string): void {
+export function getCachedSchoolLogo(): string {
+  return SCHOOL_LOGO_URL;
+}
+
+export function setCachedSchoolLogo(_url: string): void {
   try {
-    const resolved = resolveSchoolLogoUrl(url);
-    if (resolved && resolved.length <= 350000) {
-      window.localStorage.setItem(SCHOOL_LOGO_CACHE_KEY, resolved);
-    }
+    window.localStorage.setItem(SCHOOL_LOGO_CACHE_KEY, SCHOOL_LOGO_URL);
   } catch {
     // Ignore storage quota errors
   }

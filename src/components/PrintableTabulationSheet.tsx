@@ -114,6 +114,9 @@ function formatCompactTabulationHeader(name: string, isReligion?: boolean): stri
   if (lower.includes('information and communication') || lower === 'ict') {
     return 'ICT';
   }
+  if (lower === 'general knowledge') {
+    return 'General Knowledge';
+  }
   return clean;
 }
 
@@ -480,6 +483,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
             });
             order.push(key);
           } else {
+            if (Number(sub.fullMarks) > 0 && existing.fullMarks !== Number(sub.fullMarks)) {
+              existing.fullMarks = Number(sub.fullMarks);
+            }
             // Only infer component splits from student rows when the column had NO configured split at all;
             // never override or add unconfigured components onto a configured class subject.
             const existingHasConfiguredSplit =
@@ -508,8 +514,12 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     return mergeReligionColumns(baseCols).map(buildSubjectSubColumns);
   }, [classNameLabel, rankedRows, subjectColumns]);
 
-  const hasAnyBreakdown = useMemo(
-    () => resolvedColumns.some((c) => c.hasBreakdown),
+  const activeClassFullMarks = useMemo(
+    () =>
+      resolvedColumns.reduce(
+        (sum, col) => sum + Math.max(0, Number(col.fullMarks) || 0),
+        0
+      ),
     [resolvedColumns]
   );
 
@@ -569,9 +579,176 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
   const startNum = totalStudents === 0 ? 0 : safeActivePageIndex * perPage + 1;
   const endNum = Math.min(totalStudents, (safeActivePageIndex + 1) * perPage);
-  const isDenseLayout = totalSubColCount >= 16;
-  const headerRowSpan = hasAnyBreakdown ? 2 : 1;
+  const isDenseLayout = totalSubColCount >= 14;
+  const isUltraDenseLayout = totalSubColCount >= 22;
   const showMeritColumn = sortMode !== 'roll';
+  const showActionCol = Boolean(onViewMarksheet && !paginateForPrint);
+
+  // Explicit pixel widths so every single column has a strictly reserved slot (zero text bleed or overlap)
+  // Printable page = 1120px, horizontal padding = 12px * 2 = 24px -> inner table width = 1096px
+  const PRINT_PAGE_WIDTH_PX = 1120;
+  const PRINT_INNER_WIDTH_PX = 1096;
+
+  const colWidths = useMemo(() => {
+    const meritW = showMeritColumn ? 38 : 0;
+    const rollW = 32;
+    const nameW = 135;
+    const totalW = 48;
+    const gpaW = 38;
+    const gradeW = 36;
+    const viewW = showActionCol ? 50 : 0;
+
+    const fixedSum = meritW + rollW + nameW + totalW + gpaW + gradeW + viewW;
+
+    // Assign proportional weights per subject so single-column subjects (e.g. Mathematics)
+    // NEVER get squeezed into a tiny sub-column width while 3-part subjects take 3x space.
+    const subjectWeights = resolvedColumns.map((col) => {
+      if (!col.hasBreakdown || col.subColumns.length <= 1) return 1.0;
+      if (col.subColumns.length === 2) return 1.25;
+      if (col.subColumns.length === 3) return 1.48;
+      return 1.85;
+    });
+    const totalWeight = Math.max(
+      1,
+      subjectWeights.reduce((acc, w) => acc + w, 0)
+    );
+
+    if (paginateForPrint) {
+      const remaining = Math.max(totalSubColCount * 22, PRINT_INNER_WIDTH_PX - fixedSum);
+      const subColPxList: number[] = [];
+      let allocated = 0;
+
+      resolvedColumns.forEach((col, idx) => {
+        const subCount = Math.max(1, col.subColumns.length);
+        const colTotalPx = (remaining * subjectWeights[idx]) / totalWeight;
+        const baseSubPx = Math.max(22, Math.floor(colTotalPx / subCount));
+        for (let s = 0; s < subCount; s += 1) {
+          subColPxList.push(baseSubPx);
+          allocated += baseSubPx;
+        }
+      });
+
+      // Distribute any rounding remainder pixels evenly across columns so total width === PRINT_INNER_WIDTH_PX exactly
+      let diff = Math.round(remaining - allocated);
+      let cursor = 0;
+      while (diff > 0 && subColPxList.length > 0) {
+        subColPxList[cursor % subColPxList.length] += 1;
+        diff -= 1;
+        cursor += 1;
+      }
+
+      return {
+        meritW,
+        rollW,
+        nameW,
+        subColPxList,
+        totalW,
+        gpaW,
+        gradeW,
+        viewW,
+        tableMinWidthPx: fixedSum + subColPxList.reduce((a, b) => a + b, 0),
+      };
+    }
+
+    // On-screen mobile/desktop preview: guarantee comfortable width per subject/sub-column for horizontal scrolling
+    const subColPxList: number[] = [];
+    resolvedColumns.forEach((col) => {
+      const subCount = Math.max(1, col.subColumns.length);
+      const perSub = col.hasBreakdown ? 38 : 74;
+      for (let s = 0; s < subCount; s += 1) {
+        subColPxList.push(perSub);
+      }
+    });
+    const subSum = subColPxList.reduce((a, b) => a + b, 0);
+    const tableMinWidthPx = Math.max(960, fixedSum + subSum);
+
+    return {
+      meritW,
+      rollW,
+      nameW,
+      subColPxList,
+      totalW,
+      gpaW,
+      gradeW,
+      viewW,
+      tableMinWidthPx,
+    };
+  }, [
+    paginateForPrint,
+    resolvedColumns,
+    showActionCol,
+    showMeritColumn,
+    totalSubColCount,
+  ]);
+
+  // Exact sticky left pixel offsets for on-screen horizontal mobile scroll (disabled completely during PDF/print)
+  const stickyMeritLeft = 0;
+  const stickyRollLeft = showMeritColumn ? colWidths.meritW : 0;
+  const stickyNameLeft = stickyRollLeft + colWidths.rollW;
+
+  const markFontSizePx = isUltraDenseLayout ? 8.5 : isDenseLayout ? 9 : 9.5;
+  const headerFontSizePx = 8.5;
+  const subHeaderFontSizePx = 8;
+  const borderColorClass = paginateForPrint
+    ? 'border border-[#334155]'
+    : 'border-r border-b border-[#334155]';
+
+  // Explicit inline cell style helpers so Tailwind v4 CSS variables or html2canvas bugs can NEVER drop borders, colors, or heights
+  const strictBorder = '1px solid #334155';
+  const groupThStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
+    border: strictBorder,
+    backgroundColor: '#f1f5f9',
+    color: '#0f172a',
+    fontWeight: 700,
+    fontSize: `${headerFontSizePx}px`,
+    lineHeight: 1.15,
+    padding: paginateForPrint ? '2px 2px 6px 2px' : '4px 3px',
+    verticalAlign: 'middle',
+    textAlign: 'center',
+    whiteSpace: 'normal',
+    wordBreak: 'break-word',
+    overflowWrap: 'break-word',
+    overflow: 'visible',
+    maxHeight: 'none',
+    height: '28px',
+    minHeight: '28px',
+    margin: 0,
+    ...extra,
+  });
+
+  const subThStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
+    border: strictBorder,
+    backgroundColor: '#f1f5f9',
+    color: '#0f172a',
+    fontWeight: 700,
+    fontSize: `${subHeaderFontSizePx}px`,
+    lineHeight: 1.15,
+    padding: paginateForPrint ? '2px 2px 6px 2px' : '3px 2px',
+    verticalAlign: 'middle',
+    textAlign: 'center',
+    whiteSpace: 'normal',
+    wordBreak: 'break-word',
+    overflowWrap: 'break-word',
+    overflow: 'visible',
+    maxHeight: 'none',
+    height: '20px',
+    minHeight: '20px',
+    margin: 0,
+    ...extra,
+  });
+
+  const bodyTdStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
+    border: strictBorder,
+    padding: paginateForPrint ? '2px 2px 6px 2px' : '4px 3px',
+    fontSize: `${markFontSizePx}px`,
+    lineHeight: 1.15,
+    verticalAlign: 'middle',
+    textAlign: 'center',
+    overflow: 'visible',
+    maxHeight: 'none',
+    margin: 0,
+    ...extra,
+  });
 
   const renderPaginationBar = () => {
     if (paginateForPrint || totalPages <= 1) return null;
@@ -626,27 +803,38 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   };
 
   return (
-    <div className={paginateForPrint ? 'flex flex-col items-center gap-6 print:gap-0' : 'space-y-3'}>
+    <div className={paginateForPrint ? 'flex flex-col items-center gap-6 print:gap-0 bg-white' : 'space-y-3 w-full'}>
       {renderPaginationBar()}
 
       {renderedPages.map(({ pageIndex, rows: pageRows }) => (
         <section
           key={`tabulation-page-${pageIndex + 1}`}
           data-tabulation-page="true"
+          style={
+            paginateForPrint
+              ? {
+                  width: `${PRINT_PAGE_WIDTH_PX}px`,
+                  minWidth: `${PRINT_PAGE_WIDTH_PX}px`,
+                  maxWidth: `${PRINT_PAGE_WIDTH_PX}px`,
+                  backgroundColor: '#ffffff',
+                }
+              : undefined
+          }
           className={`tabulation-print-page bg-white text-[#0f172a] border border-[#cbd5e1] shadow-sm print:border-none print:shadow-none flex flex-col justify-between overflow-visible ${
             paginateForPrint
-              ? 'w-[1122px] min-w-[1122px] max-w-[1122px] min-h-[794px] h-auto px-4 py-4'
-              : isDenseLayout
-                ? 'w-full min-w-[1060px] px-3 sm:px-4 py-4 rounded-xl'
-                : 'w-full min-w-[900px] px-4 py-4 rounded-xl'
+              ? 'pdf-export-root min-h-[788px] h-auto px-[12px] py-[14px] box-border'
+              : 'w-full px-3 sm:px-4 py-4 rounded-xl box-border'
           }`}
         >
           <div className="overflow-visible">
-            {/* Top Institutional Header (Included on Every A4 Landscape Page) */}
-            <div className="border-b-2 border-[#0f172a] pb-2.5 mb-2.5 overflow-visible">
-              <div className="flex items-center justify-between text-[11px] font-bold text-[#1e293b] mb-1 font-mono-num leading-[1.25]">
+            {/* Top Institutional Header (Repeated on Every A4 Landscape Page) */}
+            <div className="border-b-2 border-[#1e293b] pb-2 mb-2 overflow-visible">
+              <div className="flex items-center justify-between text-[10.5px] font-bold text-[#1e293b] mb-1 font-mono-num leading-[1.2] gap-2 flex-wrap">
                 <span>School Code: {resolvedSchoolCode}</span>
-                <span className="inline-block px-2.5 py-0.5 rounded bg-[#f1f5f9] border border-[#cbd5e1] text-[10px] font-extrabold text-[#0f172a] leading-[1.25]">
+                <span
+                  data-pdf-badge="true"
+                  className="pdf-badge inline-block px-2.5 py-0.5 rounded bg-[#f1f5f9] border border-[#94a3b8] text-[10px] font-extrabold text-[#0f172a] leading-[1.15]"
+                >
                   Page {pageIndex + 1} of {totalPages}
                 </span>
                 <span>EMIS Code: {resolvedEmisCode}</span>
@@ -656,19 +844,22 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                 <img
                   src={resolvedLogo}
                   alt="School Logo"
-                  className="w-11 h-11 rounded-full object-cover border border-[#cbd5e1] shrink-0 bg-white"
+                  className="w-10 h-10 rounded-full object-cover border border-[#94a3b8] shrink-0 bg-white"
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
                   }}
                 />
                 <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#0f172a] leading-[1.25] uppercase">
+                  <h2 className="text-[15px] sm:text-[17px] font-extrabold tracking-tight text-[#0f172a] leading-[1.2] uppercase">
                     {resolvedSchoolName}
                   </h2>
-                  <p className="text-[11px] font-semibold text-[#334155] leading-[1.25] mt-0.5">
+                  <p className="text-[10.5px] font-semibold text-[#334155] leading-[1.2] mt-0.5">
                     {resolvedAddress} | ESTD-{resolvedEstd}
                   </p>
-                  <div className="mt-1.5 inline-block px-3 py-1 rounded-md bg-[#f8fafc] text-[#0f172a] border border-[#94a3b8] text-[10px] font-extrabold tracking-wider uppercase leading-[1.25]">
+                  <div
+                    data-pdf-badge="true"
+                    className="pdf-badge mt-1 inline-block px-3 py-0.5 rounded-md bg-[#f8fafc] text-[#0f172a] border border-[#1e293b] text-[10px] font-extrabold tracking-wider uppercase leading-[1.15]"
+                  >
                     {sortMode === 'roll'
                       ? 'TABULATION SHEET - 1 (ROLL ORDER)'
                       : 'TABULATION SHEET - 2 (MERIT ORDER)'}
@@ -677,355 +868,634 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
               </div>
 
               {/* Exam Metadata & Summary Strip */}
-              <div className="mt-2 pt-2 border-t border-[#cbd5e1] flex flex-wrap items-center justify-between gap-2 text-[11px] leading-[1.25]">
+              <div className="mt-2 pt-1.5 border-t border-[#94a3b8] flex flex-wrap items-center justify-between gap-2 text-[10.5px] leading-[1.2]">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 font-semibold text-[#0f172a]">
                   <span>
-                    <span className="text-[#64748b] font-medium">Class:</span>{' '}
+                    <span className="text-[#475569] font-medium">Class:</span>{' '}
                     <strong>{classNameLabel}</strong>
                   </span>
                   <span>
-                    <span className="text-[#64748b] font-medium">Exam:</span>{' '}
+                    <span className="text-[#475569] font-medium">Exam:</span>{' '}
                     <strong>{examName}</strong>
                   </span>
                   <span>
-                    <span className="text-[#64748b] font-medium">Session:</span>{' '}
+                    <span className="text-[#475569] font-medium">Session:</span>{' '}
                     <strong className="font-mono-num">{session}</strong>
                   </span>
                   <span>
-                    <span className="text-[#64748b] font-medium">Subjects:</span>{' '}
+                    <span className="text-[#475569] font-medium">Subjects:</span>{' '}
                     <strong className="font-mono-num">{resolvedColumns.length}</strong>
                   </span>
+                  {activeClassFullMarks > 0 && (
+                    <span>
+                      <span className="text-[#475569] font-medium">Full Marks:</span>{' '}
+                      <strong className="font-mono-num">{activeClassFullMarks}</strong>
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold font-mono-num leading-[1.25]">
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#f1f5f9] text-[#1e293b] border border-[#cbd5e1] leading-[1.25]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold font-mono-num leading-[1.15]">
+                  <span
+                    data-pdf-badge="true"
+                    className="pdf-badge inline-block px-2 py-0.5 rounded bg-[#f1f5f9] text-[#1e293b] border border-[#94a3b8] leading-[1.15]"
+                  >
                     Students: {totalStudents}
                   </span>
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0] leading-[1.25]">
+                  <span
+                    data-pdf-badge="true"
+                    className="pdf-badge inline-block px-2 py-0.5 rounded bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0] leading-[1.15]"
+                  >
                     Pass: {passedCount}
                   </span>
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#fff1f2] text-[#be123c] border border-[#fecdd3] leading-[1.25]">
+                  <span
+                    data-pdf-badge="true"
+                    className="pdf-badge inline-block px-2 py-0.5 rounded bg-[#fff1f2] text-[#be123c] border border-[#fecdd3] leading-[1.15]"
+                  >
                     Fail: {failedCount}
                   </span>
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#fffbeb] text-[#92400e] border border-[#fde68a] leading-[1.25]">
+                  <span
+                    data-pdf-badge="true"
+                    className="pdf-badge inline-block px-2 py-0.5 rounded bg-[#fffbeb] text-[#92400e] border border-[#fde68a] leading-[1.15]"
+                  >
                     Highest: {highestTotal}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Full Class-Specific Dynamic Subject Tabulation Table (table-auto, 10 Students Per Page) */}
-            <table className="w-full table-auto border-collapse border border-[#cbd5e1] text-[#0f172a] overflow-visible">
-              <thead>
-                {/* Row 1: Top Headers (Split subjects span their active sub-columns; single-mark subjects occupy 1 standard column) */}
-                <tr className="bg-[#f1f5f9] text-[#0f172a]">
-                  {showMeritColumn && (
+            {/* Mobile Horizontal Scroll Hint */}
+            {!paginateForPrint && (
+              <p className="no-print sm:hidden text-[11px] font-semibold text-[#475569] mb-1.5">
+                Swipe left/right to view all {resolvedColumns.length} subjects (Roll &amp; Name stay pinned).
+              </p>
+            )}
+
+            {/* Table Container: Smooth Horizontal Scroll on Mobile (Sticky Left Roll & Name); Flat Full-Width on PDF/Print */}
+            <div
+              style={{ overflow: paginateForPrint ? 'visible' : undefined }}
+              className={
+                paginateForPrint
+                  ? 'w-full overflow-visible'
+                  : 'overflow-x-auto w-full rounded-md border-t border-l border-[#334155] bg-white'
+              }
+            >
+              <table
+                style={{
+                  tableLayout: 'fixed',
+                  width: paginateForPrint ? `${PRINT_INNER_WIDTH_PX}px` : `${colWidths.tableMinWidthPx}px`,
+                  minWidth: paginateForPrint ? `${PRINT_INNER_WIDTH_PX}px` : '100%',
+                  borderCollapse: paginateForPrint ? 'collapse' : 'separate',
+                  borderSpacing: 0,
+                  border: paginateForPrint ? strictBorder : undefined,
+                  overflow: 'visible',
+                  margin: 0,
+                }}
+                className="text-[#0f172a]"
+              >
+                <colgroup>
+                  {showMeritColumn && <col style={{ width: `${colWidths.meritW}px` }} />}
+                  <col style={{ width: `${colWidths.rollW}px` }} />
+                  <col style={{ width: `${colWidths.nameW}px` }} />
+                  {(() => {
+                    let subColIdx = 0;
+                    return resolvedColumns.map((col) =>
+                      col.subColumns.map((subCol) => {
+                        const w = colWidths.subColPxList[subColIdx] ?? 40;
+                        subColIdx += 1;
+                        return (
+                          <col
+                            key={`col-${col.key}-${subCol.key}`}
+                            style={{ width: `${w}px` }}
+                          />
+                        );
+                      })
+                    );
+                  })()}
+                  <col style={{ width: `${colWidths.totalW}px` }} />
+                  <col style={{ width: `${colWidths.gpaW}px` }} />
+                  <col style={{ width: `${colWidths.gradeW}px` }} />
+                  {showActionCol && <col style={{ width: `${colWidths.viewW}px` }} />}
+                </colgroup>
+
+                <thead
+                  style={{
+                    overflow: 'visible',
+                    maxHeight: 'none',
+                    margin: 0,
+                    backgroundColor: '#f1f5f9',
+                  }}
+                >
+                  {/* Row 1: Primary Column & Subject Group Headers (ZERO rowSpan & ZERO flex wrappers so html2canvas centers text cleanly) */}
+                  <tr
+                    style={{
+                      backgroundColor: '#f1f5f9',
+                      color: '#0f172a',
+                      overflow: 'visible',
+                      maxHeight: 'none',
+                      margin: 0,
+                    }}
+                  >
+                    {showMeritColumn && (
+                      <th
+                        style={groupThStyle(
+                          !paginateForPrint
+                            ? { position: 'sticky', left: `${stickyMeritLeft}px`, zIndex: 30 }
+                            : undefined
+                        )}
+                      >
+                        Merit
+                      </th>
+                    )}
                     <th
-                      rowSpan={headerRowSpan}
-                      className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[44px]"
+                      style={groupThStyle(
+                        !paginateForPrint
+                          ? { position: 'sticky', left: `${stickyRollLeft}px`, zIndex: 30 }
+                          : undefined
+                      )}
                     >
-                      Merit
+                      Roll
                     </th>
-                  )}
-                  <th
-                    rowSpan={headerRowSpan}
-                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[36px]"
-                  >
-                    Roll
-                  </th>
-                  <th
-                    rowSpan={headerRowSpan}
-                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-2 py-2 text-left font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[136px]"
-                  >
-                    Student Name
-                  </th>
-                  {resolvedColumns.map((col) =>
-                    col.hasBreakdown ? (
+                    <th
+                      className="student-name-cell"
+                      style={groupThStyle({
+                        textAlign: 'left',
+                        paddingLeft: '6px',
+                        paddingRight: '4px',
+                        ...(!paginateForPrint
+                          ? {
+                              position: 'sticky',
+                              left: `${stickyNameLeft}px`,
+                              zIndex: 30,
+                              boxShadow: '2px 0 5px -2px rgba(15, 23, 42, 0.18)',
+                            }
+                          : {}),
+                      })}
+                    >
+                      Student Name
+                    </th>
+                    {resolvedColumns.map((col) => (
                       <th
                         key={col.key}
                         colSpan={col.subColumns.length}
-                        className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-1.5 text-center font-extrabold text-[9.5px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle"
+                        style={groupThStyle()}
                       >
                         {col.displayName}
                       </th>
-                    ) : (
-                      <th
-                        key={col.key}
-                        rowSpan={headerRowSpan}
-                        className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[9.5px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[52px]"
-                      >
-                        {col.displayName}
+                    ))}
+                    <th style={groupThStyle()}>Total</th>
+                    <th style={groupThStyle()}>GPA</th>
+                    <th style={groupThStyle()}>Grade</th>
+                    {showActionCol && (
+                      <th className="no-print" style={groupThStyle()}>
+                        View
                       </th>
-                    )
-                  )}
-                  <th
-                    rowSpan={headerRowSpan}
-                    className="border border-[#cbd5e1] border-r-[#94a3b8] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[54px]"
-                  >
-                    Grand Total
-                  </th>
-                  <th
-                    rowSpan={headerRowSpan}
-                    className="border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[40px]"
-                  >
-                    GPA
-                  </th>
-                  <th
-                    rowSpan={headerRowSpan}
-                    className="border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal break-words overflow-visible align-middle min-w-[42px]"
-                  >
-                    Grade
-                  </th>
-                  {onViewMarksheet && !paginateForPrint && (
-                    <th
-                      rowSpan={headerRowSpan}
-                      className="no-print border border-[#cbd5e1] px-1.5 py-2 text-center font-extrabold text-[10px] leading-[1.25] whitespace-normal overflow-visible align-middle min-w-[48px]"
-                    >
-                      View
-                    </th>
-                  )}
-                </tr>
+                    )}
+                  </tr>
 
-                {/* Row 2: Rendered ONLY when at least one subject has configured mark divisions (Wr / Oral / Prac / Tot) */}
-                {hasAnyBreakdown && (
-                  <tr className="bg-[#f8fafc] text-[#1e293b]">
-                    {resolvedColumns
-                      .filter((col) => col.hasBreakdown)
-                      .map((col) =>
-                        col.subColumns.map((subCol, subIdx) => {
-                          const isLastInGroup = subIdx === col.subColumns.length - 1;
+                  {/* Row 2: Explicit Sub-Headers for EVERY column */}
+                  <tr
+                    style={{
+                      backgroundColor: '#f1f5f9',
+                      color: '#0f172a',
+                      overflow: 'visible',
+                      maxHeight: 'none',
+                      margin: 0,
+                    }}
+                  >
+                    {showMeritColumn && (
+                      <th
+                        style={subThStyle({
+                          backgroundColor: '#f8fafc',
+                          color: '#334155',
+                          ...(!paginateForPrint
+                            ? { position: 'sticky', left: `${stickyMeritLeft}px`, zIndex: 30 }
+                            : {}),
+                        })}
+                      >
+                        Pos.
+                      </th>
+                    )}
+                    <th
+                      style={subThStyle({
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                        ...(!paginateForPrint
+                          ? { position: 'sticky', left: `${stickyRollLeft}px`, zIndex: 30 }
+                          : {}),
+                      })}
+                    >
+                      No.
+                    </th>
+                    <th
+                      className="student-name-cell"
+                      style={subThStyle({
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                        textAlign: 'left',
+                        paddingLeft: '6px',
+                        paddingRight: '4px',
+                        ...(!paginateForPrint
+                          ? {
+                              position: 'sticky',
+                              left: `${stickyNameLeft}px`,
+                              zIndex: 30,
+                              boxShadow: '2px 0 5px -2px rgba(15, 23, 42, 0.18)',
+                            }
+                          : {}),
+                      })}
+                    >
+                      Full Name
+                    </th>
+                    {resolvedColumns.map((col) =>
+                      col.hasBreakdown ? (
+                        col.subColumns.map((subCol) => {
                           const isTotalCol = subCol.key === 'total';
                           return (
                             <th
                               key={`${col.key}-${subCol.key}`}
-                              className={`border border-[#cbd5e1] px-1 py-1 text-center text-[9px] leading-[1.25] whitespace-nowrap overflow-visible align-middle min-w-[30px] ${
-                                isLastInGroup ? 'border-r-[#94a3b8]' : ''
-                              } ${
-                                isTotalCol
-                                  ? 'bg-[#e2e8f0] font-extrabold text-[#0f172a]'
-                                  : 'font-bold text-[#475569]'
-                              }`}
+                              style={subThStyle({
+                                backgroundColor: isTotalCol ? '#e2e8f0' : '#f1f5f9',
+                                color: '#0f172a',
+                              })}
                             >
                               {subCol.label}
                             </th>
                           );
                         })
-                      )}
-                  </tr>
-                )}
-              </thead>
-
-              <tbody>
-                {pageRows.map((row, rowIdx) => {
-                  // Index this student's attempted subject marks by canonical subject key
-                  const markByColKey = new Map<string, SubjectMark>();
-                  let religionMarkFallback: SubjectMark | undefined;
-                  for (const sub of row.subjects || []) {
-                    if (!isAttemptedSubjectMark(sub)) continue;
-                    const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
-                    if (key) markByColKey.set(key, sub);
-                    if (
-                      !religionMarkFallback &&
-                      isReligionSubjectColumn({
-                        name: sub.subject,
-                        code: sub.subjectCode,
-                      })
-                    ) {
-                      religionMarkFallback = sub;
-                    }
-                  }
-
-                  const meritLabel =
-                    row.meritPosition !== null ? formatEnglishOrdinal(row.meritPosition) : '';
-                  const meritBadgeClass =
-                    row.meritPosition === 1
-                      ? 'bg-[#fef3c7] text-[#78350f] border-[#fcd34d]'
-                      : row.meritPosition === 2
-                        ? 'bg-[#e2e8f0] text-[#0f172a] border-[#cbd5e1]'
-                        : row.meritPosition === 3
-                          ? 'bg-[#ffedd5] text-[#9a3412] border-[#fdba74]'
-                          : 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]';
-
-                  const rowBgClass = rowIdx % 2 === 1 ? 'bg-[#f8fafc]' : 'bg-white';
-
-                  return (
-                    <tr
-                      key={row.id || `${row.studentId}-${row.rollNumber}`}
-                      className={`${rowBgClass} hover:bg-[#eff6ff]`}
+                      ) : (
+                        <th
+                          key={`${col.key}-full`}
+                          style={subThStyle({
+                            backgroundColor: '#f8fafc',
+                            color: '#334155',
+                          })}
+                        >
+                          {col.fullMarks}
+                        </th>
+                      )
+                    )}
+                    <th
+                      style={subThStyle({
+                        backgroundColor: '#e2e8f0',
+                        color: '#0f172a',
+                      })}
                     >
-                      {showMeritColumn && (
-                        <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-extrabold whitespace-nowrap leading-[1.25] align-middle">
-                          {meritLabel ? (
-                            <span
-                              className={`inline-block px-1.5 py-0.5 rounded border font-extrabold text-[9.5px] leading-[1.25] ${meritBadgeClass}`}
+                      {activeClassFullMarks > 0 ? `/${activeClassFullMarks}` : 'Marks'}
+                    </th>
+                    <th
+                      style={subThStyle({
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                      })}
+                    >
+                      5.00
+                    </th>
+                    <th
+                      style={subThStyle({
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                      })}
+                    >
+                      L.G.
+                    </th>
+                    {showActionCol && (
+                      <th
+                        className="no-print"
+                        style={subThStyle({
+                          backgroundColor: '#f8fafc',
+                          color: '#334155',
+                        })}
+                      >
+                        Sheet
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {pageRows.map((row, rowIdx) => {
+                    // Index this student's attempted subject marks by canonical subject key
+                    const markByColKey = new Map<string, SubjectMark>();
+                    let religionMarkFallback: SubjectMark | undefined;
+                    for (const sub of row.subjects || []) {
+                      if (!isAttemptedSubjectMark(sub)) continue;
+                      const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
+                      if (key) markByColKey.set(key, sub);
+                      if (
+                        !religionMarkFallback &&
+                        isReligionSubjectColumn({
+                          name: sub.subject,
+                          code: sub.subjectCode,
+                        })
+                      ) {
+                        religionMarkFallback = sub;
+                      }
+                    }
+
+                    const meritLabel =
+                      row.meritPosition !== null ? formatEnglishOrdinal(row.meritPosition) : '';
+                    const meritBadgeClass =
+                      row.meritPosition === 1
+                        ? 'bg-[#fef3c7] text-[#78350f] border-[#fcd34d]'
+                        : row.meritPosition === 2
+                          ? 'bg-[#e2e8f0] text-[#0f172a] border-[#94a3b8]'
+                          : row.meritPosition === 3
+                            ? 'bg-[#ffedd5] text-[#9a3412] border-[#fdba74]'
+                            : 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]';
+
+                    const stickyBgHex = rowIdx % 2 === 1 ? '#f8fafc' : '#ffffff';
+                    const rowBgClass = rowIdx % 2 === 1 ? 'bg-[#f8fafc]' : 'bg-white';
+
+                    const displayTotalDenominator =
+                      activeClassFullMarks > 0 ? activeClassFullMarks : row.totalMarks;
+
+                    return (
+                      <tr
+                        key={row.id || `${row.studentId}-${row.rollNumber}`}
+                        style={{
+                          pageBreakInside: 'avoid',
+                          breakInside: 'avoid',
+                          backgroundColor: stickyBgHex,
+                          overflow: 'visible',
+                        }}
+                        className={`${rowBgClass} hover:bg-[#eff6ff] break-inside-avoid`}
+                      >
+                        {showMeritColumn && (
+                          <td
+                            style={bodyTdStyle({
+                              fontWeight: 700,
+                              backgroundColor: stickyBgHex,
+                              ...(!paginateForPrint
+                                ? {
+                                    position: 'sticky',
+                                    left: `${stickyMeritLeft}px`,
+                                    zIndex: 20,
+                                  }
+                                : {}),
+                            })}
+                            className="font-mono-num"
+                          >
+                            {meritLabel ? (
+                              <span
+                                data-pdf-badge="true"
+                                className={`pdf-badge inline-block px-1 py-[1px] rounded border font-extrabold text-[8.5px] leading-[1.15] ${meritBadgeClass}`}
+                              >
+                                {meritLabel}
+                              </span>
+                            ) : (
+                              ''
+                            )}
+                          </td>
+                        )}
+
+                        <td
+                          style={bodyTdStyle({
+                            fontWeight: 700,
+                            color: '#0f172a',
+                            backgroundColor: stickyBgHex,
+                            ...(!paginateForPrint
+                              ? {
+                                  position: 'sticky',
+                                  left: `${stickyRollLeft}px`,
+                                  zIndex: 20,
+                                }
+                              : {}),
+                          })}
+                          className="font-mono-num"
+                        >
+                          {row.rollNumber}
+                        </td>
+
+                        <td
+                          className="student-name-cell"
+                          style={bodyTdStyle({
+                            textAlign: 'left',
+                            paddingLeft: '6px',
+                            paddingRight: '4px',
+                            fontWeight: 700,
+                            fontSize: '9.5px',
+                            color: '#0f172a',
+                            backgroundColor: stickyBgHex,
+                            whiteSpace: 'normal',
+                            wordBreak: 'break-word',
+                            overflowWrap: 'break-word',
+                            ...(!paginateForPrint
+                              ? {
+                                  position: 'sticky',
+                                  left: `${stickyNameLeft}px`,
+                                  zIndex: 20,
+                                  boxShadow: '2px 0 5px -2px rgba(15, 23, 42, 0.16)',
+                                }
+                              : {}),
+                          })}
+                        >
+                          {onOpenStudentProfile && !paginateForPrint ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudentProfile(row.studentId)}
+                              className="text-left font-bold text-[#0f172a] hover:text-[#1877F2] hover:underline cursor-pointer leading-[1.2] whitespace-normal break-words"
                             >
-                              {meritLabel}
+                              {row.studentName}
+                            </button>
+                          ) : (
+                            <span>{row.studentName}</span>
+                          )}
+                        </td>
+
+                        {resolvedColumns.map((col) => {
+                          let sub: SubjectMark | undefined;
+                          for (const srcKey of col.sourceKeys) {
+                            const found = markByColKey.get(srcKey);
+                            if (found) {
+                              sub = found;
+                              break;
+                            }
+                          }
+                          if (!sub && col.isReligion) {
+                            sub = religionMarkFallback;
+                          }
+                          const attempted = Boolean(sub && isAttemptedSubjectMark(sub));
+                          const failedSub = attempted && sub ? isSubjectFailed(sub) : false;
+
+                          if (!col.hasBreakdown) {
+                            const cellText = attempted
+                              ? resolveTabulationCellText(sub, col, 'total')
+                              : '';
+                            return (
+                              <td
+                                key={col.key}
+                                style={bodyTdStyle({
+                                  backgroundColor:
+                                    cellText !== '' && failedSub ? '#fff1f2' : stickyBgHex,
+                                  color:
+                                    cellText !== '' && failedSub ? '#E41E3F' : '#0f172a',
+                                  fontWeight: cellText !== '' ? 700 : 400,
+                                })}
+                                className="font-mono-num"
+                              >
+                                {cellText}
+                              </td>
+                            );
+                          }
+
+                          return col.subColumns.map((subCol) => {
+                            const isTotalCol = subCol.key === 'total';
+                            const cellText = attempted
+                              ? resolveTabulationCellText(sub, col, subCol.key)
+                              : '';
+
+                            return (
+                              <td
+                                key={`${col.key}-${subCol.key}`}
+                                style={bodyTdStyle({
+                                  backgroundColor:
+                                    cellText === ''
+                                      ? stickyBgHex
+                                      : isTotalCol
+                                        ? failedSub
+                                          ? '#fff1f2'
+                                          : '#f1f5f9'
+                                        : stickyBgHex,
+                                  color:
+                                    cellText === ''
+                                      ? '#0f172a'
+                                      : failedSub
+                                        ? '#E41E3F'
+                                        : isTotalCol
+                                          ? '#0f172a'
+                                          : '#1e293b',
+                                  fontWeight:
+                                    cellText === ''
+                                      ? 400
+                                      : isTotalCol
+                                        ? 700
+                                        : failedSub
+                                          ? 600
+                                          : 500,
+                                })}
+                                className="font-mono-num"
+                              >
+                                {cellText}
+                              </td>
+                            );
+                          });
+                        })}
+
+                        <td
+                          style={bodyTdStyle({
+                            fontWeight: 700,
+                            color: '#0f172a',
+                            backgroundColor: stickyBgHex,
+                          })}
+                          className="font-mono-num"
+                        >
+                          {row.attemptedCount > 0 ? (
+                            <>
+                              <span>{row.obtainedTotal}</span>
+                              {displayTotalDenominator > 0 && (
+                                <span
+                                  style={{
+                                    display: 'block',
+                                    fontSize: '7.5px',
+                                    fontWeight: 600,
+                                    color: '#475569',
+                                    lineHeight: 1.1,
+                                  }}
+                                >
+                                  /{displayTotalDenominator}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            ''
+                          )}
+                        </td>
+
+                        <td
+                          style={bodyTdStyle({
+                            fontWeight: 700,
+                            color: '#0f172a',
+                            backgroundColor: stickyBgHex,
+                          })}
+                          className="font-mono-num"
+                        >
+                          {row.attemptedCount > 0 ? Number(row.gpa || 0).toFixed(2) : ''}
+                        </td>
+
+                        <td
+                          style={bodyTdStyle({
+                            fontWeight: 700,
+                            backgroundColor: stickyBgHex,
+                          })}
+                          className="font-mono-num"
+                        >
+                          {row.attemptedCount > 0 ? (
+                            <span
+                              data-pdf-badge="true"
+                              className="pdf-badge"
+                              style={{
+                                display: 'inline-block',
+                                padding: paginateForPrint ? '1px 4px 5px 4px' : '1px 4px',
+                                borderRadius: '3px',
+                                fontWeight: 700,
+                                fontSize: '9px',
+                                lineHeight: 1.15,
+                                backgroundColor: row.passed ? '#ecfdf5' : '#fff1f2',
+                                color: row.passed ? '#047857' : '#E41E3F',
+                              }}
+                            >
+                              {row.letterGrade}
                             </span>
                           ) : (
                             ''
                           )}
                         </td>
-                      )}
 
-                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-bold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
-                        {row.rollNumber}
-                      </td>
-
-                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-2 py-1.5 font-bold text-[10.5px] leading-[1.25] text-[#0f172a] whitespace-normal break-words align-middle">
-                        {onOpenStudentProfile && !paginateForPrint ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenStudentProfile(row.studentId)}
-                            className="text-left font-bold text-[#0f172a] hover:text-[#1877F2] hover:underline cursor-pointer leading-[1.25]"
+                        {showActionCol && (
+                          <td
+                            className={`no-print ${borderColorClass} px-1 py-1 text-center align-middle`}
+                            style={bodyTdStyle({ backgroundColor: stickyBgHex })}
                           >
-                            {row.studentName}
-                          </button>
-                        ) : (
-                          <span>{row.studentName}</span>
-                        )}
-                      </td>
-
-                      {resolvedColumns.map((col) => {
-                        let sub: SubjectMark | undefined;
-                        for (const srcKey of col.sourceKeys) {
-                          const found = markByColKey.get(srcKey);
-                          if (found) {
-                            sub = found;
-                            break;
-                          }
-                        }
-                        if (!sub && col.isReligion) {
-                          sub = religionMarkFallback;
-                        }
-                        const attempted = Boolean(sub && isAttemptedSubjectMark(sub));
-                        const failedSub = attempted && sub ? isSubjectFailed(sub) : false;
-
-                        if (!col.hasBreakdown) {
-                          const cellText = attempted
-                            ? resolveTabulationCellText(sub, col, 'total')
-                            : '';
-                          return (
-                            <td
-                              key={col.key}
-                              className={`border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num text-[10.5px] leading-[1.25] whitespace-nowrap align-middle ${
-                                cellText === ''
-                                  ? ''
-                                  : failedSub
-                                    ? 'text-[#E41E3F] font-extrabold bg-[#fff1f2]'
-                                    : 'text-[#0f172a] font-bold'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => onViewMarksheet?.(row.id)}
+                              className="min-h-[26px] px-1.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[10px] font-bold hover:bg-[#D8EAFF] cursor-pointer"
                             >
-                              {cellText}
-                            </td>
-                          );
-                        }
-
-                        return col.subColumns.map((subCol, subIdx) => {
-                          const isLastInGroup = subIdx === col.subColumns.length - 1;
-                          const isTotalCol = subCol.key === 'total';
-                          const cellText = attempted
-                            ? resolveTabulationCellText(sub, col, subCol.key)
-                            : '';
-
-                          return (
-                            <td
-                              key={`${col.key}-${subCol.key}`}
-                              className={`border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num text-[10px] leading-[1.25] whitespace-nowrap align-middle ${
-                                isLastInGroup ? 'border-r-[#94a3b8]' : ''
-                              } ${
-                                cellText === ''
-                                  ? ''
-                                  : isTotalCol
-                                    ? failedSub
-                                      ? 'text-[#E41E3F] font-extrabold bg-[#fff1f2]'
-                                      : 'text-[#0f172a] font-extrabold bg-[#f1f5f9]'
-                                    : failedSub
-                                      ? 'text-[#E41E3F] font-semibold'
-                                      : 'text-[#1e293b] font-medium'
-                              }`}
-                            >
-                              {cellText}
-                            </td>
-                          );
-                        });
-                      })}
-
-                      <td className="border border-[#cbd5e1] border-r-[#94a3b8] px-1 py-1.5 text-center font-mono-num font-extrabold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
-                        {row.attemptedCount > 0 ? (
-                          <>
-                            <span>{row.obtainedTotal}</span>
-                            {row.totalMarks > 0 && (
-                              <span className="block text-[8.5px] font-semibold text-[#64748b] leading-[1.15]">
-                                /{row.totalMarks}
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          ''
+                              View
+                            </button>
+                          </td>
                         )}
-                      </td>
-
-                      <td className="border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num font-bold text-[10.5px] leading-[1.25] whitespace-nowrap align-middle">
-                        {row.attemptedCount > 0 ? Number(row.gpa || 0).toFixed(2) : ''}
-                      </td>
-
-                      <td className="border border-[#cbd5e1] px-1 py-1.5 text-center font-mono-num whitespace-nowrap leading-[1.25] align-middle">
-                        {row.attemptedCount > 0 ? (
-                          <span
-                            className={`inline-block px-1.5 py-0.5 rounded font-extrabold text-[10px] leading-[1.25] ${
-                              row.passed
-                                ? 'bg-[#ecfdf5] text-[#047857]'
-                                : 'bg-[#fff1f2] text-[#E41E3F]'
-                            }`}
-                          >
-                            {row.letterGrade}
-                          </span>
-                        ) : (
-                          ''
-                        )}
-                      </td>
-
-                      {onViewMarksheet && !paginateForPrint && (
-                        <td className="no-print border border-[#cbd5e1] px-1 py-1 text-center whitespace-nowrap align-middle">
-                          <button
-                            type="button"
-                            onClick={() => onViewMarksheet(row.id)}
-                            className="min-h-[26px] px-1.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[10px] font-bold hover:bg-[#D8EAFF] cursor-pointer"
-                          >
-                            View
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Bottom Signature Block (Included on Every Single A4 Landscape Page) */}
-          <div className="mt-3 pt-2 flex items-end justify-between gap-8 px-6 break-inside-avoid">
+          <div className="mt-3 pt-2 flex items-end justify-between gap-6 px-4 sm:px-6 break-inside-avoid">
             {/* Class Teacher Signature */}
-            <div className="w-56 text-center">
+            <div className="w-48 sm:w-56 text-center">
               <div className="h-8 flex items-end justify-center mb-1">
                 {classTeacherSignature ? (
                   <img
                     src={classTeacherSignature}
                     alt="Class Teacher Signature"
-                    className="max-h-8 max-w-[150px] object-contain"
+                    className="max-h-8 max-w-[140px] object-contain"
                   />
                 ) : null}
               </div>
-              <div className="border-t border-slate-800 pt-1">
-                <p className="text-[11px] font-extrabold text-[#0f172a]">Class Teacher</p>
+              <div className="border-t border-[#1e293b] pt-1">
+                <p className="text-[10.5px] font-extrabold text-[#0f172a]">Class Teacher</p>
                 {classTeacherName ? (
-                  <p className="text-[10px] font-semibold text-slate-600">{classTeacherName}</p>
+                  <p className="text-[9.5px] font-semibold text-[#475569]">{classTeacherName}</p>
                 ) : null}
               </div>
             </div>
 
             {/* Page Indicator Caption */}
-            <div className="text-center text-[9.5px] text-slate-500 pb-0.5">
+            <div className="text-center text-[9.5px] text-[#475569] pb-0.5">
               <p className="font-semibold">
                 Page {pageIndex + 1} of {totalPages}
               </p>
@@ -1035,21 +1505,21 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
             </div>
 
             {/* Headteacher Signature */}
-            <div className="w-64 text-center">
+            <div className="w-52 sm:w-64 text-center">
               <div className="h-8 flex items-end justify-center mb-1">
                 {headteacherSignature ? (
                   <img
                     src={headteacherSignature}
                     alt="Headteacher Signature"
-                    className="max-h-8 max-w-[150px] object-contain"
+                    className="max-h-8 max-w-[140px] object-contain"
                   />
                 ) : null}
               </div>
-              <div className="border-t border-slate-800 pt-1">
-                <p className="text-[11px] font-extrabold text-[#0f172a]">
+              <div className="border-t border-[#1e293b] pt-1">
+                <p className="text-[10.5px] font-extrabold text-[#0f172a]">
                   Md. Sohel Rana &mdash; Headteacher
                 </p>
-                <p className="text-[9.5px] font-semibold text-slate-600">{resolvedSchoolName}</p>
+                <p className="text-[9.5px] font-semibold text-[#475569]">{resolvedSchoolName}</p>
               </div>
             </div>
           </div>

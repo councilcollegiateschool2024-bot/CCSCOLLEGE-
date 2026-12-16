@@ -65,6 +65,7 @@ import { AdminEditUserModal } from './AdminEditUserModal';
 import { AssignedClassSubjectsDisplay } from './AssignedClassSubjectsEditor';
 import { DocumentPreviewModal, formatFileSize, triggerDocumentDownload } from './DocumentUploadSection';
 import { StudentFeeLedgerView } from './StudentFeeLedgerView';
+import { StudentAdmissionHistoryCard } from './StudentAdmissionHistoryCard';
 import { SiblingBadge, SiblingsInSchoolCard } from './SiblingsInfoCard';
 import { findSiblingsForStudent } from '../lib/siblings';
 import { downloadUniversalDataUrl } from '../lib/universalDownload';
@@ -2177,6 +2178,15 @@ export const EntityProfileModal: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Admission & Academic History (Preserved Admission Form, Documents & A4 PDF) */}
+          <StudentAdmissionHistoryCard
+            student={s}
+            linkedUser={resolved.linkedUser}
+            canSeeDocs={canSeeDocs}
+            canSeeFinancialSummary={canSeeStudentFees}
+            examResultsCount={resolved.studentResults.length}
+          />
 
           {/* Student Exam Results */}
           <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 space-y-3">
