@@ -191,41 +191,44 @@ jobs:
             }
           '
 
-          # Apply permanent official Council Collegiate School & College Android launcher icons
-          if ! command -v convert >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y imagemagick
+          # Remove legacy default Capacitor blue vector drawable icons so Android devices never fall back to them
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
+          rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+
+          # Ensure standard Capacitor assets inputs exist from assets/logo.png and generate all Android mipmap icons
+          npm install -D @capacitor/assets --legacy-peer-deps
+          if [ -f "assets/logo.png" ] && [ ! -f "assets/icon-only.png" ]; then
+            cp assets/logo.png assets/icon-only.png
           fi
-          ICON_SRC="public/icon-512.png"
-          if [ -f "$ICON_SRC" ]; then
-            declare -A LAUNCHER_SIZES=( ["mdpi"]=48 ["hdpi"]=72 ["xhdpi"]=96 ["xxhdpi"]=144 ["xxxhdpi"]=192 )
-            declare -A FG_SIZES=( ["mdpi"]=108 ["hdpi"]=162 ["xhdpi"]=216 ["xxhdpi"]=324 ["xxxhdpi"]=432 )
-            for DENSITY in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-              RES_DIR="android/app/src/main/res/mipmap-${DENSITY}"
-              mkdir -p "$RES_DIR"
-              SZ="${LAUNCHER_SIZES[$DENSITY]}"
-              FGSZ="${FG_SIZES[$DENSITY]}"
-              INNER_SZ=$(( FGSZ * 72 / 100 ))
-              convert "$ICON_SRC" -background white -gravity center -filter Lanczos -resize "${SZ}x${SZ}" -strip "PNG32:${RES_DIR}/ic_launcher.png"
-              convert "$ICON_SRC" -background white -gravity center -filter Lanczos -resize "${SZ}x${SZ}" -strip "PNG32:${RES_DIR}/ic_launcher_round.png"
-              convert "$ICON_SRC" -background white -gravity center -filter Lanczos -resize "${INNER_SZ}x${INNER_SZ}" -extent "${FGSZ}x${FGSZ}" -strip "PNG32:${RES_DIR}/ic_launcher_foreground.png"
-            done
-            mkdir -p android/app/src/main/res/values
-            cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          npx capacitor-assets generate --android \
+            --assetPath assets \
+            --iconBackgroundColor '#ffffff' \
+            --iconBackgroundColorDark '#ffffff' \
+            --splashBackgroundColor '#ffffff' \
+            --splashBackgroundColorDark '#ffffff'
+
+          # Guarantee adaptive icon XMLs point strictly to the generated mipmap foreground & white background (zero legacy Capacitor blue vector icons)
+          rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
+          rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
 </resources>
 EOF
-            mkdir -p android/app/src/main/res/mipmap-anydpi-v26
-            cat > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          cat > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background"/>
     <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
 </adaptive-icon>
 EOF
-            cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-          fi
+          cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
 
           npx cap sync android
           cd android

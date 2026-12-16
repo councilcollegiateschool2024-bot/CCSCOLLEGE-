@@ -271,7 +271,7 @@ function runDeterministicAdmissionChecks(input: {
   return issues;
 }
 const SCHOOL_ID = 'ccs_main';
-const DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261203-WA0002_abfa1c4d.jpg';
+const DEFAULT_LOGO_URL = '/assets/aistudio/logho_052557c5.png';
 const SESSION_COOKIE_NAME = 'ccs_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
