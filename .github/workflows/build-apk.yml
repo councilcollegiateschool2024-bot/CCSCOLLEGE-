@@ -213,22 +213,23 @@ jobs:
           rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
           rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
           rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
-          mkdir -p android/app/src/main/res/values
-          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="ic_launcher_background">#FFFFFF</color>
-</resources>
-EOF
-          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
-          cat > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background"/>
-    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-</adaptive-icon>
-EOF
-          cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          node -e '
+            const fs = require("fs");
+            fs.mkdirSync("android/app/src/main/res/values", { recursive: true });
+            fs.writeFileSync(
+              "android/app/src/main/res/values/ic_launcher_background.xml",
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">#FFFFFF</color>\n</resources>\n"
+            );
+            fs.mkdirSync("android/app/src/main/res/mipmap-anydpi-v26", { recursive: true });
+            const adaptiveXml =
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+              "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
+              "    <background android:drawable=\"@color/ic_launcher_background\"/>\n" +
+              "    <foreground android:drawable=\"@mipmap/ic_launcher_foreground\"/>\n" +
+              "</adaptive-icon>\n";
+            fs.writeFileSync("android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml", adaptiveXml);
+            fs.writeFileSync("android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml", adaptiveXml);
+          '
 
           npx cap sync android
           cd android
