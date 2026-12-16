@@ -3,10 +3,11 @@ import { createRoot } from 'react-dom/client';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { PrintableMarksheetSheet } from '../components/PrintableMarksheetSheet';
-import type { MarksheetVerificationRecord } from '../types';
+import type { MarkSystemConfig, MarksheetVerificationRecord } from '../types';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadPDF,
+  injectPdfExportBaselineFix,
   sanitizeClonedDocumentStylesForHtml2Canvas,
   sanitizeDownloadFilename,
   sanitizeImagesForPDF,
@@ -18,6 +19,7 @@ import { resolveSchoolLogoUrl } from './utils';
 export interface GenerateBulkMarksheetsPdfParams {
   records: MarksheetVerificationRecord[];
   filename: string;
+  markSystem?: Partial<MarkSystemConfig>;
   schoolLogoFallback?: string;
   onProgress?: (current: number, total: number) => void;
 }
@@ -67,6 +69,7 @@ function addSingleStudentCanvasToPdf(pdf: jsPDF, canvas: HTMLCanvasElement, isFi
 export async function generateBulkMarksheetsSequentialPdf({
   records,
   filename,
+  markSystem,
   schoolLogoFallback,
   onProgress,
 }: GenerateBulkMarksheetsPdfParams): Promise<{ totalPages: number; filename: string }> {
@@ -123,6 +126,8 @@ export async function generateBulkMarksheetsSequentialPdf({
           <PrintableMarksheetSheet
             key={`${record.id || record.studentId || 'stu'}-${i}`}
             record={record}
+            markSystem={markSystem}
+            peerRows={records}
             schoolLogoFallback={resolvedLogoFallback}
             pageNumber={i + 1}
             totalPages={total}
@@ -146,13 +151,25 @@ export async function generateBulkMarksheetsSequentialPdf({
           node.style.display = 'none';
         });
       pageEl
-        .querySelectorAll<HTMLElement>('[data-marksheet-transcript-badge="true"]')
+        .querySelectorAll<HTMLElement>('[data-pdf-table-cell-badge="true"]')
+        .forEach((badge) => {
+          badge.style.display = 'table-cell';
+          badge.style.verticalAlign = 'middle';
+          badge.style.textAlign = 'center';
+          badge.style.lineHeight = '1.1';
+          badge.style.paddingTop = '2px';
+          badge.style.paddingBottom = '7px';
+        });
+      pageEl
+        .querySelectorAll<HTMLElement>(
+          '[data-marksheet-transcript-badge="true"]:not([data-pdf-table-cell-badge="true"])'
+        )
         .forEach((badge) => {
           badge.style.display = 'inline-block';
           badge.style.height = 'auto';
           badge.style.lineHeight = '1.15';
-          badge.style.paddingTop = '4px';
-          badge.style.paddingBottom = '6px';
+          badge.style.paddingTop = '2px';
+          badge.style.paddingBottom = '7px';
         });
 
       // Inline/sanitize all images (logo, student photo, signatures, QR) & Tailwind v4 colors
@@ -170,7 +187,7 @@ export async function generateBulkMarksheetsSequentialPdf({
       );
 
       const canvas = await html2canvas(pageEl, {
-        scale: 1.5,
+        scale: 1.8,
         useCORS: true,
         allowTaint: false,
         logging: false,
@@ -186,6 +203,7 @@ export async function generateBulkMarksheetsSequentialPdf({
         onclone: (clonedDoc, clonedHost) => {
           sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
           sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
+          injectPdfExportBaselineFix(clonedDoc);
         },
       });
 

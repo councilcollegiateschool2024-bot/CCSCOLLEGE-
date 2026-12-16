@@ -1693,6 +1693,196 @@ export function getTabulationSubjectColumnsForClass(
     .filter((c): c is TabulationSubjectColumn => Boolean(c));
 }
 
+export interface ResolvedMarksheetSubjectRow {
+  subjectCode: string;
+  subject: string;
+  fullMarks: number;
+  obtainedMarks: number | null;
+  grade: string;
+  gpa: number | null;
+  isAttempted: boolean;
+}
+
+function isReligionMarksheetColumn(col: {
+  name?: string;
+  code?: string;
+  isReligion?: boolean;
+}): boolean {
+  if (col.isReligion) return true;
+  const nameLower = String(col.name || '').trim().toLowerCase();
+  const code = String(col.code || '').trim();
+  return (
+    code === '111' ||
+    code === '112' ||
+    code === '113' ||
+    code === '114' ||
+    nameLower.includes('islam') ||
+    nameLower.includes('hindu') ||
+    nameLower.includes('christian') ||
+    nameLower.includes('buddhist') ||
+    nameLower.includes('religion') ||
+    nameLower.includes('moral education')
+  );
+}
+
+/**
+ * Resolves the complete ordered list of active subjects for a student's MarkSheet
+ * so it matches the exact active class subjects and total marks denominator used in
+ * Tabulation-1 and Tabulation-2 (never cutting off unentered subjects while combining
+ * alternate Religion subjects into a single student slot).
+ */
+export function resolveActiveMarksheetSubjects(params: {
+  className?: string | null;
+  subjects?: SubjectMark[] | null;
+  markSystem?: Partial<MarkSystemConfig> | null;
+  peerRows?: Array<{ subjects?: SubjectMark[] }>;
+}): { rows: ResolvedMarksheetSubjectRow[]; totalFullMarks: number } {
+  const studentSubjects = Array.isArray(params.subjects) ? params.subjects : [];
+  const attemptedMap = new Map<string, SubjectMark>();
+  const attemptedByOfficialName = new Map<string, SubjectMark>();
+  let studentReligionSub: SubjectMark | null = null;
+
+  for (const sub of studentSubjects) {
+    if (!sub || !isAttemptedSubjectMark(sub)) continue;
+    const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
+    const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+    if (key) attemptedMap.set(key, sub);
+    if (official.name) attemptedByOfficialName.set(official.name.toLowerCase(), sub);
+    if (
+      !studentReligionSub &&
+      isReligionMarksheetColumn({
+        name: sub.subject || official.name,
+        code: sub.subjectCode || official.code,
+        isReligion: official.isReligion,
+      })
+    ) {
+      studentReligionSub = sub;
+    }
+  }
+
+  const peerSource =
+    Array.isArray(params.peerRows) && params.peerRows.length > 0
+      ? params.peerRows
+      : [{ subjects: studentSubjects }];
+
+  const baseCols = getTabulationSubjectColumnsForClass(
+    params.className,
+    params.markSystem,
+    peerSource
+  );
+
+  // Combine multiple alternate religion rules (e.g. Islam + Hindu) into a single Religion slot
+  const rows: ResolvedMarksheetSubjectRow[] = [];
+  let religionHandled = false;
+  const matchedKeys = new Set<string>();
+
+  for (const col of baseCols) {
+    if (isReligionMarksheetColumn(col)) {
+      if (religionHandled) continue;
+      religionHandled = true;
+      if (studentReligionSub) {
+        const official = resolveOfficialSubject(
+          studentReligionSub.subject || col.name,
+          studentReligionSub.subjectCode || col.code
+        );
+        const relKey = normalizeSubjectKey(
+          studentReligionSub.subject || official.name,
+          studentReligionSub.subjectCode || official.code
+        );
+        if (relKey) matchedKeys.add(relKey);
+        rows.push({
+          subjectCode: String(studentReligionSub.subjectCode || official.code || col.code || '').trim(),
+          subject: official.name || col.name || 'Religion',
+          fullMarks: Math.max(1, Number(studentReligionSub.fullMarks || col.fullMarks || 100)),
+          obtainedMarks: Number(studentReligionSub.obtainedMarks ?? 0),
+          grade: String(studentReligionSub.grade || 'F'),
+          gpa: Number(studentReligionSub.gpa ?? 0),
+          isAttempted: true,
+        });
+      } else {
+        rows.push({
+          subjectCode: String(col.code || '111').trim(),
+          subject: 'Religion',
+          fullMarks: Math.max(1, Number(col.fullMarks || 100)),
+          obtainedMarks: null,
+          grade: '—',
+          gpa: null,
+          isAttempted: false,
+        });
+      }
+      continue;
+    }
+
+    const officialCol = resolveOfficialSubject(col.name, col.code);
+    const matched =
+      attemptedMap.get(col.key) ||
+      attemptedByOfficialName.get(officialCol.name.toLowerCase()) ||
+      null;
+
+    if (matched) {
+      const mOfficial = resolveOfficialSubject(
+        matched.subject || officialCol.name,
+        matched.subjectCode || officialCol.code
+      );
+      const mKey = normalizeSubjectKey(
+        matched.subject || mOfficial.name,
+        matched.subjectCode || mOfficial.code
+      );
+      if (mKey) matchedKeys.add(mKey);
+      matchedKeys.add(col.key);
+      rows.push({
+        subjectCode: String(matched.subjectCode || mOfficial.code || col.code || '').trim(),
+        subject: mOfficial.name || col.name,
+        fullMarks: Math.max(1, Number(matched.fullMarks || col.fullMarks || 100)),
+        obtainedMarks: Number(matched.obtainedMarks ?? 0),
+        grade: String(matched.grade || 'F'),
+        gpa: Number(matched.gpa ?? 0),
+        isAttempted: true,
+      });
+    } else {
+      rows.push({
+        subjectCode: String(col.code || officialCol.code || '').trim(),
+        subject: officialCol.name || col.name,
+        fullMarks: Math.max(1, Number(col.fullMarks || 100)),
+        obtainedMarks: null,
+        grade: '—',
+        gpa: null,
+        isAttempted: false,
+      });
+    }
+  }
+
+  // Fallback: if any attempted student subject wasn't matched by configured columns, preserve it
+  for (const sub of studentSubjects) {
+    if (!sub || !isAttemptedSubjectMark(sub)) continue;
+    const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
+    const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+    if (key && matchedKeys.has(key)) continue;
+    if (
+      religionHandled &&
+      isReligionMarksheetColumn({
+        name: sub.subject || official.name,
+        code: sub.subjectCode || official.code,
+        isReligion: official.isReligion,
+      })
+    ) {
+      continue;
+    }
+    rows.push({
+      subjectCode: String(sub.subjectCode || official.code || '').trim(),
+      subject: official.name || sub.subject,
+      fullMarks: Math.max(1, Number(sub.fullMarks || 100)),
+      obtainedMarks: Number(sub.obtainedMarks ?? 0),
+      grade: String(sub.grade || 'F'),
+      gpa: Number(sub.gpa ?? 0),
+      isAttempted: true,
+    });
+  }
+
+  const totalFullMarks = rows.reduce((sum, r) => sum + Math.max(0, Number(r.fullMarks) || 0), 0);
+  return { rows, totalFullMarks };
+}
+
 function normalizeSubjectMarkEntry(sub: SubjectMark, gradeScale?: GradeBandRule[]): SubjectMark {
   const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
   const passMarks =

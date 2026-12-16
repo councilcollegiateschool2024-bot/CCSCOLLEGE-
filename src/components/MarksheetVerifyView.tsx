@@ -27,9 +27,8 @@ import {
 import {
   formatDateDMY,
   formatOrdinalRank,
-  formatSubjectLabel,
   normalizeOfficialSchoolAddress,
-  resolveOfficialSubject,
+  resolveActiveMarksheetSubjects,
   resolveSchoolLogoUrl,
   sanitizeHeadteacherName,
   sanitizeHeadteacherNameBn,
@@ -358,32 +357,20 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
     }));
   }, []);
 
-  const enrichedSubjects = useMemo(() => {
-    if (!record) return [];
-    return (record.subjects || []).map((sub) => {
-      const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-      const fullMarks = Number(sub.fullMarks) || 100;
-      const passMarks =
-        sub.passMarks !== undefined ? Number(sub.passMarks) : Math.round((fullMarks * 33) / 100);
-      const writtenFull = sub.writtenFull ?? fullMarks;
-      const oralFull = sub.oralFull ?? 0;
-      const practicalFull = sub.practicalFull ?? 0;
-      return {
-        ...sub,
-        subjectCode: sub.subjectCode || official.code,
-        subject: official.name,
-        fullMarks,
-        passMarks,
-        writtenFull,
-        oralFull,
-        practicalFull,
-      };
+  const { rows: resolvedSubjectRows, totalFullMarks } = useMemo(() => {
+    if (!record) return { rows: [], totalFullMarks: 0 };
+    let localMarkSystem: SchoolSettings['markSystem'] | undefined;
+    try {
+      localMarkSystem = getLocalSchoolSettingsSync()?.markSystem;
+    } catch {
+      localMarkSystem = undefined;
+    }
+    return resolveActiveMarksheetSubjects({
+      className: record.className,
+      subjects: record.subjects,
+      markSystem: localMarkSystem,
     });
   }, [record]);
-
-  const showWrittenCol = enrichedSubjects.some((s) => s.writtenFull > 0 && (s.oralFull > 0 || s.practicalFull > 0));
-  const showOralCol = enrichedSubjects.some((s) => s.oralFull > 0);
-  const showPracticalCol = enrichedSubjects.some((s) => s.practicalFull > 0);
 
   const logoSrc = resolveSchoolLogoUrl(record?.schoolLogoUrl);
   const schoolCode = record?.schoolCode || '491957';
@@ -395,7 +382,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
     const raw = String(record?.examName || '').trim();
     const escapedYear = sessionYear.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cleaned = raw.replace(new RegExp(`\\s*${escapedYear}\\s*`, 'g'), ' ').replace(/\s+/g, ' ').trim();
-    return cleaned ? `${cleaned} ${sessionYear}` : sessionYear;
+    return cleaned || `Examination ${sessionYear}`;
   }, [record?.examName, sessionYear]);
 
   const resolvedStudentPhoto = useMemo(() => {
@@ -568,15 +555,16 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
       {/* Horizontal scroll container on small phones so the full A4 replica preserves exact 794px official layout */}
       <div className="w-full overflow-x-auto pb-2 rounded-2xl">
-        {/* Official Full-Page Marksheet Replica (Fixed 794px A4 width + 32px padding + Strict Hex Colors) */}
+        {/* Official Full-Page Marksheet Replica (Fixed 794px A4 Portrait + Formal 6-Column Layout) */}
         <div
           ref={sheetRef}
           data-verified-marksheet-root="true"
-          className="relative bg-[#FFFFFF] text-[#050505] w-[794px] min-w-[794px] mx-auto p-8 box-border shadow-xl"
+          data-marksheet-page="true"
+          className="pdf-export-root relative bg-[#FFFFFF] text-[#0F172A] w-[794px] min-w-[794px] mx-auto p-5 box-border shadow-xl"
         >
           {/* Outer Navy & Inner Gold Frame */}
-          <div className="relative border-2 border-[#0B3B8C] p-1 bg-[#FFFFFF]">
-          <div className="relative border border-[#D4A017] p-5 space-y-4 overflow-hidden bg-[#FFFFFF]">
+          <div className="relative border-[2.5px] border-[#1B365D] p-[3px] bg-[#FFFFFF]">
+          <div className="relative border border-[#C59B27] px-4 py-3.5 space-y-2.5 overflow-hidden bg-[#FFFFFF]">
             {/* Subtle Diagonal Green "VERIFIED OFFICIAL COPY" Watermark Stamp */}
             <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden">
               <div className="-rotate-24 border-[5px] border-[#059669]/25 rounded-2xl px-8 py-4 text-center bg-[#ECFDF5]/20">
@@ -592,362 +580,688 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
               </div>
             </div>
 
-            {/* 1. Clean Top Header (English Only | Top Code Strip + Logo & School Info + Transcript Title) */}
-            <div className="relative z-20 border-b-2 border-[#1E3A8A] pb-3">
-              {/* Top Official Header Bar: School Code (Left) | Verified Badge (Center) | EMIS Code (Right) */}
-              <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#E2E8F0] text-[11px]">
-                <span className="font-mono-num font-bold text-[#0B3B8C]">
-                  School Code: {schoolCode}
-                </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-[#10B981] text-[#047857] text-[10px] font-extrabold tracking-wider">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  VERIFIED OFFICIAL COPY
-                </span>
-                <span className="font-mono-num font-bold text-[#0B3B8C]">
-                  EMIS Code: {emisCode}
-                </span>
-              </div>
+            {(() => {
+              const isPassed = record.letterGrade !== 'F';
+              const effectiveTotalMarks =
+                totalFullMarks > 0 ? totalFullMarks : Math.max(0, Number(record.totalMarks || 0));
+              const meritLabel = record.meritRank
+                ? `${formatOrdinalRank(record.meritRank, 'en')}${
+                    record.classTotalStudents ? ` (of ${record.classTotalStudents})` : ''
+                  }`
+                : '—';
+              const compactRow = resolvedSubjectRows.length > 8;
+              const ctDisplayName = record.classTeacherName || record.classTeacherNameBn || '';
+              const htDisplayName = record.headteacherName || 'Md. Sohel Rana';
+              const studentInfoRows: Array<{
+                label: string;
+                value: string;
+                bold?: boolean;
+                accent?: boolean;
+              }> = [
+                { label: 'Student Name', value: record.studentName || '—', bold: true },
+                { label: "Father's Name", value: record.fatherName || '—' },
+                { label: "Mother's Name", value: record.motherName || '—' },
+                {
+                  label: 'Class',
+                  value: `${record.className} (${record.section || 'A'})`,
+                  bold: true,
+                },
+                { label: 'Roll No.', value: String(record.rollNumber || '—'), bold: true },
+                { label: 'Session', value: sessionYear },
+                { label: 'Examination', value: examDisplayTitle, bold: true, accent: true },
+                { label: 'Merit Position', value: meritLabel, bold: true, accent: true },
+              ];
 
-              <div className="flex justify-between items-center gap-4">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <img
-                    src={logoSrc || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
-                    alt={record.schoolName || 'Council Collegiate School and College'}
-                    data-pdf-logo="true"
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.currentTarget.onerror = null;
-                      e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
-                    }}
-                    className="w-14 h-14 object-contain shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <h1 className="text-[18px] font-extrabold text-[#172554] leading-tight">
-                      {record.schoolName || 'Council Collegiate School and College'}
-                    </h1>
-                    <p className="text-[11px] font-medium text-[#374151] mt-0.5 leading-snug">
-                      Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYear}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0 pl-2">
-                  <span
-                    data-marksheet-transcript-badge="true"
-                    className="inline-block leading-none py-1.5 px-2.5 bg-[#1E3A8A] text-[#FFFFFF] text-[10px] font-bold tracking-wide rounded"
-                  >
-                    ACADEMIC TRANSCRIPT
-                  </span>
-                  <p className="text-xs font-bold text-[#1F2937] mt-1">
-                    {examDisplayTitle}
-                  </p>
-                  <p className="text-[11px] text-[#4B5563] font-mono-num">
-                    Session: {sessionYear}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Student Info Box (bg-transparent so watermark shows cleanly | English Only) */}
-            <div className="relative z-20 flex justify-between items-center bg-transparent border border-[#CBD5E1] rounded-lg p-3.5">
-              <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs flex-1 min-w-0">
-                <div className="col-span-2">
-                  <span className="text-[10px] text-[#6B7280] block">Student&apos;s Name</span>
-                  <span className="font-bold text-[#111827] text-[13px]">{record.studentName || '—'}</span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Father&apos;s Name</span>
-                  <span className="font-semibold text-[#1F2937]">
-                    {record.fatherName || '—'}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Mother&apos;s Name</span>
-                  <span className="font-semibold text-[#1F2937]">
-                    {record.motherName || '—'}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Class &amp; Section</span>
-                  <span className="font-semibold text-[#1F2937]">
-                    {record.className} ({record.section || 'A'})
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Roll Number</span>
-                  <span className="font-bold font-mono-num text-[#111827]">
-                    {record.rollNumber || '—'}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Final Result (GPA)</span>
-                  <span
-                    className={`font-bold font-mono-num ${
-                      record.letterGrade === 'F' ? 'text-[#E41E3F]' : 'text-[#1E3A8A]'
-                    }`}
-                  >
-                    GPA {Number(record.gpa || 0).toFixed(2)} ({record.letterGrade})
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] text-[#6B7280] block">Merit Position</span>
-                  <span className="font-semibold font-mono-num text-[#1F2937]">
-                    {record.meritRank
-                      ? `${formatOrdinalRank(record.meritRank, 'en')}${
-                          record.classTotalStudents ? ` (of ${record.classTotalStudents})` : ''
-                        }`
-                      : '—'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Passport-Size Photo Box */}
-              <div
-                data-keep-overflow-hidden="true"
-                className="w-[82px] h-[98px] border border-[#CBD5E1] rounded-md overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 ml-4"
-              >
-                {resolvedStudentPhoto ? (
-                  <img
-                    src={resolvedStudentPhoto}
-                    alt={record.studentName}
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                    className="w-full h-full object-cover object-top"
-                  />
-                ) : (
-                  <div className="text-center text-[#9CA3AF] text-[9px] p-1 flex flex-col items-center justify-center">
-                    <User className="w-5 h-5 mb-0.5" />
-                    <span>PHOTO</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 3. Compact Horizontal Grade Scale Positioned Cleanly Above Marks Table */}
-            <div className="relative z-20 border border-[#CBD5E1] rounded-lg overflow-hidden bg-[#FFFFFF]">
-              <div className="bg-[#1E3A8A] text-[#FFFFFF] px-3 py-1 text-[10px] font-bold tracking-wider uppercase flex items-center justify-between">
-                <span>Grading Scale</span>
-                <span className="font-normal opacity-90">Grade · Marks % · GPA</span>
-              </div>
-              <div className="grid grid-cols-7 divide-x divide-[#CBD5E1] text-center bg-[#F8FAFC]">
-                {gradeScaleRows.map((row) => (
-                  <div key={row.grade} className="py-1.5 px-1">
-                    <div
-                      className={`text-[11px] font-extrabold leading-tight ${
-                        row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0B3B8C]'
-                      }`}
-                    >
-                      {row.grade}
+              return (
+                <>
+                  {/* 1. Official Top Header */}
+                  <div className="relative z-20 pb-2.5 border-b-2 border-[#1B365D]">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#E2E8F0] text-[11px]">
+                      <span className="font-mono-num font-bold text-[#1B365D]">
+                        School Code: {schoolCode}
+                      </span>
+                      <div
+                        style={{
+                          display: 'table',
+                          height: '20px',
+                          backgroundColor: '#ECFDF5',
+                          border: '1px solid #10B981',
+                          borderRadius: '4px',
+                        }}
+                      >
+                        <div
+                          data-pdf-table-cell-badge="true"
+                          style={{
+                            display: 'table-cell',
+                            verticalAlign: 'middle',
+                            textAlign: 'center',
+                            height: '20px',
+                            lineHeight: 1.1,
+                            paddingTop: '2px',
+                            paddingBottom: '6px',
+                            paddingLeft: '10px',
+                            paddingRight: '10px',
+                            color: '#047857',
+                            fontSize: '9.5px',
+                            fontWeight: 800,
+                            letterSpacing: '0.06em',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <ShieldCheck
+                            className="w-3 h-3"
+                            style={{
+                              display: 'inline-block',
+                              verticalAlign: 'middle',
+                              marginRight: '4px',
+                              marginTop: '-2px',
+                            }}
+                          />
+                          VERIFIED OFFICIAL COPY
+                        </div>
+                      </div>
+                      <span className="font-mono-num font-bold text-[#1B365D]">
+                        EMIS Code: {emisCode}
+                      </span>
                     </div>
-                    <div className="text-[9px] font-mono-num text-[#374151] leading-tight mt-0.5">
-                      {row.minPercent}-{row.maxPercent}%
+
+                    <div className="grid grid-cols-[68px_1fr_68px] items-center gap-2">
+                      <div className="flex items-center justify-start">
+                        <img
+                          src={logoSrc || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL}
+                          alt={record.schoolName || 'Council Collegiate School and College'}
+                          data-pdf-logo="true"
+                          crossOrigin="anonymous"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.onerror = null;
+                            e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+                          }}
+                          className="w-[60px] h-[60px] object-contain shrink-0"
+                        />
+                      </div>
+
+                      <div className="text-center min-w-0">
+                        <h1 className="text-[19px] font-black text-[#1B365D] uppercase leading-tight tracking-wide">
+                          {String(
+                            record.schoolName || 'COUNCIL COLLEGIATE SCHOOL AND COLLEGE'
+                          ).toUpperCase()}
+                        </h1>
+                        <p className="text-[11px] font-semibold text-[#334155] mt-0.5 leading-snug">
+                          Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYear}
+                        </p>
+                      </div>
+
+                      <div aria-hidden="true" />
                     </div>
-                    <div className="text-[9px] font-mono-num font-bold text-[#111827] leading-tight">
-                      {row.gpa.toFixed(2)}
+
+                    <div className="mt-2 text-center">
+                      <div
+                        style={{
+                          display: 'table',
+                          margin: '0 auto',
+                          height: '30px',
+                          backgroundColor: '#1B365D',
+                          border: '1px solid #C59B27',
+                          borderRadius: '4px',
+                        }}
+                      >
+                        <div
+                          data-pdf-table-cell-badge="true"
+                          data-marksheet-transcript-badge="true"
+                          style={{
+                            display: 'table-cell',
+                            verticalAlign: 'middle',
+                            textAlign: 'center',
+                            height: '30px',
+                            lineHeight: 1.1,
+                            paddingTop: '2px',
+                            paddingBottom: '6px',
+                            paddingLeft: '24px',
+                            paddingRight: '24px',
+                            color: '#FFFFFF',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            letterSpacing: '0.14em',
+                            textTransform: 'uppercase',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          ACADEMIC TRANSCRIPT / PROGRESS REPORT
+                        </div>
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
 
-            {/* Subject-wise Marks Table (Clean English) */}
-            <div className="relative z-20">
-              <table className="w-full text-xs border-collapse border border-[#94A3B8]">
-                <thead>
-                  <tr className="bg-[#EFF6FF] text-[#0B3B8C] text-left font-extrabold">
-                    <th className="border border-[#94A3B8] px-3 py-2">
-                      Subject (Code &amp; Name)
-                    </th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Full</th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Pass</th>
-                    {showWrittenCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Written</th>
-                    )}
-                    {showOralCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Oral</th>
-                    )}
-                    {showPracticalCol && (
-                      <th className="border border-[#94A3B8] px-2 py-2 text-center">Practical</th>
-                    )}
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Obtained</th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">Grade</th>
-                    <th className="border border-[#94A3B8] px-2 py-2 text-center">GP</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {enrichedSubjects.map((sub, idx) => (
-                    <tr key={idx} className={idx % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}>
-                      <td className="border border-[#CBD5E1] px-3 py-2 font-bold text-[#050505]">
-                        {formatSubjectLabel(sub.subject, sub.subjectCode)}
-                      </td>
-                      <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
-                        {sub.fullMarks}
-                      </td>
-                      <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#334155]">
-                        {sub.passMarks}
-                      </td>
-                      {showWrittenCol && (
-                        <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
-                          {sub.writtenFull > 0
-                            ? `${sub.writtenMarks ?? sub.obtainedMarks}/${sub.writtenFull}`
-                            : '—'}
-                        </td>
-                      )}
-                      {showOralCol && (
-                        <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
-                          {sub.oralFull > 0
-                            ? `${sub.oralMarks ?? 0}/${sub.oralFull}`
-                            : '—'}
-                        </td>
-                      )}
-                      {showPracticalCol && (
-                        <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num text-[#050505]">
-                          {sub.practicalFull > 0
-                            ? `${sub.practicalMarks ?? 0}/${sub.practicalFull}`
-                            : '—'}
-                        </td>
-                      )}
-                      <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-extrabold text-[#050505]">
-                        {sub.obtainedMarks}
-                      </td>
-                      <td
-                        className={`border border-[#CBD5E1] px-2 py-2 text-center font-extrabold ${
-                          sub.grade === 'F' ? 'text-[#E41E3F]' : 'text-[#047857]'
+                  {/* 2. Student Information Grid (Borderless Colon-Aligned Table + Passport Photo) & Compact Grade Scale */}
+                  <div className="relative z-20 grid grid-cols-[1fr_202px] gap-2.5 items-stretch">
+                    <div className="bg-transparent border border-[#94A3B8] rounded-md px-3 py-2 flex items-start justify-between gap-2.5">
+                      <table
+                        className="marksheet-info-table flex-1 min-w-0 border-collapse text-[11px]"
+                        style={{ width: '100%', borderCollapse: 'collapse', border: 'none' }}
+                      >
+                        <tbody>
+                          {studentInfoRows.map((row) => (
+                            <tr key={row.label}>
+                              <td
+                                style={{
+                                  width: '115px',
+                                  minWidth: '115px',
+                                  maxWidth: '115px',
+                                  border: 'none',
+                                  textAlign: 'left',
+                                  verticalAlign: 'middle',
+                                  paddingTop: '1px',
+                                  paddingBottom: '3px',
+                                  whiteSpace: 'nowrap',
+                                  color: '#475569',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {row.label}
+                              </td>
+                              <td
+                                className="marksheet-info-colon"
+                                style={{
+                                  width: '12px',
+                                  minWidth: '12px',
+                                  maxWidth: '12px',
+                                  border: 'none',
+                                  textAlign: 'center',
+                                  verticalAlign: 'middle',
+                                  paddingTop: '1px',
+                                  paddingBottom: '3px',
+                                  color: '#475569',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                :
+                              </td>
+                              <td
+                                style={{
+                                  border: 'none',
+                                  textAlign: 'left',
+                                  verticalAlign: 'middle',
+                                  paddingTop: '1px',
+                                  paddingBottom: '3px',
+                                  color: row.accent ? '#1B365D' : '#0F172A',
+                                  fontWeight: row.bold ? 800 : 600,
+                                  fontSize: row.label === 'Student Name' ? '12px' : '11px',
+                                }}
+                              >
+                                {row.value}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+
+                      {/* Passport Photo Box */}
+                      <div
+                        data-keep-overflow-hidden="true"
+                        className="w-[74px] h-[90px] border-2 border-[#1B365D] rounded overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 mt-0.5"
+                      >
+                        {resolvedStudentPhoto ? (
+                          <img
+                            src={resolvedStudentPhoto}
+                            alt={record.studentName}
+                            crossOrigin="anonymous"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="w-full h-full object-cover object-top"
+                          />
+                        ) : (
+                          <div className="text-center text-[#94A3B8] text-[9px] p-1 flex flex-col items-center justify-center">
+                            <User className="w-5 h-5 mb-0.5" />
+                            <span>PHOTO</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Compact Grading Scale */}
+                    <div className="border border-[#1B365D] rounded-md overflow-hidden bg-[#FFFFFF]/95 flex flex-col">
+                      <div
+                        style={{
+                          display: 'table',
+                          width: '100%',
+                          height: '22px',
+                          backgroundColor: '#1B365D',
+                        }}
+                      >
+                        <div
+                          data-pdf-table-cell-badge="true"
+                          style={{
+                            display: 'table-cell',
+                            verticalAlign: 'middle',
+                            textAlign: 'center',
+                            height: '22px',
+                            lineHeight: 1.1,
+                            paddingTop: '2px',
+                            paddingBottom: '6px',
+                            color: '#FFFFFF',
+                            fontSize: '10px',
+                            fontWeight: 800,
+                            letterSpacing: '0.08em',
+                            textTransform: 'uppercase',
+                          }}
+                        >
+                          Grading Scale
+                        </div>
+                      </div>
+                      <table className="marksheet-grade-table w-full text-[9.5px] border-collapse flex-1">
+                        <thead>
+                          <tr className="bg-[#EFF6FF] text-[#1B365D] font-bold">
+                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                              Marks %
+                            </th>
+                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                              Grade
+                            </th>
+                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                              GP
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {gradeScaleRows.map((row, idx) => (
+                            <tr
+                              key={row.grade}
+                              className={idx % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}
+                            >
+                              <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num text-[#334155]">
+                                {row.minPercent}-{row.maxPercent}
+                              </td>
+                              <td
+                                className={`border border-[#CBD5E1] px-1 py-0.5 text-center font-extrabold ${
+                                  row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0F172A]'
+                                }`}
+                              >
+                                {row.grade}
+                              </td>
+                              <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num font-bold text-[#1B365D]">
+                                {row.gpa.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* 3. Formal 6-Column Marks Table (All Active Class Subjects | NO Written/Oral/Practical Columns) */}
+                  <div className="relative z-20">
+                    <table className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]">
+                      <thead>
+                        <tr className="bg-[#1B365D] text-[#FFFFFF] font-extrabold">
+                          <th
+                            className="border border-[#334155] px-2 text-center w-[44px]"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            SL
+                          </th>
+                          <th
+                            className="marksheet-subject-cell border border-[#334155] px-3 text-left"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'left',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Subject Name
+                          </th>
+                          <th
+                            className="border border-[#334155] px-2 text-center w-[90px]"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Full Marks
+                          </th>
+                          <th
+                            className="border border-[#334155] px-2 text-center w-[112px]"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Obtained Marks
+                          </th>
+                          <th
+                            className="border border-[#334155] px-2 text-center w-[94px]"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Letter Grade
+                          </th>
+                          <th
+                            className="border border-[#334155] px-2 text-center w-[94px]"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '30px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              backgroundColor: '#1B365D',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Grade Point
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resolvedSubjectRows.map((sub, idx) => (
+                          <tr
+                            key={`${sub.subjectCode}-${sub.subject}-${idx}`}
+                            className={idx % 2 === 0 ? 'bg-[#FFFFFF]/90' : 'bg-[#F8FAFC]/90'}
+                          >
+                            <td
+                              className={`border border-[#94A3B8] px-2 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-center font-mono-num font-semibold text-[#334155]`}
+                            >
+                              {idx + 1}
+                            </td>
+                            <td
+                              className={`marksheet-subject-cell border border-[#94A3B8] px-3 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-left font-bold text-[#0F172A]`}
+                              style={{ textAlign: 'left' }}
+                            >
+                              {sub.subject}
+                            </td>
+                            <td
+                              className={`border border-[#94A3B8] px-2 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-center font-mono-num text-[#334155]`}
+                            >
+                              {sub.fullMarks}
+                            </td>
+                            <td
+                              className={`border border-[#94A3B8] px-2 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-center font-mono-num font-extrabold ${
+                                sub.isAttempted ? 'text-[#0F172A]' : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {sub.isAttempted && sub.obtainedMarks !== null
+                                ? sub.obtainedMarks
+                                : '—'}
+                            </td>
+                            <td
+                              className={`border border-[#94A3B8] px-2 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-center font-extrabold ${
+                                !sub.isAttempted
+                                  ? 'text-[#94A3B8]'
+                                  : sub.grade === 'F'
+                                    ? 'text-[#DC2626]'
+                                    : 'text-[#047857]'
+                              }`}
+                            >
+                              {sub.isAttempted ? sub.grade : '—'}
+                            </td>
+                            <td
+                              className={`border border-[#94A3B8] px-2 ${
+                                compactRow ? 'py-1' : 'py-1.5'
+                              } text-center font-mono-num font-bold ${
+                                sub.isAttempted ? 'text-[#1B365D]' : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {sub.isAttempted && sub.gpa !== null ? sub.gpa.toFixed(2) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-[#EFF6FF] font-extrabold text-[#0F172A]">
+                          <td
+                            colSpan={2}
+                            className="marksheet-subject-cell border border-[#334155] px-3 py-1.5 text-left text-[#1B365D]"
+                            style={{ textAlign: 'left' }}
+                          >
+                            Grand Total
+                          </td>
+                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num">
+                            {effectiveTotalMarks}
+                          </td>
+                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                            {record.obtainedTotal}
+                          </td>
+                          <td
+                            className={`border border-[#334155] px-2 py-1.5 text-center ${
+                              isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                            }`}
+                          >
+                            {record.letterGrade}
+                          </td>
+                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                            {Number(record.gpa || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+
+                  {/* 4. Academic Result Summary Strip */}
+                  <div className="relative z-20 grid grid-cols-5 border border-[#1B365D] rounded-md overflow-hidden bg-[#F8FAFC] divide-x divide-[#CBD5E1] text-center">
+                    <div className="px-2 pt-1.5 pb-2">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        Total Marks
+                      </span>
+                      <span className="block text-[12.5px] font-extrabold font-mono-num text-[#0F172A] mt-0.5 leading-tight">
+                        {record.obtainedTotal} / {effectiveTotalMarks}
+                      </span>
+                    </div>
+                    <div className="px-2 pt-1.5 pb-2">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        GPA
+                      </span>
+                      <span className="block text-[12.5px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                        {Number(record.gpa || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="px-2 pt-1.5 pb-2">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        Final Grade
+                      </span>
+                      <span
+                        className={`block text-[12.5px] font-extrabold mt-0.5 leading-tight ${
+                          isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
                         }`}
                       >
-                        {sub.grade}
-                      </td>
-                      <td className="border border-[#CBD5E1] px-2 py-2 text-center font-mono-num font-bold text-[#0B3B8C]">
-                        {Number(sub.gpa || 0).toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-[#EFF6FF] font-extrabold text-[#050505]">
-                    <td className="border border-[#94A3B8] px-3 py-2.5">Grand Total</td>
-                    <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num">
-                      {record.totalMarks}
-                    </td>
-                    <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
-                    {showWrittenCol && (
-                      <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
-                    )}
-                    {showOralCol && (
-                      <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
-                    )}
-                    {showPracticalCol && (
-                      <td className="border border-[#94A3B8] px-2 py-2.5 text-center">—</td>
-                    )}
-                    <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num text-[#0B3B8C]">
-                      {record.obtainedTotal}
-                    </td>
-                    <td
-                      className={`border border-[#94A3B8] px-2 py-2.5 text-center ${
-                        record.letterGrade === 'F' ? 'text-[#E41E3F]' : 'text-[#047857]'
-                      }`}
-                    >
-                      {record.letterGrade}
-                    </td>
-                    <td className="border border-[#94A3B8] px-2 py-2.5 text-center font-mono-num text-[#0B3B8C]">
-                      {Number(record.gpa || 0).toFixed(2)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                        {record.letterGrade}
+                      </span>
+                    </div>
+                    <div className="px-2 pt-1.5 pb-2">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        Result Status
+                      </span>
+                      <span
+                        className={`block text-[11.5px] font-black tracking-wide mt-0.5 leading-tight ${
+                          isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {isPassed ? 'PASSED' : 'FAILED'}
+                      </span>
+                    </div>
+                    <div className="px-2 pt-1.5 pb-2">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        Merit Position
+                      </span>
+                      <span className="block text-[12px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                        {meritLabel}
+                      </span>
+                    </div>
+                  </div>
 
-            {/* Footer: Class Teacher Signature (Left) — Verified QR Seal (Center) — Headteacher Signature (Right) */}
-            <div className="relative z-20 pt-5 grid grid-cols-3 items-end gap-4 text-xs border-t border-[#CBD5E1]">
-              {/* Left: Class Teacher Signature */}
-              <div className="flex flex-col items-start text-center">
-                <div className="w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
-                  {record.classTeacherSignature ? (
-                    <img
-                      src={record.classTeacherSignature}
-                      alt="Class Teacher Signature"
-                      crossOrigin="anonymous"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                      className="max-h-10 object-contain"
-                    />
-                  ) : record.classTeacherName || record.classTeacherNameBn ? (
-                    <span className="italic text-[#0B3B8C] text-xs font-semibold">
-                      {record.classTeacherName || record.classTeacherNameBn}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="w-44 text-center mt-1">
-                  {(record.classTeacherName || record.classTeacherNameBn) && (
-                    <p className="font-bold text-[#050505] leading-tight">
-                      {record.classTeacherName || record.classTeacherNameBn}
-                    </p>
-                  )}
-                  <p className="font-semibold text-[#475569]">Class Teacher</p>
-                </div>
-              </div>
+                  {/* 5. Footer: Class Teacher Signature (Left) — Verified QR Seal (Center) — Headteacher Signature (Right) */}
+                  <div className="relative z-20 pt-3 grid grid-cols-[1fr_176px_1fr] items-end gap-3 text-xs border-t border-[#CBD5E1] mt-1">
+                    {/* Left: Class Teacher Signature */}
+                    <div className="flex flex-col items-start text-center">
+                      <div className="w-48 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                        {record.classTeacherSignature ? (
+                          <img
+                            src={record.classTeacherSignature}
+                            alt="Class Teacher Signature"
+                            crossOrigin="anonymous"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="max-h-9 object-contain"
+                          />
+                        ) : ctDisplayName ? (
+                          <span className="italic text-[#1B365D] text-xs font-semibold">
+                            {ctDisplayName}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="w-48 text-center mt-1">
+                        {ctDisplayName && (
+                          <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                            {ctDisplayName}
+                          </p>
+                        )}
+                        <p className="font-semibold text-[#475569] text-[10.5px]">Class Teacher</p>
+                      </div>
+                    </div>
 
-              {/* Center: Authentic Verified QR Seal */}
-              <div className="flex justify-center">
-                <div className="flex flex-col items-center text-center bg-[#ECFDF5] border border-[#10B981] rounded-xl px-3.5 py-2">
-                  <span className="inline-flex items-center gap-1 text-[#047857] text-[10px] font-extrabold tracking-wide mb-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    VERIFIED OFFICIAL COPY
-                  </span>
-                  {qrDataUrl && (
-                    <img
-                      src={qrDataUrl}
-                      alt="Verified Marksheet QR Code"
-                      className="w-[74px] h-[74px] rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
-                    />
-                  )}
-                  <p className="text-[9px] font-mono-num font-semibold text-[#065F46] mt-1">
-                    {record.issuedAt ? `${formatDateDMY(record.issuedAt, 'en')} · ` : ''}
-                    ID: {record.id.slice(0, 14)}
-                  </p>
-                </div>
-              </div>
+                    {/* Center: Authentic Verified QR Seal */}
+                    <div className="flex justify-center">
+                      <div className="flex flex-col items-center text-center bg-[#ECFDF5] border border-[#10B981] rounded-lg px-3 py-1.5">
+                        <div
+                          style={{
+                            display: 'table',
+                            height: '20px',
+                            backgroundColor: '#D1FAE5',
+                            borderRadius: '4px',
+                            marginBottom: '4px',
+                          }}
+                        >
+                          <div
+                            data-pdf-table-cell-badge="true"
+                            style={{
+                              display: 'table-cell',
+                              verticalAlign: 'middle',
+                              textAlign: 'center',
+                              height: '20px',
+                              lineHeight: 1.1,
+                              paddingTop: '2px',
+                              paddingBottom: '6px',
+                              paddingLeft: '8px',
+                              paddingRight: '8px',
+                              color: '#047857',
+                              fontSize: '9px',
+                              fontWeight: 800,
+                              letterSpacing: '0.04em',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <ShieldCheck
+                              className="w-3 h-3"
+                              style={{
+                                display: 'inline-block',
+                                verticalAlign: 'middle',
+                                marginRight: '3px',
+                                marginTop: '-2px',
+                              }}
+                            />
+                            VERIFIED OFFICIAL COPY
+                          </div>
+                        </div>
+                        {qrDataUrl && (
+                          <img
+                            src={qrDataUrl}
+                            alt="Verified Marksheet QR Code"
+                            className="w-[66px] h-[66px] rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
+                          />
+                        )}
+                        <p className="text-[8.5px] font-mono-num font-semibold text-[#065F46] mt-1 leading-tight">
+                          {record.issuedAt ? `${formatDateDMY(record.issuedAt, 'en')} · ` : ''}
+                          ID: {record.id.slice(0, 14)}
+                        </p>
+                      </div>
+                    </div>
 
-              {/* Right: Headteacher Signature */}
-              <div className="flex flex-col items-end text-center">
-                <div className="w-44 border-b border-[#050505] h-11 flex items-end justify-center pb-1">
-                  {record.headteacherSignature ? (
-                    <img
-                      src={record.headteacherSignature}
-                      alt="Headteacher Signature"
-                      crossOrigin="anonymous"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                      className="max-h-10 object-contain"
-                    />
-                  ) : (
-                    <span className="italic text-[#0B3B8C] text-xs font-semibold">
-                      {record.headteacherName || record.headteacherNameBn || 'Headteacher'}
-                    </span>
-                  )}
-                </div>
-                <div className="w-44 text-center mt-1">
-                  <p className="font-bold text-[#050505] leading-tight">
-                    {record.headteacherName || record.headteacherNameBn || 'Headteacher'}
-                  </p>
-                  <p className="font-semibold text-[#475569]">Headteacher</p>
-                </div>
-              </div>
-            </div>
+                    {/* Right: Headteacher Signature */}
+                    <div className="flex flex-col items-end text-center">
+                      <div className="w-56 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                        {record.headteacherSignature ? (
+                          <img
+                            src={record.headteacherSignature}
+                            alt="Headteacher Signature"
+                            crossOrigin="anonymous"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="max-h-9 object-contain"
+                          />
+                        ) : (
+                          <span className="italic text-[#1B365D] text-xs font-semibold">
+                            {htDisplayName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="w-56 text-center mt-1">
+                        <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                          {htDisplayName}
+                        </p>
+                        <p className="font-semibold text-[#475569] text-[10px] leading-tight mt-0.5">
+                          Headteacher, Council Collegiate School and College
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
           </div>
         </div>

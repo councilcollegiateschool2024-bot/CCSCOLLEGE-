@@ -14,7 +14,126 @@ import {
 } from '../lib/utils';
 import type { SubjectMark, TabulationSubjectColumn } from '../types';
 
-export const TABULATION_ROWS_PER_PAGE = 10;
+/**
+ * A4 Landscape (`297mm × 210mm`) printable pixel geometry at `1120px` capture width
+ * (with `4mm` page margins => `289mm × 202mm` usable area => `1120px × 784px`).
+ */
+export const TABULATION_A4_LANDSCAPE_WIDTH_PX = 1120;
+export const TABULATION_A4_LANDSCAPE_HEIGHT_PX = 784;
+const TABULATION_PAGE_PADDING_Y_PX = 20; // 10px top + 10px bottom
+const TABULATION_HEADER_HEIGHT_PX = 114; // Institutional header + metadata/summary strip
+const TABULATION_FOOTER_HEIGHT_PX = 72; // Class Teacher + Page X of Y + Headteacher signatures
+const TABULATION_SAFETY_BUFFER_PX = 6;
+const TABULATION_BASE_ROW_HEIGHT_PX = 23; // Compact 22px–24px single-line student row
+const TABULATION_EXTRA_NAME_LINE_PX = 11; // Additional vertical height per wrapped name line
+
+function estimateWrappedNameLines(name: string, maxCharsPerLine = 22): number {
+  const clean = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!clean || clean.length <= maxCharsPerLine) return 1;
+  const words = clean.split(' ');
+  let lines = 1;
+  let currentLen = 0;
+  for (const word of words) {
+    if (word.length > maxCharsPerLine) {
+      if (currentLen > 0) {
+        lines += 1;
+        currentLen = 0;
+      }
+      const chunks = Math.ceil(word.length / maxCharsPerLine);
+      lines += Math.max(0, chunks - 1);
+      currentLen = word.length % maxCharsPerLine || maxCharsPerLine;
+      continue;
+    }
+    const nextLen = currentLen === 0 ? word.length : currentLen + 1 + word.length;
+    if (nextLen > maxCharsPerLine) {
+      lines += 1;
+      currentLen = word.length;
+    } else {
+      currentLen = nextLen;
+    }
+  }
+  return Math.max(1, lines);
+}
+
+export function estimateTabulationRowHeightPx(
+  row: Pick<TabulationRowData, 'studentName'>,
+  nameColWidthPx = 135
+): number {
+  const usableTextWidth = Math.max(80, nameColWidthPx - 10);
+  const charsPerLine = Math.max(14, Math.floor(usableTextWidth / 5.5));
+  const lines = estimateWrappedNameLines(row.studentName, charsPerLine);
+  return TABULATION_BASE_ROW_HEIGHT_PX + (lines - 1) * TABULATION_EXTRA_NAME_LINE_PX;
+}
+
+export interface DynamicTabulationPackOptions {
+  subjectColumns?: Array<{ name?: string; displayName?: string }>;
+  sortMode?: 'roll' | 'merit';
+  nameColWidthPx?: number;
+  maxRowsOverride?: number;
+}
+
+/**
+ * Dynamically packs student rows into A4 Landscape pages based on available printable
+ * body height (`210mm` height minus margins, repeated institutional header, repeated `<thead>`,
+ * and anchored bottom signature footer) rather than using a fixed 10-student cap.
+ * Typically fits ~20–23 compact rows per A4 Landscape page and only spills onto Page 2
+ * when Page 1 is genuinely full.
+ */
+export function packTabulationRowsIntoPages<T extends Pick<TabulationRowData, 'studentName'>>(
+  rows: T[],
+  options?: DynamicTabulationPackOptions
+): Array<{ pageIndex: number; rows: T[] }> {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return [{ pageIndex: 0, rows: [] }];
+  }
+
+  const maxOverride =
+    options?.maxRowsOverride && options.maxRowsOverride > 0
+      ? Math.floor(options.maxRowsOverride)
+      : null;
+
+  const hasLongSubjectHeader = (options?.subjectColumns || []).some((col) => {
+    const label = String(col.displayName || col.name || '').trim();
+    return label.length >= 13;
+  });
+  const theadHeightPx = hasLongSubjectHeader ? 56 : 50;
+  const availableBodyHeightPx = Math.max(
+    240,
+    TABULATION_A4_LANDSCAPE_HEIGHT_PX -
+      TABULATION_PAGE_PADDING_Y_PX -
+      TABULATION_HEADER_HEIGHT_PX -
+      theadHeightPx -
+      TABULATION_FOOTER_HEIGHT_PX -
+      TABULATION_SAFETY_BUFFER_PX
+  );
+
+  const nameColWidthPx = options?.nameColWidthPx ?? 135;
+  const pages: Array<{ pageIndex: number; rows: T[] }> = [];
+  let currentPageRows: T[] = [];
+  let usedHeightPx = 0;
+
+  for (const row of rows) {
+    const rowHeightPx = estimateTabulationRowHeightPx(row, nameColWidthPx);
+    const exceedsHeight =
+      currentPageRows.length > 0 && usedHeightPx + rowHeightPx > availableBodyHeightPx;
+    const exceedsOverride = maxOverride !== null && currentPageRows.length >= maxOverride;
+
+    if (exceedsHeight || exceedsOverride) {
+      pages.push({ pageIndex: pages.length, rows: currentPageRows });
+      currentPageRows = [row];
+      usedHeightPx = rowHeightPx;
+    } else {
+      currentPageRows.push(row);
+      usedHeightPx += rowHeightPx;
+    }
+  }
+
+  if (currentPageRows.length > 0) {
+    pages.push({ pageIndex: pages.length, rows: currentPageRows });
+  }
+
+  return pages;
+}
 
 export interface TabulationRowData {
   id: string;
@@ -431,7 +550,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   headteacherSignature = '',
   sortMode = 'merit',
   paginateForPrint = false,
-  rowsPerPage = TABULATION_ROWS_PER_PAGE,
+  rowsPerPage,
   onOpenStudentProfile,
   onViewMarksheet,
 }) => {
@@ -528,8 +647,18 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     [resolvedColumns]
   );
 
-  const perPage = Math.max(1, Math.floor(rowsPerPage) || TABULATION_ROWS_PER_PAGE);
-  const totalPages = Math.max(1, Math.ceil(rankedRows.length / perPage));
+  const pages = useMemo(
+    () =>
+      packTabulationRowsIntoPages(rankedRows, {
+        subjectColumns: resolvedColumns,
+        sortMode,
+        nameColWidthPx: 135,
+        maxRowsOverride: rowsPerPage && rowsPerPage > 0 ? Math.floor(rowsPerPage) : undefined,
+      }),
+    [rankedRows, resolvedColumns, rowsPerPage, sortMode]
+  );
+
+  const totalPages = Math.max(1, pages.length);
   const [activePageIndex, setActivePageIndex] = useState(0);
 
   // Reset to Page 1 whenever class, exam, session, mode, or list size changes
@@ -538,19 +667,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   }, [classNameLabel, examName, session, rankedRows.length, sortMode]);
 
   const safeActivePageIndex = Math.min(activePageIndex, totalPages - 1);
-
-  const pages: Array<{
-    pageIndex: number;
-    rows: Array<RankedTabulationRow<TabulationRowData>>;
-  }> = [];
-
-  for (let pageIndex = 0; pageIndex < totalPages; pageIndex += 1) {
-    pages.push({
-      pageIndex,
-      rows: rankedRows.slice(pageIndex * perPage, (pageIndex + 1) * perPage),
-    });
-  }
-
   const renderedPages = paginateForPrint ? pages : [pages[safeActivePageIndex]];
 
   const totalStudents = rankedRows.length;
@@ -577,8 +693,12 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     'Council Bazar, Ranishankail, Thakurgaon';
   const resolvedEstd = String(establishedYear || '2024').trim() || '2024';
 
-  const startNum = totalStudents === 0 ? 0 : safeActivePageIndex * perPage + 1;
-  const endNum = Math.min(totalStudents, (safeActivePageIndex + 1) * perPage);
+  const priorRowsCount = pages
+    .slice(0, safeActivePageIndex)
+    .reduce((sum, p) => sum + p.rows.length, 0);
+  const activePageRowCount = pages[safeActivePageIndex]?.rows.length || 0;
+  const startNum = totalStudents === 0 ? 0 : priorRowsCount + 1;
+  const endNum = totalStudents === 0 ? 0 : Math.min(totalStudents, priorRowsCount + activePageRowCount);
   const isDenseLayout = totalSubColCount >= 14;
   const isUltraDenseLayout = totalSubColCount >= 22;
   const showMeritColumn = sortMode !== 'roll';
@@ -586,14 +706,14 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
   // Explicit pixel widths so every single column has a strictly reserved slot (zero text bleed or overlap)
   // Printable page = 1120px, horizontal padding = 12px * 2 = 24px -> inner table width = 1096px
-  const PRINT_PAGE_WIDTH_PX = 1120;
+  const PRINT_PAGE_WIDTH_PX = TABULATION_A4_LANDSCAPE_WIDTH_PX;
   const PRINT_INNER_WIDTH_PX = 1096;
 
   const colWidths = useMemo(() => {
     const meritW = showMeritColumn ? 38 : 0;
     const rollW = 32;
     const nameW = 135;
-    const totalW = 48;
+    const totalW = 54;
     const gpaW = 38;
     const gradeW = 36;
     const viewW = showActionCol ? 50 : 0;
@@ -739,7 +859,8 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
   const bodyTdStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
     border: strictBorder,
-    padding: paginateForPrint ? '2px 2px 6px 2px' : '4px 3px',
+    padding: paginateForPrint ? '2px 2px 5px 2px' : '3px 3px',
+    height: paginateForPrint ? '22px' : undefined,
     fontSize: `${markFontSizePx}px`,
     lineHeight: 1.15,
     verticalAlign: 'middle',
@@ -822,14 +943,14 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
           }
           className={`tabulation-print-page bg-white text-[#0f172a] border border-[#cbd5e1] shadow-sm print:border-none print:shadow-none flex flex-col justify-between overflow-visible ${
             paginateForPrint
-              ? 'pdf-export-root min-h-[788px] h-auto px-[12px] py-[14px] box-border'
+              ? 'pdf-export-root min-h-[784px] h-auto px-[12px] py-[10px] box-border'
               : 'w-full px-3 sm:px-4 py-4 rounded-xl box-border'
           }`}
         >
           <div className="overflow-visible">
             {/* Top Institutional Header (Repeated on Every A4 Landscape Page) */}
-            <div className="border-b-2 border-[#1e293b] pb-2 mb-2 overflow-visible">
-              <div className="flex items-center justify-between text-[10.5px] font-bold text-[#1e293b] mb-1 font-mono-num leading-[1.2] gap-2 flex-wrap">
+            <div className="border-b-2 border-[#1e293b] pb-1.5 mb-1.5 overflow-visible">
+              <div className="flex items-center justify-between text-[10.5px] font-bold text-[#1e293b] mb-0.5 font-mono-num leading-[1.2] gap-2 flex-wrap">
                 <span>School Code: {resolvedSchoolCode}</span>
                 <span
                   data-pdf-badge="true"
@@ -844,21 +965,21 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                 <img
                   src={resolvedLogo}
                   alt="School Logo"
-                  className="w-10 h-10 rounded-full object-cover border border-[#94a3b8] shrink-0 bg-white"
+                  className="w-9 h-9 rounded-full object-cover border border-[#94a3b8] shrink-0 bg-white"
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
                   }}
                 />
                 <div className="min-w-0">
-                  <h2 className="text-[15px] sm:text-[17px] font-extrabold tracking-tight text-[#0f172a] leading-[1.2] uppercase">
+                  <h2 className="text-[15px] sm:text-[16px] font-extrabold tracking-tight text-[#0f172a] leading-[1.15] uppercase">
                     {resolvedSchoolName}
                   </h2>
-                  <p className="text-[10.5px] font-semibold text-[#334155] leading-[1.2] mt-0.5">
+                  <p className="text-[10px] font-semibold text-[#334155] leading-[1.15] mt-0.5">
                     {resolvedAddress} | ESTD-{resolvedEstd}
                   </p>
                   <div
                     data-pdf-badge="true"
-                    className="pdf-badge mt-1 inline-block px-3 py-0.5 rounded-md bg-[#f8fafc] text-[#0f172a] border border-[#1e293b] text-[10px] font-extrabold tracking-wider uppercase leading-[1.15]"
+                    className="pdf-badge mt-0.5 inline-block px-3 py-0.5 rounded-md bg-[#f8fafc] text-[#0f172a] border border-[#1e293b] text-[9.5px] font-extrabold tracking-wider uppercase leading-[1.15]"
                   >
                     {sortMode === 'roll'
                       ? 'TABULATION SHEET - 1 (ROLL ORDER)'
@@ -868,7 +989,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
               </div>
 
               {/* Exam Metadata & Summary Strip */}
-              <div className="mt-2 pt-1.5 border-t border-[#94a3b8] flex flex-wrap items-center justify-between gap-2 text-[10.5px] leading-[1.2]">
+              <div className="mt-1.5 pt-1 border-t border-[#94a3b8] flex flex-wrap items-center justify-between gap-2 text-[10px] leading-[1.15]">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 font-semibold text-[#0f172a]">
                   <span>
                     <span className="text-[#475569] font-medium">Class:</span>{' '}
@@ -1213,6 +1334,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       <tr
                         key={row.id || `${row.studentId}-${row.rollNumber}`}
                         style={{
+                          height: paginateForPrint ? '22px' : undefined,
                           pageBreakInside: 'avoid',
                           breakInside: 'avoid',
                           backgroundColor: stickyBgHex,
@@ -1386,6 +1508,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             fontWeight: 700,
                             color: '#0f172a',
                             backgroundColor: stickyBgHex,
+                            whiteSpace: 'nowrap',
                           })}
                           className="font-mono-num"
                         >
@@ -1395,11 +1518,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                               {displayTotalDenominator > 0 && (
                                 <span
                                   style={{
-                                    display: 'block',
                                     fontSize: '7.5px',
                                     fontWeight: 600,
                                     color: '#475569',
-                                    lineHeight: 1.1,
                                   }}
                                 >
                                   /{displayTotalDenominator}
@@ -1473,29 +1594,33 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
             </div>
           </div>
 
-          {/* Bottom Signature Block (Included on Every Single A4 Landscape Page) */}
-          <div className="mt-3 pt-2 flex items-end justify-between gap-6 px-4 sm:px-6 break-inside-avoid">
+          {/* Bottom Signature Block (Anchored Cleanly on Every Single A4 Landscape Page) */}
+          <div className="mt-2 pt-1.5 flex items-end justify-between gap-6 px-4 sm:px-6 break-inside-avoid">
             {/* Class Teacher Signature */}
             <div className="w-48 sm:w-56 text-center">
-              <div className="h-8 flex items-end justify-center mb-1">
+              <div className="h-7 flex items-end justify-center mb-0.5">
                 {classTeacherSignature ? (
                   <img
                     src={classTeacherSignature}
                     alt="Class Teacher Signature"
-                    className="max-h-8 max-w-[140px] object-contain"
+                    className="max-h-7 max-w-[140px] object-contain"
                   />
                 ) : null}
               </div>
               <div className="border-t border-[#1e293b] pt-1">
-                <p className="text-[10.5px] font-extrabold text-[#0f172a]">Class Teacher</p>
+                <p className="text-[10px] font-extrabold text-[#0f172a] leading-tight">
+                  Class Teacher
+                </p>
                 {classTeacherName ? (
-                  <p className="text-[9.5px] font-semibold text-[#475569]">{classTeacherName}</p>
+                  <p className="text-[9px] font-semibold text-[#475569] leading-tight">
+                    {classTeacherName}
+                  </p>
                 ) : null}
               </div>
             </div>
 
             {/* Page Indicator Caption */}
-            <div className="text-center text-[9.5px] text-[#475569] pb-0.5">
+            <div className="text-center text-[9.5px] text-[#475569] pb-0.5 leading-tight">
               <p className="font-semibold">
                 Page {pageIndex + 1} of {totalPages}
               </p>
@@ -1506,20 +1631,22 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
             {/* Headteacher Signature */}
             <div className="w-52 sm:w-64 text-center">
-              <div className="h-8 flex items-end justify-center mb-1">
+              <div className="h-7 flex items-end justify-center mb-0.5">
                 {headteacherSignature ? (
                   <img
                     src={headteacherSignature}
                     alt="Headteacher Signature"
-                    className="max-h-8 max-w-[140px] object-contain"
+                    className="max-h-7 max-w-[140px] object-contain"
                   />
                 ) : null}
               </div>
               <div className="border-t border-[#1e293b] pt-1">
-                <p className="text-[10.5px] font-extrabold text-[#0f172a]">
+                <p className="text-[10px] font-extrabold text-[#0f172a] leading-tight">
                   Md. Sohel Rana &mdash; Headteacher
                 </p>
-                <p className="text-[9.5px] font-semibold text-[#475569]">{resolvedSchoolName}</p>
+                <p className="text-[9px] font-semibold text-[#475569] leading-tight">
+                  {resolvedSchoolName}
+                </p>
               </div>
             </div>
           </div>

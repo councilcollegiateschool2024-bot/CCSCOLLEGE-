@@ -1092,6 +1092,133 @@ function isJsPdfDoc(val: unknown): val is jsPDF {
   );
 }
 
+/**
+ * Injects a targeted <style> reset into html2canvas's cloned document to counteract
+ * Tailwind v4 Preflight's baseline text shift inside table cells and inline badges.
+ */
+export function injectPdfExportBaselineFix(clonedDoc: Document): void {
+  if (clonedDoc.querySelector('style[data-pdf-export-baseline-fix="true"]')) {
+    return;
+  }
+  const fixStyle = clonedDoc.createElement('style');
+  fixStyle.setAttribute('data-pdf-export-baseline-fix', 'true');
+  fixStyle.textContent = `
+    .pdf-export-root * {
+      box-sizing: border-box !important;
+    }
+    .pdf-export-root img,
+    .pdf-export-root svg {
+      display: inline-block !important;
+      vertical-align: middle !important;
+    }
+    .pdf-export-root table {
+      border-collapse: collapse !important;
+      border-spacing: 0 !important;
+    }
+    .pdf-export-root thead,
+    .pdf-export-root tbody,
+    .pdf-export-root tfoot,
+    .pdf-export-root tr {
+      overflow: visible !important;
+      max-height: none !important;
+      margin: 0 !important;
+    }
+    .pdf-export-root th,
+    .pdf-export-root td {
+      vertical-align: middle !important;
+      text-align: center !important;
+      line-height: 1.15 !important;
+      padding-top: 2px !important;
+      padding-bottom: 6px !important;
+      border: 1px solid #334155 !important;
+      overflow: visible !important;
+      max-height: none !important;
+    }
+    .pdf-export-root.tabulation-print-page tbody tr {
+      height: 22px !important;
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+    .pdf-export-root.tabulation-print-page tbody td {
+      vertical-align: middle !important;
+      line-height: 1.15 !important;
+      padding-top: 2px !important;
+      padding-bottom: 5px !important;
+    }
+    .pdf-export-root .marksheet-table thead th {
+      display: table-cell !important;
+      vertical-align: middle !important;
+      line-height: 1.1 !important;
+      padding-top: 2px !important;
+      padding-bottom: 9px !important;
+    }
+    .pdf-export-root .marksheet-table tbody td,
+    .pdf-export-root .marksheet-table tfoot td {
+      display: table-cell !important;
+      vertical-align: middle !important;
+      line-height: 1.12 !important;
+      padding-top: 2px !important;
+      padding-bottom: 8px !important;
+    }
+    .pdf-export-root .marksheet-grade-table th,
+    .pdf-export-root .marksheet-grade-table td {
+      display: table-cell !important;
+      vertical-align: middle !important;
+      padding-top: 1px !important;
+      padding-bottom: 5px !important;
+      line-height: 1.1 !important;
+      border: 1px solid #CBD5E1 !important;
+    }
+    .pdf-export-root .marksheet-info-table {
+      border-collapse: collapse !important;
+      border: none !important;
+    }
+    .pdf-export-root .marksheet-info-table td {
+      border: none !important;
+      text-align: left !important;
+      vertical-align: middle !important;
+      line-height: 1.18 !important;
+      padding-top: 1px !important;
+      padding-bottom: 4px !important;
+      padding-left: 0 !important;
+      padding-right: 0 !important;
+    }
+    .pdf-export-root .marksheet-info-table td.marksheet-info-colon {
+      text-align: center !important;
+      width: 12px !important;
+    }
+    .pdf-export-root th.student-name-cell,
+    .pdf-export-root td.student-name-cell {
+      text-align: left !important;
+      padding-left: 6px !important;
+      padding-right: 4px !important;
+    }
+    .pdf-export-root th.marksheet-subject-cell,
+    .pdf-export-root td.marksheet-subject-cell {
+      text-align: left !important;
+      padding-left: 10px !important;
+      padding-right: 8px !important;
+    }
+    .pdf-export-root [data-pdf-table-cell-badge="true"] {
+      display: table-cell !important;
+      vertical-align: middle !important;
+      text-align: center !important;
+      line-height: 1.1 !important;
+      padding-top: 2px !important;
+      padding-bottom: 7px !important;
+    }
+    .pdf-export-root [data-pdf-badge="true"]:not([data-pdf-table-cell-badge="true"]),
+    .pdf-export-root .pdf-badge {
+      display: inline-block !important;
+      vertical-align: middle !important;
+      line-height: 1.15 !important;
+      padding-top: 2px !important;
+      padding-bottom: 6px !important;
+    }
+  `;
+  clonedDoc.head.appendChild(fixStyle);
+}
+
 async function captureElementInOffscreenA4(
   el: HTMLElement,
   options: {
@@ -1170,19 +1297,37 @@ async function captureElementInOffscreenA4(
     }
   });
 
-  // Compensate html2canvas baseline shift on transcript badge if present
+  // Compensate html2canvas baseline shift on transcript banners & badges using display: table-cell
   clonedEl
-    .querySelectorAll<HTMLElement>('[data-marksheet-transcript-badge="true"]')
+    .querySelectorAll<HTMLElement>('[data-pdf-table-cell-badge="true"]')
+    .forEach((badge) => {
+      badge.style.display = 'table-cell';
+      badge.style.verticalAlign = 'middle';
+      badge.style.textAlign = 'center';
+      badge.style.lineHeight = '1.1';
+      badge.style.paddingTop = '2px';
+      badge.style.paddingBottom = '7px';
+    });
+  clonedEl
+    .querySelectorAll<HTMLElement>(
+      '[data-marksheet-transcript-badge="true"]:not([data-pdf-table-cell-badge="true"])'
+    )
     .forEach((badge) => {
       badge.style.display = 'inline-block';
       badge.style.height = 'auto';
       badge.style.lineHeight = '1.15';
-      badge.style.paddingTop = '4px';
-      badge.style.paddingBottom = '6px';
+      badge.style.paddingTop = '2px';
+      badge.style.paddingBottom = '7px';
     });
 
-  // Ensure table cells, headers, and summary badges inside tabulation/report pages never clip or drop onto bottom borders during html2canvas capture
+  // Ensure table cells, headers, and summary badges inside tabulation/marksheet pages never clip or drop onto bottom borders during html2canvas capture
   const isTabulationPage = clonedEl.getAttribute('data-tabulation-page') === 'true';
+  const isMarksheetPage =
+    clonedEl.getAttribute('data-marksheet-page') === 'true' ||
+    clonedEl.getAttribute('data-bulk-marksheet-page') === 'true' ||
+    clonedEl.getAttribute('data-verified-marksheet-root') === 'true' ||
+    clonedEl.id === 'marksheet-print-area';
+
   if (isTabulationPage) {
     clonedEl.classList.add('pdf-export-root');
     clonedEl
@@ -1211,7 +1356,7 @@ async function captureElementInOffscreenA4(
         cell.style.verticalAlign = 'middle';
         cell.style.lineHeight = '1.15';
         cell.style.paddingTop = '2px';
-        cell.style.paddingBottom = '6px';
+        cell.style.paddingBottom = cell.tagName === 'TD' ? '5px' : '6px';
         if (cell.classList.contains('student-name-cell')) {
           cell.style.textAlign = 'left';
           cell.style.paddingLeft = '6px';
@@ -1238,6 +1383,8 @@ async function captureElementInOffscreenA4(
         badge.style.paddingTop = '1px';
         badge.style.paddingBottom = '5px';
       });
+  } else if (isMarksheetPage) {
+    clonedEl.classList.add('pdf-export-root');
   }
 
   offscreenHost.appendChild(clonedEl);
@@ -1296,56 +1443,8 @@ async function captureElementInOffscreenA4(
         sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
 
         // Override Tailwind Preflight baseline shift in html2canvas so table headers, cells, and summary badges sit dead-center vertically
-        if (isTabulationPage || clonedHost.querySelector('.pdf-export-root')) {
-          const fixStyle = clonedDoc.createElement('style');
-          fixStyle.setAttribute('data-pdf-export-baseline-fix', 'true');
-          fixStyle.textContent = `
-            .pdf-export-root * {
-              box-sizing: border-box !important;
-            }
-            .pdf-export-root img,
-            .pdf-export-root svg {
-              display: inline-block !important;
-              vertical-align: middle !important;
-            }
-            .pdf-export-root table {
-              border-collapse: collapse !important;
-              border-spacing: 0 !important;
-            }
-            .pdf-export-root thead,
-            .pdf-export-root tbody,
-            .pdf-export-root tr {
-              overflow: visible !important;
-              max-height: none !important;
-              margin: 0 !important;
-            }
-            .pdf-export-root th,
-            .pdf-export-root td {
-              vertical-align: middle !important;
-              text-align: center !important;
-              line-height: 1.15 !important;
-              padding-top: 2px !important;
-              padding-bottom: 6px !important;
-              border: 1px solid #334155 !important;
-              overflow: visible !important;
-              max-height: none !important;
-            }
-            .pdf-export-root th.student-name-cell,
-            .pdf-export-root td.student-name-cell {
-              text-align: left !important;
-              padding-left: 6px !important;
-              padding-right: 4px !important;
-            }
-            .pdf-export-root [data-pdf-badge="true"],
-            .pdf-export-root .pdf-badge {
-              display: inline-block !important;
-              vertical-align: middle !important;
-              line-height: 1.15 !important;
-              padding-top: 1px !important;
-              padding-bottom: 5px !important;
-            }
-          `;
-          clonedDoc.head.appendChild(fixStyle);
+        if (isTabulationPage || isMarksheetPage || clonedHost.querySelector('.pdf-export-root')) {
+          injectPdfExportBaselineFix(clonedDoc);
         }
       },
     });

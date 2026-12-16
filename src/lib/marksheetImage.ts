@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
+import { getLocalSchoolSettingsSync } from './markSystemStorage';
 import {
   compareMeritRanking,
   extractEducationYear,
@@ -11,6 +12,7 @@ import {
   mergeAndRecalculateTabulationResults,
   normalizeExamKey,
   normalizeOfficialSchoolAddress,
+  resolveActiveMarksheetSubjects,
   resolveAssignedClassTeacher,
   resolveSchoolLogoUrl,
   sanitizeHeadteacherName,
@@ -269,6 +271,16 @@ export function buildMarksheetRecordFromLocal(
     (p) => p.id === result.id || (p.studentId && p.studentId === result.studentId)
   );
   const resolvedResult = rankIdx >= 0 ? peers[rankIdx] : result;
+  const activeClassSubjects = resolveActiveMarksheetSubjects({
+    className: resolvedResult.className,
+    subjects: resolvedResult.subjects || [],
+    markSystem: settings.markSystem,
+    peerRows: peers,
+  });
+  const effectiveTotalMarks =
+    activeClassSubjects.totalFullMarks > 0
+      ? activeClassSubjects.totalFullMarks
+      : Number(resolvedResult.totalMarks || 0);
 
   return {
     id: resolvedResult.id,
@@ -296,7 +308,7 @@ export function buildMarksheetRecordFromLocal(
       ).trim();
     })(),
     subjects: resolvedResult.subjects || [],
-    totalMarks: Number(resolvedResult.totalMarks || 0),
+    totalMarks: effectiveTotalMarks,
     obtainedTotal: Number(resolvedResult.obtainedTotal || 0),
     gpa: Number(resolvedResult.gpa || 0),
     letterGrade: resolvedResult.letterGrade || 'F',
@@ -440,72 +452,73 @@ export async function renderMarksheetToPngDataUrl(
     ctx.fillRect(cx, cy, 30, 30);
   }
 
-  // Header Section
-  let y = 115;
+  // Top Official Code Strip (School Code Left | EMIS Code Right)
+  const normalizedEmis =
+    !record.emisCode || record.emisCode === '00702040143' ? '0070240143' : record.emisCode;
+  ctx.fillStyle = '#1B365D';
+  ctx.font = `bold 20px ${fontSans}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    `${tx(language, 'School Code', 'স্কুল কোড')}: ${fmtDigits(record.schoolCode || '491957', language)}`,
+    104,
+    108
+  );
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    `${tx(language, 'EMIS Code', 'ইএমআইএস কোড')}: ${fmtDigits(normalizedEmis, language)}`,
+    W - 104,
+    108
+  );
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(104, 124);
+  ctx.lineTo(W - 104, 124);
+  ctx.stroke();
+
+  // Header Section (Logo Left | Centered Bold Navy School Identity)
+  let y = 144;
   if (logoImg) {
     ctx.save();
     ctx.beginPath();
-    ctx.arc(178, y + 62, 68, 0, Math.PI * 2);
+    ctx.arc(178, y + 64, 64, 0, Math.PI * 2);
     ctx.closePath();
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.5;
     ctx.strokeStyle = '#1B365D';
     ctx.stroke();
     ctx.clip();
-    ctx.drawImage(logoImg, 114, y - 2, 128, 128);
+    ctx.drawImage(logoImg, 114, y, 128, 128);
     ctx.restore();
   }
 
-  // School Name, Address, ESTD-2024 & Official Codes
   ctx.textAlign = 'center';
   ctx.fillStyle = '#1B365D';
-  ctx.font = `bold 43px ${fontSerif}`;
+  ctx.font = `bold 41px ${fontSerif}`;
   const schoolTitle =
     language === 'bn'
       ? record.schoolNameBn || record.schoolName
-      : record.schoolName;
-  ctx.fillText(truncateText(ctx, schoolTitle, 1080), W / 2 + 30, y + 40);
-
-  const hasBnSubtitle = Boolean(record.schoolNameBn && language === 'en');
-  if (hasBnSubtitle && record.schoolNameBn) {
-    ctx.fillStyle = '#334155';
-    ctx.font = `600 22px "Hind Siliguri", "Noto Sans Bengali", sans-serif`;
-    ctx.fillText(truncateText(ctx, record.schoolNameBn, 1000), W / 2 + 30, y + 74);
-  }
+      : String(record.schoolName || 'COUNCIL COLLEGIATE SCHOOL AND COLLEGE').toUpperCase();
+  ctx.fillText(truncateText(ctx, schoolTitle, 1120), W / 2 + 24, y + 52);
 
   const cleanAddress = normalizeOfficialSchoolAddress(record.address);
   const estdYear = record.establishedYear || '2024';
   const estdText =
-    language === 'bn'
-      ? `স্থাপিত-${fmtDigits(estdYear, 'bn')}`
-      : `ESTD-${estdYear}`;
+    language === 'bn' ? `স্থাপিত-${fmtDigits(estdYear, 'bn')}` : `ESTD-${estdYear}`;
 
-  ctx.fillStyle = '#475569';
-  ctx.font = `500 19px ${fontSans}`;
+  ctx.fillStyle = '#334155';
+  ctx.font = `600 22px ${fontSans}`;
   ctx.fillText(
-    truncateText(ctx, `${cleanAddress}  •  ${estdText}`, 1080),
-    W / 2 + 30,
-    hasBnSubtitle ? y + 106 : y + 84
+    truncateText(ctx, `${cleanAddress}  |  ${estdText}`, 1120),
+    W / 2 + 24,
+    y + 92
   );
 
-  const normalizedEmis =
-    !record.emisCode || record.emisCode === '00702040143' ? '0070240143' : record.emisCode;
-  const codeSegments = [
-    `${tx(language, 'School Code', 'স্কুল কোড')}: ${fmtDigits(record.schoolCode || '491957', language)}`,
-    `${tx(language, 'EMIS', 'ইএমআইএস')}: ${fmtDigits(normalizedEmis, language)}`,
-  ];
-  ctx.fillStyle = '#1B365D';
-  ctx.font = `600 18px ${fontSans}`;
-  ctx.fillText(
-    truncateText(ctx, codeSegments.join('  •  '), 1080),
-    W / 2 + 30,
-    hasBnSubtitle ? y + 136 : y + 116
-  );
-
-  // Official MarkSheet Ribbon
-  y += 164;
-  drawRoundedRect(ctx, W / 2 - 260, y, 520, 62, 12);
+  // Formal Title Banner: ACADEMIC TRANSCRIPT / PROGRESS REPORT
+  y += 136;
+  const bannerW = 760;
+  drawRoundedRect(ctx, W / 2 - bannerW / 2, y, bannerW, 58, 10);
   ctx.fillStyle = '#1B365D';
   ctx.fill();
   ctx.strokeStyle = '#C59B27';
@@ -513,51 +526,43 @@ export async function renderMarksheetToPngDataUrl(
   ctx.stroke();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `bold 29px ${fontSans}`;
+  ctx.font = `bold 25px ${fontSans}`;
   ctx.fillText(
-    tx(language, 'OFFICIAL MARKSHEET', 'অফিসিয়াল নম্বরপত্র (মার্কশিট)'),
+    tx(language, 'ACADEMIC TRANSCRIPT / PROGRESS REPORT', 'একাডেমিক ট্রান্সক্রিপ্ট / নম্বরপত্র'),
     W / 2,
-    y + 41
+    y + 38
   );
 
-  // Exam Title & Session
-  y += 96;
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `bold 28px ${fontSans}`;
-  const localizedExam = localizeExamName(record.examName, language);
-  ctx.fillText(truncateText(ctx, localizedExam, 1300), W / 2, y);
+  // Divider line under header
+  y += 78;
+  ctx.strokeStyle = '#1B365D';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(104, y);
+  ctx.lineTo(W - 104, y);
+  ctx.stroke();
 
-  ctx.fillStyle = '#475569';
-  ctx.font = `600 21px ${fontSans}`;
-  ctx.fillText(
-    `${tx(language, 'Education Year', 'শিক্ষাবর্ষ')}: ${fmtDigits(record.session, language)}`,
-    W / 2,
-    y + 34
-  );
-
-  // Student Information Box (Left) + Compact Tabular Grading Scale Table (Right)
-  y += 56;
+  // Student Information Box (Left + Top-Right Passport Photo) + Compact Grading Scale Table (Right)
+  y += 28;
   const boxX = 104;
   const fullW = W - 208;
   const gapW = 26;
-  const gradeBoxW = 426;
+  const gradeBoxW = 410;
   const infoBoxW = fullW - gradeBoxW - gapW;
-  const boxH = 290;
+  const boxH = 310;
 
   // Left: Student Information Card
-  drawRoundedRect(ctx, boxX, y, infoBoxW, boxH, 16);
+  drawRoundedRect(ctx, boxX, y, infoBoxW, boxH, 12);
   ctx.fillStyle = '#F8FAFC';
   ctx.fill();
-  ctx.strokeStyle = '#CBD5E1';
+  ctx.strokeStyle = '#94A3B8';
   ctx.lineWidth = 2;
   ctx.stroke();
 
   const displayName =
     language === 'bn' && record.studentNameBn
       ? `${record.studentNameBn} (${record.studentName})`
-      : record.studentNameBn
-        ? `${record.studentName} (${record.studentNameBn})`
-        : record.studentName;
+      : record.studentName;
   const displayFather =
     language === 'bn'
       ? record.fatherNameBn || record.fatherName || '—'
@@ -566,34 +571,37 @@ export async function renderMarksheetToPngDataUrl(
     language === 'bn'
       ? record.motherNameBn || record.motherName || '—'
       : record.motherName || record.motherNameBn || '—';
+  const localizedExam = localizeExamName(record.examName, language);
+  const meritStr = record.meritRank
+    ? `${formatOrdinalRank(record.meritRank, language)}${
+        record.classTotalStudents
+          ? ` (${tx(language, 'of', 'মোট')} ${fmtDigits(record.classTotalStudents, language)})`
+          : ''
+      }`
+    : '—';
 
-  const infoRows: Array<[string, string, boolean?]> = [
-    [tx(language, 'Student Name', 'শিক্ষার্থীর নাম'), displayName],
-    [tx(language, "Father's Name", 'পিতার নাম'), displayFather],
-    [tx(language, "Mother's Name", 'মাতার নাম'), displayMother],
-    [
-      tx(language, 'Class & Roll', 'শ্রেণি ও রোল'),
-      `${localizeClassName(record.className, language)} (${record.section || 'A'})  •  ${tx(language, 'Roll', 'রোল')}: ${fmtDigits(record.rollNumber, language)}`,
-    ],
-    [
-      tx(language, 'Merit Position', 'মেধাক্রম'),
-      `${
-        record.meritRank
-          ? `${formatOrdinalRank(record.meritRank, language)}${
-              record.classTotalStudents
-                ? ` (${tx(language, 'of', 'মোট')} ${fmtDigits(record.classTotalStudents, language)})`
-                : ''
-            }`
-          : '—'
-      }  •  ${fmtDigits(record.session, language)}`,
-    ],
-    [
-      tx(language, 'Result Status', 'ফলাফলের অবস্থা'),
-      record.letterGrade === 'F'
-        ? tx(language, 'FAILED', 'অকৃতকার্য')
-        : tx(language, 'PASSED', 'উত্তীর্ণ'),
-      true,
-    ],
+  const infoRows: Array<{ label: string; value: string; bold?: boolean; accent?: boolean }> = [
+    { label: tx(language, 'Student Name', 'শিক্ষার্থীর নাম'), value: displayName, bold: true },
+    { label: tx(language, "Father's Name", 'পিতার নাম'), value: displayFather },
+    { label: tx(language, "Mother's Name", 'মাতার নাম'), value: displayMother },
+    {
+      label: tx(language, 'Class', 'শ্রেণি'),
+      value: `${localizeClassName(record.className, language)} (${record.section || 'A'})`,
+      bold: true,
+    },
+    {
+      label: tx(language, 'Roll No.', 'রোল নং'),
+      value: fmtDigits(record.rollNumber, language),
+      bold: true,
+    },
+    { label: tx(language, 'Session', 'শিক্ষাবর্ষ'), value: fmtDigits(record.session, language) },
+    { label: tx(language, 'Examination', 'পরীক্ষা'), value: localizedExam, bold: true, accent: true },
+    {
+      label: tx(language, 'Merit Position', 'মেধাক্রম'),
+      value: meritStr,
+      bold: true,
+      accent: true,
+    },
   ];
 
   // Passport-style Student Profile Photo Frame (Top-Right of Student Info Area)
@@ -603,7 +611,7 @@ export async function renderMarksheetToPngDataUrl(
   const photoY = y + 20;
 
   ctx.save();
-  drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 10);
+  drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 8);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   ctx.strokeStyle = '#1B365D';
@@ -617,7 +625,7 @@ export async function renderMarksheetToPngDataUrl(
   const pih = photoH - pPad * 2;
 
   ctx.save();
-  drawRoundedRect(ctx, pix, piy, piw, pih, 6);
+  drawRoundedRect(ctx, pix, piy, piw, pih, 5);
   ctx.clip();
   if (studentPhotoImg && studentPhotoImg.width > 0 && studentPhotoImg.height > 0) {
     const scale = Math.max(piw / studentPhotoImg.width, pih / studentPhotoImg.height);
@@ -644,52 +652,54 @@ export async function renderMarksheetToPngDataUrl(
   ctx.restore();
   ctx.restore();
 
-  ctx.textAlign = 'left';
-  const infoLabelX = boxX + 24;
-  const infoValX = boxX + 216;
+  // Strictly vertically aligned colon column across all 8 Student Info fields
+  const infoLabelX = boxX + 22;
+  const colonX = boxX + 206;
+  const infoValX = boxX + 224;
   for (let i = 0; i < infoRows.length; i++) {
-    const rowY = y + 40 + i * 44;
-    ctx.fillStyle = '#64748B';
-    ctx.font = `600 19px ${fontSans}`;
-    ctx.fillText(`${infoRows[i][0]}:`, infoLabelX, rowY);
+    const row = infoRows[i];
+    const rowY = y + 38 + i * 36;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#475569';
+    ctx.font = `600 18px ${fontSans}`;
+    ctx.fillText(row.label, infoLabelX, rowY);
 
-    if (infoRows[i][2]) {
-      ctx.fillStyle = record.letterGrade === 'F' ? '#DC2626' : '#059669';
-    } else {
-      ctx.fillStyle = '#0F172A';
-    }
-    ctx.font = `bold 20px ${fontSans}`;
-    // Reserve space for the top-right passport photo on rows alongside the photo box
-    const maxValW = i < 5 ? infoBoxW - 236 - photoW - 28 : infoBoxW - 242;
-    ctx.fillText(truncateText(ctx, infoRows[i][1], Math.max(160, maxValW)), infoValX, rowY);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#475569';
+    ctx.font = `700 18px ${fontSans}`;
+    ctx.fillText(':', colonX, rowY);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = row.accent ? '#1B365D' : '#0F172A';
+    ctx.font = `${row.bold ? 'bold' : '600'} ${i === 0 ? 19 : 18}px ${fontSans}`;
+    const maxValW = i < 6 ? infoBoxW - 244 - photoW - 26 : infoBoxW - 248;
+    ctx.fillText(truncateText(ctx, row.value, Math.max(160, maxValW)), infoValX, rowY);
   }
 
-  // Right: Compact Official Grading Scale Table (Grade | Marks % | GPA)
+  // Right: Compact Official Grading Scale Table (Marks % | Grade | GP)
   const gradeX = boxX + infoBoxW + gapW;
-  drawRoundedRect(ctx, gradeX, y, gradeBoxW, boxH, 14);
+  drawRoundedRect(ctx, gradeX, y, gradeBoxW, boxH, 10);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   ctx.strokeStyle = '#1B365D';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Grading Table Header Bar
   ctx.fillStyle = '#1B365D';
-  ctx.fillRect(gradeX, y, gradeBoxW, 36);
+  ctx.fillRect(gradeX, y, gradeBoxW, 38);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `bold 17px ${fontSans}`;
   ctx.fillText(
     tx(language, 'GRADING SCALE', 'গ্রেডিং স্কেল'),
     gradeX + gradeBoxW / 2,
-    y + 24
+    y + 25
   );
 
-  // Column Sub-Header (Grade | Marks % | GPA)
-  const gsSubY = y + 36;
+  const gsSubY = y + 38;
   const gsSubH = 30;
-  const gCol1 = 110;
-  const gCol2 = 196;
+  const gCol1 = 178;
+  const gCol2 = 114;
   const gCol3 = gradeBoxW - gCol1 - gCol2;
   ctx.fillStyle = '#EFF6FF';
   ctx.fillRect(gradeX, gsSubY, gradeBoxW, gsSubH);
@@ -699,21 +709,21 @@ export async function renderMarksheetToPngDataUrl(
 
   ctx.fillStyle = '#1B365D';
   ctx.font = `bold 15px ${fontSans}`;
-  ctx.fillText(tx(language, 'Grade', 'গ্রেড'), gradeX + gCol1 / 2, gsSubY + 20);
-  ctx.fillText(tx(language, 'Marks %', 'নম্বর %'), gradeX + gCol1 + gCol2 / 2, gsSubY + 20);
-  ctx.fillText(tx(language, 'GPA', 'জিপিএ'), gradeX + gCol1 + gCol2 + gCol3 / 2, gsSubY + 20);
+  ctx.fillText(tx(language, 'Marks %', 'নম্বর %'), gradeX + gCol1 / 2, gsSubY + 20);
+  ctx.fillText(tx(language, 'Grade', 'গ্রেড'), gradeX + gCol1 + gCol2 / 2, gsSubY + 20);
+  ctx.fillText(tx(language, 'GP', 'জিপি'), gradeX + gCol1 + gCol2 + gCol3 / 2, gsSubY + 20);
 
   const gradeScaleRows: Array<[string, string, string]> = [
-    ['A+', `${fmtDigits('80', language)}–${fmtDigits('100', language)}%`, fmtDigits('5.00', language)],
-    ['A', `${fmtDigits('70', language)}–${fmtDigits('79', language)}%`, fmtDigits('4.00', language)],
-    ['A-', `${fmtDigits('60', language)}–${fmtDigits('69', language)}%`, fmtDigits('3.50', language)],
-    ['B', `${fmtDigits('50', language)}–${fmtDigits('59', language)}%`, fmtDigits('3.00', language)],
-    ['C', `${fmtDigits('40', language)}–${fmtDigits('49', language)}%`, fmtDigits('2.00', language)],
-    ['D', `${fmtDigits('33', language)}–${fmtDigits('39', language)}%`, fmtDigits('1.00', language)],
-    ['F', `${fmtDigits('0', language)}–${fmtDigits('32', language)}%`, fmtDigits('0.00', language)],
+    [`${fmtDigits('80', language)}–${fmtDigits('100', language)}`, 'A+', fmtDigits('5.00', language)],
+    [`${fmtDigits('70', language)}–${fmtDigits('79', language)}`, 'A', fmtDigits('4.00', language)],
+    [`${fmtDigits('60', language)}–${fmtDigits('69', language)}`, 'A-', fmtDigits('3.50', language)],
+    [`${fmtDigits('50', language)}–${fmtDigits('59', language)}`, 'B', fmtDigits('3.00', language)],
+    [`${fmtDigits('40', language)}–${fmtDigits('49', language)}`, 'C', fmtDigits('2.00', language)],
+    [`${fmtDigits('33', language)}–${fmtDigits('39', language)}`, 'D', fmtDigits('1.00', language)],
+    [`${fmtDigits('0', language)}–${fmtDigits('32', language)}`, 'F', fmtDigits('0.00', language)],
   ];
 
-  const gsRowH = (boxH - 66) / gradeScaleRows.length;
+  const gsRowH = (boxH - 68) / gradeScaleRows.length;
   for (let i = 0; i < gradeScaleRows.length; i++) {
     const rY = gsSubY + gsSubH + i * gsRowH;
     ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
@@ -722,7 +732,6 @@ export async function renderMarksheetToPngDataUrl(
     ctx.lineWidth = 1;
     ctx.strokeRect(gradeX, rY, gradeBoxW, gsRowH);
 
-    // Vertical dividers
     ctx.beginPath();
     ctx.moveTo(gradeX + gCol1, rY);
     ctx.lineTo(gradeX + gCol1, rY + gsRowH);
@@ -730,146 +739,249 @@ export async function renderMarksheetToPngDataUrl(
     ctx.lineTo(gradeX + gCol1 + gCol2, rY + gsRowH);
     ctx.stroke();
 
-    const [gLabel, gRange, gPoint] = gradeScaleRows[i];
+    const [gRange, gLabel, gPoint] = gradeScaleRows[i];
     ctx.textAlign = 'center';
-    ctx.fillStyle = gLabel === 'F' ? '#DC2626' : '#0F172A';
-    ctx.font = `bold 15px ${fontSans}`;
-    ctx.fillText(gLabel, gradeX + gCol1 / 2, rY + gsRowH / 2 + 5);
-
     ctx.fillStyle = '#334155';
     ctx.font = `500 15px ${fontSans}`;
-    ctx.fillText(gRange, gradeX + gCol1 + gCol2 / 2, rY + gsRowH / 2 + 5);
+    ctx.fillText(gRange, gradeX + gCol1 / 2, rY + gsRowH / 2 + 5);
+
+    ctx.fillStyle = gLabel === 'F' ? '#DC2626' : '#0F172A';
+    ctx.font = `bold 15px ${fontSans}`;
+    ctx.fillText(gLabel, gradeX + gCol1 + gCol2 / 2, rY + gsRowH / 2 + 5);
 
     ctx.fillStyle = '#1B365D';
     ctx.font = `bold 15px ${fontSans}`;
     ctx.fillText(gPoint, gradeX + gCol1 + gCol2 + gCol3 / 2, rY + gsRowH / 2 + 5);
   }
 
-  // Re-stroke outer border of Grading Scale box cleanly
   ctx.strokeStyle = '#1B365D';
   ctx.lineWidth = 2;
   ctx.strokeRect(gradeX, y, gradeBoxW, boxH);
 
-  // Subject Marks Table
+  // 3. Formal 6-Column Subject Marks Table (NO Written/Oral/Practical Split)
   y += boxH + 34;
   const tableX = 104;
   const tableW = W - 208;
   const colDefs = [
-    { label: tx(language, 'Code', 'কোড'), width: 100, align: 'center' as const },
-    { label: tx(language, 'Subject Name', 'বিষয়ের নাম'), width: 452, align: 'left' as const },
-    { label: tx(language, 'Full', 'পূর্ণমান'), width: 115, align: 'center' as const },
-    { label: tx(language, 'Pass', 'পাশ'), width: 110, align: 'center' as const },
-    { label: tx(language, 'Written', 'লিখিত'), width: 120, align: 'center' as const },
-    { label: tx(language, 'Oral/Prac', 'মৌখিক/ব্যা.'), width: 135, align: 'center' as const },
-    { label: tx(language, 'Obtained', 'প্রাপ্ত নম্বর'), width: 140, align: 'center' as const },
-    { label: tx(language, 'Grade', 'গ্রেড'), width: 110, align: 'center' as const },
-    { label: tx(language, 'GPA', 'জিপিএ'), width: 110, align: 'center' as const },
+    { label: tx(language, 'SL', 'ক্রম'), width: 92, align: 'center' as const },
+    { label: tx(language, 'Subject Name', 'বিষয়ের নাম'), width: 572, align: 'left' as const },
+    { label: tx(language, 'Full Marks', 'পূর্ণমান'), width: 174, align: 'center' as const },
+    { label: tx(language, 'Obtained Marks', 'প্রাপ্ত নম্বর'), width: 204, align: 'center' as const },
+    { label: tx(language, 'Letter Grade', 'লেটার গ্রেড'), width: 175, align: 'center' as const },
+    { label: tx(language, 'Grade Point', 'গ্রেড পয়েন্ট'), width: 175, align: 'center' as const },
   ];
 
   // Table header
-  const headerH = 58;
+  const headerH = 60;
   ctx.fillStyle = '#1B365D';
   ctx.fillRect(tableX, y, tableW, headerH);
+  ctx.strokeStyle = '#1B365D';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(tableX, y, tableW, headerH);
+
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `bold 20px ${fontSans}`;
+  ctx.font = `bold 21px ${fontSans}`;
   let curX = tableX;
   for (const col of colDefs) {
     ctx.textAlign = col.align;
-    const txPos =
-      col.align === 'left'
-        ? curX + 16
-        : curX + col.width / 2;
-    ctx.fillText(col.label, txPos, y + 37);
+    const txPos = col.align === 'left' ? curX + 20 : curX + col.width / 2;
+    ctx.fillText(col.label, txPos, y + 38);
+    if (curX > tableX) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(curX, y);
+      ctx.lineTo(curX, y + headerH);
+      ctx.stroke();
+    }
     curX += col.width;
   }
 
-  // Table rows
+  // Table rows (All Active Class Subjects matching Tabulation-1 & Tabulation-2)
   y += headerH;
-  const subjects = record.subjects || [];
-  const rowH = Math.min(62, Math.max(46, Math.floor(640 / Math.max(subjects.length, 6))));
-  for (let i = 0; i < subjects.length; i++) {
-    const sub = subjects[i];
+  const localMarkSystem = (() => {
+    try {
+      return getLocalSchoolSettingsSync()?.markSystem;
+    } catch {
+      return undefined;
+    }
+  })();
+  const { rows: resolvedSubjects, totalFullMarks } = resolveActiveMarksheetSubjects({
+    className: record.className,
+    subjects: record.subjects || [],
+    markSystem: localMarkSystem,
+  });
+  const effectiveTotalMarks =
+    totalFullMarks > 0 ? totalFullMarks : Math.max(0, Number(record.totalMarks || 0));
+
+  const rowH = Math.min(58, Math.max(42, Math.floor(660 / Math.max(resolvedSubjects.length, 6))));
+  for (let i = 0; i < resolvedSubjects.length; i++) {
+    const sub = resolvedSubjects[i];
     ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
     ctx.fillRect(tableX, y, tableW, rowH);
-    ctx.strokeStyle = '#E2E8F0';
+    ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(tableX, y, tableW, rowH);
 
-    const oralPrac = (sub.oralMarks || 0) + (sub.practicalMarks || 0);
-    const hasSplit =
-      sub.writtenMarks !== undefined ||
-      sub.oralMarks !== undefined ||
-      sub.practicalMarks !== undefined;
-    const passMark = sub.passMarks ?? Math.ceil((sub.fullMarks || 100) * 0.33);
     const cells = [
-      fmtDigits(sub.subjectCode || '—', language),
+      fmtDigits(i + 1, language),
       localizeSubjectName(sub.subject, language),
       fmtDigits(sub.fullMarks, language),
-      fmtDigits(passMark, language),
-      hasSplit ? fmtDigits(sub.writtenMarks ?? 0, language) : '—',
-      hasSplit ? fmtDigits(oralPrac, language) : '—',
-      fmtDigits(sub.obtainedMarks, language),
-      sub.grade || 'F',
-      fmtDigits(Number(sub.gpa || 0).toFixed(2), language),
+      sub.isAttempted && sub.obtainedMarks !== null ? fmtDigits(sub.obtainedMarks, language) : '—',
+      sub.isAttempted ? sub.grade || 'F' : '—',
+      sub.isAttempted && sub.gpa !== null ? fmtDigits(Number(sub.gpa).toFixed(2), language) : '—',
     ];
 
     let cellX = tableX;
     for (let c = 0; c < colDefs.length; c++) {
       const col = colDefs[c];
+      if (c > 0) {
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cellX, y);
+        ctx.lineTo(cellX, y + rowH);
+        ctx.stroke();
+      }
+
       ctx.textAlign = col.align;
-      const isGrade = c === 7;
-      const isObtained = c === 6;
-      if (isGrade && sub.grade === 'F') {
-        ctx.fillStyle = '#DC2626';
-      } else if (isGrade || isObtained) {
+      const isGrade = c === 4;
+      const isObtained = c === 3;
+      const isGp = c === 5;
+      if (!sub.isAttempted && (isObtained || isGrade || isGp)) {
+        ctx.fillStyle = '#94A3B8';
+      } else if (isGrade) {
+        ctx.fillStyle = sub.grade === 'F' ? '#DC2626' : '#047857';
+      } else if (isGp) {
+        ctx.fillStyle = '#1B365D';
+      } else if (c === 1 || isObtained) {
         ctx.fillStyle = '#0F172A';
       } else {
-        ctx.fillStyle = '#1E293B';
+        ctx.fillStyle = '#334155';
       }
-      ctx.font = `${c === 1 || isObtained || isGrade ? 'bold' : '500'} 20px ${fontSans}`;
-      const textX = col.align === 'left' ? cellX + 16 : cellX + col.width / 2;
-      ctx.fillText(truncateText(ctx, cells[c], col.width - 20), textX, y + rowH / 2 + 7);
+      ctx.font = `${c === 1 || isObtained || isGrade || isGp ? 'bold' : '500'} 20px ${fontSans}`;
+      const textX = col.align === 'left' ? cellX + 20 : cellX + col.width / 2;
+      ctx.fillText(truncateText(ctx, cells[c], col.width - 24), textX, y + rowH / 2 + 7);
       cellX += col.width;
     }
     y += rowH;
   }
 
-  // Total & GPA Summary Row
-  const sumH = 66;
+  // Grand Total Row
+  const sumH = 60;
   ctx.fillStyle = '#EFF6FF';
   ctx.fillRect(tableX, y, tableW, sumH);
   ctx.strokeStyle = '#1B365D';
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.strokeRect(tableX, y, tableW, sumH);
 
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#1B365D';
-  ctx.font = `bold 23px ${fontSans}`;
-  ctx.fillText(
-    tx(language, 'GRAND TOTAL & OVERALL RESULT', 'সর্বমোট নম্বর ও চূড়ান্ত ফলাফল'),
-    tableX + 20,
-    y + 42
-  );
+  const labelSpanW = colDefs[0].width + colDefs[1].width;
+  const totalCols = [
+    { x: tableX, w: labelSpanW, text: tx(language, 'Grand Total', 'সর্বমোট'), align: 'left' as const, color: '#1B365D' },
+    { x: tableX + labelSpanW, w: colDefs[2].width, text: fmtDigits(effectiveTotalMarks, language), align: 'center' as const, color: '#0F172A' },
+    { x: tableX + labelSpanW + colDefs[2].width, w: colDefs[3].width, text: fmtDigits(record.obtainedTotal, language), align: 'center' as const, color: '#1B365D' },
+    {
+      x: tableX + labelSpanW + colDefs[2].width + colDefs[3].width,
+      w: colDefs[4].width,
+      text: record.letterGrade,
+      align: 'center' as const,
+      color: record.letterGrade === 'F' ? '#DC2626' : '#047857',
+    },
+    {
+      x: tableX + labelSpanW + colDefs[2].width + colDefs[3].width + colDefs[4].width,
+      w: colDefs[5].width,
+      text: fmtDigits(Number(record.gpa || 0).toFixed(2), language),
+      align: 'center' as const,
+      color: '#1B365D',
+    },
+  ];
+  ctx.font = `bold 22px ${fontSans}`;
+  for (let i = 0; i < totalCols.length; i++) {
+    const tc = totalCols[i];
+    if (i > 0) {
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(tc.x, y);
+      ctx.lineTo(tc.x, y + sumH);
+      ctx.stroke();
+    }
+    ctx.textAlign = tc.align;
+    ctx.fillStyle = tc.color;
+    const txPos = tc.align === 'left' ? tc.x + 20 : tc.x + tc.w / 2;
+    ctx.fillText(tc.text, txPos, y + sumH / 2 + 8);
+  }
+  y += sumH;
 
-  const pct =
-    record.totalMarks > 0
-      ? ((record.obtainedTotal / record.totalMarks) * 100).toFixed(1)
-      : '0.0';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `bold 24px ${fontSans}`;
-  ctx.fillText(
-    `${fmtDigits(record.obtainedTotal, language)} / ${fmtDigits(record.totalMarks, language)} (${fmtDigits(pct, language)}%)   •   ${tx(language, 'GPA', 'জিপিএ')}: ${fmtDigits(Number(record.gpa || 0).toFixed(2), language)}   •   ${tx(language, 'Grade', 'গ্রেড')}: ${record.letterGrade}`,
-    tableX + tableW - 22,
-    y + 42
-  );
+  // 4. Clean 5-Column Result Summary Strip Below Table
+  y += 26;
+  const stripH = 92;
+  drawRoundedRect(ctx, tableX, y, tableW, stripH, 10);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fill();
+  ctx.strokeStyle = '#1B365D';
+  ctx.lineWidth = 2;
+  ctx.stroke();
 
-  // Footer: [Class Teacher Signature (Left)] --- [Centered QR Code (Middle)] --- [Headteacher Signature (Right)]
+  const isPassed = record.letterGrade !== 'F';
+  const summaryItems: Array<{ label: string; value: string; color: string }> = [
+    {
+      label: tx(language, 'TOTAL MARKS', 'মোট নম্বর'),
+      value: `${fmtDigits(record.obtainedTotal, language)} / ${fmtDigits(effectiveTotalMarks, language)}`,
+      color: '#0F172A',
+    },
+    {
+      label: tx(language, 'GPA', 'জিপিএ'),
+      value: fmtDigits(Number(record.gpa || 0).toFixed(2), language),
+      color: '#1B365D',
+    },
+    {
+      label: tx(language, 'FINAL GRADE', 'চূড়ান্ত গ্রেড'),
+      value: record.letterGrade,
+      color: isPassed ? '#047857' : '#DC2626',
+    },
+    {
+      label: tx(language, 'RESULT STATUS', 'ফলাফলের অবস্থা'),
+      value: isPassed ? tx(language, 'PASSED', 'উত্তীর্ণ') : tx(language, 'FAILED', 'অকৃতকার্য'),
+      color: isPassed ? '#047857' : '#DC2626',
+    },
+    {
+      label: tx(language, 'MERIT POSITION', 'মেধাক্রম'),
+      value: meritStr,
+      color: '#1B365D',
+    },
+  ];
+  const itemW = tableW / summaryItems.length;
+  for (let i = 0; i < summaryItems.length; i++) {
+    const sx = tableX + i * itemW;
+    if (i > 0) {
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, y);
+      ctx.lineTo(sx, y + stripH);
+      ctx.stroke();
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#475569';
+    ctx.font = `bold 15px ${fontSans}`;
+    ctx.fillText(summaryItems[i].label, sx + itemW / 2, y + 32);
+
+    ctx.fillStyle = summaryItems[i].color;
+    ctx.font = `bold 24px ${fontSans}`;
+    ctx.fillText(
+      truncateText(ctx, summaryItems[i].value, itemW - 18),
+      sx + itemW / 2,
+      y + 68
+    );
+  }
+
+  // 5. Footer: [Class Teacher Signature (Left)] --- [Centered QR Code (Middle)] --- [Headteacher Signature (Right)]
   const footerTop = H - 430;
-  const sigBaseY = footerTop + 215;
+  const sigBaseY = footerTop + 205;
 
-  // 1. Left: Class Teacher Signature
-  const ctCenterX = 285;
+  // Left: Class Teacher Signature
+  const ctCenterX = 295;
   if (classTeacherSigImg) {
     const maxW = 210;
     const maxH = 82;
@@ -878,11 +990,11 @@ export async function renderMarksheetToPngDataUrl(
     const drawH = classTeacherSigImg.height * scale;
     ctx.drawImage(classTeacherSigImg, ctCenterX - drawW / 2, sigBaseY - drawH - 12, drawW, drawH);
   }
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = '#0F172A';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(ctCenterX - 155, sigBaseY);
-  ctx.lineTo(ctCenterX + 155, sigBaseY);
+  ctx.moveTo(ctCenterX - 165, sigBaseY);
+  ctx.lineTo(ctCenterX + 165, sigBaseY);
   ctx.stroke();
   ctx.textAlign = 'center';
   const ctDisplayName =
@@ -892,8 +1004,8 @@ export async function renderMarksheetToPngDataUrl(
   if (ctDisplayName) {
     ctx.fillStyle = '#0F172A';
     ctx.font = `bold 20px ${fontSans}`;
-    ctx.fillText(truncateText(ctx, ctDisplayName, 300), ctCenterX, sigBaseY + 34);
-    ctx.fillStyle = '#1B365D';
+    ctx.fillText(truncateText(ctx, ctDisplayName, 320), ctCenterX, sigBaseY + 34);
+    ctx.fillStyle = '#475569';
     ctx.font = `600 17px ${fontSans}`;
     ctx.fillText(tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক'), ctCenterX, sigBaseY + 62);
   } else {
@@ -905,20 +1017,19 @@ export async function renderMarksheetToPngDataUrl(
     ctx.fillText(tx(language, 'Signature & Date', 'স্বাক্ষর ও তারিখ'), ctCenterX, sigBaseY + 60);
   }
 
-  // 2. Center: Verification QR Code Box (Exact Middle Between Signatures)
-  const qrBoxW = 360;
-  const qrBoxH = 315;
+  // Center: Verification QR Code Box
+  const qrBoxW = 350;
+  const qrBoxH = 308;
   const qrBoxX = W / 2 - qrBoxW / 2;
-  const qrBoxY = footerTop - 8;
-  drawRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxW, qrBoxH, 18);
+  const qrBoxY = footerTop - 6;
+  drawRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxW, qrBoxH, 16);
   ctx.fillStyle = '#F8FAFC';
   ctx.fill();
   ctx.strokeStyle = '#1B365D';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Verified Badge centered at top of QR box
-  const badgeW = 246;
+  const badgeW = 240;
   drawRoundedRect(ctx, W / 2 - badgeW / 2, qrBoxY + 14, badgeW, 32, 8);
   ctx.fillStyle = '#DCFCE7';
   ctx.fill();
@@ -936,7 +1047,7 @@ export async function renderMarksheetToPngDataUrl(
   );
 
   if (qrImg) {
-    const qSize = 166;
+    const qSize = 160;
     const qX = W / 2 - qSize / 2;
     const qY = qrBoxY + 56;
     ctx.fillStyle = '#FFFFFF';
@@ -952,12 +1063,12 @@ export async function renderMarksheetToPngDataUrl(
   ctx.fillText(
     tx(language, 'Scan QR to Verify', 'যাচাই করতে QR স্ক্যান করুন'),
     W / 2,
-    qrBoxY + 252
+    qrBoxY + 246
   );
 
   ctx.fillStyle = '#334155';
   ctx.font = `600 14px monospace`;
-  ctx.fillText(`ID: ${record.id.slice(0, 22)}`, W / 2, qrBoxY + 276);
+  ctx.fillText(`ID: ${record.id.slice(0, 20)}`, W / 2, qrBoxY + 270);
 
   const issuedStr = formatDateDMY(record.issuedAt || new Date(), language);
   ctx.fillStyle = '#64748B';
@@ -965,11 +1076,11 @@ export async function renderMarksheetToPngDataUrl(
   ctx.fillText(
     `${tx(language, 'Issued', 'ইস্যুর তারিখ')}: ${issuedStr}`,
     W / 2,
-    qrBoxY + 298
+    qrBoxY + 292
   );
 
-  // 3. Right: Headteacher Signature
-  const htCenterX = 1315;
+  // Right: Headteacher Signature (Md. Sohel Rana — Headteacher, Council Collegiate School and College)
+  const htCenterX = 1285;
   if (sigImg) {
     const maxW = 220;
     const maxH = 85;
@@ -978,23 +1089,27 @@ export async function renderMarksheetToPngDataUrl(
     const drawH = sigImg.height * scale;
     ctx.drawImage(sigImg, htCenterX - drawW / 2, sigBaseY - drawH - 12, drawW, drawH);
   }
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = '#0F172A';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(htCenterX - 155, sigBaseY);
-  ctx.lineTo(htCenterX + 155, sigBaseY);
+  ctx.moveTo(htCenterX - 190, sigBaseY);
+  ctx.lineTo(htCenterX + 190, sigBaseY);
   ctx.stroke();
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0F172A';
   ctx.font = `bold 20px ${fontSans}`;
   const htName =
     language === 'bn'
-      ? record.headteacherNameBn || record.headteacherName || 'প্রধান শিক্ষক'
-      : record.headteacherName || 'Headteacher';
-  ctx.fillText(truncateText(ctx, htName, 300), htCenterX, sigBaseY + 34);
+      ? record.headteacherNameBn || record.headteacherName || 'মোঃ সোহেল রানা'
+      : record.headteacherName || 'Md. Sohel Rana';
+  ctx.fillText(truncateText(ctx, htName, 360), htCenterX, sigBaseY + 34);
   ctx.fillStyle = '#1B365D';
-  ctx.font = `600 17px ${fontSans}`;
-  ctx.fillText(tx(language, 'Headteacher', 'প্রধান শিক্ষক'), htCenterX, sigBaseY + 62);
+  ctx.font = `600 16px ${fontSans}`;
+  ctx.fillText(
+    tx(language, 'Headteacher, Council Collegiate School and College', 'প্রধান শিক্ষক, কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
+    htCenterX,
+    sigBaseY + 62
+  );
 
   // Bottom bar note
   ctx.textAlign = 'center';

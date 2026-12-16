@@ -29,7 +29,8 @@ import {
 import { PrintableMarksheetSheet } from './PrintableMarksheetSheet';
 import {
   PrintableTabulationSheet,
-  TABULATION_ROWS_PER_PAGE,
+  compareTabulationRollAsc,
+  packTabulationRowsIntoPages,
   sortTabulationRowsDescending,
   type TabulationRowData,
 } from './PrintableTabulationSheet';
@@ -1002,7 +1003,20 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       : [];
 
   const tabulationPageCount = docState?.tabulationData
-    ? Math.max(1, Math.ceil(docState.tabulationData.rows.length / TABULATION_ROWS_PER_PAGE))
+    ? (() => {
+        const meritSorted = sortTabulationRowsDescending(docState.tabulationData.rows);
+        const orderedRows =
+          docState.tabulationData.sortMode === 'roll'
+            ? [...meritSorted].sort(compareTabulationRollAsc)
+            : meritSorted;
+        return Math.max(
+          1,
+          packTabulationRowsIntoPages(orderedRows, {
+            subjectColumns: docState.tabulationData.subjectColumns,
+            sortMode: docState.tabulationData.sortMode,
+          }).length
+        );
+      })()
     : 0;
 
   const totalRenderedPages =
@@ -1364,7 +1378,6 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             headteacherSignature={docState.tabulationData.headteacherSignature}
             sortMode={docState.tabulationData.sortMode}
             paginateForPrint
-            rowsPerPage={TABULATION_ROWS_PER_PAGE}
           />
         ) : orderedMarksheets.length > 0 ? (
           orderedMarksheets.map((rec, idx) => (
