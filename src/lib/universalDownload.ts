@@ -1134,16 +1134,18 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       overflow: visible !important;
       max-height: none !important;
     }
-    .pdf-export-root.tabulation-print-page tbody tr {
-      height: 22px !important;
-      break-inside: avoid !important;
-      page-break-inside: avoid !important;
-    }
+    .pdf-export-root.tabulation-print-page thead th,
     .pdf-export-root.tabulation-print-page tbody td {
       vertical-align: middle !important;
+      text-align: center !important;
       line-height: 1.15 !important;
-      padding-top: 2px !important;
-      padding-bottom: 5px !important;
+      padding-top: 3px !important;
+      padding-bottom: 6px !important;
+    }
+    .pdf-export-root.tabulation-print-page tbody tr {
+      height: 24px !important;
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
     }
     .pdf-export-root .marksheet-table thead th {
       display: table-cell !important;
@@ -1188,7 +1190,9 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       width: 12px !important;
     }
     .pdf-export-root th.student-name-cell,
-    .pdf-export-root td.student-name-cell {
+    .pdf-export-root td.student-name-cell,
+    .pdf-export-root.tabulation-print-page thead th.student-name-cell,
+    .pdf-export-root.tabulation-print-page tbody td.student-name-cell {
       text-align: left !important;
       padding-left: 6px !important;
       padding-right: 4px !important;
@@ -1355,8 +1359,8 @@ async function captureElementInOffscreenA4(
         cell.style.border = '1px solid #334155';
         cell.style.verticalAlign = 'middle';
         cell.style.lineHeight = '1.15';
-        cell.style.paddingTop = '2px';
-        cell.style.paddingBottom = cell.tagName === 'TD' ? '5px' : '6px';
+        cell.style.paddingTop = '3px';
+        cell.style.paddingBottom = '6px';
         if (cell.classList.contains('student-name-cell')) {
           cell.style.textAlign = 'left';
           cell.style.paddingLeft = '6px';

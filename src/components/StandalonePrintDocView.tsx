@@ -1014,6 +1014,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           packTabulationRowsIntoPages(orderedRows, {
             subjectColumns: docState.tabulationData.subjectColumns,
             sortMode: docState.tabulationData.sortMode,
+            nameColWidthPx: 155,
           }).length
         );
       })()

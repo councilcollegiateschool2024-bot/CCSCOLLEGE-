@@ -11,6 +11,7 @@ import {
   isAttemptedSubjectMark,
   isSubjectFailed,
   normalizeSubjectKey,
+  scoreToGrade,
 } from '../lib/utils';
 import type { SubjectMark, TabulationSubjectColumn } from '../types';
 
@@ -24,10 +25,10 @@ const TABULATION_PAGE_PADDING_Y_PX = 20; // 10px top + 10px bottom
 const TABULATION_HEADER_HEIGHT_PX = 114; // Institutional header + metadata/summary strip
 const TABULATION_FOOTER_HEIGHT_PX = 72; // Class Teacher + Page X of Y + Headteacher signatures
 const TABULATION_SAFETY_BUFFER_PX = 6;
-const TABULATION_BASE_ROW_HEIGHT_PX = 23; // Compact 22px–24px single-line student row
+const TABULATION_BASE_ROW_HEIGHT_PX = 24; // Compact 24px single-line student row (3px top + 6px bottom padding)
 const TABULATION_EXTRA_NAME_LINE_PX = 11; // Additional vertical height per wrapped name line
 
-function estimateWrappedNameLines(name: string, maxCharsPerLine = 22): number {
+function estimateWrappedNameLines(name: string, maxCharsPerLine = 26): number {
   const clean = String(name || '').trim().replace(/\s+/g, ' ');
   if (!clean || clean.length <= maxCharsPerLine) return 1;
   const words = clean.split(' ');
@@ -57,10 +58,10 @@ function estimateWrappedNameLines(name: string, maxCharsPerLine = 22): number {
 
 export function estimateTabulationRowHeightPx(
   row: Pick<TabulationRowData, 'studentName'>,
-  nameColWidthPx = 135
+  nameColWidthPx = 155
 ): number {
   const usableTextWidth = Math.max(80, nameColWidthPx - 10);
-  const charsPerLine = Math.max(14, Math.floor(usableTextWidth / 5.5));
+  const charsPerLine = Math.max(16, Math.floor(usableTextWidth / 5.5));
   const lines = estimateWrappedNameLines(row.studentName, charsPerLine);
   return TABULATION_BASE_ROW_HEIGHT_PX + (lines - 1) * TABULATION_EXTRA_NAME_LINE_PX;
 }
@@ -107,7 +108,7 @@ export function packTabulationRowsIntoPages<T extends Pick<TabulationRowData, 's
       TABULATION_SAFETY_BUFFER_PX
   );
 
-  const nameColWidthPx = options?.nameColWidthPx ?? 135;
+  const nameColWidthPx = options?.nameColWidthPx ?? 155;
   const pages: Array<{ pageIndex: number; rows: T[] }> = [];
   let currentPageRows: T[] = [];
   let usedHeightPx = 0;
@@ -652,7 +653,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       packTabulationRowsIntoPages(rankedRows, {
         subjectColumns: resolvedColumns,
         sortMode,
-        nameColWidthPx: 135,
+        nameColWidthPx: 155,
         maxRowsOverride: rowsPerPage && rowsPerPage > 0 ? Math.floor(rowsPerPage) : undefined,
       }),
     [rankedRows, resolvedColumns, rowsPerPage, sortMode]
@@ -701,31 +702,29 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   const endNum = totalStudents === 0 ? 0 : Math.min(totalStudents, priorRowsCount + activePageRowCount);
   const isDenseLayout = totalSubColCount >= 14;
   const isUltraDenseLayout = totalSubColCount >= 22;
-  const showMeritColumn = sortMode !== 'roll';
   const showActionCol = Boolean(onViewMarksheet && !paginateForPrint);
 
-  // Explicit pixel widths so every single column has a strictly reserved slot (zero text bleed or overlap)
-  // Printable page = 1120px, horizontal padding = 12px * 2 = 24px -> inner table width = 1096px
+  // Explicit proportional pixel widths across the 1120px A4 Landscape sheet (1096px inner table width)
+  // Roll (36px) + Student Name (155px) + balanced Subject columns + Total (68px) + GPA (48px) + Grade (48px) + Merit (48px)
   const PRINT_PAGE_WIDTH_PX = TABULATION_A4_LANDSCAPE_WIDTH_PX;
   const PRINT_INNER_WIDTH_PX = 1096;
 
   const colWidths = useMemo(() => {
-    const meritW = showMeritColumn ? 38 : 0;
-    const rollW = 32;
-    const nameW = 135;
-    const totalW = 54;
-    const gpaW = 38;
-    const gradeW = 36;
+    const rollW = 36;
+    const nameW = 155;
+    const totalW = 68;
+    const gpaW = 48;
+    const gradeW = 48;
+    const meritW = 48;
     const viewW = showActionCol ? 50 : 0;
 
-    const fixedSum = meritW + rollW + nameW + totalW + gpaW + gradeW + viewW;
+    const fixedSum = rollW + nameW + totalW + gpaW + gradeW + meritW + viewW;
 
-    // Assign proportional weights per subject so single-column subjects (e.g. Mathematics)
-    // NEVER get squeezed into a tiny sub-column width while 3-part subjects take 3x space.
+    // Distribute middle space evenly across active subjects, scaling slightly for multi-component subjects
     const subjectWeights = resolvedColumns.map((col) => {
       if (!col.hasBreakdown || col.subColumns.length <= 1) return 1.0;
       if (col.subColumns.length === 2) return 1.25;
-      if (col.subColumns.length === 3) return 1.48;
+      if (col.subColumns.length === 3) return 1.5;
       return 1.85;
     });
     const totalWeight = Math.max(
@@ -748,7 +747,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
         }
       });
 
-      // Distribute any rounding remainder pixels evenly across columns so total width === PRINT_INNER_WIDTH_PX exactly
+      // Distribute any rounding remainder pixels evenly across subject sub-columns so total width === PRINT_INNER_WIDTH_PX
       let diff = Math.round(remaining - allocated);
       let cursor = 0;
       while (diff > 0 && subColPxList.length > 0) {
@@ -758,53 +757,46 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       }
 
       return {
-        meritW,
         rollW,
         nameW,
         subColPxList,
         totalW,
         gpaW,
         gradeW,
+        meritW,
         viewW,
         tableMinWidthPx: fixedSum + subColPxList.reduce((a, b) => a + b, 0),
       };
     }
 
-    // On-screen mobile/desktop preview: guarantee comfortable width per subject/sub-column for horizontal scrolling
+    // On-screen mobile/desktop preview: comfortable readable width per subject/sub-column
     const subColPxList: number[] = [];
     resolvedColumns.forEach((col) => {
       const subCount = Math.max(1, col.subColumns.length);
-      const perSub = col.hasBreakdown ? 38 : 74;
+      const perSub = col.hasBreakdown ? 38 : 84;
       for (let s = 0; s < subCount; s += 1) {
         subColPxList.push(perSub);
       }
     });
     const subSum = subColPxList.reduce((a, b) => a + b, 0);
-    const tableMinWidthPx = Math.max(960, fixedSum + subSum);
+    const tableMinWidthPx = Math.max(980, fixedSum + subSum);
 
     return {
-      meritW,
       rollW,
       nameW,
       subColPxList,
       totalW,
       gpaW,
       gradeW,
+      meritW,
       viewW,
       tableMinWidthPx,
     };
-  }, [
-    paginateForPrint,
-    resolvedColumns,
-    showActionCol,
-    showMeritColumn,
-    totalSubColCount,
-  ]);
+  }, [paginateForPrint, resolvedColumns, showActionCol, totalSubColCount]);
 
   // Exact sticky left pixel offsets for on-screen horizontal mobile scroll (disabled completely during PDF/print)
-  const stickyMeritLeft = 0;
-  const stickyRollLeft = showMeritColumn ? colWidths.meritW : 0;
-  const stickyNameLeft = stickyRollLeft + colWidths.rollW;
+  const stickyRollLeft = 0;
+  const stickyNameLeft = colWidths.rollW;
 
   const markFontSizePx = isUltraDenseLayout ? 8.5 : isDenseLayout ? 9 : 9.5;
   const headerFontSizePx = 8.5;
@@ -822,7 +814,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     fontWeight: 700,
     fontSize: `${headerFontSizePx}px`,
     lineHeight: 1.15,
-    padding: paginateForPrint ? '2px 2px 6px 2px' : '4px 3px',
+    padding: paginateForPrint ? '3px 2px 6px 2px' : '4px 3px',
     verticalAlign: 'middle',
     textAlign: 'center',
     whiteSpace: 'normal',
@@ -843,7 +835,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     fontWeight: 700,
     fontSize: `${subHeaderFontSizePx}px`,
     lineHeight: 1.15,
-    padding: paginateForPrint ? '2px 2px 6px 2px' : '3px 2px',
+    padding: paginateForPrint ? '3px 2px 6px 2px' : '3px 2px',
     verticalAlign: 'middle',
     textAlign: 'center',
     whiteSpace: 'normal',
@@ -851,16 +843,16 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     overflowWrap: 'break-word',
     overflow: 'visible',
     maxHeight: 'none',
-    height: '20px',
-    minHeight: '20px',
+    height: '21px',
+    minHeight: '21px',
     margin: 0,
     ...extra,
   });
 
   const bodyTdStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
     border: strictBorder,
-    padding: paginateForPrint ? '2px 2px 5px 2px' : '3px 3px',
-    height: paginateForPrint ? '22px' : undefined,
+    padding: paginateForPrint ? '3px 2px 6px 2px' : '4px 3px',
+    height: paginateForPrint ? '24px' : undefined,
     fontSize: `${markFontSizePx}px`,
     lineHeight: 1.15,
     verticalAlign: 'middle',
@@ -1074,7 +1066,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                 className="text-[#0f172a]"
               >
                 <colgroup>
-                  {showMeritColumn && <col style={{ width: `${colWidths.meritW}px` }} />}
                   <col style={{ width: `${colWidths.rollW}px` }} />
                   <col style={{ width: `${colWidths.nameW}px` }} />
                   {(() => {
@@ -1095,6 +1086,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                   <col style={{ width: `${colWidths.totalW}px` }} />
                   <col style={{ width: `${colWidths.gpaW}px` }} />
                   <col style={{ width: `${colWidths.gradeW}px` }} />
+                  <col style={{ width: `${colWidths.meritW}px` }} />
                   {showActionCol && <col style={{ width: `${colWidths.viewW}px` }} />}
                 </colgroup>
 
@@ -1116,17 +1108,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       margin: 0,
                     }}
                   >
-                    {showMeritColumn && (
-                      <th
-                        style={groupThStyle(
-                          !paginateForPrint
-                            ? { position: 'sticky', left: `${stickyMeritLeft}px`, zIndex: 30 }
-                            : undefined
-                        )}
-                      >
-                        Merit
-                      </th>
-                    )}
                     <th
                       style={groupThStyle(
                         !paginateForPrint
@@ -1160,12 +1141,15 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         colSpan={col.subColumns.length}
                         style={groupThStyle()}
                       >
-                        {col.displayName}
+                        {col.hasBreakdown
+                          ? `${col.displayName} (Full: ${col.fullMarks})`
+                          : col.displayName}
                       </th>
                     ))}
                     <th style={groupThStyle()}>Total</th>
                     <th style={groupThStyle()}>GPA</th>
                     <th style={groupThStyle()}>Grade</th>
+                    <th style={groupThStyle()}>Merit</th>
                     {showActionCol && (
                       <th className="no-print" style={groupThStyle()}>
                         View
@@ -1183,19 +1167,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       margin: 0,
                     }}
                   >
-                    {showMeritColumn && (
-                      <th
-                        style={subThStyle({
-                          backgroundColor: '#f8fafc',
-                          color: '#334155',
-                          ...(!paginateForPrint
-                            ? { position: 'sticky', left: `${stickyMeritLeft}px`, zIndex: 30 }
-                            : {}),
-                        })}
-                      >
-                        Pos.
-                      </th>
-                    )}
                     <th
                       style={subThStyle({
                         backgroundColor: '#f8fafc',
@@ -1251,7 +1222,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             color: '#334155',
                           })}
                         >
-                          {col.fullMarks}
+                          Full: {col.fullMarks}
                         </th>
                       )
                     )}
@@ -1261,7 +1232,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         color: '#0f172a',
                       })}
                     >
-                      {activeClassFullMarks > 0 ? `/${activeClassFullMarks}` : 'Marks'}
+                      {activeClassFullMarks > 0 ? `Full: ${activeClassFullMarks}` : 'Marks'}
                     </th>
                     <th
                       style={subThStyle({
@@ -1278,6 +1249,14 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       })}
                     >
                       L.G.
+                    </th>
+                    <th
+                      style={subThStyle({
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                      })}
+                    >
+                      Pos.
                     </th>
                     {showActionCol && (
                       <th
@@ -1334,7 +1313,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       <tr
                         key={row.id || `${row.studentId}-${row.rollNumber}`}
                         style={{
-                          height: paginateForPrint ? '22px' : undefined,
+                          height: paginateForPrint ? '24px' : undefined,
                           pageBreakInside: 'avoid',
                           breakInside: 'avoid',
                           backgroundColor: stickyBgHex,
@@ -1342,34 +1321,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         }}
                         className={`${rowBgClass} hover:bg-[#eff6ff] break-inside-avoid`}
                       >
-                        {showMeritColumn && (
-                          <td
-                            style={bodyTdStyle({
-                              fontWeight: 700,
-                              backgroundColor: stickyBgHex,
-                              ...(!paginateForPrint
-                                ? {
-                                    position: 'sticky',
-                                    left: `${stickyMeritLeft}px`,
-                                    zIndex: 20,
-                                  }
-                                : {}),
-                            })}
-                            className="font-mono-num"
-                          >
-                            {meritLabel ? (
-                              <span
-                                data-pdf-badge="true"
-                                className={`pdf-badge inline-block px-1 py-[1px] rounded border font-extrabold text-[8.5px] leading-[1.15] ${meritBadgeClass}`}
-                              >
-                                {meritLabel}
-                              </span>
-                            ) : (
-                              ''
-                            )}
-                          </td>
-                        )}
-
                         <td
                           style={bodyTdStyle({
                             fontWeight: 700,
@@ -1443,19 +1394,48 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             const cellText = attempted
                               ? resolveTabulationCellText(sub, col, 'total')
                               : '';
+                            const subGrade =
+                              cellText !== ''
+                                ? String(sub?.grade || '').trim() ||
+                                  scoreToGrade(
+                                    Number(cellText),
+                                    Number(sub?.fullMarks || col.fullMarks || 100),
+                                    sub?.passMarks
+                                  ).grade
+                                : '';
+                            const isGradeFail = failedSub || subGrade.toUpperCase() === 'F';
+
                             return (
                               <td
                                 key={col.key}
                                 style={bodyTdStyle({
                                   backgroundColor:
-                                    cellText !== '' && failedSub ? '#fff1f2' : stickyBgHex,
+                                    cellText !== '' && isGradeFail ? '#fff1f2' : stickyBgHex,
                                   color:
-                                    cellText !== '' && failedSub ? '#E41E3F' : '#0f172a',
+                                    cellText !== '' && isGradeFail ? '#E41E3F' : '#0f172a',
                                   fontWeight: cellText !== '' ? 700 : 400,
+                                  whiteSpace: 'nowrap',
                                 })}
                                 className="font-mono-num"
                               >
-                                {cellText}
+                                {cellText !== '' ? (
+                                  <>
+                                    <span>{cellText}</span>
+                                    {subGrade ? (
+                                      <span
+                                        style={{
+                                          fontSize: '8px',
+                                          fontWeight: 700,
+                                          color: isGradeFail ? '#E41E3F' : '#334155',
+                                        }}
+                                      >
+                                        {` (${subGrade})`}
+                                      </span>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  ''
+                                )}
                               </td>
                             );
                           }
@@ -1518,7 +1498,6 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                               {displayTotalDenominator > 0 && (
                                 <span
                                   style={{
-                                    fontSize: '7.5px',
                                     fontWeight: 600,
                                     color: '#475569',
                                   }}
@@ -1537,6 +1516,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             fontWeight: 700,
                             color: '#0f172a',
                             backgroundColor: stickyBgHex,
+                            whiteSpace: 'nowrap',
                           })}
                           className="font-mono-num"
                         >
@@ -1547,6 +1527,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           style={bodyTdStyle({
                             fontWeight: 700,
                             backgroundColor: stickyBgHex,
+                            whiteSpace: 'nowrap',
                           })}
                           className="font-mono-num"
                         >
@@ -1556,7 +1537,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                               className="pdf-badge"
                               style={{
                                 display: 'inline-block',
-                                padding: paginateForPrint ? '1px 4px 5px 4px' : '1px 4px',
+                                padding: paginateForPrint ? '1px 5px 5px 5px' : '1px 5px',
                                 borderRadius: '3px',
                                 fontWeight: 700,
                                 fontSize: '9px',
@@ -1569,6 +1550,26 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             </span>
                           ) : (
                             ''
+                          )}
+                        </td>
+
+                        <td
+                          style={bodyTdStyle({
+                            fontWeight: 700,
+                            backgroundColor: stickyBgHex,
+                            whiteSpace: 'nowrap',
+                          })}
+                          className="font-mono-num"
+                        >
+                          {meritLabel ? (
+                            <span
+                              data-pdf-badge="true"
+                              className={`pdf-badge inline-block px-1.5 py-[1px] rounded border font-extrabold text-[8.5px] leading-[1.15] ${meritBadgeClass}`}
+                            >
+                              {meritLabel}
+                            </span>
+                          ) : (
+                            <span style={{ color: '#64748b', fontWeight: 600 }}>&mdash;</span>
                           )}
                         </td>
 
