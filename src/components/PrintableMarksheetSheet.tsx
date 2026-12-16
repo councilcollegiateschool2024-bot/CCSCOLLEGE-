@@ -160,9 +160,9 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
   const estdYearVal = String(record.establishedYear || '2024').trim() || '2024';
 
   const resolvedLogoSrc = !logoBroken
-    ? isSafeImageSrc(record.schoolLogoUrl) ||
+    ? resolveSchoolLogoUrl('') ||
       isSafeImageSrc(schoolLogoFallback) ||
-      resolveSchoolLogoUrl('') ||
+      isSafeImageSrc(record.schoolLogoUrl) ||
       FALLBACK_SCHOOL_LOGO_SVG_DATA_URL
     : FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
 

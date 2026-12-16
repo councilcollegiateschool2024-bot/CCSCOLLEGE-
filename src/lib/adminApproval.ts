@@ -1,10 +1,11 @@
-import type {
-  FeeReceiptRecord,
-  SchoolSettings,
-  StaffMember,
-  StudentRecord,
-  UserProfile,
-  UserRole,
+import {
+  CLASS_LIST,
+  type FeeReceiptRecord,
+  type SchoolSettings,
+  type StaffMember,
+  type StudentRecord,
+  type UserProfile,
+  type UserRole,
 } from '../types';
 import type { AppLang } from './i18n';
 import { formatStructuredAddress } from './bdLocations';
@@ -21,7 +22,8 @@ export type AdminApprovalActionType =
   | 'DELETE_STUDENT'
   | 'DELETE_TEACHER'
   | 'DELETE_SCHOOL_EXPENSE'
-  | 'EDIT_STUDENT_PROFILE';
+  | 'EDIT_STUDENT_PROFILE'
+  | 'EDIT_EXAM_MARK';
 
 export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boolean {
   return (
@@ -34,7 +36,61 @@ export function isDeleteApprovalAction(actionType: AdminApprovalActionType): boo
 }
 
 export function isHeadteacherOnlyApprovalAction(actionType: AdminApprovalActionType): boolean {
-  return actionType === 'EDIT_STUDENT_PROFILE';
+  return actionType === 'EDIT_STUDENT_PROFILE' || actionType === 'EDIT_EXAM_MARK';
+}
+
+export function getAllowedMarkEntryClasses(
+  role: UserRole,
+  currentProfile: UserProfile | null,
+  staffList: StaffMember[],
+  settings: SchoolSettings
+): string[] {
+  if (role === 'headteacher' || role === 'assistant_headteacher' || role === 'admin') {
+    return [...CLASS_LIST];
+  }
+  if (role !== 'teacher' || !currentProfile) return [];
+
+  const uid = String(currentProfile.uid || currentProfile.id || '');
+  const phone = String(currentProfile.normalizedPhone || '');
+  const lowerName = String(currentProfile.fullName || '').trim().toLowerCase();
+  const linkedStaff = staffList.find(
+    (st) =>
+      (uid && st.id === uid) ||
+      (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone)) ||
+      (lowerName && st.fullName.trim().toLowerCase() === lowerName)
+  );
+
+  const allowed = new Set<string>();
+
+  // 1. Classes where this teacher is explicitly assigned as Class Teacher in Settings
+  if (settings.classTeachers) {
+    for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+      if (!ct) continue;
+      const matchesUid = Boolean(uid && ct.userId && ct.userId === uid);
+      const matchesStaff = Boolean(linkedStaff && ct.staffId && ct.staffId === linkedStaff.id);
+      const matchesPhone = Boolean(phone && ct.phone && isSamePhoneNumber(ct.phone, phone));
+      if (matchesUid || matchesStaff || matchesPhone) {
+        const canonical = CLASS_LIST.find((c) => c.toLowerCase() === cls.trim().toLowerCase());
+        if (canonical) allowed.add(canonical);
+      }
+    }
+  }
+
+  // 2. Classes assigned on user profile or staff directory record
+  const rawClasses = [
+    ...(currentProfile.assignedClasses || []),
+    ...(currentProfile.assignedClassSubjects || []).map((a) => a.className),
+    ...(linkedStaff?.assignedClasses || []),
+    ...(linkedStaff?.assignedClassSubjects || []).map((a) => a.className),
+  ];
+  for (const cls of rawClasses) {
+    const canonical = CLASS_LIST.find(
+      (c) => c.toLowerCase() === String(cls || '').trim().toLowerCase()
+    );
+    if (canonical) allowed.add(canonical);
+  }
+
+  return CLASS_LIST.filter((c) => allowed.has(c));
 }
 
 export function canClassTeacherEditClass(
@@ -173,6 +229,39 @@ export interface AdminApprovalDeleteStudentDuePayload {
   educationYear: string;
 }
 
+export interface AdminApprovalEditExamMarkPayload {
+  kind: 'EDIT_EXAM_MARK';
+  examKey: string;
+  examName: string;
+  session: string;
+  tutorialDate?: string;
+  className: string;
+  studentId: string;
+  studentName: string;
+  studentNameBn?: string;
+  rollNumber: string;
+  subjectCode: string;
+  subject: string;
+  fullMarks: number;
+  passMarks: number;
+  writtenFull: number;
+  oralFull: number;
+  practicalFull: number;
+  previousWrittenMarks: number;
+  previousOralMarks: number;
+  previousPracticalMarks: number;
+  previousObtainedMarks: number;
+  previousGrade: string;
+  previousGpa: number;
+  proposedWrittenMarks: number;
+  proposedOralMarks: number;
+  proposedPracticalMarks: number;
+  proposedObtainedMarks: number;
+  proposedGrade: string;
+  proposedGpa: number;
+  reason: string;
+}
+
 export type AdminApprovalPayload =
   | AdminApprovalFeePayload
   | AdminApprovalEditFeeReceiptPayload
@@ -181,7 +270,8 @@ export type AdminApprovalPayload =
   | AdminApprovalDeleteStudentPayload
   | AdminApprovalDeleteTeacherPayload
   | AdminApprovalDeleteSchoolExpensePayload
-  | AdminApprovalEditStudentProfilePayload;
+  | AdminApprovalEditStudentProfilePayload
+  | AdminApprovalEditExamMarkPayload;
 
 export interface AdminApprovalRequest {
   id: string;
@@ -267,6 +357,14 @@ export const ADMIN_APPROVAL_ALERT_MESSAGES: Record<
     confirmBn: 'প্রধান শিক্ষকের অনুমোদনে পাঠান',
     confirmEn: 'Send to Headteacher for Approval',
   },
+  EDIT_EXAM_MARK: {
+    bn: 'নম্বর পরিবর্তনের এই অনুরোধটি সরাসরি কার্যকর হবে না। প্রধান শিক্ষক (Md Sohel Rana)-এর অনুমোদনের পরই নতুন নম্বর সংরক্ষিত হবে।',
+    en: 'This mark edit will not overwrite the saved mark immediately. It will be sent to Headteacher Md Sohel Rana for approval.',
+    titleBn: 'নম্বর পরিবর্তন অনুমোদন',
+    titleEn: 'Mark Edit Approval Request',
+    confirmBn: 'প্রধান শিক্ষকের অনুমোদনে পাঠান',
+    confirmEn: 'Send to Headteacher for Approval',
+  },
 };
 
 export function getAdminApprovalAlertMessage(
@@ -281,6 +379,9 @@ export function getAdminApprovalActionLabel(
   actionType: AdminApprovalActionType,
   lang: AppLang
 ): string {
+  if (actionType === 'EDIT_EXAM_MARK') {
+    return lang === 'bn' ? 'পরীক্ষার নম্বর পরিবর্তন অনুরোধ' : 'Mark Edit Approval Request';
+  }
   if (actionType === 'EDIT_STUDENT_PROFILE') {
     return lang === 'bn' ? 'শিক্ষার্থীর প্রোফাইল এডিট অনুরোধ' : 'Student Profile Edit Request';
   }

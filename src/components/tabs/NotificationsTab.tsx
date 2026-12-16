@@ -51,7 +51,9 @@ import {
   getAdminApprovalActionLabel,
   isDeleteApprovalAction,
   isHeadteacherOnlyApprovalAction,
+  type AdminApprovalEditExamMarkPayload,
   type AdminApprovalEditStudentProfilePayload,
+  type AdminApprovalRequest,
 } from '../../lib/adminApproval';
 import {
   createEmptySubjectsMap,
@@ -148,11 +150,20 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
   const [showApprovalHistory, setShowApprovalHistory] = useState(false);
+  const [reviewMarkEditReqId, setReviewMarkEditReqId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocumentFile | null>(null);
   const [lateReasonDraft, setLateReasonDraft] = useState('');
   const [submittingLateReason, setSubmittingLateReason] = useState(false);
 
   const isHeadteacherRole = effectiveRole === 'headteacher';
+
+  const activeReviewMarkEditReq: AdminApprovalRequest | null = useMemo(
+    () =>
+      reviewMarkEditReqId
+        ? adminApprovalRequests.find((r) => r.id === reviewMarkEditReqId) || null
+        : null,
+    [adminApprovalRequests, reviewMarkEditReqId]
+  );
 
   const pendingAdminApprovals = useMemo(
     () =>
@@ -533,12 +544,26 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     }
   };
 
+  const findLinkedMarkEditRequest = (n: NotificationRecord): AdminApprovalRequest | null => {
+    const refId = String(n.referenceId || n.relatedEntityId || '').trim();
+    if (!refId) return null;
+    return (
+      adminApprovalRequests.find((r) => r.type === 'EDIT_EXAM_MARK' && r.id === refId) || null
+    );
+  };
+
   const handleSelectNotification = async (n: NotificationRecord) => {
     // 1. Immediately mark as seen for this user & persist so unseen badge drops and item moves down
     if (!isNotificationSeenByUser(n, authUser?.uid)) {
       void markNotificationRead(n.id);
     }
-    // 2. For 3-day consecutive late alarms (which require inline reason reply), open the inline detail modal
+    // 2. If Headteacher taps a Mark Edit Approval Request notification, open the dedicated Mark Edit Review Modal
+    const linkedMarkEdit = findLinkedMarkEditRequest(n);
+    if (linkedMarkEdit && isHeadteacherRole) {
+      setReviewMarkEditReqId(linkedMarkEdit.id);
+      return;
+    }
+    // 3. For 3-day consecutive late alarms (which require inline reason reply), open the inline detail modal
     if (
       n.alarmType === 'consecutive_late_person' ||
       n.alarmType === 'consecutive_late_management'
@@ -546,7 +571,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       openNotificationDetailsModal(n);
       return;
     }
-    // 3. Navigate directly to the relevant screen (actionTab)
+    // 4. Navigate directly to the relevant screen (actionTab)
     navigateToActionTab(n);
   };
 
@@ -772,20 +797,31 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                 const isFee = req.type === 'FEE_COLLECTION';
                 const isEditReceipt = req.type === 'EDIT_FEE_RECEIPT';
                 const isEditStudent = req.type === 'EDIT_STUDENT_PROFILE';
-                const isNonDestructive = isFee || isEditReceipt || isEditStudent;
+                const isEditMark = req.type === 'EDIT_EXAM_MARK';
+                const isNonDestructive = isFee || isEditReceipt || isEditStudent || isEditMark;
                 const studentEditPayload =
                   isEditStudent && req.payload && req.payload.kind === 'EDIT_STUDENT_PROFILE'
                     ? (req.payload as AdminApprovalEditStudentProfilePayload)
+                    : null;
+                const markEditPayload =
+                  isEditMark && req.payload && req.payload.kind === 'EDIT_EXAM_MARK'
+                    ? (req.payload as AdminApprovalEditExamMarkPayload)
                     : null;
                 return (
                   <div key={req.id} className="p-4 flex flex-col gap-3">
                     <div className="flex items-start gap-3">
                       <div
                         className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                          isNonDestructive ? 'bg-[#E7F3FF] text-[#1877F2]' : 'bg-red-50 text-[#E41E3F]'
+                          isEditMark
+                            ? 'bg-amber-100 text-amber-800'
+                            : isNonDestructive
+                              ? 'bg-[#E7F3FF] text-[#1877F2]'
+                              : 'bg-red-50 text-[#E41E3F]'
                         }`}
                       >
-                        {isEditReceipt || isEditStudent ? (
+                        {isEditMark ? (
+                          <Award className="w-5 h-5" />
+                        ) : isEditReceipt || isEditStudent ? (
                           <Pencil className="w-5 h-5" />
                         ) : isFee ? (
                           <Banknote className="w-5 h-5" />
@@ -799,7 +835,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                             {getAdminApprovalActionLabel(req.type, language)}
                           </span>
                           <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md whitespace-nowrap">
-                            {isEditStudent
+                            {isEditStudent || isEditMark
                               ? tx(language, 'Pending Headteacher Approval', 'প্রধান শিক্ষকের অনুমোদনের অপেক্ষায়')
                               : isEditReceipt
                                 ? tx(language, 'Pending Edit Approval', 'এডিট অনুমোদনের অপেক্ষায়')
@@ -808,7 +844,48 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                                   : tx(language, 'Pending Deletion', 'ডিলিট অপেক্ষমাণ')}
                           </span>
                         </div>
-                        <p className="text-sm text-[#050505] leading-relaxed">{req.details}</p>
+                        {markEditPayload ? (
+                          <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                              <span className="font-extrabold text-[#050505]">
+                                {language === 'bn' && markEditPayload.studentNameBn
+                                  ? markEditPayload.studentNameBn
+                                  : markEditPayload.studentName}{' '}
+                                <span className="text-[#1877F2] font-mono-num">
+                                  ({localizeClassName(markEditPayload.className, language)},{' '}
+                                  {tx(language, 'Roll', 'রোল')}{' '}
+                                  {fmtDigits(markEditPayload.rollNumber, language)})
+                                </span>
+                              </span>
+                              <span className="font-bold text-[#65676B]">
+                                {markEditPayload.subject} · {markEditPayload.examName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap text-xs">
+                              <span className="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-mono-num font-bold line-through">
+                                {tx(language, 'Previous:', 'পূর্বের:')}{' '}
+                                {fmtDigits(markEditPayload.previousObtainedMarks, language)}/
+                                {fmtDigits(markEditPayload.fullMarks, language)} (
+                                {markEditPayload.previousGrade})
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-[#65676B] shrink-0" />
+                              <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono-num font-extrabold">
+                                {tx(language, 'Proposed:', 'প্রস্তাবিত:')}{' '}
+                                {fmtDigits(markEditPayload.proposedObtainedMarks, language)}/
+                                {fmtDigits(markEditPayload.fullMarks, language)} (
+                                {markEditPayload.proposedGrade})
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#050505] bg-amber-50/70 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                              <span className="font-bold text-amber-950">
+                                {tx(language, 'Reason:', 'কারণ:')}{' '}
+                              </span>
+                              {markEditPayload.reason}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-sm text-[#050505] leading-relaxed">{req.details}</p>
+                        )}
                         {studentEditPayload && studentEditPayload.changedFields.length > 0 && (
                           <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-2.5 space-y-1">
                             {studentEditPayload.changedFields.map((ch) => (
@@ -830,20 +907,29 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         <p className="text-xs text-[#65676B]">
                           {tx(language, 'Requested by', 'অনুরোধকারী')}:{' '}
                           <span className="font-semibold text-[#050505]">{req.requestedBy}</span>
+                          {req.requestedByRole ? ` (${localizeRole(req.requestedByRole, language)})` : ''}
                           {' · '}
                           <span className="font-mono-num">{formatTimestamp(req.createdAt)}</span>
-                          {' · '}
-                          <span className="font-mono-num text-[11px]">{req.id}</span>
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex items-center justify-end gap-2 flex-wrap">
+                      {isEditMark && markEditPayload && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewMarkEditReqId(req.id)}
+                          className="min-h-[42px] px-3.5 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EBFF] text-[#1877F2] text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Award className="w-4 h-4" />
+                          {tx(language, 'Review Details', 'বিস্তারিত দেখুন')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleRejectAdminRequest(req.id)}
-                        className="min-h-[42px] px-4 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                        className="min-h-[42px] px-4 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
                       >
                         <XCircle className="w-4 h-4 text-[#65676B]" />
                         {tx(language, 'Reject', 'বাতিল করুন')}
@@ -852,7 +938,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleApproveAdminRequest(req.id)}
-                        className={`min-h-[42px] px-4 rounded-lg text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                        className={`min-h-[42px] px-4 rounded-lg text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
                           isNonDestructive
                             ? 'bg-[#1877F2] hover:bg-[#166FE5]'
                             : 'bg-[#E41E3F] hover:bg-[#C81936]'
@@ -861,11 +947,13 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         <CheckCircle2 className="w-4 h-4" />
                         {isBusy
                           ? tx(language, 'Processing...', 'প্রক্রিয়াকরণ...')
-                          : isEditReceipt || isEditStudent
-                            ? tx(language, 'Approve Edit', 'এডিট অনুমোদন')
-                            : isFee
-                              ? tx(language, 'Approve', 'অনুমোদন করুন')
-                              : tx(language, 'Approve Delete', 'ডিলিট অনুমোদন')}
+                          : isEditMark
+                            ? tx(language, 'Approve', 'অনুমোদন করুন')
+                            : isEditReceipt || isEditStudent
+                              ? tx(language, 'Approve Edit', 'এডিট অনুমোদন')
+                              : isFee
+                                ? tx(language, 'Approve', 'অনুমোদন করুন')
+                                : tx(language, 'Approve Delete', 'ডিলিট অনুমোদন')}
                       </button>
                     </div>
                   </div>
@@ -2921,6 +3009,269 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
           onConfirmApprove={handleConfirmAdmissionApprove}
         />
       )}
+
+      {/* Headteacher Mark Edit Review Modal */}
+      {activeReviewMarkEditReq &&
+        activeReviewMarkEditReq.payload &&
+        activeReviewMarkEditReq.payload.kind === 'EDIT_EXAM_MARK' &&
+        (() => {
+          const mp = activeReviewMarkEditReq.payload as AdminApprovalEditExamMarkPayload;
+          const isBusy = approvalBusyId === activeReviewMarkEditReq.id;
+          const isMultiPart =
+            (mp.writtenFull > 0 ? 1 : 0) +
+              (mp.oralFull > 0 ? 1 : 0) +
+              (mp.practicalFull > 0 ? 1 : 0) >
+            1;
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mark-edit-review-modal-title"
+              onClick={() => setReviewMarkEditReqId(null)}
+            >
+              <div
+                className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-[#E4E6EB] overflow-hidden max-h-[92vh] flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Modal Header */}
+                <div className="px-4 sm:px-5 py-3.5 bg-[#F7FAFF] border-b border-[#E4E6EB] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                      <Award className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3
+                        id="mark-edit-review-modal-title"
+                        className="text-sm sm:text-base font-extrabold text-[#050505] truncate"
+                      >
+                        {tx(language, 'Mark Edit Review', 'নম্বর পরিবর্তন পর্যালোচনা')}
+                      </h3>
+                      <p className="text-[11px] font-semibold text-[#65676B] truncate">
+                        {mp.examName} · {tx(language, 'Session', 'শিক্ষাবর্ষ')}{' '}
+                        {fmtDigits(mp.session, language)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        activeReviewMarkEditReq.status === 'PENDING'
+                          ? 'bg-amber-100 text-amber-900'
+                          : activeReviewMarkEditReq.status === 'APPROVED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {activeReviewMarkEditReq.status === 'PENDING'
+                        ? tx(language, 'Pending', 'অপেক্ষমাণ')
+                        : activeReviewMarkEditReq.status === 'APPROVED'
+                          ? tx(language, 'Approved', 'অনুমোদিত')
+                          : tx(language, 'Rejected', 'বাতিল')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReviewMarkEditReqId(null)}
+                      aria-label={tx(language, 'Close', 'বন্ধ করুন')}
+                      className="w-8 h-8 rounded-full bg-[#E4E6EB]/70 hover:bg-[#E4E6EB] text-[#050505] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Modal Content */}
+                <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+                  {/* Student, Class, Roll & Subject Info Grid */}
+                  <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3.5 text-xs">
+                    <div className="col-span-2 sm:col-span-1">
+                      <p className="text-[10.5px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
+                      </p>
+                      <p className="text-sm font-extrabold text-[#050505] mt-0.5">
+                        {language === 'bn' && mp.studentNameBn ? mp.studentNameBn : mp.studentName}
+                      </p>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <p className="text-[10.5px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Class & Roll No.', 'শ্রেণি ও রোল নং')}
+                      </p>
+                      <p className="text-sm font-extrabold text-[#1877F2] mt-0.5">
+                        {localizeClassName(mp.className, language)} ·{' '}
+                        {tx(language, 'Roll', 'রোল')}{' '}
+                        <span className="font-mono-num">{fmtDigits(mp.rollNumber, language)}</span>
+                      </p>
+                    </div>
+                    <div className="col-span-2">
+                      <p className="text-[10.5px] font-bold uppercase text-[#65676B]">
+                        {tx(language, 'Subject', 'বিষয়')}
+                      </p>
+                      <p className="text-sm font-bold text-[#050505] mt-0.5">
+                        {fmtDigits(mp.subjectCode, language)} — {mp.subject}{' '}
+                        <span className="text-xs font-normal text-[#65676B]">
+                          ({tx(language, 'Full Marks:', 'পূর্ণমান:')}{' '}
+                          {fmtDigits(mp.fullMarks, language)})
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Edited By & Stated Reason */}
+                  <div className="rounded-xl bg-amber-50/75 border border-amber-200 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                      <span className="font-bold text-amber-950">
+                        {tx(language, 'Edited By:', 'সম্পাদনার অনুরোধকারী:')}{' '}
+                        <span className="font-extrabold">{activeReviewMarkEditReq.requestedBy}</span>
+                        {activeReviewMarkEditReq.requestedByRole
+                          ? ` (${localizeRole(activeReviewMarkEditReq.requestedByRole, language)})`
+                          : ''}
+                      </span>
+                      <span className="text-[11px] text-amber-900/80 font-mono-num">
+                        {formatTimestamp(activeReviewMarkEditReq.createdAt)}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-white border border-amber-200/80 p-2.5">
+                      <p className="text-[10.5px] font-extrabold uppercase text-amber-900">
+                        {tx(language, 'Reason for Edit', 'নম্বর পরিবর্তনের কারণ')}
+                      </p>
+                      <p className="text-sm font-medium text-[#050505] mt-1 leading-relaxed">
+                        {mp.reason}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Exact Mark Comparison: Previous Mark vs Proposed New Mark */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-extrabold uppercase tracking-wide text-[#65676B]">
+                      {tx(language, 'Exact Mark Comparison', 'নম্বরের তুলনামূলক বিবরণ')}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                      {/* Previous Mark Card */}
+                      <div className="rounded-xl bg-rose-50/70 border border-rose-200 p-3.5 text-center space-y-1">
+                        <p className="text-[11px] font-extrabold uppercase text-rose-700">
+                          {tx(language, 'Previous Mark', 'পূর্বের নম্বর')}
+                        </p>
+                        <p className="text-2xl font-black font-mono-num text-rose-900">
+                          {fmtDigits(mp.previousObtainedMarks, language)}
+                          <span className="text-sm font-bold text-rose-700/80">
+                            /{fmtDigits(mp.fullMarks, language)}
+                          </span>
+                        </p>
+                        <p className="text-xs font-bold text-rose-800">
+                          {tx(language, 'Grade', 'গ্রেড')}: {mp.previousGrade} · GP{' '}
+                          {mp.previousGpa.toFixed(2)}
+                        </p>
+                        {isMultiPart && (
+                          <div className="pt-1.5 mt-1.5 border-t border-rose-200/80 flex items-center justify-center gap-2 flex-wrap text-[11px] font-semibold text-rose-800 font-mono-num">
+                            {mp.writtenFull > 0 && (
+                              <span>
+                                {tx(language, 'W:', 'লি:')} {fmtDigits(mp.previousWrittenMarks, language)}
+                              </span>
+                            )}
+                            {mp.oralFull > 0 && (
+                              <span>
+                                {tx(language, 'O:', 'মৌ:')} {fmtDigits(mp.previousOralMarks, language)}
+                              </span>
+                            )}
+                            {mp.practicalFull > 0 && (
+                              <span>
+                                {tx(language, 'P:', 'ব্য:')} {fmtDigits(mp.previousPracticalMarks, language)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="hidden sm:flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-full bg-[#F0F2F5] text-[#1877F2] flex items-center justify-center">
+                          <ArrowRight className="w-4 h-4" />
+                        </div>
+                      </div>
+
+                      {/* Proposed New Mark Card */}
+                      <div className="rounded-xl bg-emerald-50/80 border-2 border-emerald-300 p-3.5 text-center space-y-1">
+                        <p className="text-[11px] font-extrabold uppercase text-emerald-700">
+                          {tx(language, 'Proposed New Mark', 'প্রস্তাবিত নতুন নম্বর')}
+                        </p>
+                        <p className="text-2xl font-black font-mono-num text-emerald-900">
+                          {fmtDigits(mp.proposedObtainedMarks, language)}
+                          <span className="text-sm font-bold text-emerald-700/80">
+                            /{fmtDigits(mp.fullMarks, language)}
+                          </span>
+                        </p>
+                        <p className="text-xs font-bold text-emerald-800">
+                          {tx(language, 'Grade', 'গ্রেড')}: {mp.proposedGrade} · GP{' '}
+                          {mp.proposedGpa.toFixed(2)}
+                        </p>
+                        {isMultiPart && (
+                          <div className="pt-1.5 mt-1.5 border-t border-emerald-200 flex items-center justify-center gap-2 flex-wrap text-[11px] font-semibold text-emerald-900 font-mono-num">
+                            {mp.writtenFull > 0 && (
+                              <span>
+                                {tx(language, 'W:', 'লি:')} {fmtDigits(mp.proposedWrittenMarks, language)}
+                              </span>
+                            )}
+                            {mp.oralFull > 0 && (
+                              <span>
+                                {tx(language, 'O:', 'মৌ:')} {fmtDigits(mp.proposedOralMarks, language)}
+                              </span>
+                            )}
+                            {mp.practicalFull > 0 && (
+                              <span>
+                                {tx(language, 'P:', 'ব্য:')} {fmtDigits(mp.proposedPracticalMarks, language)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Modal Footer Actions */}
+                <div className="px-4 sm:px-5 py-3.5 bg-[#FAFBFD] border-t border-[#E4E6EB] flex items-center justify-end gap-2.5 flex-wrap">
+                  {activeReviewMarkEditReq.status === 'PENDING' && isHeadteacherRole ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          await handleRejectAdminRequest(activeReviewMarkEditReq.id);
+                          setReviewMarkEditReqId(null);
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[#E41E3F] text-sm font-extrabold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        {tx(language, 'Reject', 'বাতিল করুন')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          await handleApproveAdminRequest(activeReviewMarkEditReq.id);
+                          setReviewMarkEditReqId(null);
+                        }}
+                        className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        {isBusy
+                          ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                          : tx(language, 'Approve & Save Mark', 'অনুমোদন ও সংরক্ষণ করুন')}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setReviewMarkEditReqId(null)}
+                      className="min-h-[42px] px-4 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#050505] text-sm font-bold cursor-pointer"
+                    >
+                      {tx(language, 'Close', 'বন্ধ করুন')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>

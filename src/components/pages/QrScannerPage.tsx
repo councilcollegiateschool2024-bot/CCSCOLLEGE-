@@ -4,6 +4,7 @@ import jsQR from 'jsqr';
 import {
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
   Clock,
   Download,
@@ -16,6 +17,7 @@ import {
   Upload,
   UserCheck,
   Lock,
+  X,
 } from 'lucide-react';
 import { downloadPDF } from '../../lib/universalDownload';
 import { useSchool } from '../../context/SchoolContext';
@@ -62,6 +64,7 @@ type QrRejectionCode =
   | 'ALREADY_MARKED_TODAY'
   | 'OUT_OF_RANGE'
   | 'INACTIVE_ACCOUNT'
+  | 'HOLIDAY_CLOSED'
   | 'TIME_UP'
   | 'OUTSIDE_ATTENDANCE_TIME'
   | 'SYSTEM_ERROR';
@@ -136,6 +139,9 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const [scanningGallery, setScanningGallery] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanFeedback, setScanFeedback] = useState<QrScanFeedback | null>(null);
+  const [showFeedbackOverlay, setShowFeedbackOverlay] = useState(false);
+  const [autoResetSeconds, setAutoResetSeconds] = useState<number | null>(null);
+  const lastScanSourceRef = useRef<'camera' | 'gallery'>('camera');
   const [verifiedMarksheetModal, setVerifiedMarksheetModal] = useState<{
     query: MarksheetVerifyQuery;
     initialRecord: MarksheetVerificationRecord | null;
@@ -307,6 +313,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           });
           if (code?.data) {
             processingScanRef.current = true;
+            lastScanSourceRef.current = 'camera';
             stopCamera();
             void validateAndProcessQrRef.current(code.data);
             return;
@@ -333,6 +340,34 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       stopCamera();
     }
   }, [isTimeUpNow, cameraActive, marksheetVerifyCameraMode]);
+
+  // Clean auto-reset countdown for the prominent visual feedback overlay so scanners never get stuck
+  useEffect(() => {
+    if (!showFeedbackOverlay || !scanFeedback || verifiedMarksheetModal) {
+      setAutoResetSeconds(null);
+      return;
+    }
+    const initialSec = scanFeedback.outcome === 'error' ? 7 : 5;
+    setAutoResetSeconds(initialSec);
+    const timer = window.setInterval(() => {
+      setAutoResetSeconds((prev) => {
+        if (prev === null || prev <= 1) {
+          window.clearInterval(timer);
+          setShowFeedbackOverlay(false);
+          processingScanRef.current = false;
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [showFeedbackOverlay, scanFeedback, verifiedMarksheetModal]);
+
+  const presentScanFeedback = (feedback: QrScanFeedback, openOverlay = true) => {
+    setScanFeedback(feedback);
+    setShowFeedbackOverlay(openOverlay);
+    processingScanRef.current = false;
+  };
 
   /**
    * Complete QR Attendance Scan Handler:
@@ -378,26 +413,29 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           query: marksheetQuery,
           initialRecord: localRecord,
         });
-        setScanFeedback({
-          outcome: 'verified_readonly',
-          headlineEn: 'Verified Official MarkSheet Detected',
-          headlineBn: 'অফিসিয়াল যাচাইকৃত মার্কশিট পাওয়া গেছে',
-          detailEn: localRecord
-            ? `Showing full verified MarkSheet for ${localRecord.studentName} (Class ${localRecord.className}, Roll ${localRecord.rollNumber}).`
-            : 'Opening full official verified MarkSheet preview.',
-          detailBn: localRecord
-            ? `${localRecord.studentName} (${localizeClassName(localRecord.className, 'bn')}, রোল ${fmtDigits(localRecord.rollNumber, 'bn')})-এর পূর্ণ যাচাইকৃত মার্কশিট প্রদর্শিত হচ্ছে।`
-            : 'পূর্ণ অফিসিয়াল যাচাইকৃত মার্কশিট প্রিভিউ খোলা হচ্ছে।',
-          personName: localRecord?.studentName,
-          personIdOrRoll: localRecord ? `Roll ${localRecord.rollNumber}` : undefined,
-          classOrRole: localRecord
-            ? `${localizeClassName(localRecord.className, language)} · ${localRecord.examName}`
-            : undefined,
-          statusLabelEn: 'VERIFIED OFFICIAL COPY',
-          statusLabelBn: 'যাচাইকৃত অফিসিয়াল কপি',
-          rawCode: raw,
-          scanTime: nowTimeDisplay,
-        });
+        presentScanFeedback(
+          {
+            outcome: 'verified_readonly',
+            headlineEn: 'Official MarkSheet Verified Successfully',
+            headlineBn: 'অফিসিয়াল মার্কশিট সফলভাবে যাচাই হয়েছে',
+            detailEn: localRecord
+              ? `Showing full verified MarkSheet for ${localRecord.studentName} (Class ${localRecord.className}, Roll ${localRecord.rollNumber}).`
+              : 'Opening full official verified MarkSheet preview.',
+            detailBn: localRecord
+              ? `${localRecord.studentName} (${localizeClassName(localRecord.className, 'bn')}, রোল ${fmtDigits(localRecord.rollNumber, 'bn')})-এর পূর্ণ যাচাইকৃত মার্কশিট প্রদর্শিত হচ্ছে।`
+              : 'পূর্ণ অফিসিয়াল যাচাইকৃত মার্কশিট প্রিভিউ খোলা হচ্ছে।',
+            personName: localRecord?.studentName,
+            personIdOrRoll: localRecord ? `Roll ${localRecord.rollNumber}` : undefined,
+            classOrRole: localRecord
+              ? `${localizeClassName(localRecord.className, language)} · ${localRecord.examName}`
+              : undefined,
+            statusLabelEn: 'VERIFIED OFFICIAL COPY',
+            statusLabelBn: 'যাচাইকৃত অফিসিয়াল কপি',
+            rawCode: raw,
+            scanTime: nowTimeDisplay,
+          },
+          false
+        );
         pushToast(
           'success',
           tx(
@@ -412,15 +450,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       // If opened after cutoff strictly for MarkSheet verification, block attendance IDs
       if (isPastCutoffToday && marksheetVerifyCameraMode) {
         setMarksheetVerifyCameraMode(false);
-        const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
+        const msgEn = `Outside School Geofence / Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}.`;
         const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
-        setScanFeedback({
+        presentScanFeedback({
           outcome: 'error',
           reasonCode: 'TIME_UP',
           headlineEn: msgEn,
           headlineBn: msgBn,
-          detailEn: 'Please scan an official MarkSheet QR code to verify results.',
-          detailBn: 'ফলাফল যাচাই করতে অফিসিয়াল মার্কশিট QR কোড স্ক্যান করুন।',
+          detailEn: 'Please scan an official MarkSheet QR code to verify results, or contact Admin/Headteacher for Bypass.',
+          detailBn: 'ফলাফল যাচাই করতে অফিসিয়াল মার্কশিট QR কোড স্ক্যান করুন অথবা বিশেষ উপস্থিতির জন্য অ্যাডমিন/প্রধান শিক্ষকের সাথে যোগাযোগ করুন।',
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
@@ -431,9 +469,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       // 1. Parse QR Data & Verify Format + School Code ("491957")
       const parsedQr = parseAttendanceQrPayload(raw, officialSchoolCode);
       if (!parsedQr.ok) {
-        const invalidEn = `Invalid QR Code: Not a valid Council Collegiate School & College (${officialSchoolCode}) ID.`;
-        const invalidBn = `অবৈধ QR কোড: এটি কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ (${fmtDigits(officialSchoolCode, 'bn')})-এর সঠিক আইডি নয়।`;
-        setScanFeedback({
+        const invalidEn =
+          'Invalid QR Code: This QR code does not belong to Council Collegiate School and College.';
+        const invalidBn =
+          'অবৈধ QR কোড: এই QR কোডটি কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজের নয়।';
+        presentScanFeedback({
           outcome: 'error',
           reasonCode:
             parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
@@ -443,12 +483,12 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           headlineBn: invalidBn,
           detailEn:
             parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
-              ? `Expected School Code: ${officialSchoolCode}. The scanned QR code belongs to another institution.`
-              : 'Please scan an official Student or Teacher/Staff Attendance ID Card QR code.',
+              ? `Expected School Code: ${officialSchoolCode}. Please scan an official Council Collegiate School and College ID card.`
+              : 'Please scan an official Council Collegiate School and College Student/Teacher ID Card or MarkSheet QR code.',
           detailBn:
             parsedQr.reason === 'SCHOOL_CODE_MISMATCH'
-              ? `প্রত্যাশিত স্কুল কোড: ${fmtDigits(officialSchoolCode, 'bn')}। স্ক্যান করা QR কোডটি এই প্রতিষ্ঠানের নয়।`
-              : 'অনুগ্রহ করে শিক্ষার্থী অথবা শিক্ষক/কর্মচারীর সঠিক অফিসিয়াল আইডি কার্ডের QR কোড স্ক্যান করুন।',
+              ? `প্রত্যাশিত স্কুল কোড: ${fmtDigits(officialSchoolCode, 'bn')}। অনুগ্রহ করে কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজের অফিসিয়াল আইডি কার্ড স্ক্যান করুন।`
+              : 'অনুগ্রহ করে শিক্ষার্থী অথবা শিক্ষক/কর্মচারীর সঠিক অফিসিয়াল আইডি কার্ড বা মার্কশিটের QR কোড স্ক্যান করুন।',
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
@@ -458,17 +498,38 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
 
       const parsedId = parsedQr.id;
 
+      // 1.5. Scheduled Government / School Holiday Check
+      if (liveHolidayInfo.isHoliday) {
+        const holidayTitleEn = liveHolidayInfo.holidayTitle || 'Scheduled Government / School Holiday';
+        const holidayTitleBn =
+          liveHolidayInfo.holidayTitleBn || liveHolidayInfo.holidayTitle || 'নির্ধারিত সরকারি / বিদ্যালয় ছুটি';
+        const holEn = 'Today is a Scheduled Government / School Holiday.';
+        const holBn = 'আজ নির্ধারিত সরকারি / বিদ্যালয় ছুটি।';
+        presentScanFeedback({
+          outcome: 'error',
+          reasonCode: 'HOLIDAY_CLOSED',
+          headlineEn: holEn,
+          headlineBn: holBn,
+          detailEn: `${holidayTitleEn} (${today}) — Daily QR attendance is closed on holidays.`,
+          detailBn: `${holidayTitleBn} (${fmtDigits(today, 'bn')}) — ছুটির দিনে দৈনিক QR হাজিরা বন্ধ থাকে।`,
+          rawCode: raw,
+          scanTime: nowTimeDisplay,
+        });
+        pushToast('error', tx(language, holEn, holBn));
+        return;
+      }
+
       // 2. Strict Attendance Cutoff Time Check (Bangladesh time, never before Start Time, suspended on holidays)
       if (isPastCutoffToday) {
-        const msgEn = `Cutoff Time Passed: QR Scanner is locked after ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`;
-        const msgBn = `সময় শেষ: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`;
-        setScanFeedback({
+        const msgEn = `Cutoff Time Passed: Daily attendance closed at ${cutoffDisplayEn}.`;
+        const msgBn = `হাজিরার শেষ সময় অতিক্রান্ত: ${cutoffDisplayBn}-এর পর QR স্ক্যানার লক করা হয়েছে।`;
+        presentScanFeedback({
           outcome: 'error',
           reasonCode: 'TIME_UP',
           headlineEn: msgEn,
           headlineBn: msgBn,
-          detailEn: `Current Bangladesh time: ${nowTimeDisplayEn} · Cutoff: ${cutoffDisplayEn}`,
-          detailBn: `বর্তমান সময়: ${nowTimeDisplayBn} · শেষ সময়: ${cutoffDisplayBn}`,
+          detailEn: `Current Bangladesh time: ${nowTimeDisplayEn} · Cutoff: ${cutoffDisplayEn}. Contact Admin/Headteacher for Bypass.`,
+          detailBn: `বর্তমান সময়: ${nowTimeDisplayBn} · শেষ সময়: ${cutoffDisplayBn}। বিশেষ উপস্থিতির জন্য অ্যাডমিন বা প্রধান শিক্ষকের সাথে যোগাযোগ করুন।`,
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
@@ -479,9 +540,9 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
       // 3. Campus Geofence Check (e.g., 1000m school geofence)
       const geoCheck = await probeCampusGeofence(false);
       if (geoCheck.available && !geoCheck.withinGeofence) {
-        const rangeEn = `Out of Range: You are outside the ${geofenceRadius}m school geofence.`;
-        const rangeBn = `সীমার বাইরে: আপনি বিদ্যালয়ের ${fmtDigits(geofenceRadius, 'bn')} মিটার জিওফেন্সের বাইরে রয়েছেন।`;
-        setScanFeedback({
+        const rangeEn = `Outside School Geofence: You are outside the ${geofenceRadius}m campus radius.`;
+        const rangeBn = `বিদ্যালয় সীমার বাইরে: আপনি ${fmtDigits(geofenceRadius, 'bn')} মিটার ক্যাম্পাস জিওফেন্সের বাইরে রয়েছেন।`;
+        presentScanFeedback({
           outcome: 'error',
           reasonCode: 'OUT_OF_RANGE',
           headlineEn: rangeEn,
@@ -521,15 +582,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
             : undefined;
 
       if (!matchedStudent && !matchedStaff) {
-        const notFoundEn = 'Record Not Found: Student/Teacher ID does not exist in the database.';
-        const notFoundBn = `তথ্য পাওয়া যায়নি: আইডি (${parsedId}) ডাটাবেজে নিবন্ধিত নেই।`;
-        setScanFeedback({
+        const notFoundEn = 'Student / Teacher Account Not Found in System.';
+        const notFoundBn = 'সিস্টেমে শিক্ষার্থী / শিক্ষকের অ্যাকাউন্ট পাওয়া যায়নি।';
+        presentScanFeedback({
           outcome: 'error',
           reasonCode: 'ID_NOT_FOUND',
           headlineEn: notFoundEn,
           headlineBn: notFoundBn,
-          detailEn: `Scanned ID "${parsedId}" did not match any registered student or teacher/staff member.`,
-          detailBn: `স্ক্যান করা আইডি "${parsedId}"-এর সাথে ডাটাবেজে কোনো শিক্ষার্থী বা শিক্ষক/কর্মচারীর তথ্য পাওয়া যায়নি।`,
+          detailEn: `Scanned ID "${parsedId}" did not match any registered student or teacher/staff account.`,
+          detailBn: `স্ক্যান করা আইডি "${parsedId}"-এর সাথে ডাটাবেজে কোনো শিক্ষার্থী বা শিক্ষক/কর্মচারীর অ্যাকাউন্ট পাওয়া যায়নি।`,
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
@@ -570,11 +631,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           (linkedAccount && linkedAccount.status !== 'approved')
         ) {
           const isLeft = matchedStudent.status === 'left';
-          setScanFeedback({
+          presentScanFeedback({
             outcome: 'error',
             reasonCode: 'INACTIVE_ACCOUNT',
-            headlineEn: isLeft ? 'Left School / Archived Student' : 'Inactive / Suspended Account',
-            headlineBn: isLeft ? 'স্কুল ত্যাগ (Left / Archived) শিক্ষার্থী' : 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
+            headlineEn: isLeft ? 'Left School / Archived Student Account.' : 'Inactive / Suspended Student Account.',
+            headlineBn: isLeft ? 'স্কুল ত্যাগ (Left / Archived) শিক্ষার্থী অ্যাকাউন্ট।' : 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে।',
             detailEn: isLeft
               ? `${matchedStudent.fullName} has been marked as Left School and cannot record daily QR attendance.`
               : `${matchedStudent.fullName}'s student profile is currently inactive or graduated and cannot record daily attendance.`,
@@ -612,15 +673,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           const recordedTimeBn = existingToday.inTime
             ? formatTime12h(existingToday.inTime, 'bn')
             : nowTimeDisplayBn;
-          const dupEn = `Already Marked: Attendance for today is already recorded at ${recordedTimeEn}.`;
-          const dupBn = `ইতিমধ্যে হাজিরা নেওয়া হয়েছে: আজকের উপস্থিতি ${recordedTimeBn} সময়ে সংরক্ষিত আছে।`;
-          setScanFeedback({
+          const dupEn = 'Duplicate Scan: Attendance already recorded for today.';
+          const dupBn = 'ডুপ্লিকেট স্ক্যান: আজকের হাজিরা ইতিমধ্যে সংরক্ষিত হয়েছে।';
+          presentScanFeedback({
             outcome: 'error',
             reasonCode: 'ALREADY_MARKED_TODAY',
             headlineEn: dupEn,
             headlineBn: dupBn,
-            detailEn: `${matchedStudent.fullName} · Status: ${localizeStatus(existingToday.status, 'en')} · Date: ${today}`,
-            detailBn: `${displayName} · অবস্থা: ${localizeStatus(existingToday.status, 'bn')} · তারিখ: ${fmtDigits(today, 'bn')}`,
+            detailEn: `${matchedStudent.fullName} · Recorded at ${recordedTimeEn} (${localizeStatus(existingToday.status, 'en')}) · Date: ${today}`,
+            detailBn: `${displayName} · সময়: ${recordedTimeBn} (${localizeStatus(existingToday.status, 'bn')}) · তারিখ: ${fmtDigits(today, 'bn')}`,
             personName: displayName,
             personIdOrRoll: idOrRollLabel,
             classOrRole: classLabel,
@@ -633,7 +694,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         }
 
         if (!canMarkAttendance) {
-          setScanFeedback({
+          presentScanFeedback({
             outcome: 'verified_readonly',
             headlineEn: 'Official CCS&C Student ID Verified',
             headlineBn: 'অফিসিয়াল CCS&C শিক্ষার্থী আইডি যাচাই সম্পন্ন',
@@ -654,18 +715,18 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         await markStudentAttendance(matchedStudent, today, markStatus);
         const statusWordEn = markStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = markStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
-        setScanFeedback({
+        presentScanFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Successful',
+          headlineEn: 'Attendance Recorded Successfully',
           headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
           detailEn:
             markStatus === 'late'
-              ? `${matchedStudent.fullName} (${matchedStudent.id}) · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
-              : `${matchedStudent.fullName} (${matchedStudent.id}) · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
+              ? `${matchedStudent.fullName} · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
+              : `${matchedStudent.fullName} · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
           detailBn:
             markStatus === 'late'
-              ? `${displayName} (${matchedStudent.id}) · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
-              : `${displayName} (${matchedStudent.id}) · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
+              ? `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
+              : `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
           personName: displayName,
           personIdOrRoll: idOrRollLabel,
           classOrRole: classLabel,
@@ -677,7 +738,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           'success',
           tx(
             language,
-            `Attendance Successful: ${matchedStudent.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
+            `Attendance Recorded Successfully: ${matchedStudent.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
             `হাজিরা সফল: ${displayName} (${statusWordBn} · ${nowTimeDisplayBn})`
           )
         );
@@ -704,11 +765,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           matchedStaff.status === 'inactive' ||
           (linkedStaffUser && linkedStaffUser.status !== 'approved')
         ) {
-          setScanFeedback({
+          presentScanFeedback({
             outcome: 'error',
             reasonCode: 'INACTIVE_ACCOUNT',
-            headlineEn: 'Inactive / Suspended Account',
-            headlineBn: 'অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে',
+            headlineEn: 'Inactive / Suspended Teacher or Staff Account.',
+            headlineBn: 'শিক্ষক / কর্মচারীর অ্যাকাউন্টটি নিষ্ক্রিয় অবস্থায় আছে।',
             detailEn: `${matchedStaff.fullName}'s staff account is currently inactive or suspended.`,
             detailBn: `${staffName}-এর অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় অবস্থায় রয়েছে।`,
             personName: staffName,
@@ -739,15 +800,15 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           const recordedTimeBn = existingStaffToday.inTime
             ? formatTime12h(existingStaffToday.inTime, 'bn')
             : nowTimeDisplayBn;
-          const dupEn = `Already Marked: Attendance for today is already recorded at ${recordedTimeEn}.`;
-          const dupBn = `ইতিমধ্যে হাজিরা নেওয়া হয়েছে: আজকের উপস্থিতি ${recordedTimeBn} সময়ে সংরক্ষিত আছে।`;
-          setScanFeedback({
+          const dupEn = 'Duplicate Scan: Attendance already recorded for today.';
+          const dupBn = 'ডুপ্লিকেট স্ক্যান: আজকের হাজিরা ইতিমধ্যে সংরক্ষিত হয়েছে।';
+          presentScanFeedback({
             outcome: 'error',
             reasonCode: 'ALREADY_MARKED_TODAY',
             headlineEn: dupEn,
             headlineBn: dupBn,
-            detailEn: `${matchedStaff.fullName} · Status: ${localizeStatus(existingStaffToday.status, 'en')} · Date: ${today}`,
-            detailBn: `${staffName} · অবস্থা: ${localizeStatus(existingStaffToday.status, 'bn')} · তারিখ: ${fmtDigits(today, 'bn')}`,
+            detailEn: `${matchedStaff.fullName} · Recorded at ${recordedTimeEn} (${localizeStatus(existingStaffToday.status, 'en')}) · Date: ${today}`,
+            detailBn: `${staffName} · সময়: ${recordedTimeBn} (${localizeStatus(existingStaffToday.status, 'bn')}) · তারিখ: ${fmtDigits(today, 'bn')}`,
             personName: staffName,
             personIdOrRoll: staffIdLabel,
             classOrRole: roleLabel,
@@ -760,7 +821,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         }
 
         if (!canMarkAttendance) {
-          setScanFeedback({
+          presentScanFeedback({
             outcome: 'verified_readonly',
             headlineEn: 'Official CCS&C Staff ID Verified',
             headlineBn: 'অফিসিয়াল CCS&C শিক্ষক/কর্মচারী আইডি যাচাই সম্পন্ন',
@@ -787,18 +848,18 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         );
         const statusWordEn = staffStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = staffStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
-        setScanFeedback({
+        presentScanFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Successful',
+          headlineEn: 'Attendance Recorded Successfully',
           headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
           detailEn:
             staffStatus === 'late'
-              ? `${matchedStaff.fullName} (${matchedStaff.id}) · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
-              : `${matchedStaff.fullName} (${matchedStaff.id}) · ${roleLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
+              ? `${matchedStaff.fullName} · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
+              : `${matchedStaff.fullName} · ${roleLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
           detailBn:
             staffStatus === 'late'
-              ? `${staffName} (${matchedStaff.id}) · ${roleLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
-              : `${staffName} (${matchedStaff.id}) · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
+              ? `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
+              : `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
           personName: staffName,
           personIdOrRoll: staffIdLabel,
           classOrRole: roleLabel,
@@ -810,16 +871,16 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           'success',
           tx(
             language,
-            `Attendance Successful: ${matchedStaff.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
+            `Attendance Recorded Successfully: ${matchedStaff.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
             `হাজিরা সফল: ${staffName} (${statusWordBn} · ${nowTimeDisplayBn})`
           )
         );
       }
     } catch {
-      setScanFeedback({
+      presentScanFeedback({
         outcome: 'error',
         reasonCode: 'SYSTEM_ERROR',
-        headlineEn: 'System Error! Please check your internet connection and try again.',
+        headlineEn: 'System Error: Please check your internet connection and try again.',
         headlineBn: 'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।',
         rawCode: raw,
         scanTime: nowTimeDisplay,
@@ -828,7 +889,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         'error',
         tx(
           language,
-          'System Error! Please check your internet connection and try again.',
+          'System Error: Please check your internet connection and try again.',
           'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
         )
       );
@@ -893,6 +954,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     setMarksheetVerifyCameraMode(forMarksheetVerification);
     setCameraError(null);
     setScanFeedback(null);
+    setShowFeedbackOverlay(false);
 
     if (
       typeof window !== 'undefined' &&
@@ -1040,27 +1102,30 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    lastScanSourceRef.current = 'gallery';
     setScanFeedback(null);
+    setShowFeedbackOverlay(false);
     setScanningGallery(true);
 
     const showUnreadableError = () => {
       setScanningGallery(false);
-      setScanFeedback({
+      presentScanFeedback({
         outcome: 'error',
         reasonCode: 'UNRECOGNIZED_FORMAT',
-        headlineEn: 'No Readable QR Code Found in Image',
-        headlineBn: 'ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি',
+        headlineEn: 'Invalid QR Code: No readable QR code found in the selected image.',
+        headlineBn: 'অবৈধ QR কোড: নির্বাচিত ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি।',
         detailEn:
-          'Could not detect a clear QR code in the selected image. Please select a sharper or closer photo of the ID Card or MarkSheet QR code.',
+          'Could not detect a clear QR code in the selected image. Please choose a sharper photo of an official Council Collegiate School and College ID Card or MarkSheet QR code.',
         detailBn:
           'নির্বাচিত ছবিতে স্পষ্ট কোনো QR কোড শনাক্ত করা যায়নি। অনুগ্রহ করে আইডি কার্ড বা মার্কশিটের QR কোডের আরও স্পষ্ট ছবি নির্বাচন করুন।',
+        scanTime: formatTime12h(getCurrentHHMM(), language),
       });
       pushToast(
         'error',
         tx(
           language,
-          'No readable QR code found in the uploaded image',
-          'আপলোড করা ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি'
+          'Invalid QR Code: No readable QR code found in the uploaded image',
+          'অবৈধ QR কোড: আপলোড করা ছবিতে কোনো পাঠযোগ্য QR কোড পাওয়া যায়নি'
         )
       );
     };
@@ -1677,49 +1742,52 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               </div>
             )}
 
-            {/* Specific Validation Result Card */}
+            {/* High-Visibility Inline Scan Result Banner (persists cleanly after overlay closes) */}
             {scanFeedback && (
               <div
-                className={`rounded-2xl border p-4 space-y-3 ${
-                  scanFeedback.outcome === 'success'
-                    ? 'bg-emerald-50 border-emerald-200'
+                className={`rounded-2xl border-2 p-4 sm:p-5 space-y-3.5 transition-all ${
+                  scanFeedback.outcome === 'error'
+                    ? 'bg-red-50 border-[#dc2626] text-red-700'
                     : scanFeedback.outcome === 'warning'
-                      ? 'bg-amber-50 border-amber-300'
-                      : scanFeedback.outcome === 'verified_readonly'
-                        ? 'bg-blue-50 border-blue-200'
-                        : 'bg-rose-50 border-rose-200'
+                      ? 'bg-amber-50 border-amber-500 text-amber-800'
+                      : 'bg-green-50 border-[#16a34a] text-green-700'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5">
-                    {scanFeedback.outcome === 'success' ||
-                    scanFeedback.outcome === 'verified_readonly' ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3.5">
+                    {scanFeedback.outcome === 'error' ? (
+                      <div className="w-12 h-12 rounded-full bg-[#dc2626] text-white flex items-center justify-center shrink-0 shadow-sm ring-4 ring-red-200/80">
+                        <X className="w-7 h-7 stroke-[3.5]" />
+                      </div>
                     ) : scanFeedback.outcome === 'warning' ? (
-                      <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm ring-4 ring-amber-200/80">
+                        <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
+                      </div>
                     ) : (
-                      <ShieldAlert className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                      <div className="w-12 h-12 rounded-full bg-[#16a34a] text-white flex items-center justify-center shrink-0 shadow-sm ring-4 ring-green-200/80">
+                        <Check className="w-7 h-7 stroke-[3.5]" />
+                      </div>
                     )}
-                    <div>
+                    <div className="min-w-0">
                       <p
-                        className={`text-sm font-extrabold ${
+                        className={`text-base font-black leading-snug ${
                           scanFeedback.outcome === 'error'
-                            ? 'text-rose-800'
+                            ? 'text-red-700'
                             : scanFeedback.outcome === 'warning'
                               ? 'text-amber-900'
-                              : 'text-emerald-900'
+                              : 'text-green-700'
                         }`}
                       >
                         {language === 'bn' ? scanFeedback.headlineBn : scanFeedback.headlineEn}
                       </p>
                       {(scanFeedback.detailEn || scanFeedback.detailBn) && (
                         <p
-                          className={`text-xs mt-0.5 ${
+                          className={`text-xs sm:text-sm font-semibold mt-1 leading-relaxed ${
                             scanFeedback.outcome === 'error'
-                              ? 'text-rose-700'
+                              ? 'text-red-700/90'
                               : scanFeedback.outcome === 'warning'
                                 ? 'text-amber-800'
-                                : 'text-emerald-800'
+                                : 'text-green-800/90'
                           }`}
                         >
                           {language === 'bn' ? scanFeedback.detailBn : scanFeedback.detailEn}
@@ -1727,28 +1795,33 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                       )}
                     </div>
                   </div>
-                  {!isTimeUpNow && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScanFeedback(null);
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanFeedback(null);
+                      setShowFeedbackOverlay(false);
+                      if (!isTimeUpNow) {
                         void handleConfirmCameraPermission();
-                      }}
-                      className="min-h-[34px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 shrink-0"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      {tx(language, 'Scan Next', 'পরবর্তী স্ক্যান')}
-                    </button>
-                  )}
+                      }
+                    }}
+                    className={`min-h-[42px] px-4 rounded-xl text-sm font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow-xs transition-colors ${
+                      scanFeedback.outcome === 'error'
+                        ? 'bg-[#dc2626] hover:bg-red-700 text-white'
+                        : 'bg-[#16a34a] hover:bg-green-700 text-white'
+                    }`}
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    {tx(language, 'Scan Next', 'পরবর্তী স্ক্যান')}
+                  </button>
                 </div>
 
                 {scanFeedback.personName && (
-                  <div className="bg-white rounded-xl border border-black/5 p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="bg-white rounded-xl border border-black/10 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <div>
                       <span className="text-[#65676B] block">
                         {tx(language, 'Name', 'নাম')}
                       </span>
-                      <span className="font-bold text-[#050505]">{scanFeedback.personName}</span>
+                      <span className="font-extrabold text-[#050505] text-sm">{scanFeedback.personName}</span>
                     </div>
                     {scanFeedback.personIdOrRoll && (
                       <div>
@@ -1790,6 +1863,163 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Prominent Full-Visibility QR Scan Result Overlay (Green Checkmark vs. Red Cross) */}
+      {showFeedbackOverlay && scanFeedback && !verifiedMarksheetModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className={`w-full max-w-md rounded-3xl border-[3px] shadow-2xl p-6 text-center space-y-4 ${
+              scanFeedback.outcome === 'error'
+                ? 'bg-red-50 border-[#dc2626] text-red-700'
+                : 'bg-green-50 border-[#16a34a] text-green-700'
+            }`}
+          >
+            {/* Large Bold Checkmark (✓) or Cross (✕) Icon */}
+            <div className="flex justify-center">
+              {scanFeedback.outcome === 'error' ? (
+                <div className="w-24 h-24 rounded-full bg-[#dc2626] text-white flex items-center justify-center shadow-lg ring-8 ring-red-200/90">
+                  <X className="w-14 h-14 stroke-[3.5]" aria-hidden="true" />
+                </div>
+              ) : (
+                <div className="w-24 h-24 rounded-full bg-[#16a34a] text-white flex items-center justify-center shadow-lg ring-8 ring-green-200/90">
+                  <Check className="w-14 h-14 stroke-[3.5]" aria-hidden="true" />
+                </div>
+              )}
+            </div>
+
+            {/* Bold Status Title & Exact Reason */}
+            <div className="space-y-1.5">
+              <p
+                className={`text-xs font-extrabold uppercase tracking-wider ${
+                  scanFeedback.outcome === 'error' ? 'text-red-600' : 'text-green-600'
+                }`}
+              >
+                {scanFeedback.outcome === 'error'
+                  ? tx(language, 'Scan Rejected', 'স্ক্যান ব্যর্থ হয়েছে')
+                  : tx(language, 'Scan Confirmed', 'স্ক্যান সফল হয়েছে')}
+              </p>
+              <h3
+                className={`text-xl sm:text-2xl font-black leading-tight ${
+                  scanFeedback.outcome === 'error' ? 'text-red-700' : 'text-green-700'
+                }`}
+              >
+                {language === 'bn' ? scanFeedback.headlineBn : scanFeedback.headlineEn}
+              </h3>
+              {(scanFeedback.detailEn || scanFeedback.detailBn) && (
+                <p
+                  className={`text-sm font-semibold leading-relaxed pt-0.5 ${
+                    scanFeedback.outcome === 'error' ? 'text-red-700/90' : 'text-green-800/90'
+                  }`}
+                >
+                  {language === 'bn' ? scanFeedback.detailBn : scanFeedback.detailEn}
+                </p>
+              )}
+            </div>
+
+            {/* Person Details & Exact Timestamp */}
+            {(scanFeedback.personName || scanFeedback.scanTime) && (
+              <div className="bg-white rounded-2xl border border-black/10 p-3.5 text-left space-y-1.5 shadow-xs">
+                {scanFeedback.personName && (
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <span className="text-[#65676B] font-semibold">
+                      {tx(language, 'Name', 'নাম')}
+                    </span>
+                    <span className="font-black text-[#050505] text-right truncate">
+                      {scanFeedback.personName}
+                    </span>
+                  </div>
+                )}
+                {scanFeedback.classOrRole && (
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#65676B] font-semibold">
+                      {tx(language, 'Role / Class', 'পদবি / শ্রেণি')}
+                    </span>
+                    <span className="font-bold text-[#050505] text-right">
+                      {scanFeedback.classOrRole}
+                    </span>
+                  </div>
+                )}
+                {scanFeedback.personIdOrRoll && (
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#65676B] font-semibold">
+                      {tx(language, 'ID / Roll', 'আইডি / রোল')}
+                    </span>
+                    <span className="font-bold font-mono-num text-[#050505] text-right">
+                      {scanFeedback.personIdOrRoll}
+                    </span>
+                  </div>
+                )}
+                {scanFeedback.scanTime && (
+                  <div className="flex items-center justify-between gap-2 text-xs pt-1 border-t border-black/5">
+                    <span className="text-[#65676B] font-semibold">
+                      {tx(language, 'Timestamp', 'সময়')}
+                    </span>
+                    <span className="font-extrabold text-[#050505] inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-[#1877F2]" />
+                      {scanFeedback.statusLabelEn
+                        ? `${
+                            language === 'bn'
+                              ? scanFeedback.statusLabelBn
+                              : scanFeedback.statusLabelEn
+                          } · `
+                        : ''}
+                      {scanFeedback.scanTime}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Scan Next + Dismiss Action Controls */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFeedbackOverlay(false);
+                    setScanFeedback(null);
+                    if (!isTimeUpNow) {
+                      void handleConfirmCameraPermission();
+                    }
+                  }}
+                  className={`flex-1 min-h-[48px] px-5 rounded-xl text-white text-base font-black inline-flex items-center justify-center gap-2 shadow-md transition-colors ${
+                    scanFeedback.outcome === 'error'
+                      ? 'bg-[#dc2626] hover:bg-red-700'
+                      : 'bg-[#16a34a] hover:bg-green-700'
+                  }`}
+                >
+                  <RefreshCw className="w-5 h-5" />
+                  {tx(language, 'Scan Next', 'পরবর্তী স্ক্যান')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFeedbackOverlay(false)}
+                  className="min-h-[48px] px-4 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 text-sm font-bold"
+                >
+                  {tx(language, 'Close', 'বন্ধ করুন')}
+                </button>
+              </div>
+              {autoResetSeconds !== null && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    scanFeedback.outcome === 'error' ? 'text-red-600/80' : 'text-green-700/80'
+                  }`}
+                >
+                  {tx(
+                    language,
+                    `Auto-resetting in ${autoResetSeconds}s...`,
+                    `${fmtDigits(autoResetSeconds, 'bn')} সেকেন্ডে স্বয়ংক্রিয়ভাবে রিসেট হবে...`
+                  )}
+                </p>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1859,7 +1859,32 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(expenseId) && isStrictAdmin();
     }
 
-    // 20. Pending Approval Requests (Class Teacher Student Edit Requests -> Headteacher Approval; Admin Governance Approvals)
+    function isValidAdminApprovalRequest(data) {
+      return data.keys().hasAll(['type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'status', 'schoolId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'requestedByRole',
+          'status', 'isRead', 'reviewedBy', 'reviewedAt', 'payload', 'schoolId', 'createdAt', 'updatedAt'
+        ])
+        && data.type in [
+          'FEE_COLLECTION', 'EDIT_FEE_RECEIPT', 'DELETE_FEE_RECEIPT', 'DELETE_STUDENT_DUE',
+          'DELETE_STUDENT', 'DELETE_TEACHER', 'DELETE_SCHOOL_EXPENSE', 'EDIT_STUDENT_PROFILE', 'EDIT_EXAM_MARK'
+        ]
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 600
+        && data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 140
+        && data.requestedByUid is string && data.requestedByUid.size() >= 1 && data.requestedByUid.size() <= 128
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.schoolId == 'ccs_main'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidOptionalString(data, 'requestedByRole', 40)
+        && isValidOptionalBool(data, 'isRead')
+        && isValidOptionalString(data, 'reviewedBy', 140)
+        && isValidOptionalString(data, 'reviewedAt', 40)
+        && (!('payload' in data) || data.payload == null || data.payload is map);
+    }
+
+    // 20. Pending Approval Requests (Class Teacher Student Edit & Mark Edit Requests -> Headteacher Approval; Admin Governance Approvals)
     match /adminApprovalRequests/{requestId} {
       allow get: if isVerified() && isValidId(requestId) && (
         isAdmin() || existing().requestedByUid == request.auth.uid
@@ -1869,31 +1894,29 @@ service cloud.firestore {
       );
       allow create: if isVerified()
         && isValidId(requestId)
-        && incoming().keys().hasAll(['type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'status', 'schoolId', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly([
-          'type', 'targetId', 'details', 'requestedBy', 'requestedByUid', 'requestedByRole',
-          'status', 'isRead', 'reviewedBy', 'reviewedAt', 'payload', 'schoolId', 'createdAt', 'updatedAt'
-        ])
+        && isValidAdminApprovalRequest(incoming())
         && incoming().requestedByUid == request.auth.uid
         && incoming().status == 'PENDING'
         && incoming().schoolId == 'ccs_main'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (incoming().type == 'EDIT_STUDENT_PROFILE' && isTeacherOrAbove()) ||
-          (incoming().type != 'EDIT_STUDENT_PROFILE' && isAdmin())
+          (incoming().type in ['EDIT_STUDENT_PROFILE', 'EDIT_EXAM_MARK'] && isTeacherOrAbove()) ||
+          (!(incoming().type in ['EDIT_STUDENT_PROFILE', 'EDIT_EXAM_MARK']) && isAdmin())
         );
       allow update: if isVerified()
         && isValidId(requestId)
+        && isValidAdminApprovalRequest(incoming())
         && incoming().requestedByUid == existing().requestedByUid
         && incoming().type == existing().type
         && incoming().targetId == existing().targetId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && existing().status == 'PENDING'
         && incoming().status in ['APPROVED', 'REJECTED']
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isRead', 'reviewedBy', 'reviewedAt', 'updatedAt'])
         && (
-          (existing().type == 'EDIT_STUDENT_PROFILE' && isHeadteacher()) ||
+          (existing().type in ['EDIT_STUDENT_PROFILE', 'EDIT_EXAM_MARK'] && isHeadteacher()) ||
           (existing().type in ['EDIT_FEE_RECEIPT', 'DELETE_FEE_RECEIPT', 'DELETE_STUDENT_DUE', 'DELETE_STUDENT', 'DELETE_TEACHER', 'DELETE_SCHOOL_EXPENSE'] && isStrictAdmin()) ||
           (existing().type == 'FEE_COLLECTION' && isAdmin())
         );

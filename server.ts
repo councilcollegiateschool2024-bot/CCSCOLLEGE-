@@ -3197,6 +3197,56 @@ function isUserAssignedClassTeacherServer(u: StoredUser, className?: string): bo
   return false;
 }
 
+function isTeacherAllowedForMarkClassServer(u: StoredUser, className?: string): boolean {
+  if (u.role === 'headteacher' || u.role === 'assistant_headteacher' || u.role === 'admin') {
+    return true;
+  }
+  if (u.role !== 'teacher') return false;
+  const cls = String(className || '').trim();
+  if (!cls) return false;
+  const clsLower = cls.toLowerCase();
+
+  // 1. Check explicit Class Teacher assignment in school settings
+  const ct = resolveAssignedClassTeacherServer(cls);
+  if (
+    ct &&
+    ((Boolean(ct.userId) && ct.userId === u.uid) ||
+      (Boolean(ct.phone) && Boolean(u.normalizedPhone) && isSamePhoneServer(ct.phone, u.normalizedPhone)))
+  ) {
+    return true;
+  }
+
+  // 2. Check assignedClasses / assignedClassSubjects on user profile and linked staff profile
+  const directClasses = new Set<string>();
+  if (Array.isArray(u.assignedClasses)) {
+    for (const c of u.assignedClasses) directClasses.add(String(c || '').trim().toLowerCase());
+  }
+  if (Array.isArray(u.assignedClassSubjects)) {
+    for (const pair of u.assignedClassSubjects) {
+      if (pair?.className) directClasses.add(String(pair.className).trim().toLowerCase());
+    }
+  }
+  const linkedStaff = dbState.staff.find(
+    (s) =>
+      String(s.ownerId || '') === u.uid ||
+      String(s.id || '') === u.uid ||
+      (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
+  );
+  if (linkedStaff) {
+    if (Array.isArray(linkedStaff.assignedClasses)) {
+      for (const c of linkedStaff.assignedClasses as unknown[]) {
+        directClasses.add(String(c || '').trim().toLowerCase());
+      }
+    }
+    if (Array.isArray(linkedStaff.assignedClassSubjects)) {
+      for (const pair of linkedStaff.assignedClassSubjects as Array<{ className?: string }>) {
+        if (pair?.className) directClasses.add(String(pair.className).trim().toLowerCase());
+      }
+    }
+  }
+  return directClasses.has(clsLower);
+}
+
 function isTeacherAllowedToRequestStudentEditServer(u: StoredUser, className?: string): boolean {
   const cls = String(className || '').trim();
   if (!cls) return false;
@@ -7399,6 +7449,37 @@ function buildApiRouter(): express.Router {
             return;
           }
           const studentSessionStr = String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32);
+          const incomingSection = String(payload.section || 'A').trim().toLowerCase() || 'a';
+          const incomingRollNorm = String(payload.rollNumber || '')
+            .trim()
+            .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
+            .replace(/^0+(?=\d)/, '')
+            .toLowerCase();
+          const incomingYearMatch = studentSessionStr.match(/\b(20\d{2})\b/);
+          const incomingYear = incomingYearMatch ? incomingYearMatch[1] : studentSessionStr.trim();
+          const incomingClsNorm = requestedClass.trim().toLowerCase().replace(/^(class|cls)\s*[-:.]?\s*/i, '');
+          if (incomingClsNorm && incomingRollNorm) {
+            const dupActive = dbState.students.find((s) => {
+              if (s.status === 'left' || s.status === 'alumni') return false;
+              const sCls = String(s.className || '').trim().toLowerCase().replace(/^(class|cls)\s*[-:.]?\s*/i, '');
+              const sSec = String(s.section || 'A').trim().toLowerCase() || 'a';
+              const sRoll = String(s.rollNumber || '')
+                .trim()
+                .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
+                .replace(/^0+(?=\d)/, '')
+                .toLowerCase();
+              const sSess = String(s.session || dbState.settings.academicSession || '2026');
+              const sYrM = sSess.match(/\b(20\d{2})\b/);
+              const sYr = sYrM ? sYrM[1] : sSess.trim();
+              return sCls === incomingClsNorm && sSec === incomingSection && sRoll === incomingRollNorm && sYr === incomingYear;
+            });
+            if (dupActive) {
+              res.status(409).json({
+                error: `Roll ${String(payload.rollNumber || '').trim()} already exists in Class ${requestedClass} (${String(dupActive.fullName || '')}). Please edit the existing student profile instead of creating a duplicate.`,
+              });
+              return;
+            }
+          }
           const id = generateUniqueStudentIdServer(dbState.students, studentSessionStr);
           const stuPresent = sanitizeAddressServer(payload.presentAddress);
           const stuSameAddr = Boolean(payload.sameAsPresentAddress);
@@ -7813,9 +7894,232 @@ function buildApiRouter(): express.Router {
             linkedStuUser.updatedAt = nowIso;
           }
 
+          // Keep existing exam results synced with updated student fullName / rollNumber
+          const updatedStuName = String(updatedStudent.fullName || '').trim();
+          const updatedStuRoll = String(updatedStudent.rollNumber || '').trim();
+          if (updatedStuName || updatedStuRoll) {
+            for (const r of dbState.results) {
+              if (String(r.studentId || '') === studentId) {
+                if (updatedStuName) r.studentName = updatedStuName.slice(0, 120);
+                if (updatedStuRoll) r.rollNumber = updatedStuRoll.slice(0, 30);
+                r.updatedAt = nowIso;
+              }
+            }
+          }
+
           ensureDirectoryLoginAccounts(dbState);
           saveDb();
           res.json({ ok: true });
+          return;
+        }
+
+        case 'cleanupDuplicateRecords': {
+          if (!isTeacherOrAbove(user)) {
+            res.status(403).json({ error: 'Authorized staff required to run deduplication cleanup.' });
+            return;
+          }
+          const normCls = (v: unknown) =>
+            String(v || '')
+              .trim()
+              .toLowerCase()
+              .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+              .replace(/\s+/g, ' ');
+          const normSec = (v: unknown) => String(v || 'A').trim().toLowerCase() || 'a';
+          const normRoll = (v: unknown) => {
+            const raw = String(v ?? '')
+              .trim()
+              .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
+              .trim();
+            if (!raw) return '';
+            return /^\d+$/.test(raw) ? String(parseInt(raw, 10)) : raw.toLowerCase();
+          };
+          const normYr = (v: unknown, fallback = '2026') => {
+            const m = String(v || '').match(/\b(20\d{2})\b/);
+            return m ? m[1] : String(fallback || '2026').match(/\b(20\d{2})\b/)?.[1] || '2026';
+          };
+          const normEx = (v: unknown) => {
+            const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
+            if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
+            if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
+            if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
+            if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
+            return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+          };
+          const normDt = (v: unknown) => {
+            const m = String(v || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+            return m ? m[1] : '';
+          };
+          const tsMs = (v: unknown) => {
+            if (!v) return 0;
+            const d = Date.parse(String(v));
+            return Number.isNaN(d) ? 0 : d;
+          };
+
+          // 1. Deduplicate active students sharing (Class + Section + Roll + Year)
+          const idRemap = new Map<string, string>();
+          const removedStudentIds: string[] = [];
+          const activeSlots = new Map<string, Array<Record<string, unknown>>>();
+          const inactiveList: Array<Record<string, unknown>> = [];
+          for (const s of dbState.students) {
+            const sid = String(s.id || '');
+            if (!sid) continue;
+            if (s.status === 'left' || s.status === 'alumni') {
+              inactiveList.push(s);
+              continue;
+            }
+            const c = normCls(s.className);
+            const r = normRoll(s.rollNumber);
+            const key = c && r ? `${c}|${normSec(s.section)}|${r}|${normYr(s.session, String(dbState.settings.academicSession || '2026'))}` : `id:${sid}`;
+            const arr = activeSlots.get(key);
+            if (arr) arr.push(s);
+            else activeSlots.set(key, [s]);
+          }
+          const dedupedActive: Array<Record<string, unknown>> = [];
+          for (const group of activeSlots.values()) {
+            if (group.length === 1) {
+              dedupedActive.push(group[0]);
+              continue;
+            }
+            group.sort((a, b) => tsMs(b.updatedAt || b.createdAt) - tsMs(a.updatedAt || a.createdAt));
+            const winner = { ...group[0] };
+            for (let i = 1; i < group.length; i += 1) {
+              const loser = group[i];
+              for (const field of ['avatarUrl', 'fatherName', 'motherName', 'phoneNumber', 'normalizedPhone', 'address', 'dateOfBirth', 'guardianName']) {
+                if (!winner[field] && loser[field]) winner[field] = loser[field];
+              }
+              const lid = String(loser.id || '');
+              const wid = String(winner.id || '');
+              if (lid && wid && lid !== wid) {
+                idRemap.set(lid, wid);
+                removedStudentIds.push(lid);
+              }
+            }
+            dedupedActive.push(winner);
+          }
+          dbState.students = [...dedupedActive, ...inactiveList];
+
+          // Build lookup maps for canonical active students
+          const studentById = new Map<string, Record<string, unknown>>();
+          const activeByClassRoll = new Map<string, Record<string, unknown>>();
+          for (const s of dbState.students) {
+            const sid = String(s.id || '');
+            if (sid) studentById.set(sid, s);
+            if (s.status !== 'left' && s.status !== 'alumni') {
+              const c = normCls(s.className);
+              const r = normRoll(s.rollNumber);
+              if (c && r && !activeByClassRoll.has(`${c}|${r}`)) {
+                activeByClassRoll.set(`${c}|${r}`, s);
+              }
+            }
+          }
+
+          // 2. Deduplicate & canonicalize results
+          const resBuckets = new Map<string, Array<Record<string, unknown>>>();
+          for (const rec of dbState.results) {
+            const rawSid = String(rec.studentId || '').trim();
+            const remappedSid = (rawSid && idRemap.get(rawSid)) || rawSid;
+            const matchedStu =
+              (remappedSid ? studentById.get(remappedSid) : undefined) ||
+              activeByClassRoll.get(`${normCls(rec.className)}|${normRoll(rec.rollNumber)}`);
+            const canonicalSid = String(matchedStu?.id || remappedSid || '');
+            const c = normCls(rec.className || matchedStu?.className);
+            const ex = normEx(rec.examName);
+            const yr = normYr(rec.examName, String(rec.session || dbState.settings.academicSession || '2026'));
+            const dt = ex === 'tutorial' ? normDt(rec.examName) : '';
+            const bKey = `${canonicalSid ? `id:${canonicalSid}` : `slot:${c}:${normRoll(rec.rollNumber)}`}|${c}|${ex}|${yr}|${dt}`;
+            const arr = resBuckets.get(bKey);
+            if (arr) arr.push(rec);
+            else resBuckets.set(bKey, [rec]);
+          }
+
+          const dedupedResults: Array<Record<string, unknown>> = [];
+          const removedResultIds: string[] = [];
+          for (const group of resBuckets.values()) {
+            group.sort((a, b) => tsMs(a.updatedAt || a.createdAt) - tsMs(b.updatedAt || b.createdAt));
+            const latest = group[group.length - 1];
+            const rawSid = String(latest.studentId || '').trim();
+            const remappedSid = (rawSid && idRemap.get(rawSid)) || rawSid;
+            const matchedStu =
+              (remappedSid ? studentById.get(remappedSid) : undefined) ||
+              activeByClassRoll.get(`${normCls(latest.className)}|${normRoll(latest.rollNumber)}`);
+            const canonicalSid = String(matchedStu?.id || remappedSid || '');
+
+            const subMap = new Map<string, Record<string, unknown>>();
+            for (const r of group) {
+              const subs = Array.isArray(r.subjects) ? (r.subjects as Array<Record<string, unknown>>) : [];
+              for (const s of subs) {
+                const sCode = String(s.subjectCode || '').trim().toLowerCase();
+                const sName = String(s.subject || '').trim().toLowerCase();
+                if (!sCode && !sName) continue;
+                const key = sCode ? `code:${sCode}` : sName;
+                subMap.set(key, s);
+              }
+            }
+            const mergedSubs = Array.from(subMap.values());
+            if (mergedSubs.length === 0) {
+              for (const r of group) {
+                if (r.id) removedResultIds.push(String(r.id));
+              }
+              continue;
+            }
+            const primary =
+              [...group].reverse().find((r) => String(r.studentId || '') === canonicalSid) || latest;
+            for (const r of group) {
+              if (String(r.id || '') !== String(primary.id || '') && r.id) {
+                removedResultIds.push(String(r.id));
+              }
+            }
+            const totalMarks = mergedSubs.reduce((acc, s) => acc + (Number(s.fullMarks) || 0), 0);
+            const obtainedTotal = mergedSubs.reduce((acc, s) => acc + (Number(s.obtainedMarks) || 0), 0);
+            const anyFail = mergedSubs.some(
+              (s) => String(s.grade || '') === 'F' || Number(s.obtainedMarks || 0) < Number(s.passMarks || 0)
+            );
+            const avgGpa =
+              anyFail || mergedSubs.length === 0
+                ? 0
+                : Math.round((mergedSubs.reduce((acc, s) => acc + (Number(s.gpa) || 0), 0) / mergedSubs.length) * 100) / 100;
+            const letterGrade =
+              anyFail || avgGpa <= 0
+                ? 'F'
+                : avgGpa >= 5
+                  ? 'A+'
+                  : avgGpa >= 4
+                    ? 'A'
+                    : avgGpa >= 3.5
+                      ? 'A-'
+                      : avgGpa >= 3
+                        ? 'B'
+                        : avgGpa >= 2
+                          ? 'C'
+                          : 'D';
+
+            dedupedResults.push({
+              ...primary,
+              ...latest,
+              id: primary.id,
+              studentId: canonicalSid,
+              studentName: String(matchedStu?.fullName || latest.studentName || '').slice(0, 120),
+              rollNumber: String(matchedStu?.rollNumber || latest.rollNumber || '').slice(0, 30),
+              subjects: mergedSubs.slice(0, 15),
+              totalMarks,
+              obtainedTotal,
+              gpa: avgGpa,
+              letterGrade,
+            });
+          }
+
+          dbState.results = dedupedResults;
+          const allDel = [...removedStudentIds, ...removedResultIds];
+          if (allDel.length > 0) {
+            dbState.deletedIds = Array.from(new Set([...(dbState.deletedIds || []), ...allDel]));
+          }
+          saveDb();
+          res.json({
+            ok: true,
+            removedStudentIds,
+            removedResultIds,
+          });
           return;
         }
 
@@ -10372,6 +10676,12 @@ function buildApiRouter(): express.Router {
             res.status(400).json({ error: 'Please select a valid class (Play, Nursery, One, Two, Three, Four, or Five).' });
             return;
           }
+          if (user.role === 'teacher' && !isTeacherAllowedForMarkClassServer(user, requestedClass)) {
+            res.status(403).json({
+              error: `Class Teachers can only enter marks for their assigned class(es). You are not assigned to Class ${requestedClass}.`,
+            });
+            return;
+          }
           const examName = String(payload.examName || '').trim().slice(0, 120);
           if (!examName) {
             res.status(400).json({ error: 'Please enter an Exam Name.' });
@@ -10621,22 +10931,33 @@ function buildApiRouter(): express.Router {
             const targetYr = extractYearKey(examName, session);
             const targetDt = targetEx === 'tutorial' ? extractDateKey(examName) : '';
 
-            const existingIdx = dbState.results.findIndex((r) => {
-              if (r.studentId !== studentId) return false;
-              if (normClassKey(r.className) !== targetCls) return false;
-              if (normExamKey(r.examName) !== targetEx) return false;
+            const matchingIndices: number[] = [];
+            dbState.results.forEach((r, rIdx) => {
+              if (r.studentId !== studentId) return;
+              if (normClassKey(r.className) !== targetCls) return;
+              if (normExamKey(r.examName) !== targetEx) return;
               if (targetYr) {
                 const rYr = extractYearKey(r.examName, r.session);
-                if (rYr && rYr !== targetYr) return false;
+                if (rYr && rYr !== targetYr) return;
               }
-              if (targetEx === 'tutorial' && extractDateKey(r.examName) !== targetDt) return false;
-              return true;
+              if (targetEx === 'tutorial' && extractDateKey(r.examName) !== targetDt) return;
+              matchingIndices.push(rIdx);
             });
 
-            const existingSubjects: Array<Record<string, unknown>> =
-              existingIdx >= 0 && Array.isArray(dbState.results[existingIdx].subjects)
-                ? ([...(dbState.results[existingIdx].subjects as Array<Record<string, unknown>>)])
+            const existingIdx = matchingIndices.length > 0 ? matchingIndices[0] : -1;
+            const mergedSubMap = new Map<string, Record<string, unknown>>();
+            for (const mIdx of matchingIndices) {
+              const subs = Array.isArray(dbState.results[mIdx]?.subjects)
+                ? (dbState.results[mIdx].subjects as Array<Record<string, unknown>>)
                 : [];
+              for (const s of subs) {
+                const sc = String(s.subjectCode || '').trim().toLowerCase();
+                const sn = String(s.subject || '').trim().toLowerCase();
+                if (!sc && !sn) continue;
+                mergedSubMap.set(sc ? `code:${sc}` : sn, s);
+              }
+            }
+            const existingSubjects: Array<Record<string, unknown>> = Array.from(mergedSubMap.values());
 
             const subIdx = existingSubjects.findIndex(
               (s) =>
@@ -10659,15 +10980,18 @@ function buildApiRouter(): express.Router {
                   )
                 : [];
 
+            const canonicalStudentName = String(matchedStudent?.fullName || studentName).slice(0, 120);
+            const canonicalRollNumber = String(matchedStudent?.rollNumber || rollNumber).slice(0, 30);
             const summary = evalOverall(existingSubjects);
+            const detResultId = `res_${String(targetYr || '2026').replace(/[^a-zA-Z0-9_-]/g, '')}_${String(targetDt ? `${targetEx}_${targetDt}` : targetEx).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28)}_${targetCls.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 14)}_${studentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
             const record = {
-              id: existingIdx >= 0 ? String(dbState.results[existingIdx].id) : generateId('res'),
+              id: existingIdx >= 0 ? String(dbState.results[existingIdx].id) : detResultId,
               examName,
               session,
               className: requestedClass,
               studentId,
-              studentName,
-              rollNumber,
+              studentName: canonicalStudentName,
+              rollNumber: canonicalRollNumber,
               subjects: existingSubjects.slice(0, 15),
               ...(prevCleared.length > 0 ? { clearedSubjectKeys: prevCleared } : {}),
               totalMarks: summary.totalMarks,
@@ -10681,8 +11005,20 @@ function buildApiRouter(): express.Router {
               updatedAt: nowIso,
             };
 
-            if (existingIdx >= 0) dbState.results[existingIdx] = record;
-            else dbState.results.push(record);
+            if (existingIdx >= 0) {
+              dbState.results[existingIdx] = record;
+              // Permanently prune any duplicate result rows for this same student & exam bucket
+              for (let k = matchingIndices.length - 1; k >= 1; k -= 1) {
+                const dupIdx = matchingIndices[k];
+                const dupId = String(dbState.results[dupIdx]?.id || '');
+                if (dupId && dupId !== record.id) {
+                  dbState.deletedIds = Array.from(new Set([...(dbState.deletedIds || []), dupId]));
+                }
+                dbState.results.splice(dupIdx, 1);
+              }
+            } else {
+              dbState.results.push(record);
+            }
             updatedRecords.push(record);
           }
 
@@ -11636,6 +11972,7 @@ function buildApiRouter(): express.Router {
             'DELETE_TEACHER',
             'DELETE_SCHOOL_EXPENSE',
             'EDIT_STUDENT_PROFILE',
+            'EDIT_EXAM_MARK',
           ];
           if (!allowedTypes.includes(reqType) || !targetId) {
             res.status(400).json({ error: 'Invalid approval request payload.' });
@@ -11658,6 +11995,24 @@ function buildApiRouter(): express.Router {
             ) {
               res.status(403).json({
                 error: `You can only submit profile edit requests for students in your assigned class(es).`,
+              });
+              return;
+            }
+          } else if (reqType === 'EDIT_EXAM_MARK') {
+            if (!isTeacherOrAbove(user)) {
+              res.status(403).json({ error: 'Only Teachers or Leadership can submit mark edit requests.' });
+              return;
+            }
+            const markPayload = (reqObj.payload || {}) as Record<string, unknown>;
+            const markClass = String(markPayload.className || '').trim();
+            const editReason = String(markPayload.reason || '').trim();
+            if (editReason.length < 3) {
+              res.status(400).json({ error: 'A mandatory Reason for Edit (at least 3 characters) is required.' });
+              return;
+            }
+            if (user.role === 'teacher' && !isTeacherAllowedForMarkClassServer(user, markClass)) {
+              res.status(403).json({
+                error: `You can only submit mark edit requests for your assigned class(es).`,
               });
               return;
             }
@@ -11705,7 +12060,28 @@ function buildApiRouter(): express.Router {
               actionTab: 'notifications',
               referenceId: recordId,
               isRead: false,
-              relatedEntityType: 'admin_approval',
+              relatedEntityType: 'user',
+              relatedEntityId: recordId,
+              createdBy: user.uid,
+              schoolId: SCHOOL_ID,
+              createdAt: nowIso,
+            });
+          } else if (reqType === 'EDIT_EXAM_MARK') {
+            dbState.notifications.unshift({
+              id: generateId('ntf'),
+              title: 'Mark Edit Approval Request',
+              message: `${user.fullName} requested a mark edit — ${details}`,
+              category: 'result',
+              type: 'result',
+              targetUid: 'headteacher',
+              targetRoles: ['headteacher'],
+              targetUserIds: [],
+              targetPhones: [],
+              seenByUserIds: [user.uid],
+              actionTab: 'notifications',
+              referenceId: recordId,
+              isRead: false,
+              relatedEntityType: 'result',
               relatedEntityId: recordId,
               createdBy: user.uid,
               schoolId: SCHOOL_ID,
@@ -11736,6 +12112,8 @@ function buildApiRouter(): express.Router {
           const reqRec = dbState.adminApprovalRequests[idx];
           const reqType = String(reqRec.type || '');
           const isEditStudent = reqType === 'EDIT_STUDENT_PROFILE';
+          const isEditExamMark = reqType === 'EDIT_EXAM_MARK';
+          const isHeadteacherOnly = isEditStudent || isEditExamMark;
           const isStrictAdminOnly =
             reqType === 'EDIT_FEE_RECEIPT' ||
             reqType === 'DELETE_FEE_RECEIPT' ||
@@ -11744,9 +12122,11 @@ function buildApiRouter(): express.Router {
             reqType === 'DELETE_TEACHER' ||
             reqType === 'DELETE_SCHOOL_EXPENSE';
 
-          if (isEditStudent && !isHeadteacher(user)) {
+          if (isHeadteacherOnly && !isHeadteacher(user)) {
             res.status(403).json({
-              error: 'Only the Headteacher can approve or reject student profile edit requests.',
+              error: isEditExamMark
+                ? 'Only the Headteacher can approve or reject mark edit requests.'
+                : 'Only the Headteacher can approve or reject student profile edit requests.',
             });
             return;
           }
@@ -11754,7 +12134,7 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Only Admin is authorized to resolve this request.' });
             return;
           }
-          if (!isEditStudent && !isStrictAdminOnly && !isAdminOrAbove(user)) {
+          if (!isHeadteacherOnly && !isStrictAdminOnly && !isAdminOrAbove(user)) {
             res.status(403).json({ error: 'Only Admin or Headteacher can resolve this request.' });
             return;
           }
@@ -11767,28 +12147,31 @@ function buildApiRouter(): express.Router {
             reviewedAt: nowIso,
           };
 
-          if (isEditStudent && reqRec.requestedByUid) {
+          if (isHeadteacherOnly && reqRec.requestedByUid) {
             dbState.notifications.unshift({
               id: generateId('ntf'),
-              title:
-                decision === 'APPROVED'
+              title: isEditExamMark
+                ? decision === 'APPROVED'
+                  ? 'Mark Edit Request Approved'
+                  : 'Mark Edit Request Rejected'
+                : decision === 'APPROVED'
                   ? 'Student Profile Edit Approved'
                   : 'Student Profile Edit Rejected',
               message:
                 decision === 'APPROVED'
-                  ? `Headteacher ${user.fullName} approved your requested edits — ${String(reqRec.details || '')}`
-                  : `Headteacher ${user.fullName} rejected your requested edits — ${String(reqRec.details || '')}`,
-              category: 'account',
-              type: 'account',
+                  ? `Headteacher ${user.fullName} approved your requested edit — ${String(reqRec.details || '')}`
+                  : `Headteacher ${user.fullName} rejected your requested edit — ${String(reqRec.details || '')}`,
+              category: isEditExamMark ? 'result' : 'account',
+              type: isEditExamMark ? 'result' : 'account',
               targetUid: String(reqRec.requestedByUid),
               targetRoles: [],
               targetUserIds: [String(reqRec.requestedByUid)],
               targetPhones: [],
               seenByUserIds: [user.uid],
-              actionTab: 'students',
+              actionTab: isEditExamMark ? 'results' : 'students',
               referenceId: requestId,
               isRead: false,
-              relatedEntityType: 'user',
+              relatedEntityType: isEditExamMark ? 'result' : 'user',
               relatedEntityId: String(reqRec.targetId || ''),
               createdBy: user.uid,
               schoolId: SCHOOL_ID,

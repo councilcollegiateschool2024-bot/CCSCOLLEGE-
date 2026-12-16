@@ -698,12 +698,12 @@
     },
     "AdminApprovalRequest": {
       "title": "AdminApprovalRequest",
-      "description": "Pending approval request for Class Teacher student profile edits (Headteacher approval) and Admin governance approvals",
+      "description": "Pending approval request for Class Teacher student profile edits, mark edit requests (Headteacher approval), and Admin governance approvals",
       "type": "object",
       "properties": {
-        "type": { "type": "string", "enum": ["FEE_COLLECTION", "EDIT_FEE_RECEIPT", "DELETE_FEE_RECEIPT", "DELETE_STUDENT", "DELETE_TEACHER", "DELETE_SCHOOL_EXPENSE", "EDIT_STUDENT_PROFILE"] },
+        "type": { "type": "string", "enum": ["FEE_COLLECTION", "EDIT_FEE_RECEIPT", "DELETE_FEE_RECEIPT", "DELETE_STUDENT_DUE", "DELETE_STUDENT", "DELETE_TEACHER", "DELETE_SCHOOL_EXPENSE", "EDIT_STUDENT_PROFILE", "EDIT_EXAM_MARK"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "details": { "type": "string", "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 600 },
         "requestedBy": { "type": "string", "maxLength": 120 },
         "requestedByUid": { "type": "string", "maxLength": 128 },
         "requestedByRole": { "type": "string", "maxLength": 40 },

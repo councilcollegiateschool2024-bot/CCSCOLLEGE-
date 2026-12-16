@@ -13,7 +13,6 @@ import {
   MapPin,
   Pencil,
   Phone,
-  Plus,
   Search,
   ShieldCheck,
   Trash2,
@@ -84,7 +83,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     attendance,
     leaves,
     adminApprovalRequests,
-    addStudent,
     updateStudent,
     addStudentExtraDue,
     submitAdminApprovalRequest,
@@ -199,7 +197,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   });
   const [guardianError, setGuardianError] = useState('');
 
-  const canAddStudent = ['headteacher', 'assistant_headteacher', 'admin', 'teacher'].includes(effectiveRole);
   const canDirectEdit = ['headteacher', 'admin'].includes(effectiveRole);
   const canDelete = effectiveRole === 'headteacher';
   const canManageCustomFee = ['headteacher', 'admin'].includes(effectiveRole);
@@ -619,7 +616,15 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           }
         }
       } else {
-        await addStudent({ ...payload, status: 'active' });
+        pushToast(
+          'error',
+          tx(
+            language,
+            'Direct student creation is disabled. Please use Sign Up / Create Account or submit an Admission Form for Headteacher approval.',
+            'সরাসরি শিক্ষার্থী অ্যাকাউন্ট তৈরি বন্ধ রয়েছে। নতুন শিক্ষার্থীর জন্য অনুগ্রহ করে সাইন আপ অথবা ভর্তি ফরম (প্রধান শিক্ষকের অনুমোদনসহ) ব্যবহার করুন।'
+          )
+        );
+        return;
       }
       resetForm();
       setShowForm(false);
@@ -802,21 +807,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                 />
               </div>
-              {canAddStudent && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetForm();
-                    setShowForm((p) => !p);
-                  }}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  {tx(language, 'Add Student', 'শিক্ষার্থী যুক্ত করুন')}
-                </button>
-              )}
             </div>
-            <div className="flex items-center justify-between text-xs text-[#65676B]">
+            <div className="flex items-center justify-between text-xs text-[#65676B] flex-wrap gap-1.5">
               <span className="font-bold text-[#050505] inline-flex items-center gap-1.5 flex-wrap">
                 <GraduationCap className="w-4 h-4 text-[#1877F2]" />
                 {localizeClassName(classFilter, language)} ·{' '}
@@ -827,22 +819,24 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 {fmtDigits(filteredStudents.length, language)})
               </span>
               <span className="text-[11px]">
-                {tx(language, 'Click any student to open Full Profile', 'পূর্ণ প্রোফাইল দেখতে শিক্ষার্থীর নামে ক্লিক করুন')}
+                {tx(
+                  language,
+                  'New student accounts are created via Sign Up or Admission Form approval.',
+                  'নতুন শিক্ষার্থী অ্যাকাউন্ট শুধুমাত্র সাইন আপ বা ভর্তি ফরম অনুমোদনের মাধ্যমে তৈরি হয়।'
+                )}
               </span>
             </div>
           </div>
 
-          {/* Add/Edit Student Form */}
-          {showForm && (canAddStudent || isTeacherApprovalEditMode) && (
+          {/* Edit Student Form (Direct student creation disabled) */}
+          {showForm && Boolean(editingId) && (canDirectEdit || isTeacherApprovalEditMode) && (
             <form
               onSubmit={handleSubmit}
               className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-[#050505]">
-                  {editingId
-                    ? tx(language, 'Edit Student Profile', 'শিক্ষার্থীর প্রোফাইল সম্পাদনা')
-                    : tx(language, 'Enroll New Student', 'নতুন শিক্ষার্থী ভর্তি করুন')}
+                  {tx(language, 'Edit Student Profile', 'শিক্ষার্থীর প্রোফাইল সম্পাদনা')}
                 </h3>
                 <button
                   type="button"

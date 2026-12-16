@@ -46,6 +46,9 @@ import {
   getStudentSessionYear,
   getTodayISO,
   compareMeritRanking,
+  deduplicateAndCanonicalizeResults,
+  deduplicateStudentProfiles,
+  getStudentRosterSlotKey,
   isSameExamBucket,
   isSamePhoneNumber,
   isSchoolHolidayDate,
@@ -86,6 +89,7 @@ import {
   CCS_NOTIFICATIONS_STORAGE_KEY,
   CCS_SEEN_NOTIFICATION_IDS_KEY,
   isNotificationSeenByUser,
+  isNotificationVisibleToUser,
   markAllNotificationsSeenInStore,
   markNotificationSeenInStore,
   mergeNotificationLists,
@@ -97,9 +101,14 @@ import {
   type TriggerNotificationInput,
 } from '../lib/notificationEngine';
 import {
+  playNotificationChime,
+  unlockNotificationAudio,
+} from '../lib/notificationSound';
+import {
   ADMIN_APPROVAL_EVENT_NAME,
   ADMIN_APPROVAL_STORAGE_KEY,
   getAdminApprovalActionLabel,
+  getAllowedMarkEntryClasses,
   isDeleteApprovalAction,
   isHeadteacherOnlyApprovalAction,
   loadAdminApprovalRequests,
@@ -1472,6 +1481,65 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     return actualRole;
   }, [actualRole, rolePreview]);
+
+  // Unlock Web Audio API cleanly on first user interaction for mobile browsers & Android WebView
+  useEffect(() => {
+    unlockNotificationAudio();
+  }, []);
+
+  // Play pleasant chime automatically when a brand-new visible notification arrives after initial hydration
+  const knownNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifAudioHydratedForUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const uid = authUser?.uid || '';
+    if (!uid) {
+      knownNotifIdsRef.current = new Set();
+      notifAudioHydratedForUidRef.current = null;
+      return;
+    }
+
+    // First load for this signed-in user: record existing notification IDs without chiming
+    if (notifAudioHydratedForUidRef.current !== uid) {
+      knownNotifIdsRef.current = new Set(notifications.map((n) => n.id));
+      notifAudioHydratedForUidRef.current = uid;
+      return;
+    }
+
+    const canSeeFeesForAudio = effectiveRole === 'admin' || effectiveRole === 'headteacher';
+    const isLeadershipForAudio =
+      effectiveRole === 'admin' ||
+      effectiveRole === 'headteacher' ||
+      effectiveRole === 'assistant_headteacher';
+
+    let shouldChime = false;
+    for (const n of notifications) {
+      if (!n?.id || knownNotifIdsRef.current.has(n.id)) continue;
+      knownNotifIdsRef.current.add(n.id);
+
+      const createdBySelf = Boolean(n.createdBy && n.createdBy === uid);
+      if (createdBySelf) continue;
+      if (isNotificationSeenByUser(n, uid)) continue;
+
+      const visible = isNotificationVisibleToUser(n, {
+        userId: uid,
+        role: effectiveRole,
+        normalizedPhone: currentProfile?.normalizedPhone || null,
+        canSeeFees: canSeeFeesForAudio,
+        isLeadership: isLeadershipForAudio,
+        currentProfile: currentProfile ?? null,
+        settings,
+        staff,
+      });
+      if (visible) {
+        shouldChime = true;
+      }
+    }
+
+    if (shouldChime) {
+      playNotificationChime();
+    }
+  }, [authUser?.uid, currentProfile, effectiveRole, notifications, settings, staff]);
 
   const linkedStudents: StudentRecord[] = useMemo(() => {
     if (effectiveRole !== 'student') return [];
@@ -3078,10 +3146,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
-      const nextLogo =
-        typeof sanitizedPatch.schoolLogoUrl === 'string'
-          ? sanitizedPatch.schoolLogoUrl.slice(0, 350000)
-          : settings.schoolLogoUrl || SCHOOL_LOGO_URL;
+      // Permanently lock the official built-in Council Collegiate School and College logo
+      const nextLogo = SCHOOL_LOGO_URL;
       const nextEstablished =
         typeof sanitizedPatch.establishedYear === 'string'
           ? sanitizedPatch.establishedYear.trim().slice(0, 16) || '2024'
@@ -3170,11 +3236,191 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     markSystemRef.current = markSystem;
   }, [markSystem]);
 
-  // Unified live results combining legacy `results` docs and atomic per-subject `/marks` docs
-  const effectiveResults = useMemo<ExamResultRecord[]>(
-    () => mergeAtomicMarksIntoResults(results, atomicMarks, markSystem.gradeScale, students),
-    [atomicMarks, markSystem.gradeScale, results, students]
+  // Single source of truth: deduplicate active student profiles sharing (Class + Section + Roll + Session)
+  const studentDedup = useMemo(
+    () => deduplicateStudentProfiles(students, results),
+    [results, students]
   );
+  const canonicalStudents = studentDedup.students;
+
+  // Unified live results combining legacy `results` docs and atomic per-subject `/marks` docs,
+  // strictly canonicalized against active student profiles so duplicate/orphan rows never render.
+  const effectiveResults = useMemo<ExamResultRecord[]>(
+    () => mergeAtomicMarksIntoResults(results, atomicMarks, markSystem.gradeScale, canonicalStudents),
+    [atomicMarks, canonicalStudents, markSystem.gradeScale, results]
+  );
+
+  // Automatic, idempotent one-time cleanup of duplicate student profiles & duplicate/orphan result rows
+  // on app load / hydration. Guarded by signature ref to avoid infinite write loops & stay quota-safe.
+  const lastAutoCleanupSigRef = useRef<string>('');
+  const autoCleanupRunningRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!authUser || students.length === 0) return;
+    if (autoCleanupRunningRef.current) return;
+
+    const stuDedup = deduplicateStudentProfiles(students, results);
+    const resDedup = deduplicateAndCanonicalizeResults(
+      results,
+      stuDedup.students,
+      markSystem.gradeScale,
+      stuDedup.idRemap
+    );
+
+    const hasDupStudents = stuDedup.removedStudentIds.length > 0;
+    const hasDupResults = resDedup.removedResultIds.length > 0;
+    const hasStaleResultMeta = resDedup.updatedResults.length > 0;
+
+    if (!hasDupStudents && !hasDupResults && !hasStaleResultMeta) {
+      return;
+    }
+
+    const sig = [
+      ...stuDedup.removedStudentIds.slice().sort(),
+      '::',
+      ...resDedup.removedResultIds.slice().sort(),
+      '::',
+      ...resDedup.updatedResults
+        .map((r) => `${r.id}:${r.studentId}:${r.studentName}:${r.rollNumber}:${r.subjects.length}`)
+        .sort(),
+    ].join('|');
+
+    if (lastAutoCleanupSigRef.current === sig) return;
+    lastAutoCleanupSigRef.current = sig;
+    autoCleanupRunningRef.current = true;
+
+    const runCleanup = async () => {
+      try {
+        const allDeletedIds = [...stuDedup.removedStudentIds, ...resDedup.removedResultIds];
+
+        // 1. Immediately clean local React state & localStorage/IndexedDB cache
+        if (hasDupStudents) {
+          setStudents(stuDedup.students);
+        }
+        if (hasDupResults || hasStaleResultMeta) {
+          setResults(resDedup.results);
+          await persistResultsLocally(resDedup.results);
+        }
+        if (allDeletedIds.length > 0) {
+          await recordExplicitDeletionLocally(allDeletedIds);
+        }
+        const localSnap = getLocalSchoolSnapshotSync();
+        if (localSnap) {
+          void persistSchoolSnapshotLocally({
+            ...localSnap,
+            students: stuDedup.students,
+            results: resDedup.results,
+          });
+        }
+
+        // 2. Persist permanent cleanup to backend (mobile server/local store or Firestore)
+        const canPersistCloud =
+          actualRole === 'admin' || actualRole === 'headteacher' || effectiveRole === 'admin' || effectiveRole === 'headteacher';
+
+        if (isMobileMode) {
+          if (canPersistCloud || actualRole === 'teacher') {
+            await runSchoolActionApi('cleanupDuplicateRecords', {}).catch(() => {});
+          }
+          return;
+        }
+
+        if (!canPersistCloud) return;
+
+        // Firestore permanent cleanup (quota-safe batched/sequential upserts & deletes)
+        for (const mergedStu of stuDedup.mergedProfiles) {
+          try {
+            await setDoc(
+              doc(db, 'students', mergedStu.id),
+              {
+                fullName: mergedStu.fullName,
+                rollNumber: mergedStu.rollNumber,
+                className: mergedStu.className,
+                section: mergedStu.section || 'A',
+                ...(mergedStu.avatarUrl ? { avatarUrl: mergedStu.avatarUrl } : {}),
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        for (const canonicalRec of resDedup.updatedResults) {
+          try {
+            await setDoc(
+              doc(db, 'results', canonicalRec.id),
+              {
+                studentId: canonicalRec.studentId,
+                studentName: canonicalRec.studentName,
+                rollNumber: canonicalRec.rollNumber,
+                subjects: canonicalRec.subjects.slice(0, 15),
+                clearedSubjectKeys: canonicalRec.clearedSubjectKeys || [],
+                totalMarks: canonicalRec.totalMarks,
+                obtainedTotal: canonicalRec.obtainedTotal,
+                gpa: canonicalRec.gpa,
+                letterGrade: canonicalRec.letterGrade,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        for (const delResId of resDedup.removedResultIds) {
+          await deleteDoc(doc(db, 'results', delResId)).catch(() => {});
+          await deleteDoc(doc(db, 'marksheetSnapshots', delResId)).catch(() => {});
+        }
+
+        for (const delStuId of stuDedup.removedStudentIds) {
+          await deleteDoc(doc(db, 'students', delStuId)).catch(() => {});
+        }
+
+        // Remap any atomic `/marks` docs that pointed to a removed duplicate studentId
+        if (stuDedup.idRemap.size > 0 && atomicMarks.length > 0) {
+          for (const m of atomicMarks) {
+            const remappedStuId = stuDedup.idRemap.get(m.studentId);
+            if (!remappedStuId) continue;
+            const targetStu = stuDedup.students.find((s) => s.id === remappedStuId);
+            const newMarkId = buildDeterministicMarkDocId({
+              session: m.session,
+              examName: m.examName,
+              className: m.className,
+              studentId: remappedStuId,
+              subject: m.subject,
+              subjectCode: m.subjectCode,
+            });
+            try {
+              const { id: _omitId, ...markFields } = m;
+              void _omitId;
+              await setDoc(
+                doc(db, 'marks', newMarkId),
+                {
+                  ...markFields,
+                  studentId: remappedStuId,
+                  studentName: targetStu?.fullName || m.studentName,
+                  rollNumber: targetStu?.rollNumber || m.rollNumber,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+              if (newMarkId !== m.id) {
+                await deleteDoc(doc(db, 'marks', m.id)).catch(() => {});
+              }
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+      } finally {
+        autoCleanupRunningRef.current = false;
+      }
+    };
+
+    void runCleanup();
+  }, [actualRole, atomicMarks, authUser, effectiveRole, isMobileMode, markSystem.gradeScale, results, students]);
 
   const saveMarkSystem = useCallback(
     async (config: MarkSystemConfig, options?: { toastMessage?: string }) => {
@@ -4642,8 +4888,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pushToast('success', `Student "${input.fullName.trim()}" added`);
         return;
       }
+      // Prevent duplicate active student profiles sharing the exact same (Class + Section + Roll + Session)
+      const incomingSlot = getStudentRosterSlotKey({
+        className: input.className,
+        section: input.section || 'A',
+        rollNumber: input.rollNumber,
+        session: input.session || settings.academicSession,
+      });
+      if (incomingSlot) {
+        const dupSlotStudent = canonicalStudents.find(
+          (s) => s.status !== 'left' && s.status !== 'alumni' && getStudentRosterSlotKey(s) === incomingSlot
+        );
+        if (dupSlotStudent) {
+          throw new Error(
+            `Roll ${input.rollNumber.trim()} already exists in Class ${input.className} (${dupSlotStudent.fullName}). Please edit the existing student profile instead of creating a duplicate.`
+          );
+        }
+      }
       await checkDuplicatePhone(norm, undefined, { allowStudentSiblingShare: true });
-      const id = generateUniqueStudentId(students, input.session || settings.academicSession);
+      const id = generateUniqueStudentId(canonicalStudents, input.session || settings.academicSession);
       const payload = {
         fullName: input.fullName.trim().slice(0, 120),
         fullNameBn: (input.fullNameBn || '').trim().slice(0, 120),
@@ -4753,11 +5016,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (isMobileMode) {
         await runSchoolActionApi('updateStudent', { studentId, patch });
+        const nextFullName =
+          typeof patch.fullName === 'string' && patch.fullName.trim()
+            ? patch.fullName.trim()
+            : existing?.fullName;
+        const nextRollNumber =
+          typeof patch.rollNumber === 'string' && patch.rollNumber.trim()
+            ? patch.rollNumber.trim()
+            : existing?.rollNumber;
         setStudents((prev) =>
           prev.map((s) =>
             s.id === studentId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s
           )
         );
+        if (nextFullName || nextRollNumber) {
+          setResults((prev) =>
+            prev.map((r) =>
+              r.studentId === studentId
+                ? {
+                    ...r,
+                    ...(nextFullName ? { studentName: nextFullName } : {}),
+                    ...(nextRollNumber ? { rollNumber: nextRollNumber } : {}),
+                  }
+                : r
+            )
+          );
+        }
         setGdrivePendingSync(true);
         try {
           await refreshServerState();
@@ -4930,6 +5214,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
           } catch {
             // Non-fatal mirror
+          }
+        }
+        // Sync updated student name / roll onto existing results for this permanent studentId
+        const nextStuName = String(updatePayload.fullName || existing.fullName);
+        const nextStuRoll = String(updatePayload.rollNumber || existing.rollNumber);
+        if (nextStuName !== existing.fullName || nextStuRoll !== existing.rollNumber) {
+          const matchingRes = results.filter((r) => r.studentId === studentId);
+          if (matchingRes.length > 0) {
+            setResults((prev) =>
+              prev.map((r) =>
+                r.studentId === studentId
+                  ? { ...r, studentName: nextStuName, rollNumber: nextStuRoll }
+                  : r
+              )
+            );
+            for (const mr of matchingRes) {
+              await setDoc(
+                doc(db, 'results', mr.id),
+                {
+                  studentName: nextStuName,
+                  rollNumber: nextStuRoll,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              ).catch(() => {});
+            }
           }
         }
         notifyDiscountIfChanged();
@@ -7997,7 +8307,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (input) => {
       const isStrictHeadteacherRole = effectiveRole === 'headteacher';
       const lockedErrorMessage =
-        'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.';
+        'Marks are locked after entry. Submit a Mark Edit Request with a reason for Headteacher Md Sohel Rana to approve.';
+      if (effectiveRole === 'teacher') {
+        const allowedClasses = getAllowedMarkEntryClasses(
+          effectiveRole,
+          currentProfile,
+          staff,
+          settings
+        );
+        if (!allowedClasses.includes(input.className)) {
+          throw new Error(
+            uiLanguage === 'bn'
+              ? `শ্রেণি শিক্ষক শুধুমাত্র নির্ধারিত শ্রেণির (${allowedClasses.join(', ') || 'কোনো শ্রেণি নির্ধারিত নেই'}) নম্বর এন্ট্রি করতে পারবেন।`
+              : `Class Teachers can only enter marks for their assigned class(es)${allowedClasses.length ? ` (${allowedClasses.join(', ')})` : ''}.`
+          );
+        }
+      }
       const rawClearIds = Array.isArray(input.clearStudentIds)
         ? Array.from(
             new Set(input.clearStudentIds.map((id) => String(id || '').trim()).filter(Boolean))
@@ -8049,13 +8374,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       for (const entry of allowedEntries) {
         savedStudentIdSet.add(entry.studentId);
-        // Match any existing record(s) for this student in the same normalized (class, exam, year) bucket
+        // Always reference the canonical active student profile's current name & roll
+        const activeStudentProfile = canonicalStudents.find((s) => s.id === entry.studentId);
+        const canonicalName = activeStudentProfile?.fullName || entry.studentName;
+        const canonicalRoll = activeStudentProfile?.rollNumber || entry.rollNumber;
+
+        // Match ALL existing record(s) for this student in the same normalized (class, exam, year) bucket
         const matchingRecords = effectiveResults.filter(
           (r) =>
             r.studentId === entry.studentId &&
             isSameExamBucket(r, targetBucket, session)
         );
-        const existing = matchingRecords[0];
+        // Prefer an existing deterministic record ID if present, otherwise first matching record
+        const existing =
+          matchingRecords.find((r) => r.id.startsWith('res_')) || matchingRecords[0];
         const subjectMark: SubjectMark = {
           subjectCode,
           subject: official.name,
@@ -8093,14 +8425,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             className: input.className,
             studentId: entry.studentId,
           });
+        // Permanently prune any extra duplicate records in the same bucket so duplicates can never accumulate
+        for (const dupRec of matchingRecords) {
+          if (dupRec.id !== id) {
+            updatedMap.delete(dupRec.id);
+            deletedRecordIds.push(dupRec.id);
+          }
+        }
         const nextRec: ExamResultRecord = {
           id,
           examName: cleanExam,
           session,
           className: input.className,
           studentId: entry.studentId,
-          studentName: entry.studentName,
-          rollNumber: entry.rollNumber,
+          studentName: canonicalName,
+          rollNumber: canonicalRoll,
           subjects: baseSubjects.slice(0, 15),
           ...(remainingClearedKeys.length > 0 ? { clearedSubjectKeys: remainingClearedKeys } : {}),
           totalMarks: summary.totalMarks,
@@ -8601,7 +8940,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       atomicMarks,
       authUser,
-      currentProfile?.fullName,
+      canonicalStudents,
+      currentProfile,
       effectiveResults,
       effectiveRole,
       isMobileMode,
@@ -8609,17 +8949,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       pushToast,
       refreshServerState,
       resolveStudentTargetContacts,
-      settings.academicSession,
-      settings.address,
-      settings.eiin,
-      settings.headteacherName,
-      settings.headteacherNameBn,
-      settings.headteacherSignature,
-      settings.schoolLogoUrl,
-      settings.schoolName,
-      settings.schoolNameBn,
+      settings,
+      staff,
       students,
       triggerNotification,
+      uiLanguage,
     ]
   );
 
@@ -9891,12 +10225,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!authUser) throw new Error('Not signed in');
       const isDeleteAction = isDeleteApprovalAction(actionType);
       const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(actionType);
+      const isMarkEditAction = actionType === 'EDIT_EXAM_MARK';
       if (isDeleteAction && actualRole !== 'headteacher') {
         throw new Error(
           uiLanguage === 'bn'
             ? 'শুধুমাত্র প্রধান শিক্ষক ডিলিট অনুরোধ পাঠাতে পারবেন। অ্যাডমিন শুধুমাত্র অনুমোদন বা বাতিল করতে পারবেন।'
             : 'Only Headteacher can submit deletion requests. Admin can only approve or reject pending deletion requests.'
         );
+      }
+      if (isMarkEditAction && payload && payload.kind === 'EDIT_EXAM_MARK') {
+        if (!payload.reason || payload.reason.trim().length < 3) {
+          throw new Error(
+            uiLanguage === 'bn'
+              ? 'নম্বর পরিবর্তনের সুস্পষ্ট কারণ (কমপক্ষে ৩ অক্ষর) লিখতে হবে।'
+              : 'A clear reason for editing marks (at least 3 characters) is required.'
+          );
+        }
+        if (effectiveRole === 'teacher') {
+          const allowedClasses = getAllowedMarkEntryClasses(
+            effectiveRole,
+            currentProfile,
+            staff,
+            settings
+          );
+          if (!allowedClasses.includes(payload.className)) {
+            throw new Error(
+              uiLanguage === 'bn'
+                ? 'আপনি শুধুমাত্র আপনার নির্ধারিত শ্রেণির নম্বর পরিবর্তনের অনুরোধ পাঠাতে পারবেন।'
+                : 'You can only request mark edits for your assigned class(es).'
+            );
+          }
+        }
       }
       const requesterName =
         currentProfile?.fullName || authUser.displayName || authUser.email || 'Staff Member';
@@ -9914,6 +10273,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (isMobileMode) {
         await runSchoolActionApi('submitAdminApprovalRequest', { request: created });
         await refreshServerState();
+      } else {
+        try {
+          await setDoc(doc(db, 'adminApprovalRequests', created.id), {
+            type: created.type,
+            targetId: String(created.targetId || '').slice(0, 128),
+            details: String(created.details || '').slice(0, 600),
+            requestedBy: String(created.requestedBy || requesterName).slice(0, 120),
+            requestedByUid: authUser.uid,
+            requestedByRole: actualRole,
+            status: 'PENDING',
+            isRead: false,
+            ...(created.payload ? { payload: created.payload } : {}),
+            schoolId: SCHOOL_ID,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Local storage + Google Drive sync fallback remains active
+        }
       }
 
       setAdminApprovalRequests((prev) => {
@@ -9931,8 +10309,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         actionType === 'DELETE_FEE_RECEIPT' ||
         actionType === 'DELETE_SCHOOL_EXPENSE';
       const isStrictAdminAction = isDeleteAction || actionType === 'EDIT_FEE_RECEIPT';
-      const notifType: 'fee' | 'account' = isFeeOrExpenseAction ? 'fee' : 'account';
-      const notifRelatedEntity: 'fee' | 'user' = isFeeOrExpenseAction ? 'fee' : 'user';
+      const notifType: 'fee' | 'result' | 'account' = isMarkEditAction
+        ? 'result'
+        : isFeeOrExpenseAction
+          ? 'fee'
+          : 'account';
+      const notifRelatedEntity: 'fee' | 'result' | 'user' = isMarkEditAction
+        ? 'result'
+        : isFeeOrExpenseAction
+          ? 'fee'
+          : 'user';
       const notifActionTab = isHeadteacherOnlyAction
         ? 'notifications'
         : isFeeOrExpenseAction
@@ -9943,18 +10329,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (!isHeadteacherOnlyAction || !isMobileMode) {
         triggerNotification({
-          title: isHeadteacherOnlyAction
+          title: isMarkEditAction
             ? uiLanguage === 'bn'
-              ? `প্রধান শিক্ষকের অনুমোদন প্রয়োজন: ${actionLabelBn}`
-              : `Headteacher Approval Required: ${actionLabelEn}`
-            : uiLanguage === 'bn'
-              ? `অ্যাডমিন অনুমোদন প্রয়োজন: ${actionLabelBn}`
-              : `Admin Approval Required: ${actionLabelEn}`,
+              ? 'নম্বর পরিবর্তনের অনুমোদন অনুরোধ'
+              : 'Mark Edit Approval Request'
+            : isHeadteacherOnlyAction
+              ? uiLanguage === 'bn'
+                ? `প্রধান শিক্ষকের অনুমোদন প্রয়োজন: ${actionLabelBn}`
+                : `Headteacher Approval Required: ${actionLabelEn}`
+              : uiLanguage === 'bn'
+                ? `অ্যাডমিন অনুমোদন প্রয়োজন: ${actionLabelBn}`
+                : `Admin Approval Required: ${actionLabelEn}`,
           message:
             uiLanguage === 'bn'
               ? `${requesterName} অনুমোদনের অনুরোধ পাঠিয়েছেন — ${details}`
               : `${requesterName} requested approval — ${details}`,
           type: notifType,
+          targetUid: isHeadteacherOnlyAction ? 'headteacher' : undefined,
           targetRoles: isHeadteacherOnlyAction
             ? ['headteacher']
             : isStrictAdminAction
@@ -9963,28 +10354,36 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           actionTab: notifActionTab,
           referenceId: created.id,
           relatedEntityType: notifRelatedEntity,
+          relatedEntityId: created.id,
         });
       }
 
       pushToast(
         'success',
-        isHeadteacherOnlyAction
+        isMarkEditAction
           ? uiLanguage === 'bn'
-            ? 'পরিবর্তনের অনুরোধটি প্রধান শিক্ষকের অনুমোদনের জন্য পাঠানো হয়েছে। অনুমোদন না হওয়া পর্যন্ত শিক্ষার্থীর বর্তমান তথ্য অপরিবর্তিত থাকবে।'
-            : 'Edit request sent to Headteacher for approval. The student profile remains unchanged until approved.'
-          : uiLanguage === 'bn'
-            ? 'অনুরোধটি সফলভাবে Admin-এর কাছে অনুমোদনের জন্য পাঠানো হয়েছে।'
-            : 'Request successfully sent to Admin for approval.'
+            ? 'নম্বর পরিবর্তনের অনুরোধটি প্রধান শিক্ষক Md. Sohel Rana-এর কাছে পাঠানো হয়েছে। অনুমোদন না হওয়া পর্যন্ত পূর্বের নম্বর অপরিবর্তিত থাকবে।'
+            : 'Mark edit request sent to Headteacher Md. Sohel Rana for approval. The original mark remains unchanged until approved.'
+          : isHeadteacherOnlyAction
+            ? uiLanguage === 'bn'
+              ? 'পরিবর্তনের অনুরোধটি প্রধান শিক্ষকের অনুমোদনের জন্য পাঠানো হয়েছে। অনুমোদন না হওয়া পর্যন্ত শিক্ষার্থীর বর্তমান তথ্য অপরিবর্তিত থাকবে।'
+              : 'Edit request sent to Headteacher for approval. The student profile remains unchanged until approved.'
+            : uiLanguage === 'bn'
+              ? 'অনুরোধটি সফলভাবে Admin-এর কাছে অনুমোদনের জন্য পাঠানো হয়েছে।'
+              : 'Request successfully sent to Admin for approval.'
       );
       return created;
     },
     [
       actualRole,
       authUser,
-      currentProfile?.fullName,
+      currentProfile,
+      effectiveRole,
       isMobileMode,
       pushToast,
       refreshServerState,
+      settings,
+      staff,
       triggerNotification,
       uiLanguage,
     ]
@@ -9999,10 +10398,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           throw new Error('Approval request not found.');
         }
         const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(targetReq.type);
+        const isMarkEditAction = targetReq.type === 'EDIT_EXAM_MARK';
         const isStrictAdminAction =
           targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
         if (isHeadteacherOnlyAction && actualRole !== 'headteacher') {
-          throw new Error('Only the Headteacher can approve student profile edit requests.');
+          throw new Error(
+            isMarkEditAction
+              ? 'Only Headteacher Md. Sohel Rana can approve mark edit requests.'
+              : 'Only the Headteacher can approve student profile edit requests.'
+          );
         }
         if (isStrictAdminAction && actualRole !== 'admin') {
           throw new Error('Only Admin is authorized to approve deletion or Money Receipt edit requests.');
@@ -10032,6 +10436,36 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             throw new Error('Student profile edit payload is missing.');
           }
           await updateStudent(targetReq.payload.studentId, targetReq.payload.proposedPatch);
+        } else if (targetReq.type === 'EDIT_EXAM_MARK') {
+          if (!targetReq.payload || targetReq.payload.kind !== 'EDIT_EXAM_MARK') {
+            throw new Error('Mark edit payload is missing.');
+          }
+          const p = targetReq.payload;
+          await saveSubjectMarksBatch({
+            examName: p.examName,
+            session: p.session,
+            className: p.className,
+            subjectCode: p.subjectCode,
+            subject: p.subject,
+            fullMarks: p.fullMarks,
+            passMarks: p.passMarks,
+            writtenFull: p.writtenFull,
+            oralFull: p.oralFull,
+            practicalFull: p.practicalFull,
+            entries: [
+              {
+                studentId: p.studentId,
+                studentName: p.studentName,
+                rollNumber: p.rollNumber,
+                writtenMarks: p.proposedWrittenMarks,
+                oralMarks: p.proposedOralMarks,
+                practicalMarks: p.proposedPracticalMarks,
+                obtainedMarks: p.proposedObtainedMarks,
+                grade: p.proposedGrade,
+                gpa: p.proposedGpa,
+              },
+            ],
+          });
         } else if (targetReq.type === 'FEE_COLLECTION') {
           if (!targetReq.payload || targetReq.payload.kind !== 'FEE_COLLECTION') {
             throw new Error('Fee collection payload is missing.');
@@ -10084,17 +10518,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
+        const reviewerName =
+          currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
+        const reviewedAt = new Date().toISOString();
+
         if (isMobileMode) {
           await runSchoolActionApi('resolveAdminApprovalRequest', {
             requestId,
             decision: 'APPROVED',
           }).catch(() => {});
           await refreshServerState();
+        } else {
+          await updateDoc(doc(db, 'adminApprovalRequests', requestId), {
+            status: 'APPROVED',
+            isRead: true,
+            reviewedBy: reviewerName,
+            reviewedAt,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
         }
-
-        const reviewerName =
-          currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
-        const reviewedAt = new Date().toISOString();
 
         setAdminApprovalRequests((prev) => {
           const next = prev.map((r) =>
@@ -10122,35 +10564,47 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         if (!isHeadteacherOnlyAction || !isMobileMode) {
           triggerNotification({
-            title:
-              uiLanguage === 'bn'
+            title: isMarkEditAction
+              ? uiLanguage === 'bn'
+                ? 'নম্বর পরিবর্তন অনুমোদিত হয়েছে'
+                : 'Mark Edit Approved'
+              : uiLanguage === 'bn'
                 ? `অনুরোধ অনুমোদিত হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
                 : `Request Approved: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
             message:
               uiLanguage === 'bn'
                 ? `${reviewerName} অনুরোধটি অনুমোদন ও কার্যকর করেছেন — ${targetReq.details}`
                 : `${reviewerName} approved & executed — ${targetReq.details}`,
-            type: isFeeOrExpenseAction ? 'fee' : 'account',
+            type: isMarkEditAction ? 'result' : isFeeOrExpenseAction ? 'fee' : 'account',
+            targetUid: isHeadteacherOnlyAction ? 'headteacher' : undefined,
             targetRoles: isHeadteacherOnlyAction ? ['headteacher'] : ['admin', 'headteacher'],
             targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-            actionTab: isFeeOrExpenseAction
-              ? 'economic_account'
-              : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
-                ? 'students'
-                : 'staff',
+            actionTab: isMarkEditAction
+              ? 'results'
+              : isFeeOrExpenseAction
+                ? 'economic_account'
+                : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
+                  ? 'students'
+                  : 'staff',
             referenceId: targetReq.id,
+            relatedEntityType: isMarkEditAction ? 'result' : isFeeOrExpenseAction ? 'fee' : 'user',
+            relatedEntityId: targetReq.id,
           });
         }
 
         pushToast(
           'success',
-          isHeadteacherOnlyAction
+          isMarkEditAction
             ? uiLanguage === 'bn'
-              ? 'শিক্ষার্থীর প্রোফাইল পরিবর্তন অনুমোদিত এবং সংরক্ষিত হয়েছে!'
-              : 'Student profile edit approved and committed!'
-            : uiLanguage === 'bn'
-              ? 'অনুরোধ অনুমোদিত এবং সফলভাবে কার্যকর করা হয়েছে!'
-              : 'Approval granted and action executed successfully!'
+              ? 'নম্বর পরিবর্তন অনুমোদিত এবং সংরক্ষিত হয়েছে!'
+              : 'Mark edit approved and saved successfully!'
+            : isHeadteacherOnlyAction
+              ? uiLanguage === 'bn'
+                ? 'শিক্ষার্থীর প্রোফাইল পরিবর্তন অনুমোদিত এবং সংরক্ষিত হয়েছে!'
+                : 'Student profile edit approved and committed!'
+              : uiLanguage === 'bn'
+                ? 'অনুরোধ অনুমোদিত এবং সফলভাবে কার্যকর করা হয়েছে!'
+                : 'Approval granted and action executed successfully!'
         );
 
         return createdReceipt ? { receipt: createdReceipt } : undefined;
@@ -10169,6 +10623,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pushToast,
         refreshServerState,
         removeStudentExtraDue,
+        saveSubjectMarksBatch,
         staff,
         students,
         triggerNotification,
@@ -10184,10 +10639,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const targetReq = adminApprovalRequests.find((r) => r.id === requestId);
       if (!targetReq) return;
       const isHeadteacherOnlyAction = isHeadteacherOnlyApprovalAction(targetReq.type);
+      const isMarkEditAction = targetReq.type === 'EDIT_EXAM_MARK';
       const isStrictAdminAction =
         targetReq.type === 'EDIT_FEE_RECEIPT' || isDeleteApprovalAction(targetReq.type);
       if (isHeadteacherOnlyAction && actualRole !== 'headteacher') {
-        throw new Error('Only the Headteacher can reject student profile edit requests.');
+        throw new Error(
+          isMarkEditAction
+            ? 'Only Headteacher Md. Sohel Rana can reject mark edit requests.'
+            : 'Only the Headteacher can reject student profile edit requests.'
+        );
       }
       if (isStrictAdminAction && actualRole !== 'admin') {
         throw new Error('Only Admin is authorized to reject deletion or Money Receipt edit requests.');
@@ -10201,17 +10661,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         throw new Error('Only Admin or Headteacher can reject this request.');
       }
 
+      const reviewerName =
+        currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
+      const reviewedAt = new Date().toISOString();
+
       if (isMobileMode) {
         await runSchoolActionApi('resolveAdminApprovalRequest', {
           requestId,
           decision: 'REJECTED',
         }).catch(() => {});
         await refreshServerState();
+      } else {
+        await updateDoc(doc(db, 'adminApprovalRequests', requestId), {
+          status: 'REJECTED',
+          isRead: true,
+          reviewedBy: reviewerName,
+          reviewedAt,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
-
-      const reviewerName =
-        currentProfile?.fullName || authUser.displayName || authUser.email || 'Admin';
-      const reviewedAt = new Date().toISOString();
 
       setAdminApprovalRequests((prev) => {
         const next = prev.map((r) =>
@@ -10238,35 +10706,47 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (!isHeadteacherOnlyAction || !isMobileMode) {
         triggerNotification({
-          title:
-            uiLanguage === 'bn'
+          title: isMarkEditAction
+            ? uiLanguage === 'bn'
+              ? 'নম্বর পরিবর্তন অনুরোধ বাতিল হয়েছে'
+              : 'Mark Edit Request Rejected'
+            : uiLanguage === 'bn'
               ? `অনুরোধ বাতিল হয়েছে: ${getAdminApprovalActionLabel(targetReq.type, 'bn')}`
               : `Request Rejected: ${getAdminApprovalActionLabel(targetReq.type, 'en')}`,
           message:
             uiLanguage === 'bn'
               ? `${reviewerName} অনুরোধটি বাতিল করেছেন — ${targetReq.details}`
               : `${reviewerName} rejected the request — ${targetReq.details}`,
-          type: isFeeOrExpenseAction ? 'fee' : 'account',
+          type: isMarkEditAction ? 'result' : isFeeOrExpenseAction ? 'fee' : 'account',
+          targetUid: isHeadteacherOnlyAction ? 'headteacher' : undefined,
           targetRoles: isHeadteacherOnlyAction ? ['headteacher'] : ['admin', 'headteacher'],
           targetUserIds: targetReq.requestedByUid ? [targetReq.requestedByUid] : [],
-          actionTab: isFeeOrExpenseAction
-            ? 'economic_account'
-            : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
-              ? 'students'
-              : 'staff',
+          actionTab: isMarkEditAction
+            ? 'results'
+            : isFeeOrExpenseAction
+              ? 'economic_account'
+              : targetReq.type === 'DELETE_STUDENT' || targetReq.type === 'EDIT_STUDENT_PROFILE'
+                ? 'students'
+                : 'staff',
           referenceId: targetReq.id,
+          relatedEntityType: isMarkEditAction ? 'result' : isFeeOrExpenseAction ? 'fee' : 'user',
+          relatedEntityId: targetReq.id,
         });
       }
 
       pushToast(
         'info',
-        isHeadteacherOnlyAction
+        isMarkEditAction
           ? uiLanguage === 'bn'
-            ? 'শিক্ষার্থীর প্রোফাইল এডিট অনুরোধ বাতিল করা হয়েছে। পূর্বের তথ্য অপরিবর্তিত রয়েছে।'
-            : 'Student profile edit request rejected. Existing student data remains unchanged.'
-          : uiLanguage === 'bn'
-            ? 'অনুরোধটি বাতিল করা হয়েছে।'
-            : 'Approval request rejected.'
+            ? 'নম্বর পরিবর্তনের অনুরোধ বাতিল করা হয়েছে। পূর্বের নম্বর অপরিবর্তিত রয়েছে।'
+            : 'Mark edit request rejected. Previous mark remains unchanged.'
+          : isHeadteacherOnlyAction
+            ? uiLanguage === 'bn'
+              ? 'শিক্ষার্থীর প্রোফাইল এডিট অনুরোধ বাতিল করা হয়েছে। পূর্বের তথ্য অপরিবর্তিত রয়েছে।'
+              : 'Student profile edit request rejected. Existing student data remains unchanged.'
+            : uiLanguage === 'bn'
+              ? 'অনুরোধটি বাতিল করা হয়েছে।'
+              : 'Approval request rejected.'
       );
     },
     [
@@ -11107,7 +11587,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     settings: effectiveSettings,
     schoolLogoUrl,
     users,
-    students,
+    students: canonicalStudents,
     linkedStudents,
     linkedStudent,
     siblingAccounts,

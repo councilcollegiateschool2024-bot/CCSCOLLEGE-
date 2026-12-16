@@ -9,9 +9,15 @@ import type {
 } from '../types';
 import {
   calculateOverallResult,
+  deduplicateAndCanonicalizeResults,
+  deduplicateStudentProfiles,
+  extractEducationYear,
+  extractTutorialExamDate,
   mergeExamResultLists,
+  normalizeClassNameKey,
   normalizeExamKey,
   normalizeMarkSystemConfig,
+  normalizeRollKey,
   normalizeSubjectKey,
   resolveOfficialSubject,
 } from './utils';
@@ -80,7 +86,9 @@ export function buildDeterministicMarkDocId(input: {
   subjectCode?: string;
 }): string {
   const year = sanitizeDocSegment(input.session || '2026', 12);
-  const examId = sanitizeDocSegment(normalizeExamKey(input.examName), 22);
+  const normExam = normalizeExamKey(input.examName);
+  const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
+  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 26);
   const cls = sanitizeDocSegment(input.className, 14);
   const stu = sanitizeDocSegment(input.studentId, 34);
   const subjKey = normalizeSubjectKey(input.subject, input.subjectCode);
@@ -104,7 +112,9 @@ export function buildDeterministicResultDocId(input: {
   studentId: string;
 }): string {
   const year = sanitizeDocSegment(input.session || '2026', 12);
-  const examId = sanitizeDocSegment(normalizeExamKey(input.examName), 26);
+  const normExam = normalizeExamKey(input.examName);
+  const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
+  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 30);
   const cls = sanitizeDocSegment(input.className, 14);
   const stu = sanitizeDocSegment(input.studentId, 52);
   const candidate = `res_${year}_${examId}_${cls}_${stu}`;
@@ -151,15 +161,62 @@ export function mergeAtomicMarksIntoResults(
   gradeScale?: MarkSystemConfig['gradeScale'],
   students?: StudentRecord[]
 ): ExamResultRecord[] {
-  if (!atomicMarks || atomicMarks.length === 0) {
-    return baseResults;
-  }
+  const studentDedup = deduplicateStudentProfiles(students || [], baseResults);
+  const canonicalStudents = studentDedup.students;
+  const idRemap = studentDedup.idRemap;
 
   const studentLookup = new Map<string, StudentRecord>();
-  if (Array.isArray(students)) {
-    for (const s of students) {
-      if (s?.id) studentLookup.set(s.id, s);
+  const activeByClassRollYear = new Map<string, StudentRecord>();
+  const activeByClassRoll = new Map<string, StudentRecord>();
+  for (const s of canonicalStudents) {
+    if (!s?.id) continue;
+    studentLookup.set(s.id, s);
+    if (s.status !== 'left' && s.status !== 'alumni') {
+      const cls = normalizeClassNameKey(s.className);
+      const roll = normalizeRollKey(s.rollNumber);
+      const yr = extractEducationYear(s.session || '');
+      if (cls && roll) {
+        if (yr && !activeByClassRollYear.has(`${cls}|${roll}|${yr}`)) {
+          activeByClassRollYear.set(`${cls}|${roll}|${yr}`, s);
+        }
+        if (!activeByClassRoll.has(`${cls}|${roll}`)) {
+          activeByClassRoll.set(`${cls}|${roll}`, s);
+        }
+      }
     }
+  }
+
+  const resolveStudent = (
+    rawStudentId: string,
+    className: string,
+    rollNumber?: string,
+    session?: string
+  ): { studentId: string; student?: StudentRecord } => {
+    const trimmed = String(rawStudentId || '').trim();
+    const remapped = (trimmed && idRemap.get(trimmed)) || trimmed;
+    const direct = remapped ? studentLookup.get(remapped) : undefined;
+    if (direct) return { studentId: direct.id, student: direct };
+    const cls = normalizeClassNameKey(className);
+    const roll = normalizeRollKey(rollNumber);
+    if (cls && roll) {
+      const yr = extractEducationYear(session || '');
+      const byYr = yr ? activeByClassRollYear.get(`${cls}|${roll}|${yr}`) : undefined;
+      if (byYr) return { studentId: byYr.id, student: byYr };
+      const byCr = activeByClassRoll.get(`${cls}|${roll}`);
+      if (byCr) return { studentId: byCr.id, student: byCr };
+    }
+    return { studentId: remapped, student: undefined };
+  };
+
+  const canonicalBase = deduplicateAndCanonicalizeResults(
+    baseResults || [],
+    canonicalStudents,
+    gradeScale,
+    idRemap
+  ).results;
+
+  if (!atomicMarks || atomicMarks.length === 0) {
+    return canonicalBase;
   }
 
   const bucketKeyFor = (
@@ -167,11 +224,15 @@ export function mergeAtomicMarksIntoResults(
     className: string,
     examName: string,
     session?: string
-  ): string =>
-    `${String(studentId || '').trim().toLowerCase()}|${String(className || '').trim().toLowerCase()}|${normalizeExamKey(examName)}|${String(session || '2026').trim()}`;
+  ): string => {
+    const ex = normalizeExamKey(examName);
+    const tut = ex === 'tutorial' ? extractTutorialExamDate(examName) : '';
+    const yr = extractEducationYear(session || '') || extractEducationYear(examName) || '2026';
+    return `${String(studentId || '').trim().toLowerCase()}|${normalizeClassNameKey(className)}|${ex}|${yr}|${tut}`;
+  };
 
   const byBucket = new Map<string, ExamResultRecord>();
-  for (const r of baseResults) {
+  for (const r of canonicalBase) {
     if (!r?.studentId) continue;
     const key = bucketKeyFor(r.studentId, r.className, r.examName, r.session);
     const existing = byBucket.get(key);
@@ -186,28 +247,37 @@ export function mergeAtomicMarksIntoResults(
     }
   }
 
-  // Group atomic marks by bucket and keep the latest doc per subjectKey
-  const atomicByBucket = new Map<string, Map<string, SubjectMarkCloudDoc>>();
+  // Group atomic marks by canonical student bucket and keep the latest doc per subjectKey
+  const atomicByBucket = new Map<
+    string,
+    { studentId: string; student?: StudentRecord; subjects: Map<string, SubjectMarkCloudDoc> }
+  >();
   for (const m of atomicMarks) {
     if (!m?.studentId || !m.subject) continue;
-    const bKey = bucketKeyFor(m.studentId, m.className, m.examName, m.session);
-    let subjMap = atomicByBucket.get(bKey);
-    if (!subjMap) {
-      subjMap = new Map<string, SubjectMarkCloudDoc>();
-      atomicByBucket.set(bKey, subjMap);
+    const resolved = resolveStudent(m.studentId, m.className, m.rollNumber, m.session);
+    const canonicalStuId = resolved.studentId || m.studentId;
+    const bKey = bucketKeyFor(canonicalStuId, m.className, m.examName, m.session);
+    let bucketEntry = atomicByBucket.get(bKey);
+    if (!bucketEntry) {
+      bucketEntry = {
+        studentId: canonicalStuId,
+        student: resolved.student,
+        subjects: new Map<string, SubjectMarkCloudDoc>(),
+      };
+      atomicByBucket.set(bKey, bucketEntry);
     }
     const sKey = normalizeSubjectKey(m.subject, m.subjectCode);
-    const prev = subjMap.get(sKey);
+    const prev = bucketEntry.subjects.get(sKey);
     if (!prev || toTimestampMs(m.updatedAt) >= toTimestampMs(prev.updatedAt)) {
-      subjMap.set(sKey, m);
+      bucketEntry.subjects.set(sKey, m);
     }
   }
 
-  for (const [bKey, subjMap] of atomicByBucket.entries()) {
+  for (const [bKey, { studentId: canonicalStuId, student: stu, subjects: subjMap }] of atomicByBucket.entries()) {
     const firstMark = Array.from(subjMap.values())[0];
     if (!firstMark) continue;
     const existingRec = byBucket.get(bKey);
-    const stu = studentLookup.get(firstMark.studentId);
+    const resolvedStu = stu || studentLookup.get(canonicalStuId);
 
     const subjectList: SubjectMark[] = existingRec ? [...(existingRec.subjects || [])] : [];
     const clearedKeys = new Set(
@@ -261,7 +331,7 @@ export function mergeAtomicMarksIntoResults(
         session: firstMark.session,
         examName: firstMark.examName,
         className: firstMark.className,
-        studentId: firstMark.studentId,
+        studentId: canonicalStuId,
       });
 
     byBucket.set(bKey, {
@@ -269,9 +339,9 @@ export function mergeAtomicMarksIntoResults(
       examName: existingRec?.examName || firstMark.examName,
       session: existingRec?.session || firstMark.session || '2026',
       className: existingRec?.className || firstMark.className,
-      studentId: firstMark.studentId,
-      studentName: stu?.fullName || existingRec?.studentName || firstMark.studentName,
-      rollNumber: stu?.rollNumber || existingRec?.rollNumber || firstMark.rollNumber,
+      studentId: canonicalStuId,
+      studentName: resolvedStu?.fullName || existingRec?.studentName || firstMark.studentName,
+      rollNumber: resolvedStu?.rollNumber || existingRec?.rollNumber || firstMark.rollNumber,
       subjects: subjectList.slice(0, 15),
       ...(clearedKeys.size > 0 ? { clearedSubjectKeys: Array.from(clearedKeys) } : {}),
       totalMarks: summary.totalMarks,
@@ -286,7 +356,12 @@ export function mergeAtomicMarksIntoResults(
     });
   }
 
-  return Array.from(byBucket.values());
+  return deduplicateAndCanonicalizeResults(
+    Array.from(byBucket.values()),
+    canonicalStudents,
+    gradeScale,
+    idRemap
+  ).results;
 }
 
 /**
@@ -429,9 +504,27 @@ export function mergeCloudSnapshots(
 
   const localResults = Array.isArray(localSnap.results) ? localSnap.results : [];
   const remoteResults = Array.isArray(remoteSnap.results) ? remoteSnap.results : [];
-  const mergedResults = preferLocalOnTie
+  const mergedResultsRaw = preferLocalOnTie
     ? mergeExamResultLists(localResults, remoteResults, gradeScale, deletedSet)
     : mergeExamResultLists(remoteResults, localResults, gradeScale, deletedSet);
+
+  const mergedStudentsRaw = mergeCollectionRecordsById(
+    asList(localSnap.students),
+    asList(remoteSnap.students),
+    deletedSet,
+    preferLocalOnTie
+  ) as unknown as StudentRecord[];
+
+  const studentDedup = deduplicateStudentProfiles(mergedStudentsRaw, mergedResultsRaw);
+  const resultDedup = deduplicateAndCanonicalizeResults(
+    mergedResultsRaw,
+    studentDedup.students,
+    gradeScale,
+    studentDedup.idRemap
+  );
+  for (const id of studentDedup.removedStudentIds) deletedSet.add(id);
+  for (const id of resultDedup.removedResultIds) deletedSet.add(id);
+  const mergedResults = resultDedup.results;
 
   return {
     settings: mergedSettings,
@@ -441,12 +534,7 @@ export function mergeCloudSnapshots(
       deletedSet,
       preferLocalOnTie
     ),
-    students: mergeCollectionRecordsById(
-      asList(localSnap.students),
-      asList(remoteSnap.students),
-      deletedSet,
-      preferLocalOnTie
-    ),
+    students: studentDedup.students as unknown as Array<Record<string, unknown>>,
     staff: mergeCollectionRecordsById(
       asList(localSnap.staff),
       asList(remoteSnap.staff),

@@ -1963,44 +1963,544 @@ export function mergeSubjectMarksList(
   });
 }
 
+export function normalizeRollKey(roll?: string | number | null): string {
+  const raw = String(roll ?? '')
+    .trim()
+    .replace(/[০-৯]/g, (ch) => BN_TO_EN_DIGITS[ch] ?? ch)
+    .trim();
+  if (!raw) return '';
+  if (/^\d+$/.test(raw)) {
+    return String(parseInt(raw, 10));
+  }
+  return raw.toLowerCase().replace(/\s+/g, '');
+}
+
+export function normalizeSectionKey(section?: string | null): string {
+  const cleaned = String(section ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return cleaned || 'a';
+}
+
+export function getStudentRosterSlotKey(
+  stu: Pick<StudentRecord, 'className' | 'section' | 'rollNumber' | 'session'>
+): string {
+  const cls = normalizeClassNameKey(stu.className);
+  const roll = normalizeRollKey(stu.rollNumber);
+  if (!cls || !roll) return '';
+  const sec = normalizeSectionKey(stu.section);
+  const yr = extractEducationYear(stu.session || '');
+  return `${cls}|${sec}|${roll}|${yr}`;
+}
+
+function scoreStudentProfileRichness(stu: StudentRecord): number {
+  let score = 0;
+  if (stu.avatarUrl && stu.avatarUrl.trim()) score += 4;
+  if (stu.fullNameBn && stu.fullNameBn.trim()) score += 2;
+  if (stu.fatherName && stu.fatherName.trim()) score += 2;
+  if (stu.motherName && stu.motherName.trim()) score += 2;
+  if (stu.phoneNumber && stu.phoneNumber.trim()) score += 3;
+  if (stu.guardianName && stu.guardianName.trim()) score += 1;
+  if (stu.dateOfBirth && stu.dateOfBirth.trim()) score += 1;
+  if (stu.address && stu.address.trim()) score += 1;
+  if (stu.identityDoc?.dataUrl) score += 2;
+  if (stu.fatherNidDoc?.dataUrl) score += 1;
+  if (stu.motherNidDoc?.dataUrl) score += 1;
+  if (Array.isArray(stu.nidDocuments) && stu.nidDocuments.length > 0) score += 1;
+  if (Array.isArray(stu.extraDues) && stu.extraDues.length > 0) score += 2;
+  return score;
+}
+
+function mergeStudentProfileFields(winner: StudentRecord, loser: StudentRecord): StudentRecord {
+  const pickStr = (w?: string | null, l?: string | null): string =>
+    w && String(w).trim() ? String(w) : l && String(l).trim() ? String(l) : '';
+
+  const mergedExtraDues = (() => {
+    const wDues = Array.isArray(winner.extraDues) ? winner.extraDues : [];
+    const lDues = Array.isArray(loser.extraDues) ? loser.extraDues : [];
+    if (lDues.length === 0) return winner.extraDues;
+    if (wDues.length === 0) return lDues;
+    const byId = new Map<string, (typeof wDues)[number]>();
+    for (const d of lDues) if (d?.id) byId.set(d.id, d);
+    for (const d of wDues) if (d?.id) byId.set(d.id, d);
+    return Array.from(byId.values());
+  })();
+
+  const mergedNids =
+    Array.isArray(winner.nidDocuments) && winner.nidDocuments.length > 0
+      ? winner.nidDocuments
+      : loser.nidDocuments;
+
+  return {
+    ...loser,
+    ...winner,
+    id: winner.id,
+    fullName: pickStr(winner.fullName, loser.fullName),
+    fullNameBn: pickStr(winner.fullNameBn, loser.fullNameBn) || undefined,
+    fatherName: pickStr(winner.fatherName, loser.fatherName) || undefined,
+    fatherNameBn: pickStr(winner.fatherNameBn, loser.fatherNameBn) || undefined,
+    motherName: pickStr(winner.motherName, loser.motherName) || undefined,
+    motherNameBn: pickStr(winner.motherNameBn, loser.motherNameBn) || undefined,
+    className: pickStr(winner.className, loser.className),
+    section: pickStr(winner.section, loser.section) || 'A',
+    rollNumber: pickStr(winner.rollNumber, loser.rollNumber),
+    session: pickStr(winner.session, loser.session),
+    guardianName: pickStr(winner.guardianName, loser.guardianName),
+    guardianNameBn: pickStr(winner.guardianNameBn, loser.guardianNameBn) || undefined,
+    guardianRelation: pickStr(winner.guardianRelation, loser.guardianRelation) || undefined,
+    phoneCode: pickStr(winner.phoneCode, loser.phoneCode) || '+880',
+    phoneNumber: pickStr(winner.phoneNumber, loser.phoneNumber),
+    normalizedPhone: pickStr(winner.normalizedPhone, loser.normalizedPhone),
+    address: pickStr(winner.address, loser.address),
+    avatarUrl: pickStr(winner.avatarUrl, loser.avatarUrl) || undefined,
+    bloodGroup: pickStr(winner.bloodGroup, loser.bloodGroup) || undefined,
+    dateOfBirth: pickStr(winner.dateOfBirth, loser.dateOfBirth) || undefined,
+    gender: pickStr(winner.gender, loser.gender) || undefined,
+    identityDoc: winner.identityDoc?.dataUrl ? winner.identityDoc : loser.identityDoc,
+    fatherNidDoc: winner.fatherNidDoc?.dataUrl ? winner.fatherNidDoc : loser.fatherNidDoc,
+    motherNidDoc: winner.motherNidDoc?.dataUrl ? winner.motherNidDoc : loser.motherNidDoc,
+    nidDocuments: mergedNids,
+    extraDues: mergedExtraDues,
+  };
+}
+
+export interface StudentDeduplicationResult {
+  students: StudentRecord[];
+  idRemap: Map<string, string>;
+  removedStudentIds: string[];
+  mergedProfiles: StudentRecord[];
+  changed: boolean;
+}
+
+/**
+ * Deduplicates student profiles so there is strictly ONE active student profile per
+ * `(Class + Section + Roll + Session)` and per `id`.
+ * - Preserves `left` and `alumni` records separately (deduped by exact `id` only).
+ * - When duplicate active profiles share the same `(Class + Section + Roll + Session)`,
+ *   keeps the newest/most-complete profile as the canonical winner, merges any missing
+ *   fields from older duplicates without overwriting edited fields (like `fullName`),
+ *   and returns `idRemap` so all marks/results merge seamlessly onto the single active profile.
+ */
+export function deduplicateStudentProfiles(
+  studentsList: StudentRecord[],
+  resultsList?: ExamResultRecord[]
+): StudentDeduplicationResult {
+  const idRemap = new Map<string, string>();
+  const removedStudentIds: string[] = [];
+  const mergedProfiles: StudentRecord[] = [];
+  if (!Array.isArray(studentsList) || studentsList.length === 0) {
+    return { students: [], idRemap, removedStudentIds, mergedProfiles, changed: false };
+  }
+
+  // Step 1: Deduplicate exact duplicate `id`s first
+  const byId = new Map<string, StudentRecord>();
+  let exactIdDuplicates = false;
+  for (const stu of studentsList) {
+    if (!stu?.id) continue;
+    const prev = byId.get(stu.id);
+    if (!prev) {
+      byId.set(stu.id, stu);
+    } else {
+      exactIdDuplicates = true;
+      const prevTs = toEpochMs(prev.updatedAt || prev.createdAt);
+      const nextTs = toEpochMs(stu.updatedAt || stu.createdAt);
+      const merged =
+        nextTs >= prevTs
+          ? mergeStudentProfileFields(stu, prev)
+          : mergeStudentProfileFields(prev, stu);
+      byId.set(stu.id, merged);
+    }
+  }
+
+  // Count attempted marks per studentId so ties favor profiles that already hold marks
+  const marksCountByStudentId = new Map<string, number>();
+  if (Array.isArray(resultsList)) {
+    for (const r of resultsList) {
+      if (!r?.studentId || !Array.isArray(r.subjects)) continue;
+      const attempted = r.subjects.filter((s) => isAttemptedSubjectMark(s)).length;
+      if (attempted > 0) {
+        marksCountByStudentId.set(
+          r.studentId,
+          (marksCountByStudentId.get(r.studentId) || 0) + attempted
+        );
+      }
+    }
+  }
+
+  // Step 2: Group active enrolled students by (Class + Section + Roll + SessionYear)
+  const slotGroups = new Map<string, StudentRecord[]>();
+  const inactiveStudents: StudentRecord[] = [];
+  const orderedSlotKeys: string[] = [];
+
+  for (const stu of byId.values()) {
+    const isInactive = stu.status === 'left' || stu.status === 'alumni';
+    if (isInactive) {
+      inactiveStudents.push(stu);
+      continue;
+    }
+    const slotKey = getStudentRosterSlotKey(stu) || `id:${stu.id}`;
+    const existingGroup = slotGroups.get(slotKey);
+    if (existingGroup) {
+      existingGroup.push(stu);
+    } else {
+      slotGroups.set(slotKey, [stu]);
+      orderedSlotKeys.push(slotKey);
+    }
+  }
+
+  const dedupedActive: StudentRecord[] = [];
+  for (const slotKey of orderedSlotKeys) {
+    const group = slotGroups.get(slotKey) || [];
+    if (group.length === 1) {
+      dedupedActive.push(group[0]);
+      continue;
+    }
+
+    // Sort descending: newest updatedAt wins (so newly edited name wins),
+    // then more entered marks, then richer profile data, then stable ID.
+    const ranked = [...group].sort((a, b) => {
+      const tsDiff = toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt);
+      if (tsDiff !== 0) return tsDiff;
+      const markDiff = (marksCountByStudentId.get(b.id) || 0) - (marksCountByStudentId.get(a.id) || 0);
+      if (markDiff !== 0) return markDiff;
+      const richDiff = scoreStudentProfileRichness(b) - scoreStudentProfileRichness(a);
+      if (richDiff !== 0) return richDiff;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    let winner = ranked[0];
+    for (let i = 1; i < ranked.length; i += 1) {
+      const loser = ranked[i];
+      winner = mergeStudentProfileFields(winner, loser);
+      idRemap.set(loser.id, winner.id);
+      removedStudentIds.push(loser.id);
+    }
+    dedupedActive.push(winner);
+    mergedProfiles.push(winner);
+  }
+
+  return {
+    students: [...dedupedActive, ...inactiveStudents],
+    idRemap,
+    removedStudentIds,
+    mergedProfiles,
+    changed: exactIdDuplicates || removedStudentIds.length > 0,
+  };
+}
+
+interface CanonicalStudentLookup {
+  byId: Map<string, StudentRecord>;
+  activeById: Map<string, StudentRecord>;
+  activeByClassRollYear: Map<string, StudentRecord>;
+  activeByClassRoll: Map<string, StudentRecord>;
+  idRemap: Map<string, string>;
+}
+
+function buildCanonicalStudentLookup(
+  studentsList?: StudentRecord[],
+  extraIdRemap?: Map<string, string>
+): CanonicalStudentLookup {
+  const dedup = deduplicateStudentProfiles(studentsList || []);
+  const byId = new Map<string, StudentRecord>();
+  const activeById = new Map<string, StudentRecord>();
+  const activeByClassRollYear = new Map<string, StudentRecord>();
+  const activeByClassRoll = new Map<string, StudentRecord>();
+  const idRemap = new Map<string, string>(dedup.idRemap);
+  if (extraIdRemap) {
+    for (const [k, v] of extraIdRemap.entries()) {
+      idRemap.set(k, v);
+    }
+  }
+
+  for (const stu of dedup.students) {
+    if (!stu?.id) continue;
+    byId.set(stu.id, stu);
+    const isInactive = stu.status === 'left' || stu.status === 'alumni';
+    if (!isInactive) {
+      activeById.set(stu.id, stu);
+      const cls = normalizeClassNameKey(stu.className);
+      const roll = normalizeRollKey(stu.rollNumber);
+      const yr = extractEducationYear(stu.session || '');
+      if (cls && roll) {
+        if (yr && !activeByClassRollYear.has(`${cls}|${roll}|${yr}`)) {
+          activeByClassRollYear.set(`${cls}|${roll}|${yr}`, stu);
+        }
+        if (!activeByClassRoll.has(`${cls}|${roll}`)) {
+          activeByClassRoll.set(`${cls}|${roll}`, stu);
+        }
+      }
+    }
+  }
+
+  return { byId, activeById, activeByClassRollYear, activeByClassRoll, idRemap };
+}
+
+function resolveCanonicalStudentForRecord(
+  rec: Pick<ExamResultRecord, 'studentId' | 'className' | 'rollNumber' | 'examName' | 'session'>,
+  lookup: CanonicalStudentLookup
+): StudentRecord | undefined {
+  const rawId = String(rec.studentId || '').trim();
+  const remappedId = (rawId && lookup.idRemap.get(rawId)) || rawId;
+  if (remappedId) {
+    const exact = lookup.byId.get(remappedId);
+    if (exact) return exact;
+  }
+
+  // Fallback for orphan result records whose studentId no longer exists in active profiles:
+  // match strictly by (Class + Roll [+ Year]) onto the single active student profile.
+  const cls = normalizeClassNameKey(rec.className);
+  const roll = normalizeRollKey(rec.rollNumber);
+  if (cls && roll) {
+    const yr = extractResultYear(rec);
+    if (yr) {
+      const byYr = lookup.activeByClassRollYear.get(`${cls}|${roll}|${yr}`);
+      if (byYr) return byYr;
+    }
+    const byClsRoll = lookup.activeByClassRoll.get(`${cls}|${roll}`);
+    if (byClsRoll) return byClsRoll;
+  }
+  return undefined;
+}
+
+export interface ResultDeduplicationResult {
+  results: ExamResultRecord[];
+  removedResultIds: string[];
+  updatedResults: ExamResultRecord[];
+  changed: boolean;
+}
+
+/**
+ * Canonicalizes and deduplicates ALL exam result records against the active student roster:
+ * - Remaps orphan/duplicate `studentId`s (and matching Class + Roll orphans) to the single
+ *   active student profile's permanent `id`, current `fullName`, and `rollNumber`.
+ * - Buckets strictly by `(canonicalStudentId, className, examKey, year, tutorialDate)` —
+ *   NEVER by `studentName`, so editing a student's name never creates duplicate rows.
+ * - Merges all non-empty entered subject marks into the single surviving record, discards
+ *   empty duplicate rows (0 valid subjects), and returns `removedResultIds` + `updatedResults`
+ *   so persistent storage can clean up orphan duplicates permanently.
+ */
+export function deduplicateAndCanonicalizeResults(
+  records: ExamResultRecord[],
+  studentsList?: StudentRecord[],
+  gradeScale?: GradeBandRule[],
+  extraIdRemap?: Map<string, string>
+): ResultDeduplicationResult {
+  if (!Array.isArray(records) || records.length === 0) {
+    return { results: [], removedResultIds: [], updatedResults: [], changed: false };
+  }
+
+  const lookup = buildCanonicalStudentLookup(studentsList, extraIdRemap);
+  const buckets = new Map<string, { recs: ExamResultRecord[]; canonicalStudent?: StudentRecord }>();
+  const removedResultIds: string[] = [];
+  const updatedResults: ExamResultRecord[] = [];
+  let changed = false;
+
+  for (const rec of records) {
+    if (!rec?.id) continue;
+    const matchedStudent = resolveCanonicalStudentForRecord(rec, lookup);
+    const remappedId =
+      matchedStudent?.id ||
+      (rec.studentId ? lookup.idRemap.get(rec.studentId) || rec.studentId : '');
+    const clsKey = normalizeClassNameKey(rec.className || matchedStudent?.className);
+    const exKey = normalizeExamKey(rec.examName);
+    const yrKey = extractResultYear(rec);
+    const tutKey = exKey === 'tutorial' ? extractTutorialExamDate(rec.examName) : '';
+    const stuBucket = remappedId
+      ? `id:${remappedId}`
+      : `slot:${clsKey}:${normalizeRollKey(rec.rollNumber)}`;
+    const bucketKey = `${stuBucket}|${clsKey}|${exKey}|${yrKey}|${tutKey}`;
+
+    const entry = buckets.get(bucketKey);
+    if (entry) {
+      entry.recs.push(rec);
+      if (!entry.canonicalStudent && matchedStudent) {
+        entry.canonicalStudent = matchedStudent;
+      }
+    } else {
+      buckets.set(bucketKey, { recs: [rec], canonicalStudent: matchedStudent });
+    }
+  }
+
+  const dedupedResults: ExamResultRecord[] = [];
+
+  for (const { recs, canonicalStudent } of buckets.values()) {
+    // Oldest first so newer subject marks override older ones
+    const sortedAsc = [...recs].sort(
+      (a, b) => toEpochMs(a.updatedAt || a.createdAt) - toEpochMs(b.updatedAt || b.createdAt)
+    );
+    const latest = sortedAsc[sortedAsc.length - 1];
+
+    // Apply clearedSubjectKeys only from newer records onto older records
+    const mergedSubjectMap = new Map<string, SubjectMark>();
+    for (const r of sortedAsc) {
+      const cleared = new Set(
+        (r.clearedSubjectKeys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+      );
+      if (cleared.size > 0) {
+        for (const ck of cleared) {
+          mergedSubjectMap.delete(ck);
+        }
+      }
+      if (Array.isArray(r.subjects)) {
+        for (const rawSub of r.subjects) {
+          if (!isAttemptedSubjectMark(rawSub)) continue;
+          const sKey = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode);
+          if (!sKey) continue;
+          mergedSubjectMap.set(sKey, normalizeSubjectMarkEntry(rawSub, gradeScale));
+        }
+      }
+    }
+
+    const subjects = Array.from(mergedSubjectMap.values()).sort((a, b) => {
+      const codeA = parseInt(String(a.subjectCode || '9999'), 10);
+      const codeB = parseInt(String(b.subjectCode || '9999'), 10);
+      if (Number.isFinite(codeA) && Number.isFinite(codeB) && codeA !== codeB) {
+        return codeA - codeB;
+      }
+      return String(a.subject || '').localeCompare(String(b.subject || ''));
+    });
+
+    // Discard empty duplicate/orphan records with 0 valid entered marks
+    if (subjects.length === 0) {
+      for (const r of recs) {
+        removedResultIds.push(r.id);
+      }
+      changed = true;
+      continue;
+    }
+
+    const canonicalStudentId =
+      canonicalStudent?.id ||
+      (latest.studentId ? lookup.idRemap.get(latest.studentId) || latest.studentId : '');
+
+    // Choose the best surviving primary doc ID: prefer a record already bound to canonicalStudentId
+    // (and preferring deterministic `res_...` IDs), otherwise the newest record.
+    const primaryRec =
+      [...sortedAsc]
+        .reverse()
+        .find((r) => r.studentId === canonicalStudentId && r.id.startsWith('res_')) ||
+      [...sortedAsc].reverse().find((r) => r.studentId === canonicalStudentId) ||
+      latest;
+
+    for (const r of recs) {
+      if (r.id !== primaryRec.id) {
+        removedResultIds.push(r.id);
+      }
+    }
+
+    const summary = calculateOverallResult(subjects, gradeScale);
+    const nextStudentName = canonicalStudent?.fullName || latest.studentName;
+    const nextRollNumber = canonicalStudent?.rollNumber || latest.rollNumber;
+    const remainingClearedKeys = Array.from(
+      new Set(
+        (latest.clearedSubjectKeys || [])
+          .map((k) => String(k || '').trim().toLowerCase())
+          .filter(
+            (k) =>
+              k &&
+              !subjects.some((s) => normalizeSubjectKey(s.subject, s.subjectCode) === k)
+          )
+      )
+    );
+
+    const canonicalRec: ExamResultRecord = {
+      ...primaryRec,
+      ...latest,
+      id: primaryRec.id,
+      studentId: canonicalStudentId,
+      studentName: nextStudentName,
+      rollNumber: nextRollNumber,
+      subjects,
+      ...(remainingClearedKeys.length > 0
+        ? { clearedSubjectKeys: remainingClearedKeys }
+        : { clearedSubjectKeys: undefined }),
+      totalMarks: summary.totalMarks,
+      obtainedTotal: summary.obtainedTotal,
+      gpa: summary.gpa,
+      letterGrade: summary.letterGrade,
+    };
+
+    const wasModified =
+      recs.length > 1 ||
+      primaryRec.studentId !== canonicalStudentId ||
+      primaryRec.studentName !== nextStudentName ||
+      primaryRec.rollNumber !== nextRollNumber ||
+      (primaryRec.subjects?.length || 0) !== subjects.length;
+
+    if (wasModified) {
+      changed = true;
+      updatedResults.push(canonicalRec);
+    }
+
+    dedupedResults.push(canonicalRec);
+  }
+
+  return {
+    results: dedupedResults,
+    removedResultIds,
+    updatedResults,
+    changed,
+  };
+}
+
 /**
  * Merges any duplicate/split ExamResultRecord rows for the same student within the same
  * (class, exam, year[, tutorialDate]) bucket and live-recalculates every student's
  * Subject-wise Marks, Grand Total, GPA, and Letter Grade.
+ *
+ * Strictly resolves each row against active Student profiles by permanent `studentId`
+ * (with Class + Roll fallback for legacy orphan records), NEVER creating extra rows
+ * for old student name variants or empty duplicate records.
  */
 export function mergeAndRecalculateTabulationResults(
   records: ExamResultRecord[],
   gradeScale?: GradeBandRule[],
   studentsList?: StudentRecord[],
-  groupByExamToo = false
+  groupByExamToo = false,
+  options?: { activeStudentsOnly?: boolean }
 ): ExamResultRecord[] {
   if (!Array.isArray(records) || records.length === 0) return [];
-  const studentById = new Map<string, StudentRecord>();
-  if (Array.isArray(studentsList)) {
-    for (const st of studentsList) {
-      if (st?.id) studentById.set(st.id, st);
+  const lookup = buildCanonicalStudentLookup(studentsList);
+  const enforceActiveOnly = Boolean(
+    options?.activeStudentsOnly && studentsList && studentsList.length > 0
+  );
+
+  const buckets = new Map<string, { recs: ExamResultRecord[]; canonicalStudent?: StudentRecord }>();
+  for (const rec of records) {
+    if (!rec) continue;
+    const matchedStudent = resolveCanonicalStudentForRecord(rec, lookup);
+    if (enforceActiveOnly) {
+      if (!matchedStudent || matchedStudent.status === 'left') {
+        continue;
+      }
+    }
+    const canonicalStudentId =
+      matchedStudent?.id ||
+      (rec.studentId ? lookup.idRemap.get(rec.studentId) || rec.studentId : '');
+    const clsKey = normalizeClassNameKey(rec.className || matchedStudent?.className);
+    const stuKey = canonicalStudentId
+      ? `id:${canonicalStudentId}`
+      : `slot:${clsKey}:${normalizeRollKey(rec.rollNumber)}`;
+    const examPart = groupByExamToo
+      ? `|${clsKey}|${normalizeExamKey(rec.examName)}|${extractResultYear(rec)}|${extractTutorialExamDate(rec.examName)}`
+      : '';
+    const bucketKey = `${stuKey}${examPart}`;
+    const entry = buckets.get(bucketKey);
+    if (entry) {
+      entry.recs.push(rec);
+      if (!entry.canonicalStudent && matchedStudent) {
+        entry.canonicalStudent = matchedStudent;
+      }
+    } else {
+      buckets.set(bucketKey, { recs: [rec], canonicalStudent: matchedStudent });
     }
   }
 
-  const buckets = new Map<string, ExamResultRecord[]>();
-  for (const rec of records) {
-    if (!rec) continue;
-    const stuKey = rec.studentId
-      ? `id:${rec.studentId}`
-      : `fallback:${normalizeClassNameKey(rec.className)}:${String(rec.rollNumber || '').trim()}:${String(rec.studentName || '').trim().toLowerCase()}`;
-    const examPart = groupByExamToo
-      ? `|${normalizeClassNameKey(rec.className)}|${normalizeExamKey(rec.examName)}|${extractResultYear(rec)}|${extractTutorialExamDate(rec.examName)}`
-      : '';
-    const bucketKey = `${stuKey}${examPart}`;
-    const arr = buckets.get(bucketKey);
-    if (arr) arr.push(rec);
-    else buckets.set(bucketKey, [rec]);
-  }
-
   const merged: ExamResultRecord[] = [];
-  for (const group of buckets.values()) {
+  for (const { recs, canonicalStudent } of buckets.values()) {
     // Oldest first so newer subject marks override older ones in mergeSubjectMarksList
-    const sortedAsc = [...group].sort(
+    const sortedAsc = [...recs].sort(
       (a, b) => toEpochMs(a.updatedAt || a.createdAt) - toEpochMs(b.updatedAt || b.createdAt)
     );
     const latest = sortedAsc[sortedAsc.length - 1];
@@ -2008,12 +2508,23 @@ export function mergeAndRecalculateTabulationResults(
       sortedAsc.map((r) => (Array.isArray(r.subjects) ? r.subjects : [])),
       gradeScale
     );
+    // Discard empty duplicate/orphan rows that have no valid entered marks
+    if (subjects.length === 0) continue;
+
     const summary = calculateOverallResult(subjects, gradeScale);
-    const matchedStudent = latest.studentId ? studentById.get(latest.studentId) : undefined;
+    const canonicalStudentId =
+      canonicalStudent?.id ||
+      (latest.studentId ? lookup.idRemap.get(latest.studentId) || latest.studentId : '');
+    const primaryRec =
+      [...sortedAsc].reverse().find((r) => r.studentId === canonicalStudentId) || latest;
+
     merged.push({
+      ...primaryRec,
       ...latest,
-      studentName: matchedStudent?.fullName || latest.studentName,
-      rollNumber: matchedStudent?.rollNumber || latest.rollNumber,
+      id: primaryRec.id,
+      studentId: canonicalStudentId,
+      studentName: canonicalStudent?.fullName || latest.studentName,
+      rollNumber: canonicalStudent?.rollNumber || latest.rollNumber,
       subjects,
       totalMarks: summary.totalMarks,
       obtainedTotal: summary.obtainedTotal,
@@ -2027,6 +2538,8 @@ export function mergeAndRecalculateTabulationResults(
 /**
  * Merges two ExamResultRecord arrays (e.g., server state + localStorage cache) without losing
  * recently saved subjects or overwriting newer local marks with stale data.
+ * Also collapses duplicate records sharing the same (studentId, class, examKey, year, tutorialDate)
+ * even when they were created with different document IDs.
  */
 export function mergeExamResultLists(
   primary: ExamResultRecord[],
@@ -2034,15 +2547,28 @@ export function mergeExamResultLists(
   gradeScale?: GradeBandRule[],
   deletedIds?: Set<string>
 ): ExamResultRecord[] {
-  const byId = new Map<string, ExamResultRecord>();
+  const byBucket = new Map<string, ExamResultRecord>();
+  const bucketKeyFor = (item: ExamResultRecord): string => {
+    const stuId = String(item.studentId || '').trim();
+    const cls = normalizeClassNameKey(item.className);
+    const ex = normalizeExamKey(item.examName);
+    const yr = extractResultYear(item);
+    const tut = ex === 'tutorial' ? extractTutorialExamDate(item.examName) : '';
+    if (stuId && cls && ex) {
+      return `stu:${stuId}|${cls}|${ex}|${yr}|${tut}`;
+    }
+    return `id:${item.id}`;
+  };
+
   const addList = (list?: ExamResultRecord[] | null) => {
     if (!Array.isArray(list)) return;
     for (const item of list) {
       if (!item?.id) continue;
       if (deletedIds && deletedIds.has(item.id)) continue;
-      const existing = byId.get(item.id);
+      const key = bucketKeyFor(item);
+      const existing = byBucket.get(key);
       if (!existing) {
-        byId.set(item.id, item);
+        byBucket.set(key, item);
         continue;
       }
       const existingTs = toEpochMs(existing.updatedAt || existing.createdAt);
@@ -2066,9 +2592,10 @@ export function mergeExamResultLists(
       const remainingClearedKeys = Array.from(newerClearedSet).filter(
         (k) => !mergedSubjects.some((s) => normalizeSubjectKey(s.subject, s.subjectCode) === k)
       );
-      byId.set(item.id, {
+      byBucket.set(key, {
         ...older,
         ...newer,
+        id: newer.id || older.id,
         subjects: mergedSubjects,
         ...(remainingClearedKeys.length > 0
           ? { clearedSubjectKeys: remainingClearedKeys }
@@ -2082,7 +2609,7 @@ export function mergeExamResultLists(
   };
   addList(secondary);
   addList(primary);
-  return Array.from(byId.values());
+  return Array.from(byBucket.values());
 }
 
 /**

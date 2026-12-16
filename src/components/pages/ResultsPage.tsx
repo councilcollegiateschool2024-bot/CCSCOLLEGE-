@@ -63,6 +63,7 @@ import {
   compareMeritRanking,
   compareRollAsc,
   countFailedSubjects,
+  deduplicateStudentProfiles,
   extractEducationYear,
   extractResultYear,
   extractTutorialExamDate,
@@ -95,7 +96,9 @@ import {
   type ClassSubjectMarkRule,
   type ExamResultRecord,
 } from '../../types';
+import { getAllowedMarkEntryClasses } from '../../lib/adminApproval';
 import { MarkEditPanel } from '../MarkEditPanel';
+import { MarkEditRequestModal } from '../MarkEditRequestModal';
 import { MarkSystemEditor } from '../MarkSystemEditor';
 import { PromotionDemotionPanel } from '../PromotionDemotionPanel';
 
@@ -169,6 +172,7 @@ export const ResultsPage: React.FC = () => {
     linkedStudents,
     linkedStudent,
     results,
+    adminApprovalRequests,
     marksSyncing,
     syncLiveMarksNow,
     saveExamSubjectMarkRule,
@@ -178,6 +182,23 @@ export const ResultsPage: React.FC = () => {
     openEntityProfile,
     pushToast,
   } = useSchool();
+
+  const [markEditRequestTarget, setMarkEditRequestTarget] = useState<{
+    student: {
+      id: string;
+      fullName: string;
+      fullNameBn?: string;
+      rollNumber: string;
+    };
+    previousMark: {
+      writtenMarks: number;
+      oralMarks: number;
+      practicalMarks: number;
+      obtainedMarks: number;
+      grade: string;
+      gpa: number;
+    };
+  } | null>(null);
 
   const [marksheetQrUrl, setMarksheetQrUrl] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState(false);
@@ -258,17 +279,15 @@ export const ResultsPage: React.FC = () => {
     return { classSet, subjectSet };
   }, [currentProfile, staff]);
 
+  const allowedMarkClasses = useMemo(
+    () => getAllowedMarkEntryClasses(effectiveRole, currentProfile, staff, settings),
+    [currentProfile, effectiveRole, settings, staff]
+  );
+
   const [mode, setMode] = useState<
     'entry' | 'tabulation' | 'marksheet' | 'promotion' | 'mark_system' | 'publication'
   >(() => (canEnterMarks ? 'entry' : 'tabulation'));
   const [entrySubMode, setEntrySubMode] = useState<'bulk' | 'edit'>('bulk');
-
-  // Strict Headteacher-only access to Edit Entered Marks sub-mode
-  useEffect(() => {
-    if (!isStrictHeadteacher && entrySubMode === 'edit') {
-      setEntrySubMode('bulk');
-    }
-  }, [entrySubMode, isStrictHeadteacher]);
 
   // Dynamic Education Year & Exact 5 Official Examinations
   const [educationYear, setEducationYear] = useState<string>(defaultEducationYear);
@@ -282,6 +301,13 @@ export const ResultsPage: React.FC = () => {
   const [tutorialExamDate, setTutorialExamDate] = useState<string>('');
   const [selectedClass, setSelectedClass] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
+
+  useEffect(() => {
+    if (selectedClass && !allowedMarkClasses.includes(selectedClass)) {
+      setSelectedClass('');
+      setSelectedSubject('');
+    }
+  }, [allowedMarkClasses, selectedClass]);
 
   // Separate filter state for Tabulation view
   const [tabExamKey, setTabExamKey] = useState<string>(OFFICIAL_EXAMINATIONS[0].key);
@@ -620,22 +646,21 @@ export const ResultsPage: React.FC = () => {
   const isSingleMarkColumn =
     (showWritten ? 1 : 0) + (showOral ? 1 : 0) + (showPractical ? 1 : 0) === 1;
 
-  // Strictly sort students enrolled in the selected Education Year & Class numerically by Roll Number ascending (1, 2, 3, 4...)
-  const classStudents = useMemo(
-    () =>
-      selectedClass
-        ? students
-            .filter(
-              (s) =>
-                normalizeClassNameKey(s.className) === normalizeClassNameKey(selectedClass) &&
-                s.status !== 'alumni' &&
-                s.status !== 'left' &&
-                isStudentEnrolledInYear(s, educationYear, settings.academicSession)
-            )
-            .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber))
-        : [],
-    [educationYear, selectedClass, settings.academicSession, students]
-  );
+  // Strictly build roster from deduplicated active Student profiles for the selected Education Year & Class,
+  // sorted numerically by Roll Number ascending (1, 2, 3, 4...)
+  const classStudents = useMemo(() => {
+    if (!selectedClass) return [];
+    const activeEnrolled = students.filter(
+      (s) =>
+        normalizeClassNameKey(s.className) === normalizeClassNameKey(selectedClass) &&
+        s.status !== 'alumni' &&
+        s.status !== 'left' &&
+        isStudentEnrolledInYear(s, educationYear, settings.academicSession)
+    );
+    return deduplicateStudentProfiles(activeEnrolled, results)
+      .students.filter((s) => s.status !== 'alumni' && s.status !== 'left')
+      .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
+  }, [educationYear, results, selectedClass, settings.academicSession, students]);
 
   // Isolated local draft state keyed by `${year}_${examId}_${className}_${subjectId}` (auto-saved to localStorage)
   const draftContextKey = useMemo(
@@ -711,7 +736,9 @@ export const ResultsPage: React.FC = () => {
         })
       ),
       markSystem.gradeScale,
-      students
+      classStudents.length > 0 ? classStudents : students,
+      false,
+      { activeStudentsOnly: true }
     );
     const byStudentId = new Map<string, ExamResultRecord>();
     for (const rec of matchingBucket) {
@@ -956,9 +983,27 @@ export const ResultsPage: React.FC = () => {
 
   const markLockedNoticeText = tx(
     language,
-    'Marks are locked after entry. Contact Headteacher Md Sohel Rana for any corrections.',
-    'নম্বর এন্ট্রি করার পর লক হয়ে যায়। কোনো সংশোধনের প্রয়োজন হলে প্রধান শিক্ষক Md Sohel Rana-এর সাথে যোগাযোগ করুন।'
+    'Saved marks are locked. Click "Request Edit" on any locked student row to submit a mandatory Reason for Edit to Headteacher Md. Sohel Rana.',
+    'সংরক্ষিত নম্বর লক করা থাকে। সংশোধনের জন্য লক করা সারিতে "Request Edit" বাটনে ক্লিক করে কারণসহ প্রধান শিক্ষক Md. Sohel Rana-এর অনুমোদনের অনুরোধ পাঠান।'
   );
+
+  const pendingMarkEditStudentIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!selectedClass || !selectedExamName || !activeRule) return set;
+    const targetSubKey = normalizeSubjectKey(activeRule.name, activeRule.code);
+    for (const req of adminApprovalRequests) {
+      if (req.type !== 'EDIT_EXAM_MARK' || req.status !== 'PENDING') continue;
+      if (!req.payload || req.payload.kind !== 'EDIT_EXAM_MARK') continue;
+      if (
+        normalizeClassNameKey(req.payload.className) === normalizeClassNameKey(selectedClass) &&
+        req.payload.examName === selectedExamName &&
+        normalizeSubjectKey(req.payload.subject, req.payload.subjectCode) === targetSubKey
+      ) {
+        set.add(req.payload.studentId);
+      }
+    }
+    return set;
+  }, [activeRule, adminApprovalRequests, selectedClass, selectedExamName]);
 
   const updateStudentField = (
     studentId: string,
@@ -1290,7 +1335,8 @@ export const ResultsPage: React.FC = () => {
       filteredRaw,
       markSystem.gradeScale,
       students,
-      isStudent || (tabExamKey === 'tutorial' && !tabTutorialDate)
+      isStudent || (tabExamKey === 'tutorial' && !tabTutorialDate),
+      { activeStudentsOnly: !isStudent }
     );
     const merged = isStudent
       ? mergedRaw
@@ -1400,7 +1446,8 @@ export const ResultsPage: React.FC = () => {
         bucket,
         markSystem.gradeScale,
         students,
-        opt.key === 'tutorial'
+        opt.key === 'tutorial',
+        { activeStudentsOnly: !isStudent }
       );
       optionMap.set(opt.key, {
         key: opt.key,
@@ -1425,7 +1472,9 @@ export const ResultsPage: React.FC = () => {
       const mergedCustom = mergeAndRecalculateTabulationResults(
         sameCustom,
         markSystem.gradeScale,
-        students
+        students,
+        false,
+        { activeStudentsOnly: !isStudent }
       );
       optionMap.set(customKey, {
         key: customKey,
@@ -1503,7 +1552,8 @@ export const ResultsPage: React.FC = () => {
       filteredRaw,
       markSystem.gradeScale,
       students,
-      isStudent || msExamKey === 'tutorial'
+      isStudent || msExamKey === 'tutorial',
+      { activeStudentsOnly: !isStudent }
     );
 
     // Exclude Left School students from class merit list rankings
@@ -2167,20 +2217,20 @@ export const ResultsPage: React.FC = () => {
                 <ClipboardCheck className="w-4 h-4 shrink-0" />
                 {tx(language, 'Class Marks Entry', 'শ্রেণিভিত্তিক নম্বর এন্ট্রি')}
               </button>
-              {isStrictHeadteacher && (
-                <button
-                  type="button"
-                  onClick={() => setEntrySubMode('edit')}
-                  className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
-                    entrySubMode === 'edit'
-                      ? 'bg-[#1877F2] text-white shadow-sm'
-                      : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
-                  }`}
-                >
-                  <Pencil className="w-4 h-4 shrink-0" />
-                  {tx(language, 'Edit Entered Marks', 'এন্ট্রিকৃত নম্বর সংশোধন')}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setEntrySubMode('edit')}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                  entrySubMode === 'edit'
+                    ? 'bg-[#1877F2] text-white shadow-sm'
+                    : 'bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB]'
+                }`}
+              >
+                <Pencil className="w-4 h-4 shrink-0" />
+                {isStrictHeadteacher
+                  ? tx(language, 'Edit Entered Marks', 'এন্ট্রিকৃত নম্বর সংশোধন')
+                  : tx(language, 'Request Mark Edit', 'নম্বর সংশোধনের অনুরোধ')}
+              </button>
             </div>
             {!isStrictHeadteacher && (
               <div className="w-full sm:w-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
@@ -2190,7 +2240,7 @@ export const ResultsPage: React.FC = () => {
             )}
           </div>
 
-          {entrySubMode === 'edit' && isStrictHeadteacher && (
+          {entrySubMode === 'edit' && (
             <MarkEditPanel
               effectiveRole={effectiveRole}
               teacherAssignments={teacherAssignments}
@@ -2354,21 +2404,40 @@ export const ResultsPage: React.FC = () => {
                     className="w-full h-11 px-3 rounded-xl bg-white border border-[#CED0D4] text-sm font-bold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                   >
                     <option value="">
-                      {tx(language, '-- Select Class --', '-- শ্রেণি নির্বাচন করুন --')}
+                      {allowedMarkClasses.length === 0
+                        ? tx(language, 'No assigned class', 'কোনো নির্ধারিত শ্রেণি নেই')
+                        : tx(language, '-- Select Class --', '-- শ্রেণি নির্বাচন করুন --')}
                     </option>
-                    {CLASS_LIST.map((c) => {
-                      const isAssignedCls =
-                        effectiveRole === 'teacher' && teacherAssignments.classSet.has(c);
+                    {allowedMarkClasses.map((c) => {
                       const clsLabel = localizeClassName(c, language);
                       return (
                         <option key={c} value={c}>
-                          {isAssignedCls
+                          {effectiveRole === 'teacher'
                             ? `${clsLabel} (${tx(language, 'Assigned', 'নির্ধারিত')})`
                             : clsLabel}
                         </option>
                       );
                     })}
                   </select>
+                  {effectiveRole === 'teacher' && (
+                    <p
+                      className={`text-[11px] font-semibold ${
+                        allowedMarkClasses.length === 0 ? 'text-amber-800' : 'text-[#1877F2]'
+                      }`}
+                    >
+                      {allowedMarkClasses.length === 0
+                        ? tx(
+                            language,
+                            'No class is assigned to your account yet. Ask Headteacher Md. Sohel Rana to assign your class.',
+                            'আপনার অ্যাকাউন্টে এখনো কোনো শ্রেণি নির্ধারিত নেই। প্রধান শিক্ষক Md. Sohel Rana-কে আপনার শ্রেণি নির্ধারণ করতে বলুন।'
+                          )
+                        : tx(
+                            language,
+                            'Class Teachers can enter marks only for their assigned class(es).',
+                            'শ্রেণি শিক্ষক শুধুমাত্র নির্ধারিত শ্রেণির নম্বর এন্ট্রি করতে পারবেন।'
+                          )}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-[#CED0D4] bg-[#F7F8FA] p-3 flex flex-col justify-center">
@@ -2768,8 +2837,10 @@ export const ResultsPage: React.FC = () => {
                         <th className="px-2 py-2.5 text-center w-24">
                           {tx(language, 'Grade', 'গ্রেড')}
                         </th>
-                        <th className="px-2 py-2.5 text-center w-16">
-                          {tx(language, 'Clear', 'মুছুন')}
+                        <th className="px-2 py-2.5 text-center w-24">
+                          {isStrictHeadteacher
+                            ? tx(language, 'Clear', 'মুছুন')
+                            : tx(language, 'Action', 'অ্যাকশন')}
                         </th>
                       </tr>
                     </thead>
@@ -3014,13 +3085,40 @@ export const ResultsPage: React.FC = () => {
 
                             <td className="px-2 py-2 text-center align-middle">
                               {isRowLocked ? (
-                                <span
-                                  title={markLockedNoticeText}
-                                  className="w-7 h-7 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 inline-flex items-center justify-center"
-                                  aria-label={markLockedNoticeText}
-                                >
-                                  <Lock className="w-3.5 h-3.5" />
-                                </span>
+                                pendingMarkEditStudentIds.has(row.student.id) ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-extrabold whitespace-nowrap">
+                                    {tx(language, 'Edit Pending', 'অনুমোদন বাকি')}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const prevW = showWritten ? parseMarkInput(row.draft.written) : 0;
+                                      const prevO = showOral ? parseMarkInput(row.draft.oral) : 0;
+                                      const prevP = showPractical ? parseMarkInput(row.draft.practical) : 0;
+                                      setMarkEditRequestTarget({
+                                        student: {
+                                          id: row.student.id,
+                                          fullName: row.student.fullName,
+                                          fullNameBn: row.student.fullNameBn,
+                                          rollNumber: row.student.rollNumber,
+                                        },
+                                        previousMark: {
+                                          writtenMarks: Number.isFinite(prevW) ? prevW : 0,
+                                          oralMarks: Number.isFinite(prevO) ? prevO : 0,
+                                          practicalMarks: Number.isFinite(prevP) ? prevP : 0,
+                                          obtainedMarks: row.totalObtained,
+                                          grade: row.gradeInfo?.grade || 'F',
+                                          gpa: row.gradeInfo?.gpa ?? 0,
+                                        },
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold whitespace-nowrap transition-colors cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3 shrink-0" />
+                                    {tx(language, 'Request Edit', 'সংশোধন অনুরোধ')}
+                                  </button>
+                                )
                               ) : row.hasAnyInput ? (
                                 <button
                                   type="button"
@@ -5114,6 +5212,20 @@ export const ResultsPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {markEditRequestTarget && activeRule && selectedClass && selectedExamName && (
+        <MarkEditRequestModal
+          open={Boolean(markEditRequestTarget)}
+          onClose={() => setMarkEditRequestTarget(null)}
+          student={markEditRequestTarget.student}
+          className={selectedClass}
+          examKey={selectedExamKey}
+          examName={selectedExamName}
+          session={educationYear || settings.academicSession}
+          tutorialDate={isTutorialExam ? tutorialExamDate.trim() : undefined}
+          rule={activeRule}
+          previousMark={markEditRequestTarget.previousMark}
+        />
       )}
     </div>
   );

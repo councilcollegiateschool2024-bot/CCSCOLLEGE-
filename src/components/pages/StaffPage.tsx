@@ -14,7 +14,6 @@ import {
   PenTool,
   Pencil,
   Phone,
-  Plus,
   Search,
   ShieldCheck,
   Trash2,
@@ -87,7 +86,6 @@ export const StaffPage: React.FC = () => {
     results,
     notices,
     adminApprovalRequests,
-    addStaff,
     updateStaff,
     submitAdminApprovalRequest,
     pushToast,
@@ -522,7 +520,15 @@ export const StaffPage: React.FC = () => {
       if (editingId) {
         await updateStaff(editingId, payloadBase);
       } else {
-        await addStaff({ ...payloadBase, status: 'active' });
+        pushToast(
+          'error',
+          tx(
+            language,
+            'Direct teacher/staff creation is disabled. New teacher or staff accounts must be created via official Sign Up / Create Account.',
+            'সরাসরি শিক্ষক/কর্মচারী অ্যাকাউন্ট তৈরি বন্ধ রয়েছে। নতুন শিক্ষক বা কর্মচারী অ্যাকাউন্ট শুধুমাত্র অফিসিয়াল সাইন আপ-এর মাধ্যমে তৈরি করতে হবে।'
+          )
+        );
+        return;
       }
       resetForm();
       setShowForm(false);
@@ -594,54 +600,48 @@ export const StaffPage: React.FC = () => {
               className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F0F2F5] text-sm focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
             />
           </div>
-          {canManage && (
-            <button
-              type="button"
-              onClick={() => {
-                resetForm();
-                setShowForm((p) => !p);
-              }}
-              className="min-h-[40px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              {tx(language, 'Add Teacher / Staff', 'শিক্ষক / কর্মচারী যুক্ত করুন')}
-            </button>
-          )}
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {(
-            ['all', 'teacher', 'headteacher', 'assistant_headteacher', 'staff', 'accountant', 'admin'] as const
-          ).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRoleFilter(r)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                roleFilter === r
-                  ? 'bg-[#1877F2] text-white'
-                  : 'bg-[#F0F2F5] text-[#65676B] hover:bg-[#E4E6EB]'
-              }`}
-            >
-              {r === 'all'
-                ? tx(language, 'All Personnel', 'সকল সদস্য')
-                : getRoleLabel(r, language)}
-            </button>
-          ))}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(
+              ['all', 'teacher', 'headteacher', 'assistant_headteacher', 'staff', 'accountant', 'admin'] as const
+            ).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRoleFilter(r)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                  roleFilter === r
+                    ? 'bg-[#1877F2] text-white'
+                    : 'bg-[#F0F2F5] text-[#65676B] hover:bg-[#E4E6EB]'
+                }`}
+              >
+                {r === 'all'
+                  ? tx(language, 'All Personnel', 'সকল সদস্য')
+                  : getRoleLabel(r, language)}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-[#65676B]">
+            {tx(
+              language,
+              'New teacher/staff accounts are created via official Sign Up.',
+              'নতুন শিক্ষক/কর্মচারী অ্যাকাউন্ট শুধুমাত্র অফিসিয়াল সাইন আপ-এর মাধ্যমে তৈরি হয়।'
+            )}
+          </span>
         </div>
       </div>
 
-      {/* Add / Edit Staff Form */}
-      {showForm && canManage && (
+      {/* Edit Staff Form (Direct teacher/staff creation disabled) */}
+      {showForm && Boolean(editingId) && canManage && (
         <form
           onSubmit={handleSubmit}
           className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[#050505]">
-              {editingId
-                ? tx(language, 'Edit Teacher / Staff Profile', 'শিক্ষক / কর্মচারীর প্রোফাইল সম্পাদনা')
-                : tx(language, 'Add New Teacher, Staff, or Accountant', 'নতুন শিক্ষক, কর্মচারী বা হিসাবরক্ষক যুক্ত করুন')}
+              {tx(language, 'Edit Teacher / Staff Profile', 'শিক্ষক / কর্মচারীর প্রোফাইল সম্পাদনা')}
             </h3>
             <button
               type="button"

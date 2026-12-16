@@ -32,7 +32,20 @@ import {
   toE164Phone,
   toSubscriberNumber,
 } from './phone';
-import { calculateOverallResult, findLinkedStudentsForProfile, isSamePhoneNumber, scoreToGrade } from './utils';
+import {
+  calculateOverallResult,
+  deduplicateAndCanonicalizeResults,
+  deduplicateStudentProfiles,
+  findLinkedStudentsForProfile,
+  getStudentRosterSlotKey,
+  isSameExamBucket,
+  isSamePhoneNumber,
+  mergeSubjectMarksList,
+  normalizeMarkSystemConfig,
+  normalizeSubjectKey,
+  scoreToGrade,
+} from './utils';
+import { buildDeterministicResultDocId } from './cloudSync';
 import { generateUniqueStudentId } from './siblings';
 
 export interface SessionResponse {
@@ -1629,6 +1642,22 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'addStudent') {
       const code = String(payload.phoneCode || '+880');
       const norm = normBdPhone(code, String(payload.phoneNumber || ''));
+      const incomingSlot = getStudentRosterSlotKey({
+        className: String(payload.className || ''),
+        section: String(payload.section || 'A'),
+        rollNumber: String(payload.rollNumber || ''),
+        session: String(payload.session || store.settings.academicSession || '2026'),
+      });
+      if (incomingSlot) {
+        const dup = store.students.find(
+          (s) => s.status !== 'left' && s.status !== 'alumni' && getStudentRosterSlotKey(s) === incomingSlot
+        );
+        if (dup) {
+          throw new Error(
+            `Roll ${String(payload.rollNumber || '').trim()} already exists in Class ${String(payload.className || '')} (${dup.fullName}). Please edit the existing student profile instead of creating a duplicate.`
+          );
+        }
+      }
       const uniqueStudentId = generateUniqueStudentId(
         store.students,
         String(payload.session || store.settings.academicSession || '2026')
@@ -1656,7 +1685,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
         const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
         const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
-        store.students[idx] = {
+        const updatedStu: StudentRecord = {
           ...existing,
           ...(patch as Partial<StudentRecord>),
           phoneCode: nextCode,
@@ -1664,6 +1693,18 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           normalizedPhone: nextNorm,
           updatedAt: now,
         };
+        store.students[idx] = updatedStu;
+        // Keep existing exam results synced with updated student fullName / rollNumber
+        store.results = store.results.map((r) =>
+          r.studentId === existing.id
+            ? {
+                ...r,
+                studentName: updatedStu.fullName || r.studentName,
+                rollNumber: updatedStu.rollNumber || r.rollNumber,
+                updatedAt: now,
+              }
+            : r
+        );
         const expectedUid = `usr_stu_${String(existing.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
         store.users = store.users.map((u) => {
           if (u.role !== 'student') return u;
@@ -1685,6 +1726,27 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         writeLocalStore(store);
       }
       return { ok: true } as unknown as T;
+    }
+    if (action === 'cleanupDuplicateRecords') {
+      const stuDedup = deduplicateStudentProfiles(store.students, store.results);
+      const resDedup = deduplicateAndCanonicalizeResults(
+        store.results,
+        stuDedup.students,
+        normalizeMarkSystemConfig(store.settings?.markSystem as Parameters<typeof normalizeMarkSystemConfig>[0]).gradeScale,
+        stuDedup.idRemap
+      );
+      store.students = stuDedup.students;
+      store.results = resDedup.results;
+      const allDel = [...stuDedup.removedStudentIds, ...resDedup.removedResultIds];
+      if (allDel.length > 0) {
+        store.deletedIds = Array.from(new Set([...(store.deletedIds || []), ...allDel]));
+      }
+      writeLocalStore(store);
+      return {
+        ok: true,
+        removedStudentIds: stuDedup.removedStudentIds,
+        removedResultIds: resDedup.removedResultIds,
+      } as unknown as T;
     }
     if (action === 'deleteStudent') {
       const studentId = String(payload.studentId || '');
@@ -2054,23 +2116,33 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       if (!isStrictHeadteacher && rawClearStudentIds.length > 0) {
         throw new Error(lockedMsg);
       }
-      const norm = (v: unknown) => String(v || '').trim().toLowerCase();
+      const targetBucket = { className, examName, session };
+      const targetSubKey = normalizeSubjectKey(subjectName, subjectCode);
+      const gradeScale = normalizeMarkSystemConfig(
+        store.settings?.markSystem as Parameters<typeof normalizeMarkSystemConfig>[0]
+      ).gradeScale;
       const updatedRecords: ExamResultRecord[] = [];
+      const deletedIds: string[] = [];
+
       for (const entry of entries) {
-        const studentId = String(entry.studentId || '');
+        const studentId = String(entry.studentId || '').trim();
         if (!studentId) continue;
-        const idx = store.results.findIndex(
-          (r) =>
-            r.studentId === studentId &&
-            norm(r.examName) === norm(examName) &&
-            norm(r.session) === norm(session)
-        );
+        const matchingIndices: number[] = [];
+        store.results.forEach((r, rIdx) => {
+          if (r.studentId === studentId && isSameExamBucket(r, targetBucket, session)) {
+            matchingIndices.push(rIdx);
+          }
+        });
+        const idx = matchingIndices.length > 0 ? matchingIndices[0] : -1;
         const existing = idx >= 0 ? store.results[idx] : null;
-        const prevSubs = Array.isArray(existing?.subjects) ? [...existing.subjects] : [];
+        const prevSubs = mergeSubjectMarksList(
+          matchingIndices.map((mIdx) =>
+            Array.isArray(store.results[mIdx]?.subjects) ? store.results[mIdx].subjects : []
+          ),
+          gradeScale
+        );
         const sIdx = prevSubs.findIndex(
-          (s) =>
-            (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
-            norm(s.subject) === norm(subjectName)
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubKey
         );
         // Non-Headteacher roles cannot modify already-saved marks
         if (!isStrictHeadteacher && sIdx >= 0) {
@@ -2081,7 +2153,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const oral = entry.oralMarks !== undefined ? Number(entry.oralMarks) : undefined;
         const practical =
           entry.practicalMarks !== undefined ? Number(entry.practicalMarks) : undefined;
-        const subGrade = scoreToGrade(obtainedMarks, fullMarks, passMarks);
+        const subGrade = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
         const subObj = {
           subjectCode,
           subject: subjectName,
@@ -2099,17 +2171,25 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         };
         if (sIdx >= 0) prevSubs[sIdx] = { ...prevSubs[sIdx], ...subObj };
         else prevSubs.push(subObj);
-        const overall = calculateOverallResult(prevSubs);
+        const overall = calculateOverallResult(prevSubs, gradeScale);
         const student = store.students.find((s) => s.id === studentId);
+        const detId =
+          existing?.id ||
+          buildDeterministicResultDocId({
+            session,
+            examName,
+            className: className || student?.className || '',
+            studentId,
+          });
         const rec: ExamResultRecord = {
-          id: existing?.id || `res_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: detId,
           studentId,
-          studentName: String(entry.studentName || student?.fullName || existing?.studentName || ''),
+          studentName: String(student?.fullName || entry.studentName || existing?.studentName || ''),
           className: className || student?.className || existing?.className || '',
-          rollNumber: String(entry.rollNumber || student?.rollNumber || existing?.rollNumber || ''),
+          rollNumber: String(student?.rollNumber || entry.rollNumber || existing?.rollNumber || ''),
           examName,
           session,
-          subjects: prevSubs,
+          subjects: prevSubs.slice(0, 15),
           totalMarks: overall.totalMarks,
           obtainedTotal: overall.obtainedTotal,
           gpa: overall.gpa,
@@ -2120,8 +2200,20 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           createdAt: existing?.createdAt || now,
           updatedAt: now,
         };
-        if (idx >= 0) store.results[idx] = rec;
-        else store.results.unshift(rec);
+        if (idx >= 0) {
+          store.results[idx] = rec;
+          // Prune any duplicate result records for this same (studentId, examBucket)
+          for (let k = matchingIndices.length - 1; k >= 1; k -= 1) {
+            const dupIdx = matchingIndices[k];
+            const dupRec = store.results[dupIdx];
+            if (dupRec?.id && dupRec.id !== rec.id) {
+              deletedIds.push(dupRec.id);
+            }
+            store.results.splice(dupIdx, 1);
+          }
+        } else {
+          store.results.unshift(rec);
+        }
         updatedRecords.push(rec);
       }
 
@@ -2131,48 +2223,60 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
 
       const clearStudentIds = isStrictHeadteacher ? rawClearStudentIds : [];
       const savedSet = new Set(entries.map((e) => String(e.studentId || '').trim()));
-      const deletedIds: string[] = [];
       let clearedCount = 0;
 
       for (const stuId of clearStudentIds) {
         if (!stuId || savedSet.has(stuId)) continue;
-        const idx = store.results.findIndex(
-          (r) =>
-            r.studentId === stuId &&
-            norm(r.examName) === norm(examName) &&
-            norm(r.session) === norm(session)
+        const matchingIndices: number[] = [];
+        store.results.forEach((r, rIdx) => {
+          if (r.studentId === stuId && isSameExamBucket(r, targetBucket, session)) {
+            matchingIndices.push(rIdx);
+          }
+        });
+        if (matchingIndices.length === 0) continue;
+        const primaryIdx = matchingIndices[0];
+        const existing = store.results[primaryIdx];
+        const prevSubs = mergeSubjectMarksList(
+          matchingIndices.map((mIdx) =>
+            Array.isArray(store.results[mIdx]?.subjects) ? store.results[mIdx].subjects : []
+          ),
+          gradeScale
         );
-        if (idx < 0) continue;
-        const existing = store.results[idx];
-        const prevSubs = Array.isArray(existing.subjects) ? existing.subjects : [];
         const remainingSubs = prevSubs.filter(
-          (s) =>
-            !(
-              (subjectCode && norm(s.subjectCode) === norm(subjectCode)) ||
-              norm(s.subject) === norm(subjectName)
-            )
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetSubKey
         );
         if (remainingSubs.length === prevSubs.length) continue;
         clearedCount += 1;
         if (remainingSubs.length === 0) {
-          deletedIds.push(existing.id);
-          store.results.splice(idx, 1);
+          for (let k = matchingIndices.length - 1; k >= 0; k -= 1) {
+            const dRec = store.results[matchingIndices[k]];
+            if (dRec?.id) deletedIds.push(dRec.id);
+            store.results.splice(matchingIndices[k], 1);
+          }
         } else {
-          const overall = calculateOverallResult(remainingSubs);
+          const overall = calculateOverallResult(remainingSubs, gradeScale);
           const rec: ExamResultRecord = {
             ...existing,
-            subjects: remainingSubs,
+            subjects: remainingSubs.slice(0, 15),
             totalMarks: overall.totalMarks,
             obtainedTotal: overall.obtainedTotal,
             gpa: overall.gpa,
             letterGrade: overall.letterGrade,
             updatedAt: now,
           };
-          store.results[idx] = rec;
+          store.results[primaryIdx] = rec;
+          for (let k = matchingIndices.length - 1; k >= 1; k -= 1) {
+            const dRec = store.results[matchingIndices[k]];
+            if (dRec?.id && dRec.id !== rec.id) deletedIds.push(dRec.id);
+            store.results.splice(matchingIndices[k], 1);
+          }
           updatedRecords.push(rec);
         }
       }
 
+      if (deletedIds.length > 0) {
+        store.deletedIds = Array.from(new Set([...(store.deletedIds || []), ...deletedIds]));
+      }
       writeLocalStore(store);
       return {
         ok: true,

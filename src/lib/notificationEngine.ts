@@ -487,8 +487,12 @@ export function isNotificationVisibleToUser(
       ctx.role === 'assistant_headteacher' ||
       ctx.role === 'teacher')
   ) {
-    // Exclude private single-user security or admin-only approval requests unless targeted
-    if (n.targetUid !== 'admin_only' && String(n.relatedEntityType || '') !== 'admin_approval') {
+    // Exclude private single-user security, admin-only, or headteacher-only approval requests unless targeted
+    if (
+      n.targetUid !== 'admin_only' &&
+      n.targetUid !== 'headteacher' &&
+      String(n.relatedEntityType || '') !== 'admin_approval'
+    ) {
       return true;
     }
   }

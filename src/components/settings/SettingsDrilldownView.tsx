@@ -32,10 +32,13 @@ import {
   Upload,
   UserCheck,
   UserCog,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
+import { playNotificationChime } from '../../lib/notificationSound';
 import {
   formatSyncTimestampDMYHM,
   GOOGLE_APPS_SCRIPT_TEMPLATE,
@@ -60,7 +63,6 @@ import {
   getTodayISO,
   normalizeLocalDateISO,
   normalizeTimeTo24h,
-  optimizeLogoImageFile,
   SCHOOL_LOGO_URL,
   validateAttendanceScheduleTimes,
 } from '../../lib/utils';
@@ -119,6 +121,7 @@ interface SettingsCategoryMeta {
 }
 
 interface LocalNotificationPrefs {
+  soundEnabled: boolean;
   approvalAlerts: boolean;
   noticeAlerts: boolean;
   attendanceAlerts: boolean;
@@ -132,6 +135,7 @@ function loadLocalNotificationPrefs(): LocalNotificationPrefs {
     const raw = window.localStorage.getItem(LOCAL_NOTIF_PREFS_KEY);
     if (!raw) {
       return {
+        soundEnabled: true,
         approvalAlerts: true,
         noticeAlerts: true,
         attendanceAlerts: true,
@@ -140,6 +144,7 @@ function loadLocalNotificationPrefs(): LocalNotificationPrefs {
     }
     const parsed = JSON.parse(raw) as Partial<LocalNotificationPrefs>;
     return {
+      soundEnabled: parsed.soundEnabled !== false,
       approvalAlerts: parsed.approvalAlerts !== false,
       noticeAlerts: parsed.noticeAlerts !== false,
       attendanceAlerts: parsed.attendanceAlerts !== false,
@@ -147,6 +152,7 @@ function loadLocalNotificationPrefs(): LocalNotificationPrefs {
     };
   } catch {
     return {
+      soundEnabled: true,
       approvalAlerts: true,
       noticeAlerts: true,
       attendanceAlerts: true,
@@ -202,7 +208,6 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
   );
   const [savingSection, setSavingSection] = useState<string | null>(null);
   const [capturingGps, setCapturingGps] = useState(false);
-  const [processingLogo, setProcessingLogo] = useState(false);
 
   // Google Drive backup state
   const [gdriveUrlInput, setGdriveUrlInput] = useState<string>(() =>
@@ -235,11 +240,15 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
 
   const toggleLocalNotifPref = (field: keyof LocalNotificationPrefs) => {
     setLocalNotifPrefs((prev) => {
-      const next = { ...prev, [field]: !prev[field] };
+      const nextValue = !prev[field];
+      const next = { ...prev, [field]: nextValue };
       try {
         window.localStorage.setItem(LOCAL_NOTIF_PREFS_KEY, JSON.stringify(next));
       } catch {
         // ignore storage quota failures
+      }
+      if (field === 'soundEnabled' && nextValue) {
+        playNotificationChime({ force: true });
       }
       return next;
     });
@@ -292,7 +301,6 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       settings.address && !/dharmagarh|ধর্মগ|ranisonkail/i.test(settings.address)
         ? settings.address
         : 'Council Bazar, Ranishankail, Thakurgaon',
-    schoolLogoUrl: settings.schoolLogoUrl || SCHOOL_LOGO_URL,
   });
 
   const [academicForm, setAcademicForm] = useState(buildAcademicFormState);
@@ -485,38 +493,6 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
-  };
-
-  const handleUploadOfficialLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setProcessingLogo(true);
-    try {
-      const optimized = await optimizeLogoImageFile(file);
-      setAcademicForm((prev) => ({ ...prev, schoolLogoUrl: optimized }));
-      await saveSettings({
-        ...academicForm,
-        schoolLogoUrl: optimized,
-      });
-      pushToast(
-        'success',
-        tx(
-          language,
-          'Official school logo saved permanently across all screens & print documents',
-          'বিদ্যালয়ের অফিসিয়াল লোগো সব পাতা ও প্রিন্ট ডকুমেন্টের জন্য স্থায়ীভাবে সংরক্ষিত হয়েছে'
-        )
-      );
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Unable to process logo image', 'লোগো ছবি প্রক্রিয়া করা যায়নি')
-      );
-    } finally {
-      setProcessingLogo(false);
-    }
   };
 
   const handleDownloadBackup = async () => {
@@ -881,7 +857,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       case 'school_identity':
         return (
           <div className="space-y-4">
-            {/* Official School Logo Card */}
+            {/* Official School Logo Card (Fixed Built-in Logo — No Upload/Change Option) */}
             <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
               <div className="w-20 h-20 rounded-full bg-white p-0.5 border-2 border-[#D4A017] overflow-hidden shrink-0 mx-auto sm:mx-0">
                 <img
@@ -894,17 +870,17 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
               <div className="flex-1 min-w-0 space-y-1.5 text-center sm:text-left">
                 <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
                   <h3 className="text-sm font-bold text-[#050505]">
-                    {tx(language, 'Official School Logo & App Icon', 'বিদ্যালয়ের অফিসিয়াল লোগো ও অ্যাপ আইকন')}
+                    {tx(language, 'Official School Logo', 'বিদ্যালয়ের অফিসিয়াল লোগো')}
                   </h3>
                   <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E7F3FF] text-[#1877F2] text-[11px] font-bold">
-                    {tx(language, 'Permanent', 'স্থায়ী')}
+                    {tx(language, 'Fixed Built-in', 'স্থায়ী নির্ধারিত')}
                   </span>
                 </div>
                 <p className="text-xs text-[#65676B] leading-relaxed">
                   {tx(
                     language,
-                    'Permanently set as the official app icon and school logo across the portal header, Login, Home, Tabulation Sheets, MarkSheets, Admit Cards, Money Receipts, and Certificates.',
-                    'পোর্টাল হেডার, লগইন, হোম, ট্যাবুলেশন শিট, মার্কশিট, প্রবেশপত্র, রশিদ ও সনদপত্রে স্থায়ীভাবে বিদ্যালয়ের অফিসিয়াল লোগো ও অ্যাপ আইকন হিসেবে নির্ধারিত।'
+                    'Permanently locked to the official Council Collegiate School and College emblem across the app header, login screen, MarkSheets, Tabulation Sheets, Admission Forms, Certificates, and Money Receipts.',
+                    'অ্যাপ হেডার, লগইন স্ক্রিন, মার্কশিট, ট্যাবুলেশন শিট, ভর্তি ফরম, সনদপত্র ও মানি রশিদে কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজের অফিসিয়াল লোগো স্থায়ীভাবে নির্ধারিত রয়েছে।'
                   )}
                 </p>
               </div>
@@ -2211,6 +2187,64 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 </p>
               </div>
               <div className="divide-y divide-[#E4E6EB]">
+                {/* Notification Sound Toggle (Built-in Web Audio Chime) */}
+                <div className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 flex-wrap bg-[#F7FAFF]/70">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <span
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        localNotifPrefs.soundEnabled
+                          ? 'bg-[#E7F3FF] text-[#1877F2]'
+                          : 'bg-[#F0F2F5] text-[#65676B]'
+                      }`}
+                    >
+                      {localNotifPrefs.soundEnabled ? (
+                        <Volume2 className="w-5 h-5" />
+                      ) : (
+                        <VolumeX className="w-5 h-5" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#050505]">
+                        {tx(
+                          language,
+                          `Notification Sound: ${localNotifPrefs.soundEnabled ? 'On' : 'Off'}`,
+                          `নোটিফিকেশন সাউন্ড: ${localNotifPrefs.soundEnabled ? 'চালু' : 'বন্ধ'}`
+                        )}
+                      </p>
+                      <p className="text-xs text-[#65676B] mt-0.5">
+                        {tx(
+                          language,
+                          'Plays a gentle two-tone chime automatically whenever a new notification arrives (works offline).',
+                          'নতুন নোটিফিকেশন এলেই স্বয়ংক্রিয়ভাবে মিষ্টি সুর বাজবে (অফলাইনেও কাজ করে)।'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => playNotificationChime({ force: true })}
+                      className="min-h-[36px] px-3 rounded-lg bg-white hover:bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {tx(language, 'Test Chime', 'সুর শুনুন')}
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={localNotifPrefs.soundEnabled}
+                      aria-label={tx(language, 'Notification Sound', 'নোটিফিকেশন সাউন্ড')}
+                      onClick={() => toggleLocalNotifPref('soundEnabled')}
+                      className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer ${
+                        localNotifPrefs.soundEnabled
+                          ? 'bg-[#1877F2] justify-end'
+                          : 'bg-[#CED0D4] justify-start'
+                      }`}
+                    >
+                      <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                    </button>
+                  </div>
+                </div>
                 {(
                   [
                     {
