@@ -7669,7 +7669,33 @@ export const EconomicAccountPage: React.FC = () => {
                       <div className="flex-1 border-t-2 border-dashed border-slate-400" />
                     </div>
                   )}
-                  <div className="border-2 border-[#0B3B8C] rounded-xl p-3.5 sm:p-4 space-y-3 bg-white">
+                  <div
+                    data-keep-overflow-hidden="true"
+                    className="relative overflow-hidden border-2 border-[#0B3B8C] rounded-xl p-3.5 sm:p-4 bg-white"
+                  >
+                    {/* Subtle Centered Official School Logo Watermark */}
+                    <img
+                      src={schoolLogoUrl}
+                      alt=""
+                      aria-hidden="true"
+                      data-pdf-logo="true"
+                      data-pdf-watermark="true"
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      style={{
+                        position: 'absolute',
+                        top: '52%',
+                        left: '50%',
+                        transform: 'translate(-50%, -50%)',
+                        width: '240px',
+                        height: '240px',
+                        objectFit: 'contain',
+                        opacity: 0.08,
+                        pointerEvents: 'none',
+                        zIndex: 0,
+                      }}
+                    />
+                    <div className="relative z-10 space-y-3">
                     {/* School Codes & Copy Label */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
                       <span>School Code: {settings.schoolCode || '491957'}</span>
@@ -7712,7 +7738,10 @@ export const EconomicAccountPage: React.FC = () => {
                     </div>
 
                     {/* Student Info */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-xs">
+                    <div
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-slate-200 p-2.5 text-xs"
+                      style={{ backgroundColor: 'rgba(248, 250, 252, 0.74)' }}
+                    >
                       <div>
                         <span className="text-[10px] text-slate-500 font-semibold block">
                           {tx(language, 'Student Name', 'শিক্ষার্থীর নাম')}
@@ -7769,7 +7798,7 @@ export const EconomicAccountPage: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-slate-200">
                           {activeReceipt.items.map((item, idx) => (
-                            <tr key={`${item.label}-${idx}`} className="bg-white">
+                            <tr key={`${item.label}-${idx}`} className="bg-transparent">
                               <td className="py-1.5 px-2.5 font-semibold text-slate-500 tabular-nums">
                                 {String(idx + 1).padStart(2, '0')}
                               </td>
@@ -7973,6 +8002,7 @@ export const EconomicAccountPage: React.FC = () => {
                           {tx(language, 'Headteacher:', 'প্রধান শিক্ষক:')} {htDisplayName}
                         </div>
                       </div>
+                    </div>
                     </div>
                   </div>
                 </React.Fragment>

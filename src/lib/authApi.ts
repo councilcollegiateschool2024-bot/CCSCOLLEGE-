@@ -292,10 +292,12 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
     const phoneCode = String(member.phoneCode || '+880').trim() || '+880';
     const norm = normBdPhone(phoneCode, member.normalizedPhone || member.phoneNumber || '');
     if (!norm || normalizeLocalPhone(norm).length < 9) continue;
+    const expectedStaffUid = `usr_stf_${String(member.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
     const existing = store.users.find(
       (u) =>
         u.role !== 'student' &&
-        isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
+        ((member.id && (u.uid === expectedStaffUid || u.id === expectedStaffUid)) ||
+          isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm))
     );
     if (!existing) {
       const uid = `usr_stf_${String(member.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
@@ -332,18 +334,32 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
         updatedAt: nowIso,
       });
       changed = true;
-    } else if (existing.status === 'pending') {
-      existing.status = 'approved';
-      changed = true;
+    } else {
+      if (existing.status === 'pending') {
+        existing.status = 'approved';
+        changed = true;
+      }
+      if (!isSamePhone(existing.normalizedPhone || '', norm)) {
+        existing.phoneCode = phoneCode;
+        existing.phoneNumber = toSubscriberNumber(norm, phoneCode);
+        existing.normalizedPhone = norm;
+        changed = true;
+      }
     }
   }
 
   // 4. Ensure every active student has a dedicated approved login account
-  //    (supports siblings AND teachers' children sharing the same mobile number)
+  //    (supports siblings, guardian phone fallback, AND teachers' children sharing the same mobile number)
   for (const stu of store.students) {
     if (stu.status === 'alumni' || stu.status === 'left') continue;
-    const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
-    const norm = normBdPhone(phoneCode, stu.normalizedPhone || stu.phoneNumber || '');
+    const stuRecord = stu as unknown as Record<string, unknown>;
+    const phoneCode = String(stu.phoneCode || stuRecord.guardianPhoneCode || '+880').trim() || '+880';
+    const rawPrimary =
+      String(stu.normalizedPhone || '').trim() ||
+      String(stu.phoneNumber || '').trim() ||
+      String(stuRecord.guardianNormalizedPhone || '').trim() ||
+      String(stuRecord.guardianPhoneNumber || '').trim();
+    const norm = normBdPhone(phoneCode, rawPrimary);
     if (!norm || normalizeLocalPhone(norm).length < 9) continue;
 
     const stuId = String(stu.id || '').trim();
@@ -405,6 +421,12 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
       }
       if (stuId && existing.linkedStudentId !== stuId) {
         existing.linkedStudentId = stuId;
+        changed = true;
+      }
+      if (!isSamePhone(existing.normalizedPhone || '', norm)) {
+        existing.phoneCode = phoneCode;
+        existing.phoneNumber = toSubscriberNumber(norm, phoneCode);
+        existing.normalizedPhone = norm;
         changed = true;
       }
     }
@@ -762,20 +784,51 @@ function writeLocalVerifiedUids(uids: string[]): void {
   }
 }
 
+function localUserMatchesPhone(
+  u: UserProfile,
+  targetPhone: string,
+  students: StudentRecord[]
+): boolean {
+  if (!targetPhone) return false;
+  const userPhone = u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || '');
+  if (userPhone && isSamePhone(userPhone, targetPhone)) return true;
+  if (u.role === 'student') {
+    const linked = students.find(
+      (s) =>
+        (u.linkedStudentId && s.id === u.linkedStudentId) ||
+        u.uid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+    );
+    if (linked) {
+      const stuRecord = linked as unknown as Record<string, unknown>;
+      const stuPhone =
+        String(linked.normalizedPhone || '').trim() ||
+        normBdPhone(linked.phoneCode || '+880', linked.phoneNumber || '');
+      if (stuPhone && isSamePhone(stuPhone, targetPhone)) return true;
+      const guardianPhone =
+        String(stuRecord.guardianNormalizedPhone || '').trim() ||
+        normBdPhone(
+          String(stuRecord.guardianPhoneCode || linked.phoneCode || '+880'),
+          String(stuRecord.guardianPhoneNumber || '')
+        );
+      if (guardianPhone && isSamePhone(guardianPhone, targetPhone)) return true;
+    }
+  }
+  return false;
+}
+
 function getLocalSiblingAccountsForUser(
   user: UserProfile,
   store: LocalStoreShape,
   verifiedUids?: string[]
 ): SiblingAccountSummary[] {
-  if (!user.normalizedPhone) return [];
+  const anchorPhone =
+    user.normalizedPhone || normBdPhone(user.phoneCode || '+880', user.phoneNumber || '');
+  if (!anchorPhone) return [];
   const verifiedSet = new Set<string>(verifiedUids || readLocalVerifiedUids(user.uid));
   verifiedSet.add(user.uid);
   const matches = store.users.filter((u) => {
     if (u.status !== 'approved') return false;
-    const samePhone = isSamePhoneNumber(
-      u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
-      user.normalizedPhone
-    );
+    const samePhone = localUserMatchesPhone(u, anchorPhone, store.students);
     if (!samePhone) return false;
     if (u.role === 'student') return true;
     return u.uid === user.uid || verifiedSet.has(u.uid);
@@ -849,13 +902,10 @@ export async function loginWithMobileApi(input: {
       throw new Error('Please enter a valid mobile number and password.');
     }
     const candidates = store.users.filter((u) =>
-      isSamePhone(
-        u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
-        enteredLocalPhone
-      )
+      localUserMatchesPhone(u, enteredLocalPhone, store.students)
     );
     if (candidates.length === 0) {
-      throw new Error('No account found with this mobile number. Please tap "Create Account" first.');
+      throw new Error('Account not found for this phone number.');
     }
     const defaultPwd = DEFAULT_LOCAL_PASSWORD;
     let storeModified = false;
@@ -940,10 +990,7 @@ export async function switchSiblingAccountApi(targetUid: string): Promise<{
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
         u.status === 'approved' &&
-        isSamePhoneNumber(
-          u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''),
-          current.normalizedPhone
-        ) &&
+        localUserMatchesPhone(u, current.normalizedPhone || '', store.students) &&
         (u.role === 'student' || u.uid === current.uid || verifiedSet.has(u.uid))
     );
     if (!target) {
@@ -2302,6 +2349,56 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           updatedAt: now,
         };
         writeLocalStore(store);
+      }
+      return { ok: true, record: idx >= 0 ? store.notices[idx] : undefined } as unknown as T;
+    }
+
+    if (action === 'updateNotice') {
+      const noticeId = String(payload.noticeId || '');
+      const idx = store.notices.findIndex((n) => n.id === noticeId);
+      if (idx >= 0) {
+        const cur = store.notices[idx];
+        store.notices[idx] = {
+          ...cur,
+          title:
+            typeof payload.title === 'string' && payload.title.trim()
+              ? payload.title.trim().slice(0, 200)
+              : cur.title,
+          body:
+            typeof payload.body === 'string' && payload.body.trim()
+              ? payload.body.trim().slice(0, 4000)
+              : cur.body,
+          category:
+            typeof payload.category === 'string' && payload.category.trim()
+              ? payload.category.trim().slice(0, 40)
+              : cur.category,
+          priority: ['normal', 'important', 'urgent'].includes(String(payload.priority))
+            ? (String(payload.priority) as NoticeRecord['priority'])
+            : cur.priority,
+          attachmentLabel:
+            typeof payload.attachmentLabel === 'string'
+              ? payload.attachmentLabel.trim().slice(0, 160)
+              : cur.attachmentLabel,
+          isPinned: typeof payload.isPinned === 'boolean' ? payload.isPinned : cur.isPinned,
+          updatedAt: now,
+        };
+        writeLocalStore(store);
+        return { ok: true, record: store.notices[idx] } as unknown as T;
+      }
+      return { ok: true } as unknown as T;
+    }
+
+    if (action === 'togglePinNotice') {
+      const noticeId = String(payload.noticeId || '');
+      const idx = store.notices.findIndex((n) => n.id === noticeId);
+      if (idx >= 0) {
+        store.notices[idx] = {
+          ...store.notices[idx],
+          isPinned: !Boolean(store.notices[idx].isPinned),
+          updatedAt: now,
+        };
+        writeLocalStore(store);
+        return { ok: true, record: store.notices[idx] } as unknown as T;
       }
       return { ok: true } as unknown as T;
     }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import { AlertCircle, CheckCircle2, Download, FileText, Loader2, Printer } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Download, FileText, Loader2, Printer } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { db } from '../lib/firebase';
 import {
@@ -226,6 +226,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
   const [error, setError] = useState('');
   const [docState, setDocState] = useState<ResolvedPrintDocState | null>(null);
   const [bulkOrder, setBulkOrder] = useState<'roll' | 'merit'>(route.order || 'merit');
+  const [activeMarksheetIdx, setActiveMarksheetIdx] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadingPdfRef = useRef(false);
   const [downloadStatus, setDownloadStatus] = useState<'idle' | 'generating' | 'saved' | 'error'>('idle');
@@ -1002,6 +1003,11 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
       ? sortMarksheetRecords(docState.marksheetRecords, bulkOrder)
       : [];
 
+  const clampedMarksheetIdx =
+    orderedMarksheets.length > 0
+      ? Math.min(Math.max(0, activeMarksheetIdx), orderedMarksheets.length - 1)
+      : 0;
+
   const tabulationPageCount = docState?.tabulationData
     ? (() => {
         const meritSorted = sortTabulationRowsDescending(docState.tabulationData.rows);
@@ -1303,16 +1309,56 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {isBulk && (
-              <select
-                aria-label="MarkSheet page order"
-                value={bulkOrder}
-                onChange={(e) => setBulkOrder(e.target.value === 'merit' ? 'merit' : 'roll')}
-                className="min-h-[42px] px-3 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#050505]"
-              >
-                <option value="roll">Order: Roll No.</option>
-                <option value="merit">Order: Merit Position</option>
-              </select>
+            {isBulk && orderedMarksheets.length > 1 && (
+              <>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={clampedMarksheetIdx <= 0}
+                    onClick={() => setActiveMarksheetIdx((idx) => Math.max(0, idx - 1))}
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-45 text-xs font-extrabold text-[#050505] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4 shrink-0" />
+                    Prev
+                  </button>
+                  <select
+                    aria-label="Select student marksheet"
+                    value={clampedMarksheetIdx}
+                    onChange={(e) => setActiveMarksheetIdx(Number(e.target.value) || 0)}
+                    className="min-h-[42px] max-w-[180px] sm:max-w-[240px] px-2.5 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#050505]"
+                  >
+                    {orderedMarksheets.map((rec, idx) => (
+                      <option key={`${rec.id || rec.studentId || idx}`} value={idx}>
+                        Roll {rec.rollNumber} — {rec.studentName} ({idx + 1}/{orderedMarksheets.length})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={clampedMarksheetIdx >= orderedMarksheets.length - 1}
+                    onClick={() =>
+                      setActiveMarksheetIdx((idx) => Math.min(orderedMarksheets.length - 1, idx + 1))
+                    }
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] disabled:opacity-45 text-xs font-extrabold text-[#050505] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    Next
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+
+                <select
+                  aria-label="MarkSheet page order"
+                  value={bulkOrder}
+                  onChange={(e) => {
+                    setBulkOrder(e.target.value === 'merit' ? 'merit' : 'roll');
+                    setActiveMarksheetIdx(0);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#F0F2F5] border border-[#CED0D4] text-xs font-bold text-[#050505]"
+                >
+                  <option value="roll">Order: Roll No.</option>
+                  <option value="merit">Order: Merit Position</option>
+                </select>
+              </>
             )}
 
             {docState.directServerPdfUrl ? (
@@ -1381,16 +1427,20 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             paginateForPrint
           />
         ) : orderedMarksheets.length > 0 ? (
-          orderedMarksheets.map((rec, idx) => (
-            <PrintableMarksheetSheet
-              key={`${rec.id || rec.studentId || idx}`}
-              record={rec}
-              schoolLogoFallback={logoFallback}
-              pageNumber={idx + 1}
-              totalPages={orderedMarksheets.length}
-              onQrReady={() => setQrReadyCount((c) => c + 1)}
-            />
-          ))
+          (() => {
+            const activeRec = orderedMarksheets[clampedMarksheetIdx] || orderedMarksheets[0];
+            return (
+              <PrintableMarksheetSheet
+                key={`${activeRec.id || activeRec.studentId || clampedMarksheetIdx}`}
+                record={activeRec}
+                peerRows={orderedMarksheets}
+                schoolLogoFallback={logoFallback}
+                pageNumber={clampedMarksheetIdx + 1}
+                totalPages={orderedMarksheets.length}
+                onQrReady={() => setQrReadyCount((c) => c + 1)}
+              />
+            );
+          })()
         ) : (
           docState.pageImages.map((imgSrc, idx) => (
             <div

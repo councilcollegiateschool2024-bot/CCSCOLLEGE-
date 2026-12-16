@@ -3,12 +3,24 @@ import { ThumbsUp } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, tx } from '../lib/i18n';
 
+export interface NoticeFooterAction {
+  key: string;
+  label: string;
+  icon: React.ReactNode;
+  onClick: () => void | Promise<void>;
+  disabled?: boolean;
+  active?: boolean;
+}
+
 interface NoticePostLikeBarProps {
   postType: 'notice' | 'exam_routine';
   postId: string;
   likedBy?: string[];
   likesCount?: number;
-  rightSlot?: React.ReactNode;
+  /** Optional additional action buttons (rendered alongside Like in an evenly spaced bottom bar). */
+  actions?: NoticeFooterAction[];
+  /** Optional secondary stat displayed on the right side of the top stats row. */
+  statsRightText?: string;
 }
 
 export const NoticePostLikeBar: React.FC<NoticePostLikeBarProps> = ({
@@ -16,7 +28,8 @@ export const NoticePostLikeBar: React.FC<NoticePostLikeBarProps> = ({
   postId,
   likedBy,
   likesCount,
-  rightSlot,
+  actions = [],
+  statsRightText,
 }) => {
   const { authUser, currentProfile, language, togglePostLike } = useSchool();
   const [busy, setBusy] = useState(false);
@@ -48,38 +61,74 @@ export const NoticePostLikeBar: React.FC<NoticePostLikeBarProps> = ({
     }
   };
 
+  const totalColumns = 1 + actions.length;
+  const gridColsClass =
+    totalColumns === 3
+      ? 'grid-cols-3'
+      : totalColumns === 2
+        ? 'grid-cols-2'
+        : 'grid-cols-1';
+
   return (
-    <div className="px-3 py-1.5 border-t border-[#E4E6EB] flex items-center justify-between gap-2 bg-white">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <div className="no-print px-4 pt-2 pb-2 bg-white border-t border-gray-100 rounded-b-2xl">
+      {/* Top thin stats row: reaction counter strictly separated from action buttons */}
+      <div className="border-b border-gray-100 pb-2 mb-2 flex items-center justify-between gap-2 text-xs text-gray-500">
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap font-mono-num">
+          <span
+            className={`w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0 ${
+              count > 0 || isLiked
+                ? 'bg-[#1877F2] text-white'
+                : 'bg-gray-200 text-gray-500'
+            }`}
+            aria-hidden="true"
+          >
+            <ThumbsUp className="w-2.5 h-2.5 fill-current" />
+          </span>
+          <span className={`whitespace-nowrap ${isLiked ? 'text-[#1877F2] font-semibold' : 'text-gray-500 font-medium'}`}>
+            {countLabel}
+          </span>
+        </div>
+        {statsRightText && (
+          <span className="text-[11px] text-gray-400 font-medium whitespace-nowrap truncate">
+            {statsRightText}
+          </span>
+        )}
+      </div>
+
+      {/* Bottom evenly spaced action bar */}
+      <div className={`grid ${gridColsClass} gap-1 text-xs font-medium`}>
         <button
           type="button"
           disabled={busy || !actorUid}
           onClick={() => void handleToggle()}
           aria-pressed={isLiked}
-          className={`min-h-[36px] px-3 rounded-lg text-xs inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
+          className={`min-h-[36px] px-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 ${
             isLiked
-              ? 'bg-[#E7F3FF] text-[#1877F2] font-bold hover:bg-[#DBEAFE]'
-              : 'text-[#65676B] font-semibold hover:bg-[#F0F2F5]'
+              ? 'bg-[#E7F3FF] text-[#1877F2] font-semibold hover:bg-[#DBEAFE]'
+              : 'text-[#65676B] hover:bg-[#F0F2F5]'
           }`}
         >
           <ThumbsUp className={`w-4 h-4 shrink-0 ${isLiked ? 'fill-current' : ''}`} />
-          <span>{tx(language, isLiked ? 'Liked' : 'Like', 'লাইক')}</span>
+          <span className="whitespace-nowrap">{tx(language, isLiked ? 'Liked' : 'Like', 'লাইক')}</span>
         </button>
 
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#65676B] font-mono-num">
-          {count > 0 && (
-            <span
-              className="w-4 h-4 rounded-full bg-[#1877F2] text-white inline-flex items-center justify-center shrink-0"
-              aria-hidden="true"
-            >
-              <ThumbsUp className="w-2.5 h-2.5 fill-current" />
-            </span>
-          )}
-          <span className={isLiked ? 'text-[#1877F2]' : 'text-[#65676B]'}>{countLabel}</span>
-        </div>
+        {actions.map((action) => (
+          <button
+            key={action.key}
+            type="button"
+            disabled={action.disabled}
+            onClick={() => void action.onClick()}
+            className={`min-h-[36px] px-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 ${
+              action.active
+                ? 'bg-[#E7F3FF] text-[#1877F2] font-semibold hover:bg-[#DBEAFE]'
+                : 'text-[#65676B] hover:bg-[#F0F2F5]'
+            }`}
+          >
+            <span className="shrink-0 inline-flex items-center justify-center">{action.icon}</span>
+            <span className="whitespace-nowrap">{action.label}</span>
+          </button>
+        ))}
       </div>
-
-      {rightSlot && <div className="flex items-center gap-1.5 shrink-0">{rightSlot}</div>}
     </div>
   );
 };

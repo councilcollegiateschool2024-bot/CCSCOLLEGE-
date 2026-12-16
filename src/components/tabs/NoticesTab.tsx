@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Archive, Download, Loader2, Megaphone, Paperclip, Pin, Send } from 'lucide-react';
+import { Archive, ArchiveRestore, Download, Loader2, Megaphone, Paperclip, Pin, Send, Share2 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import { tx } from '../../lib/i18n';
-import { downloadPDF } from '../../lib/universalDownload';
 import { formatTimestamp, getOfficialPrintableMeta, getRoleLabel } from '../../lib/utils';
 import { NoticePostLikeBar } from '../NoticePostLikeBar';
+import {
+  exportOfficialNoticePdf,
+  NoticePostOptionsMenu,
+  shareOrCopyNoticeText,
+} from '../NoticePostOptionsMenu';
 import type { NoticeRecord } from '../../types';
 
 export const NoticesTab: React.FC = () => {
@@ -78,6 +82,9 @@ export const NoticesTab: React.FC = () => {
         return n.category === filter;
       })
       .sort((a, b) => {
+        const aPin = a.isPinned ? 1 : 0;
+        const bPin = b.isPinned ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
         const at = toIso(a.updatedAt) || toIso(a.createdAt);
         const bt = toIso(b.updatedAt) || toIso(b.createdAt);
         return bt.localeCompare(at);
@@ -287,140 +294,152 @@ export const NoticesTab: React.FC = () => {
             )}
           </div>
         ) : (
-          filteredNotices.map((notice) => (
-            <article
-              key={notice.id}
-              id={`notice-card-${notice.id}`}
-              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
-            >
-              <div className="px-4 pt-4 pb-2 flex items-start gap-3">
-                <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
-                  <img
-                    src={schoolLogoUrl}
-                    alt={getOfficialPrintableMeta(settings).primaryName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full rounded-full object-contain"
-                  />
-                </span>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-bold text-[#050505]">
-                      {getOfficialPrintableMeta(settings).primaryName}
-                    </span>
-                    {notice.isPinned && <Pin className="w-3.5 h-3.5 text-[#1877F2]" />}
-                  </div>
-                  <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
-                    {getOfficialPrintableMeta(settings).locationLine}
-                  </p>
-                  <p className="text-[11px] font-medium font-mono-num text-[#65676B] leading-snug">
-                    {getOfficialPrintableMeta(settings).codesLine}
-                  </p>
-                  <p className="text-xs text-[#65676B] mt-0.5">
-                    {notice.authorName} · {getRoleLabel(notice.authorRole as any, language)} ·{' '}
-                    {formatTimestamp(notice.createdAt, language)}
-                  </p>
-                </div>
-              </div>
+          filteredNotices.map((notice) => {
+            const cardId = `notice-card-${notice.id}`;
+            const schoolMeta = getOfficialPrintableMeta(settings);
+            const handleDownloadNoticePdf = async () => {
+              setDownloadingNoticeId(notice.id);
+              try {
+                await exportOfficialNoticePdf({
+                  elementId: cardId,
+                  notice,
+                  language,
+                  pushToast,
+                });
+              } finally {
+                setDownloadingNoticeId('');
+              }
+            };
 
-              <div className="px-4 py-2 space-y-2">
-                <h3 className="text-base font-bold text-[#050505] leading-snug">{notice.title}</h3>
-                <p className="text-sm text-[#050505]/90 leading-relaxed whitespace-pre-line">
-                  {notice.body}
-                </p>
-                <div className="flex items-center gap-2 text-xs text-[#65676B] flex-wrap pt-1">
-                  <span className="font-semibold text-[#1877F2]">
-                    {categoryLabel(notice.category)}
+            return (
+              <article
+                key={notice.id}
+                id={cardId}
+                className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+              >
+                <div className="px-4 pt-4 pb-2 flex items-start gap-3">
+                  <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
+                    <img
+                      src={schoolLogoUrl}
+                      alt={schoolMeta.primaryName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full rounded-full object-contain"
+                    />
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {notice.status === 'archived'
-                      ? tx(language, 'Archived', 'আর্কাইভকৃত')
-                      : priorityLabel(notice.priority)}
-                  </span>
-                  {notice.attachmentLabel && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 text-[#050505] font-medium">
-                        <Paperclip className="w-3.5 h-3.5 text-[#65676B]" />
-                        {notice.attachmentLabel}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-bold text-[#050505]">
+                        {schoolMeta.primaryName}
                       </span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-1">
-                <NoticePostLikeBar
-                  postType="notice"
-                  postId={notice.id}
-                  likedBy={notice.likedBy}
-                  likesCount={notice.likesCount}
-                  rightSlot={
-                    <>
-                      <button
-                        type="button"
-                        disabled={downloadingNoticeId === notice.id}
-                        onClick={async () => {
-                          setDownloadingNoticeId(notice.id);
-                          try {
-                            const safeTitle = (notice.title || 'Notice').replace(
-                              /[^a-zA-Z0-9._-]+/g,
-                              '_'
-                            );
-                            const outcome = await downloadPDF(
-                              `notice-card-${notice.id}`,
-                              `Notice_${safeTitle.slice(0, 48)}.pdf`,
-                              {
-                                orientation: 'portrait',
-                                marginMm: 12,
-                                minCaptureWidth: 680,
-                                dialogTitle: 'Open or Save Notice PDF',
-                              }
-                            );
-                            if (outcome !== 'cancelled') {
-                              pushToast(
-                                'success',
-                                tx(language, 'Downloaded successfully!', 'সফলভাবে ডাউনলোড হয়েছে!')
-                              );
-                            }
-                          } catch {
-                            pushToast(
-                              'error',
-                              tx(language, 'Could not generate Notice PDF.', 'নোটিশ PDF তৈরি করা যায়নি।')
-                            );
-                          } finally {
-                            setDownloadingNoticeId('');
-                          }
-                        }}
-                        className="no-print min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] disabled:opacity-60 text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        {downloadingNoticeId === notice.id ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Download className="w-4 h-4" />
-                        )}
-                        {downloadingNoticeId === notice.id
-                          ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
-                          : tx(language, 'Download PDF', 'PDF ডাউনলোড')}
-                      </button>
-                      {canManage && (
-                        <button
-                          type="button"
-                          onClick={() => void toggleArchiveNotice(notice)}
-                          className="min-h-[36px] px-2.5 rounded-lg hover:bg-[#F0F2F5] text-xs font-semibold text-[#65676B] inline-flex items-center gap-1.5 transition-colors"
-                        >
-                          <Archive className="w-4 h-4" />
-                          {notice.status === 'published'
-                            ? tx(language, 'Archive', 'আর্কাইভ')
-                            : tx(language, 'Restore', 'পুনরুদ্ধার')}
-                        </button>
+                      {notice.isPinned && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1877F2]">
+                          <Pin className="w-3.5 h-3.5 shrink-0" />
+                          <span>{tx(language, 'Pinned', 'পিনকৃত')}</span>
+                        </span>
                       )}
-                    </>
-                  }
-                />
-              </div>
-            </article>
-          ))
+                    </div>
+                    <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
+                      {schoolMeta.locationLine}
+                    </p>
+                    <p className="text-[11px] font-medium font-mono-num text-[#65676B] leading-snug">
+                      {schoolMeta.codesLine}
+                    </p>
+                    <p className="text-xs text-[#65676B] mt-0.5">
+                      {notice.authorName} · {getRoleLabel(notice.authorRole as any, language)} ·{' '}
+                      {formatTimestamp(notice.createdAt, language)}
+                    </p>
+                  </div>
+                  <NoticePostOptionsMenu
+                    notice={notice}
+                    cardElementId={cardId}
+                    downloading={downloadingNoticeId === notice.id}
+                    onDownloadPdf={handleDownloadNoticePdf}
+                  />
+                </div>
+
+                <div className="px-4 py-2 space-y-2">
+                  <h3 className="text-base font-bold text-[#050505] leading-snug">{notice.title}</h3>
+                  <p className="text-sm text-[#050505]/90 leading-relaxed whitespace-pre-line">
+                    {notice.body}
+                  </p>
+                  <div className="flex items-center gap-2 text-xs text-[#65676B] flex-wrap pt-1">
+                    <span className="font-semibold text-[#1877F2]">
+                      {categoryLabel(notice.category)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {notice.status === 'archived'
+                        ? tx(language, 'Archived', 'আর্কাইভকৃত')
+                        : priorityLabel(notice.priority)}
+                    </span>
+                    {notice.attachmentLabel && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 text-[#050505] font-medium">
+                          <Paperclip className="w-3.5 h-3.5 text-[#65676B]" />
+                          {notice.attachmentLabel}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-1">
+                  <NoticePostLikeBar
+                    postType="notice"
+                    postId={notice.id}
+                    likedBy={notice.likedBy}
+                    likesCount={notice.likesCount}
+                    actions={[
+                      {
+                        key: 'download-pdf',
+                        label:
+                          downloadingNoticeId === notice.id
+                            ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
+                            : tx(language, 'Download PDF', 'PDF ডাউনলোড'),
+                        icon:
+                          downloadingNoticeId === notice.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          ),
+                        disabled: downloadingNoticeId === notice.id,
+                        onClick: handleDownloadNoticePdf,
+                      },
+                      canManage
+                        ? {
+                            key: 'archive',
+                            label:
+                              notice.status === 'published'
+                                ? tx(language, 'Archive', 'আর্কাইভ')
+                                : tx(language, 'Restore', 'পুনরুদ্ধার'),
+                            icon:
+                              notice.status === 'published' ? (
+                                <Archive className="w-4 h-4" />
+                              ) : (
+                                <ArchiveRestore className="w-4 h-4" />
+                              ),
+                            onClick: () => void toggleArchiveNotice(notice),
+                          }
+                        : {
+                            key: 'share',
+                            label: tx(language, 'Share', 'শেয়ার'),
+                            icon: <Share2 className="w-4 h-4" />,
+                            onClick: () =>
+                              void shareOrCopyNoticeText({
+                                notice,
+                                schoolName: schoolMeta.primaryName,
+                                language,
+                                pushToast,
+                                preferNativeShare: true,
+                              }),
+                          },
+                    ]}
+                  />
+                </div>
+              </article>
+            );
+          })
         )}
       </div>
     </div>

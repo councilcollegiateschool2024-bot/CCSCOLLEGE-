@@ -564,7 +564,39 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
         >
           {/* Outer Navy & Inner Gold Frame */}
           <div className="relative border-[2.5px] border-[#1B365D] p-[3px] bg-[#FFFFFF]">
-          <div className="relative border border-[#C59B27] px-4 py-3.5 space-y-2.5 overflow-hidden bg-[#FFFFFF]">
+          <div
+            data-keep-overflow-hidden="true"
+            className="relative border border-[#C59B27] px-4 py-3.5 space-y-2.5 overflow-hidden bg-[#FFFFFF]"
+          >
+            {/* Subtle Centered Institutional Logo Watermark */}
+            <img
+              src={
+                resolveSchoolLogoUrl(record.schoolLogoUrl) || FALLBACK_SCHOOL_LOGO_SVG_DATA_URL
+              }
+              alt=""
+              aria-hidden="true"
+              data-pdf-logo="true"
+              data-pdf-watermark="true"
+              crossOrigin="anonymous"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = FALLBACK_SCHOOL_LOGO_SVG_DATA_URL;
+              }}
+              style={{
+                position: 'absolute',
+                top: '52%',
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                width: '295px',
+                height: '295px',
+                objectFit: 'contain',
+                opacity: 0.08,
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+
             {/* Subtle Diagonal Green "VERIFIED OFFICIAL COPY" Watermark Stamp */}
             <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden">
               <div className="-rotate-24 border-[5px] border-[#059669]/25 rounded-2xl px-8 py-4 text-center bg-[#ECFDF5]/20">
@@ -998,7 +1030,10 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                         {resolvedSubjectRows.map((sub, idx) => (
                           <tr
                             key={`${sub.subjectCode}-${sub.subject}-${idx}`}
-                            className={idx % 2 === 0 ? 'bg-[#FFFFFF]/90' : 'bg-[#F8FAFC]/90'}
+                            style={{
+                              backgroundColor:
+                                idx % 2 === 0 ? 'transparent' : 'rgba(248, 250, 252, 0.72)',
+                            }}
                           >
                             <td
                               className={`border border-[#94A3B8] px-2 ${

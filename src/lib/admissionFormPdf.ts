@@ -508,7 +508,7 @@ function drawFieldGrid(
       const cw = colW * span;
       const cx = x + colOffset * colW;
 
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
       ctx.fillRect(cx, y, cw, rowH);
       ctx.strokeRect(cx, y, cw, rowH);
 
@@ -587,12 +587,12 @@ export async function renderAdmissionFormA4(
   ctx.lineWidth = 1;
   ctx.strokeRect(margin + 7, margin + 7, width - (margin + 7) * 2, height - (margin + 7) * 2);
 
-  // Faint centered watermark crest
+  // Faint centered official school logo watermark (8% opacity)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.045;
-    const wmSize = 460;
-    ctx.drawImage(logoImg, (width - wmSize) / 2, (height - wmSize) / 2 + 40, wmSize, wmSize);
+    ctx.globalAlpha = 0.08;
+    const wmSize = 480;
+    ctx.drawImage(logoImg, (width - wmSize) / 2, height * 0.52 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
   }
 
@@ -767,14 +767,14 @@ export async function renderAdmissionFormA4(
   const addrHalfW = (contentW - 14) / 2;
 
   const drawAddrCard = (bx: number, title: string, addrText: string, addrObj?: StructuredAddress) => {
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.strokeStyle = '#CBD5E1';
     ctx.lineWidth = 1;
     drawRoundedRect(ctx, bx, y, addrHalfW, addrBoxH, 6);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#F1F5F9';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.82)';
     ctx.fillRect(bx + 1, y + 1, addrHalfW - 2, 24);
     ctx.fillStyle = '#0B3B8C';
     ctx.font = '700 12.5px "DM Sans", "Noto Sans Bengali", sans-serif';

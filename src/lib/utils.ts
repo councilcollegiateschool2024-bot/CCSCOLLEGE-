@@ -671,6 +671,10 @@ export function parseSmartPhoneInput(
 
   // 1. Explicit '+<countryCode>...' paste or entry
   if (hasPlus) {
+    // Handle '+88 017...' or '+8817...' (BD prefix typed as +88 instead of +880)
+    if (digits.startsWith('881') && digits.length >= 11 && digits.length <= 12) {
+      return { phoneCode: '+880', phoneNumber: digits.slice(2).slice(0, 15) };
+    }
     for (const entry of SORTED_COUNTRY_CODES) {
       const codeDigits = entry.code.replace(/\D/g, '');
       if (digits.startsWith(codeDigits) && digits.length > codeDigits.length) {
@@ -684,6 +688,9 @@ export function parseSmartPhoneInput(
   // 2. International '00<countryCode>...' paste or entry
   if (digits.startsWith('00') && digits.length > 5) {
     const without00 = digits.slice(2);
+    if (without00.startsWith('881') && without00.length >= 11 && without00.length <= 12) {
+      return { phoneCode: '+880', phoneNumber: without00.slice(2).slice(0, 15) };
+    }
     for (const entry of SORTED_COUNTRY_CODES) {
       const codeDigits = entry.code.replace(/\D/g, '');
       if (without00.startsWith(codeDigits) && without00.length > codeDigits.length) {
@@ -693,8 +700,16 @@ export function parseSmartPhoneInput(
     }
   }
 
-  // 3. Selected country code digits pasted directly (e.g. 8801712345678 or 88001712345678)
+  // 3. Selected country code digits pasted directly (e.g. 8801712345678, 88001712345678, or 881712345678)
   const currentCodeDigits = (currentCode || '+880').replace(/\D/g, '') || '880';
+  if (
+    currentCodeDigits === '880' &&
+    digits.startsWith('881') &&
+    digits.length >= 11 &&
+    digits.length <= 12
+  ) {
+    return { phoneCode: '+880', phoneNumber: digits.slice(2).slice(0, 15) };
+  }
   if (
     digits.startsWith(currentCodeDigits) &&
     digits.length >= currentCodeDigits.length + 8

@@ -1279,6 +1279,15 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
+  // Subtle centered official school logo watermark (8% opacity)
+  if (logoImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const wmSize = 340;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.52 - wmSize / 2, wmSize, wmSize);
+    ctx.restore();
+  }
+
   // Header
   if (logoImg) {
     ctx.save();
@@ -1351,7 +1360,7 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   const boxY = 192;
   const boxW = W - margin * 2;
   const boxH = 310;
-  ctx.fillStyle = '#F8FAFC';
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -1529,6 +1538,15 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
+  // Subtle centered official school logo watermark (8% opacity)
+  if (logoImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const wmSize = 380;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.52 - wmSize / 2, wmSize, wmSize);
+    ctx.restore();
+  }
+
   // Top codes bar
   ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillStyle = '#334155';
@@ -1626,7 +1644,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   const infoY = 198;
   const infoW = W - margin * 2;
   const infoH = 116;
-  ctx.fillStyle = '#F8FAFC';
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -1695,8 +1713,10 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
 
   let cursorY = tableY + headerH;
   items.forEach((item, idx) => {
-    ctx.fillStyle = idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
-    ctx.fillRect(tableX, cursorY, tableW, rowHeight);
+    if (idx % 2 !== 0) {
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.68)';
+      ctx.fillRect(tableX, cursorY, tableW, rowHeight);
+    }
     ctx.strokeStyle = '#E2E8F0';
     ctx.lineWidth = 1;
     ctx.strokeRect(tableX, cursorY, tableW, rowHeight);

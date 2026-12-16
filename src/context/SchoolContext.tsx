@@ -461,6 +461,18 @@ interface SchoolContextValue {
     isPinned?: boolean;
   }) => Promise<void>;
   toggleArchiveNotice: (notice: NoticeRecord) => Promise<void>;
+  updateNotice: (
+    noticeId: string,
+    patch: {
+      title?: string;
+      body?: string;
+      category?: string;
+      attachmentLabel?: string;
+      priority?: NoticeRecord['priority'];
+      isPinned?: boolean;
+    }
+  ) => Promise<void>;
+  togglePinNotice: (notice: NoticeRecord) => Promise<void>;
   deleteNotice: (noticeId: string) => Promise<void>;
   togglePostLike: (postType: 'notice' | 'exam_routine', postId: string) => Promise<void>;
   submitAdmission: (input: {
@@ -6121,7 +6133,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (notice: NoticeRecord) => {
       const nextStatus = notice.status === 'published' ? 'archived' : 'published';
       if (isMobileMode) {
-        await runSchoolActionApi('toggleArchiveNotice', { noticeId: notice.id });
+        const res = await runSchoolActionApi<{ ok?: boolean; record?: NoticeRecord }>(
+          'toggleArchiveNotice',
+          { noticeId: notice.id }
+        );
+        if (res?.record) {
+          setNotices((prev) => prev.map((n) => (n.id === notice.id ? res.record! : n)));
+        }
         await refreshServerState();
         pushToast('info', nextStatus === 'archived' ? 'Notice archived (preserved in Notice Board)' : 'Notice republished');
         return;
@@ -6132,6 +6150,82 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
         pushToast('info', nextStatus === 'archived' ? 'Notice archived (preserved in Notice Board)' : 'Notice republished');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notices/${notice.id}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const updateNotice: SchoolContextValue['updateNotice'] = useCallback(
+    async (noticeId, patch) => {
+      if (!noticeId) return;
+      const cleanPatch: Record<string, unknown> = {};
+      if (typeof patch.title === 'string') cleanPatch.title = patch.title.trim().slice(0, 200);
+      if (typeof patch.body === 'string') cleanPatch.body = patch.body.trim().slice(0, 4000);
+      if (typeof patch.category === 'string') cleanPatch.category = patch.category.trim().slice(0, 40) || 'General';
+      if (typeof patch.attachmentLabel === 'string') {
+        cleanPatch.attachmentLabel = patch.attachmentLabel.trim().slice(0, 160);
+      }
+      if (patch.priority) cleanPatch.priority = patch.priority;
+      if (typeof patch.isPinned === 'boolean') cleanPatch.isPinned = patch.isPinned;
+
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok?: boolean; record?: NoticeRecord }>('updateNotice', {
+          noticeId,
+          ...cleanPatch,
+        });
+        if (res?.record) {
+          setNotices((prev) => prev.map((n) => (n.id === noticeId ? res.record! : n)));
+        }
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already updated
+        }
+        pushToast('success', 'Notice updated successfully.');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'notices', noticeId), {
+          ...cleanPatch,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('success', 'Notice updated successfully.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notices/${noticeId}`);
+      }
+    },
+    [isMobileMode, pushToast, refreshServerState]
+  );
+
+  const togglePinNotice = useCallback(
+    async (notice: NoticeRecord) => {
+      const nextPinned = !Boolean(notice.isPinned);
+      if (isMobileMode) {
+        const res = await runSchoolActionApi<{ ok?: boolean; record?: NoticeRecord }>(
+          'togglePinNotice',
+          { noticeId: notice.id }
+        );
+        if (res?.record) {
+          setNotices((prev) => prev.map((n) => (n.id === notice.id ? res.record! : n)));
+        }
+        setGdrivePendingSync(true);
+        try {
+          await refreshServerState();
+        } catch {
+          // Local state already updated
+        }
+        pushToast('info', nextPinned ? 'Notice pinned to top.' : 'Notice unpinned from top.');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'notices', notice.id), {
+          isPinned: nextPinned,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast('info', nextPinned ? 'Notice pinned to top.' : 'Notice unpinned from top.');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `notices/${notice.id}`);
       }
@@ -11067,6 +11161,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     markBypassPresent,
     createNotice,
     toggleArchiveNotice,
+    updateNotice,
+    togglePinNotice,
     deleteNotice,
     togglePostLike,
     submitAdmission,

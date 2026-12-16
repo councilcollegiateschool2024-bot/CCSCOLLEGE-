@@ -186,8 +186,12 @@ export async function generateBulkMarksheetsSequentialPdf({
         pageEl.offsetHeight
       );
 
+      const isCompactDevice =
+        typeof window !== 'undefined' &&
+        (window.innerWidth <= 900 || /Android|iPhone|iPad|iPod|wv/i.test(navigator.userAgent || ''));
+
       const canvas = await html2canvas(pageEl, {
-        scale: 1.8,
+        scale: isCompactDevice ? 1.55 : 1.8,
         useCORS: true,
         allowTaint: false,
         logging: false,
@@ -209,12 +213,14 @@ export async function generateBulkMarksheetsSequentialPdf({
 
       addSingleStudentCanvasToPdf(pdf, canvas, i === 0);
 
-      // Immediately release canvas bitmap memory before moving to the next student
+      // Immediately release canvas bitmap memory and temporary page DOM before moving to the next student
       canvas.width = 0;
       canvas.height = 0;
+      root.render(null);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
     }
 
-    // Unmount last student immediately before building/saving the PDF blob
+    // Ensure capture host is empty before building/saving the PDF blob
     root.render(null);
 
     await downloadPDF(pdf, safeFilename, {

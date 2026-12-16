@@ -1767,20 +1767,48 @@ function buildSiblingSummaryFromUserServer(
   };
 }
 
+function userMatchesPhoneServer(
+  u: StoredUser,
+  targetPhone: string,
+  students: Record<string, unknown>[]
+): boolean {
+  if (!targetPhone) return false;
+  const userPhone = u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber);
+  if (userPhone && isSamePhoneServer(userPhone, targetPhone)) {
+    return true;
+  }
+  if (u.role === 'student') {
+    const linked = findOwnedStudentForUserServer(u, students);
+    if (linked) {
+      const stuPhone =
+        String(linked.normalizedPhone || '').trim() ||
+        normalizePhoneServer(String(linked.phoneCode || '+880'), String(linked.phoneNumber || ''));
+      if (stuPhone && isSamePhoneServer(stuPhone, targetPhone)) return true;
+      const guardianPhone =
+        String(linked.guardianNormalizedPhone || '').trim() ||
+        normalizePhoneServer(
+          String(linked.guardianPhoneCode || linked.phoneCode || '+880'),
+          String(linked.guardianPhoneNumber || '')
+        );
+      if (guardianPhone && isSamePhoneServer(guardianPhone, targetPhone)) return true;
+    }
+  }
+  return false;
+}
+
 function getSiblingAccountSummariesForUserServer(
   user: StoredUser,
   state: SchoolDbState,
   verifiedUids?: string[]
 ): SiblingSummaryServer[] {
-  if (!user.normalizedPhone) return [];
+  const anchorPhone =
+    user.normalizedPhone || normalizePhoneServer(user.phoneCode, user.phoneNumber);
+  if (!anchorPhone) return [];
   const verifiedSet = new Set<string>(Array.isArray(verifiedUids) ? verifiedUids : []);
   verifiedSet.add(user.uid);
   const samePhoneApproved = state.users.filter((u) => {
     if (u.status !== 'approved') return false;
-    const samePhone = isSamePhoneServer(
-      u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-      user.normalizedPhone
-    );
+    const samePhone = userMatchesPhoneServer(u, anchorPhone, state.students);
     if (!samePhone) return false;
     // Always allow switching to any approved Student sibling sharing this normalized mobile number,
     // plus the active user themselves, plus any non-student account whose password was verified in this session.
@@ -1884,6 +1912,21 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     if (normalizeRecordPhoneFields(stu)) {
       modified = true;
     }
+    const rawGuardianCode = String(stu.guardianPhoneCode || stu.phoneCode || '+880').trim() || '+880';
+    const rawGuardianSource =
+      String(stu.guardianNormalizedPhone || '').trim() || String(stu.guardianPhoneNumber || '').trim();
+    if (rawGuardianSource) {
+      const cleanGuardianE164 = normalizePhoneServer(rawGuardianCode, rawGuardianSource);
+      const cleanGuardianSub = toSubscriberNumber(rawGuardianSource, rawGuardianCode);
+      if (cleanGuardianE164 && stu.guardianNormalizedPhone !== cleanGuardianE164) {
+        stu.guardianNormalizedPhone = cleanGuardianE164;
+        modified = true;
+      }
+      if (cleanGuardianSub && stu.guardianPhoneNumber !== cleanGuardianSub) {
+        stu.guardianPhoneNumber = cleanGuardianSub;
+        modified = true;
+      }
+    }
   }
   for (const adm of state.admissions) {
     if (normalizeRecordPhoneFields(adm)) {
@@ -1901,13 +1944,15 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
     const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
     if (!norm || norm.length < 10) continue;
 
+    const expectedStaffUid = `usr_stf_${String(member.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
     const existing = state.users.find(
       (u) =>
         u.role !== 'student' &&
-        isSamePhoneServer(
-          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-          norm
-        )
+        ((member.id && (u.uid === expectedStaffUid || u.id === expectedStaffUid)) ||
+          isSamePhoneServer(
+            u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+            norm
+          ))
     );
     if (!existing) {
       const { salt, hash } = hashPassword(defaultPwd);
@@ -1958,6 +2003,12 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         existing.status = 'approved';
         modified = true;
       }
+      if (!existing.isProtected && !isSamePhoneServer(existing.normalizedPhone || '', norm)) {
+        existing.phoneCode = phoneCode;
+        existing.phoneNumber = toSubscriberNumber(norm, phoneCode);
+        existing.normalizedPhone = norm;
+        modified = true;
+      }
       if (member.avatarUrl && !existing.avatarUrl) {
         existing.avatarUrl = String(member.avatarUrl);
         modified = true;
@@ -1966,14 +2017,17 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
   }
 
   // 2. Sync active Students directory records -> Dedicated per-student login accounts
-  //    (supports siblings AND teachers' children sharing the same mobile number with full data isolation)
+  //    (supports siblings, guardian phone fallback, AND teachers' children sharing the same mobile number)
   for (const stu of state.students) {
     const status = String(stu.status || 'active');
     if (status === 'alumni' || status === 'left') continue;
-    const phoneCode = String(stu.phoneCode || '+880').trim() || '+880';
-    const rawLocal = String(stu.phoneNumber || '').trim();
-    const rawNorm = String(stu.normalizedPhone || '').trim();
-    const norm = normalizePhoneServer(phoneCode, rawNorm || rawLocal);
+    const phoneCode = String(stu.phoneCode || stu.guardianPhoneCode || '+880').trim() || '+880';
+    const rawPrimary =
+      String(stu.normalizedPhone || '').trim() ||
+      String(stu.phoneNumber || '').trim() ||
+      String(stu.guardianNormalizedPhone || '').trim() ||
+      String(stu.guardianPhoneNumber || '').trim();
+    const norm = normalizePhoneServer(phoneCode, rawPrimary);
     if (!norm || norm.length < 10) continue;
 
     const stuId = String(stu.id || '').trim();
@@ -2029,6 +2083,12 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
       }
       if (stuId && existing.linkedStudentId !== stuId) {
         existing.linkedStudentId = stuId;
+        modified = true;
+      }
+      if (!isSamePhoneServer(existing.normalizedPhone || '', norm)) {
+        existing.phoneCode = phoneCode;
+        existing.phoneNumber = toSubscriberNumber(norm, phoneCode);
+        existing.normalizedPhone = norm;
         modified = true;
       }
       if (stu.avatarUrl && !existing.avatarUrl) {
@@ -4162,11 +4222,16 @@ function buildApiRouter(): express.Router {
 
     const defaultPwd = getStandardDefaultPassword();
     const phoneCandidates = dbState.users.filter((u) =>
-      isSamePhoneServer(
-        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-        localNormalizedPhone
-      )
+      userMatchesPhoneServer(u, localNormalizedPhone, dbState.students)
     );
+
+    if (phoneCandidates.length === 0) {
+      if (dbModified) {
+        saveDb();
+      }
+      res.status(401).json({ error: 'Account not found for this phone number.' });
+      return;
+    }
 
     const verifiedMatches: StoredUser[] = [];
     for (const u of phoneCandidates) {
@@ -4198,7 +4263,7 @@ function buildApiRouter(): express.Router {
     }
 
     if (verifiedMatches.length === 0) {
-      res.status(401).json({ error: 'Invalid mobile number or password.' });
+      res.status(401).json({ error: 'Incorrect password. Please try again.' });
       return;
     }
 
@@ -4276,10 +4341,7 @@ function buildApiRouter(): express.Router {
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
         u.status === 'approved' &&
-        isSamePhoneServer(
-          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-          user.normalizedPhone
-        ) &&
+        userMatchesPhoneServer(u, user.normalizedPhone, dbState.students) &&
         (u.role === 'student' || u.uid === user.uid || verifiedSet.has(u.uid))
     );
     if (!targetUser) {
@@ -8889,7 +8951,75 @@ function buildApiRouter(): express.Router {
             dbState.notices[idx].status === 'archived' ? 'published' : 'archived';
           dbState.notices[idx].updatedAt = nowIso;
           saveDb();
-          res.json({ ok: true });
+          res.json({ ok: true, record: dbState.notices[idx] });
+          return;
+        }
+
+        case 'updateNotice': {
+          const noticeId = String(payload.noticeId || '');
+          const idx = dbState.notices.findIndex((n) => n.id === noticeId);
+          if (idx === -1) {
+            res.status(404).json({ error: 'Notice not found.' });
+            return;
+          }
+          if (!isAdminOrAbove(user) && dbState.notices[idx].authorId !== user.uid) {
+            res.status(403).json({ error: 'Permission denied.' });
+            return;
+          }
+          const nextTitle =
+            typeof payload.title === 'string' && payload.title.trim()
+              ? payload.title.trim().slice(0, 200)
+              : dbState.notices[idx].title;
+          const nextBody =
+            typeof payload.body === 'string' && payload.body.trim()
+              ? payload.body.trim().slice(0, 4000)
+              : dbState.notices[idx].body;
+          const nextCategory =
+            typeof payload.category === 'string' && payload.category.trim()
+              ? payload.category.trim().slice(0, 40)
+              : dbState.notices[idx].category;
+          const nextPriority = ['normal', 'important', 'urgent'].includes(String(payload.priority))
+            ? String(payload.priority)
+            : dbState.notices[idx].priority;
+          const nextAttachment =
+            typeof payload.attachmentLabel === 'string'
+              ? payload.attachmentLabel.trim().slice(0, 160)
+              : dbState.notices[idx].attachmentLabel;
+          const nextPinned =
+            typeof payload.isPinned === 'boolean'
+              ? payload.isPinned
+              : dbState.notices[idx].isPinned;
+
+          dbState.notices[idx] = {
+            ...dbState.notices[idx],
+            title: nextTitle,
+            body: nextBody,
+            category: nextCategory,
+            priority: nextPriority,
+            attachmentLabel: nextAttachment,
+            isPinned: nextPinned,
+            updatedAt: nowIso,
+          };
+          saveDb();
+          res.json({ ok: true, record: dbState.notices[idx] });
+          return;
+        }
+
+        case 'togglePinNotice': {
+          const noticeId = String(payload.noticeId || '');
+          const idx = dbState.notices.findIndex((n) => n.id === noticeId);
+          if (idx === -1) {
+            res.status(404).json({ error: 'Notice not found.' });
+            return;
+          }
+          if (!isAdminOrAbove(user) && dbState.notices[idx].authorId !== user.uid) {
+            res.status(403).json({ error: 'Permission denied.' });
+            return;
+          }
+          dbState.notices[idx].isPinned = !Boolean(dbState.notices[idx].isPinned);
+          dbState.notices[idx].updatedAt = nowIso;
+          saveDb();
+          res.json({ ok: true, record: dbState.notices[idx] });
           return;
         }
 

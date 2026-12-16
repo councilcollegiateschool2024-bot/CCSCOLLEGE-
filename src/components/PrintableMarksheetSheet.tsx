@@ -199,7 +199,35 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
     >
       {/* Double Formal Institutional Border */}
       <div className="border-[2.5px] border-[#1B365D] p-[3px] bg-[#FFFFFF]">
-        <div className="border border-[#C59B27] px-4 py-3.5 space-y-2.5 bg-[#FFFFFF]">
+        <div
+          data-keep-overflow-hidden="true"
+          className="relative overflow-hidden border border-[#C59B27] px-4 py-3.5 bg-[#FFFFFF]"
+        >
+          {/* Subtle Centered Institutional Logo Watermark */}
+          <img
+            src={resolvedLogoSrc}
+            alt=""
+            aria-hidden="true"
+            data-pdf-logo="true"
+            data-pdf-watermark="true"
+            crossOrigin="anonymous"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoBroken(true)}
+            style={{
+              position: 'absolute',
+              top: '52%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              width: '295px',
+              height: '295px',
+              objectFit: 'contain',
+              opacity: 0.08,
+              pointerEvents: 'none',
+              zIndex: 0,
+            }}
+          />
+
+          <div className="relative z-10 space-y-2.5">
           {/* 1. Official Top Header */}
           <header className="pb-2.5 border-b-2 border-[#1B365D]">
             {/* Top Code Strip */}
@@ -535,7 +563,9 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
                 {resolvedSubjectRows.map((sub, i) => (
                   <tr
                     key={`${sub.subjectCode}-${sub.subject}-${i}`}
-                    className={i % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}
+                    style={{
+                      backgroundColor: i % 2 === 0 ? 'transparent' : 'rgba(248, 250, 252, 0.72)',
+                    }}
                   >
                     <td
                       className={`border border-[#94A3B8] px-2 ${
@@ -798,6 +828,7 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
               Page {pageNumber} of {totalPages}
             </div>
           )}
+          </div>
         </div>
       </div>
     </article>

@@ -2,12 +2,15 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck,
   Clock,
+  Download,
   FileSpreadsheet,
   GraduationCap,
+  Loader2,
   Megaphone,
   Paperclip,
   Pin,
   RefreshCw,
+  Share2,
   User,
   Users,
 } from 'lucide-react';
@@ -26,6 +29,11 @@ import {
 import { HomeExamScheduleSection } from '../HomeExamScheduleSection';
 import { PublishedExamRoutinePostCard } from '../HomeExamRoutineSection';
 import { NoticePostLikeBar } from '../NoticePostLikeBar';
+import {
+  exportOfficialNoticePdf,
+  NoticePostOptionsMenu,
+  shareOrCopyNoticeText,
+} from '../NoticePostOptionsMenu';
 import { TodayHolidayBanner } from '../TodayHolidayBanner';
 import type { MasterExamRoutineRecord, NoticeRecord, SubPageId, TabId } from '../../types';
 
@@ -53,8 +61,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     results,
     isRefreshingAppData,
     refreshAppData,
+    pushToast,
   } = useSchool();
 
+  const [downloadingNoticeId, setDownloadingNoticeId] = useState('');
   const t = getUiText(language);
   const today = getTodayISO();
 
@@ -292,7 +302,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       });
     }
 
-    return items.sort((a, b) => b.sortIso.localeCompare(a.sortIso));
+    return items.sort((a, b) => {
+      const aPin = a.kind === 'notice' && a.notice.isPinned ? 1 : 0;
+      const bPin = b.kind === 'notice' && b.notice.isPinned ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      return b.sortIso.localeCompare(a.sortIso);
+    });
   }, [examRoutineSheets, notices]);
 
   // Student Personal Self-Service Metrics (strictly scoped to own linked student record)
@@ -371,17 +386,34 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
           }
 
           const { notice } = item;
+          const cardId = `home-notice-card-${notice.id}`;
+          const schoolMeta = getOfficialPrintableMeta(settings);
+          const handleDownloadNoticePdf = async () => {
+            setDownloadingNoticeId(notice.id);
+            try {
+              await exportOfficialNoticePdf({
+                elementId: cardId,
+                notice,
+                language,
+                pushToast,
+              });
+            } finally {
+              setDownloadingNoticeId('');
+            }
+          };
+
           return (
             <article
               key={item.id}
-              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] overflow-hidden"
+              id={cardId}
+              className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
             >
               {/* Post Header */}
               <div className="px-4 pt-4 pb-2 flex items-start gap-3">
                 <span className="w-10 h-10 rounded-full bg-white p-[1px] border border-[#D4A017] overflow-hidden inline-flex items-center justify-center shrink-0">
                   <img
                     src={schoolLogoUrl}
-                    alt={getOfficialPrintableMeta(settings).primaryName}
+                    alt={schoolMeta.primaryName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full rounded-full object-contain"
                   />
@@ -389,20 +421,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-sm font-bold text-[#050505]">
-                      {getOfficialPrintableMeta(settings).primaryName}
+                      {schoolMeta.primaryName}
                     </span>
                     {notice.isPinned && (
-                      <Pin
-                        className="w-3.5 h-3.5 text-[#1877F2] shrink-0"
+                      <span
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1877F2]"
                         aria-label={tx(language, 'Pinned', 'পিন করা')}
-                      />
+                      >
+                        <Pin className="w-3.5 h-3.5 shrink-0" />
+                        <span>{tx(language, 'Pinned', 'পিনকৃত')}</span>
+                      </span>
                     )}
                   </div>
                   <p className="text-[11px] font-medium text-[#475569] leading-snug mt-0.5">
-                    {getOfficialPrintableMeta(settings).locationLine}
+                    {schoolMeta.locationLine}
                   </p>
                   <p className="text-[11px] font-medium text-[#65676B] font-mono-num leading-snug">
-                    {getOfficialPrintableMeta(settings).codesLine}
+                    {schoolMeta.codesLine}
                   </p>
                   <div className="flex items-center gap-1.5 text-xs text-[#65676B] flex-wrap mt-0.5">
                     <span>{notice.authorName}</span>
@@ -412,6 +447,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                     <span>{formatTimestamp(notice.updatedAt || notice.createdAt, language)}</span>
                   </div>
                 </div>
+                <NoticePostOptionsMenu
+                  notice={notice}
+                  cardElementId={cardId}
+                  downloading={downloadingNoticeId === notice.id}
+                  onDownloadPdf={handleDownloadNoticePdf}
+                />
               </div>
 
               {/* Post Body */}
@@ -453,12 +494,42 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
                 </div>
               </div>
 
-              {/* Facebook-Style Like Bar */}
+              {/* Facebook-Style Two-Tier Stats + 3-Column Action Footer */}
               <NoticePostLikeBar
                 postType="notice"
                 postId={notice.id}
                 likedBy={notice.likedBy}
                 likesCount={notice.likesCount}
+                actions={[
+                  {
+                    key: 'download-pdf',
+                    label:
+                      downloadingNoticeId === notice.id
+                        ? tx(language, 'Generating...', 'তৈরি হচ্ছে...')
+                        : tx(language, 'Download PDF', 'PDF ডাউনলোড'),
+                    icon:
+                      downloadingNoticeId === notice.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      ),
+                    disabled: downloadingNoticeId === notice.id,
+                    onClick: handleDownloadNoticePdf,
+                  },
+                  {
+                    key: 'share',
+                    label: tx(language, 'Share', 'শেয়ার'),
+                    icon: <Share2 className="w-4 h-4" />,
+                    onClick: () =>
+                      void shareOrCopyNoticeText({
+                        notice,
+                        schoolName: schoolMeta.primaryName,
+                        language,
+                        pushToast,
+                        preferNativeShare: true,
+                      }),
+                  },
+                ]}
               />
             </article>
           );

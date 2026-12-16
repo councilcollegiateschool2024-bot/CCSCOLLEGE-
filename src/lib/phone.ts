@@ -40,7 +40,8 @@ export function normalizePhone(phone: unknown, phoneCode?: unknown): string {
 
   const cleanCodeDigits = toAsciiPhoneDigits(phoneCode ?? '')
     .replace(/\D/g, '');
-  const isNonBdCode = Boolean(cleanCodeDigits && cleanCodeDigits !== '880');
+  const isBdCode = !cleanCodeDigits || cleanCodeDigits === '880' || cleanCodeDigits === '88';
+  const isNonBdCode = !isBdCode;
 
   let digits = rawInput.replace(/\D/g, '');
   if (!digits) return '';
@@ -50,13 +51,15 @@ export function normalizePhone(phone: unknown, phoneCode?: unknown): string {
     digits = digits.slice(2);
   }
 
-  // Handle explicit Bangladesh prefixes (`+880...`, `880...`, `88001...`)
+  // Handle explicit Bangladesh prefixes (`+880...`, `880...`, `88001...`, `+88 01...`, `+881...`, `881...`)
   if (digits.startsWith('8800') && digits.length >= 13 && digits[4] === '1') {
-    const local = `0${digits.slice(4)}`;
-    return local;
+    return `0${digits.slice(4)}`;
   }
   if (digits.startsWith('880') && digits.length >= 12 && digits[3] === '1') {
     return `0${digits.slice(3)}`;
+  }
+  if (digits.startsWith('881') && digits.length >= 11 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
   }
 
   // If a non-Bangladesh country code was explicitly selected and no BD prefix was typed
@@ -81,10 +84,13 @@ export function normalizePhone(phone: unknown, phoneCode?: unknown): string {
     return `0${digits}`;
   }
 
-  // Handle extra leading zeros before `1` (e.g. `001712345678` -> `01712345678`)
+  // Handle extra leading zeros before `1` or `88` (e.g. `001712345678` -> `01712345678`)
   const strippedLeadingZeros = digits.replace(/^0+/, '');
   if (strippedLeadingZeros.startsWith('880') && strippedLeadingZeros.length >= 12 && strippedLeadingZeros[3] === '1') {
     return `0${strippedLeadingZeros.slice(3)}`;
+  }
+  if (strippedLeadingZeros.startsWith('881') && strippedLeadingZeros.length >= 11 && strippedLeadingZeros.length <= 12) {
+    return `0${strippedLeadingZeros.slice(2)}`;
   }
   if (strippedLeadingZeros.startsWith('1') && strippedLeadingZeros.length >= 9 && strippedLeadingZeros.length <= 10) {
     return `0${strippedLeadingZeros}`;
@@ -101,9 +107,10 @@ export function toE164Phone(phone: unknown, phoneCode?: unknown): string {
   const rawInput = toAsciiPhoneDigits(phone).trim();
   if (!rawInput) return '';
 
-  const cleanCodeDigits = toAsciiPhoneDigits(phoneCode ?? '+880').replace(/\D/g, '') || '880';
+  const rawCodeDigits = toAsciiPhoneDigits(phoneCode ?? '+880').replace(/\D/g, '') || '880';
+  const cleanCodeDigits = rawCodeDigits === '88' ? '880' : rawCodeDigits;
 
-  // If rawInput explicitly begins with a non-BD `+` country code
+  // If rawInput explicitly begins with a `+` country code
   if (rawInput.startsWith('+')) {
     const allDigits = rawInput.replace(/\D/g, '');
     if (!allDigits) return '';
@@ -112,6 +119,9 @@ export function toE164Phone(phone: unknown, phoneCode?: unknown): string {
     }
     if (allDigits.startsWith('880') && allDigits.length >= 12 && allDigits[3] === '1') {
       return `+${allDigits}`;
+    }
+    if (allDigits.startsWith('881') && allDigits.length >= 11 && allDigits.length <= 12) {
+      return `+880${allDigits.slice(2)}`;
     }
     return `+${allDigits}`;
   }
@@ -132,6 +142,9 @@ export function toE164Phone(phone: unknown, phoneCode?: unknown): string {
   if (sub.startsWith('880') && sub.length >= 12) {
     return `+${sub}`;
   }
+  if (sub.startsWith('881') && sub.length >= 11 && sub.length <= 12) {
+    return `+880${sub.slice(2)}`;
+  }
   return `+880${sub}`;
 }
 
@@ -140,7 +153,8 @@ export function toE164Phone(phone: unknown, phoneCode?: unknown): string {
  * for forms paired with a `+880` country code selector, or full digits for foreign codes.
  */
 export function toSubscriberNumber(phone: unknown, phoneCode?: unknown): string {
-  const cleanCodeDigits = toAsciiPhoneDigits(phoneCode ?? '+880').replace(/\D/g, '') || '880';
+  const rawCodeDigits = toAsciiPhoneDigits(phoneCode ?? '+880').replace(/\D/g, '') || '880';
+  const cleanCodeDigits = rawCodeDigits === '88' ? '880' : rawCodeDigits;
   const norm = normalizePhone(phone, cleanCodeDigits === '880' ? undefined : `+${cleanCodeDigits}`);
   if (!norm) return '';
   if (cleanCodeDigits === '880' && norm.startsWith('01')) {
@@ -153,9 +167,9 @@ export function toSubscriberNumber(phone: unknown, phoneCode?: unknown): string 
 }
 
 /**
- * Compares two phone strings (in any format: `01712345678`, `8801712345678`,
- * `+8801712345678`, `+880 01712-345678`, `1712345678`, or Bangla digits)
- * by normalizing both to their clean local format.
+ * Compares two phone strings (in any format: `01712345678`, `8801712345678`, `881712345678`,
+ * `+8801712345678`, `+88 01712-345678`, `1712345678`, or Bangla digits)
+ * by normalizing both to their clean canonical 11-digit local format.
  */
 export function isSamePhone(a: unknown, b: unknown): boolean {
   const na = normalizePhone(a);

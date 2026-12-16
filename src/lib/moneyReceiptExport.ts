@@ -261,7 +261,7 @@ function buildSingleCopyMarkup(params: {
   const itemRowsHtml = items
     .map(
       (item, idx) => `
-      <tr style="background:#ffffff;border-bottom:1px solid #e2e8f0;">
+      <tr style="background:transparent;border-bottom:1px solid #e2e8f0;">
         <td style="padding:5px 8px;color:#475569;font-weight:600;width:34px;">${String(idx + 1).padStart(2, '0')}</td>
         <td style="padding:5px 8px;color:#0f172a;font-weight:700;">${escapeHtml(item.label)}</td>
         <td style="padding:5px 8px;color:#475569;">${escapeHtml(item.month || receipt.session)}</td>
@@ -293,7 +293,19 @@ function buildSingleCopyMarkup(params: {
       : `<div style="font-size:11.5px;color:#be123c;font-weight:800;font-variant-numeric:tabular-nums;">${is2026Session ? `Due 2026: ৳${remainingDue.toLocaleString()}` : `৳${remainingDue.toLocaleString()}`}</div>`;
 
   return `
-    <div style="border:2px solid #0B3B8C;border-radius:10px;padding:10px 14px;background:#ffffff;box-sizing:border-box;">
+    <div data-keep-overflow-hidden="true" style="position:relative;overflow:hidden;border:2px solid #0B3B8C;border-radius:10px;padding:10px 14px;background:#ffffff;box-sizing:border-box;">
+      <!-- Subtle Centered Official School Logo Watermark -->
+      <img
+        src="${escapeHtml(schoolLogoUrl)}"
+        alt=""
+        aria-hidden="true"
+        data-pdf-logo="true"
+        data-pdf-watermark="true"
+        crossorigin="anonymous"
+        referrerpolicy="no-referrer"
+        style="position:absolute;top:52%;left:50%;transform:translate(-50%,-50%);width:240px;height:240px;object-fit:contain;opacity:0.08;pointer-events:none;z-index:0;"
+      />
+      <div style="position:relative;z-index:10;">
       <!-- Top Codes & Copy Strip -->
       <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;color:#334155;margin-bottom:5px;">
         <span>School Code: ${schoolCode}</span>
@@ -330,7 +342,7 @@ function buildSingleCopyMarkup(params: {
       </div>
 
       <!-- Student Details Grid -->
-      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
+      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background:rgba(248,250,252,0.72);border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
         <div>
           <div style="font-size:9px;color:#64748b;font-weight:600;">Student Name</div>
           <div style="font-size:11.5px;color:#0f172a;font-weight:800;">${escapeHtml(receipt.studentName)}</div>
@@ -364,7 +376,7 @@ function buildSingleCopyMarkup(params: {
           ${discountRowHtml}
         </tbody>
         <tfoot>
-          <tr style="background:#ecfdf5;border-top:2px solid #10b981;">
+          <tr style="background:rgba(236,253,245,0.78);border-top:2px solid #10b981;">
             <td colspan="3" style="padding:5px 8px;font-weight:800;color:#065f46;">TOTAL PAID ON ${dateStr} (THIS RECEIPT)</td>
             <td style="padding:5px 8px;text-align:right;font-size:12.5px;font-weight:800;color:#047857;font-variant-numeric:tabular-nums;">৳${totalPaid.toLocaleString()}</td>
           </tr>
@@ -414,6 +426,7 @@ function buildSingleCopyMarkup(params: {
           <div style="min-height:16px;">${signatureHtml}</div>
           <div style="border-top:1px solid #0f172a;padding-top:2px;color:#0f172a;font-weight:800;">Headteacher: ${htName}</div>
         </div>
+      </div>
       </div>
     </div>
   `;
