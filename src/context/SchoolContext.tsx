@@ -292,8 +292,10 @@ import {
 import {
   buildDeterministicMarkDocId,
   buildDeterministicResultDocId,
+  deduplicateSchoolSnapshot,
+  diffAndMergeDriveSnapshots,
   mergeAtomicMarksIntoResults,
-  mergeCloudSnapshots,
+  type CloudSnapshotCollections,
   type SubjectMarkCloudDoc,
 } from '../lib/cloudSync';
 import { findLinkedUserForStudent } from '../lib/performance';
@@ -309,6 +311,8 @@ import {
   hasLocalDbSnapshot,
   isValidGoogleDriveWebhookUrl,
   markAutoRestoreAttempted,
+  MASTER_DRIVE_BACKUP_FILE_NAME,
+  MASTER_DRIVE_SYNC_FOLDER_NAME,
   parseBackupSnapshot,
   pushBackupToGoogleDrive,
   resolveEffectiveGdriveUrl,
@@ -319,6 +323,7 @@ import {
 } from '../lib/googleDriveSync';
 import { clearPasswordChangeLocally, persistPasswordChangeLocally } from '../lib/credentialPersistence';
 import {
+  fmtDigits,
   getSavedUiLanguage,
   localizeToastMessage,
   saveUiLanguage,
@@ -2415,38 +2420,76 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setCloudSyncStatus('syncing');
       setCloudSyncError('');
       try {
-        // Non-destructive Merge-Before-Push: fetch the latest shared cloud snapshot first
-        // so concurrent edits from other devices/teachers (e.g., Bangla + English marks)
-        // NEVER overwrite each other.
+        // Strict Deduplication + Diff-Before-Push:
+        // Fetch the single persistent ccsc_school_master_data.json file first, deduplicate every
+        // collection, and upload/patch IN PLACE ONLY when local records actually changed.
+        const localParsed = JSON.parse(snapshotJson) as CloudSnapshotCollections;
+        const explicitDeleted = getExplicitDeletedIdsSync();
         let payloadToPush = snapshotJson;
+        let shouldUpload = true;
+
         if (!opts?.isTest) {
+          let remoteSnap: CloudSnapshotCollections | null = null;
           try {
             const remoteRes = await Promise.race([
               fetchBackupFromGoogleDrive(targetUrl),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6500)),
             ]);
             if (remoteRes && backupHasMeaningfulRecords(remoteRes.parsed)) {
-              const localParsed = JSON.parse(snapshotJson) as Record<string, unknown>;
-              const explicitDeleted = getExplicitDeletedIdsSync();
-              const merged = mergeCloudSnapshots(
-                localParsed,
-                remoteRes.parsed as unknown as Record<string, unknown>,
-                explicitDeleted,
-                settings.markSystem?.gradeScale,
-                true
-              );
-              payloadToPush = JSON.stringify({
-                version: 2,
-                schoolId: SCHOOL_ID,
-                exportedAt: new Date().toISOString(),
-                marksWipeVersion: MARKS_WIPE_VERSION,
-                ...merged,
-              });
+              remoteSnap = remoteRes.parsed as unknown as CloudSnapshotCollections;
             }
           } catch {
-            // If remote read times out or cloud is brand new, push local snapshot safely
+            // If remote read times out or master file does not exist yet, deduplicate local and patch
           }
+
+          const diff = diffAndMergeDriveSnapshots(
+            localParsed,
+            remoteSnap,
+            explicitDeleted,
+            settings.markSystem?.gradeScale
+          );
+
+          if (remoteSnap && !diff.hasLocalChanges) {
+            shouldUpload = false;
+          } else {
+            payloadToPush = JSON.stringify({
+              version: 2,
+              fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+              folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+              syncMode: 'patch_in_place',
+              schoolId: SCHOOL_ID,
+              exportedAt: new Date().toISOString(),
+              marksWipeVersion: MARKS_WIPE_VERSION,
+              ...diff.merged,
+            });
+          }
+        } else {
+          const dedupedOnly = deduplicateSchoolSnapshot(
+            localParsed,
+            explicitDeleted,
+            settings.markSystem?.gradeScale
+          );
+          payloadToPush = JSON.stringify({
+            version: 2,
+            fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+            folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+            syncMode: 'patch_in_place',
+            schoolId: SCHOOL_ID,
+            exportedAt: new Date().toISOString(),
+            marksWipeVersion: MARKS_WIPE_VERSION,
+            ...dedupedOnly,
+          });
         }
+
+        if (!shouldUpload) {
+          const nowIso = cloudLastSyncAt || new Date().toISOString();
+          lastSyncedFingerprintRef.current = fingerprint;
+          setGdrivePendingSync(false);
+          setCloudSyncStatus('synced');
+          setCloudSyncError('');
+          return nowIso;
+        }
+
         const { syncedAt } = await pushBackupToGoogleDrive(targetUrl, payloadToPush, {
           isTest: opts?.isTest,
         });
@@ -11278,16 +11321,63 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     const snapshotJson = exportSchoolBackup();
     saveLocalDbSnapshot(snapshotJson);
+    const localParsed = JSON.parse(snapshotJson) as CloudSnapshotCollections;
+    const explicitDeleted = getExplicitDeletedIdsSync();
+
+    let remoteSnap: CloudSnapshotCollections | null = null;
+    try {
+      const remoteRes = await Promise.race([
+        fetchBackupFromGoogleDrive(activeUrl),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6500)),
+      ]);
+      if (remoteRes && backupHasMeaningfulRecords(remoteRes.parsed)) {
+        remoteSnap = remoteRes.parsed as unknown as CloudSnapshotCollections;
+      }
+    } catch {
+      // Proceed to initialize single master JSON file if remote is empty/unavailable
+    }
+
+    const diff = diffAndMergeDriveSnapshots(
+      localParsed,
+      remoteSnap,
+      explicitDeleted,
+      settings.markSystem?.gradeScale
+    );
+
+    const isBn = uiLanguageRef.current === 'bn';
+    if (remoteSnap && !diff.hasLocalChanges) {
+      setCloudSyncStatus('synced');
+      setGdrivePendingSync(false);
+      pushToast('info', isBn ? 'ইতিমধ্যেই আপ-টু-ডেট আছে' : 'Already up to date');
+      return;
+    }
+
+    const dedupedPayload = JSON.stringify({
+      version: 2,
+      fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+      folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+      syncMode: 'patch_in_place',
+      schoolId: SCHOOL_ID,
+      exportedAt: new Date().toISOString(),
+      marksWipeVersion: MARKS_WIPE_VERSION,
+      ...diff.merged,
+    });
     const syncedAt = await executeGoogleDrivePush(
       activeUrl,
-      snapshotJson,
-      latestFingerprintRef.current || snapshotJson,
+      dedupedPayload,
+      latestFingerprintRef.current || dedupedPayload,
       { silent: false }
     );
     if (syncedAt) {
-      pushToast('success', 'Full school backup saved to Google Drive');
+      const count = Math.max(1, diff.localChangesCount);
+      pushToast(
+        'success',
+        isBn
+          ? `ড্রাইভে ${fmtDigits(count, 'bn')}টি নতুন পরিবর্তন সংরক্ষিত হয়েছে`
+          : `Saved ${count} new ${count === 1 ? 'change' : 'changes'} to Drive`
+      );
     }
-  }, [executeGoogleDrivePush, exportSchoolBackup, pushToast, settings.googleDriveBackupUrl]);
+  }, [executeGoogleDrivePush, exportSchoolBackup, pushToast, settings.googleDriveBackupUrl, settings.markSystem?.gradeScale]);
 
   const restoreFromGoogleDrive = useCallback(
     async (urlOverride?: string) => {
@@ -11333,6 +11423,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const minDisplayDelay = new Promise<void>((resolve) => {
         window.setTimeout(resolve, source === 'home' ? 280 : 360);
       });
+
+      let driveSyncOutcome:
+        | 'none'
+        | 'already_up_to_date'
+        | 'pulled_from_drive'
+        | 'pushed_to_drive' = 'none';
+      let savedLocalChangesToDrive = 0;
 
       try {
         const onlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -11502,133 +11599,123 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
-        // 2. Sync with Google Drive Backup Sync API when online & configured
+        // 2. Smart Single-File Two-Way Incremental Google Drive Sync (ccsc_school_master_data.json):
+        //    Pull -> Strictly Deduplicate & Diff -> Apply newer remote records locally ->
+        //    Patch single Drive JSON file IN PLACE ONLY when local records actually changed.
         const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
 
         if (onlineNow && isValidGoogleDriveWebhookUrl(activeUrl)) {
-          // If local edits are waiting to be pushed, flush them up first so no local changes are lost
-          const hasPendingLocal =
-            getGdrivePendingSync() ||
-            Boolean(
-              latestFingerprintRef.current &&
-                lastSyncedFingerprintRef.current &&
-                latestFingerprintRef.current !== lastSyncedFingerprintRef.current
-            );
+          setCloudSyncStatus('syncing');
+          setCloudSyncError('');
 
-          if (hasPendingLocal && latestSnapshotRef.current) {
-            try {
-              await executeGoogleDrivePush(
-                activeUrl,
-                latestSnapshotRef.current,
-                latestFingerprintRef.current,
-                { silent: true }
-              );
-            } catch {
-              // Keep pending flag for next reconnect
-            }
-          }
-
-          // Pull latest cloud snapshot (bounded by 4.5s timeout on Home tap so UI stays fast & snappy)
-          const driveTimeoutMs = source === 'update' ? 7500 : 4500;
+          const driveTimeoutMs = source === 'update' ? 8000 : 5500;
           try {
             const driveResult = await Promise.race([
-              fetchBackupFromGoogleDrive(activeUrl),
+              fetchBackupFromGoogleDrive(activeUrl).catch(() => null),
               new Promise<null>((resolve) => window.setTimeout(() => resolve(null), driveTimeoutMs)),
             ]);
 
-            if (driveResult && backupHasMeaningfulRecords(driveResult.parsed)) {
-              const { parsed } = driveResult;
-              const explicitDeleted = getExplicitDeletedIdsSync();
-              const merged = mergeCloudSnapshots(
-                {
-                  settings,
-                  users: users as unknown as Array<Record<string, unknown>>,
-                  students: students as unknown as Array<Record<string, unknown>>,
-                  staff: staff as unknown as Array<Record<string, unknown>>,
-                  attendance: attendance as unknown as Array<Record<string, unknown>>,
-                  notices: notices as unknown as Array<Record<string, unknown>>,
-                  admissions: admissions as unknown as Array<Record<string, unknown>>,
-                  examRoutines: examRoutines as unknown as Array<Record<string, unknown>>,
-                  examRoutineSheets: examRoutineSheets as unknown as Array<Record<string, unknown>>,
-                  examSchedules: examSchedules as unknown as Array<Record<string, unknown>>,
-                  results,
-                  fees: fees as unknown as Array<Record<string, unknown>>,
-                  teacherSalaries: teacherSalaries as unknown as Array<Record<string, unknown>>,
-                  schoolExpenses: schoolExpenses as unknown as Array<Record<string, unknown>>,
-                  leaves: leaves as unknown as Array<Record<string, unknown>>,
-                  certificates: certificates as unknown as Array<Record<string, unknown>>,
-                  notifications: notifications as unknown as Array<Record<string, unknown>>,
-                  phoneRegistry: phoneRegistry as unknown as Array<Record<string, unknown>>,
-                  adminApprovalRequests: adminApprovalRequests as unknown as Array<Record<string, unknown>>,
-                  deletedIds: explicitDeleted,
-                },
-                {
-                  settings: (parsed.settings as Partial<SchoolSettings>) || undefined,
-                  users: Array.isArray(parsed.users) ? parsed.users : undefined,
-                  students: Array.isArray(parsed.students) ? parsed.students : undefined,
-                  staff: Array.isArray(parsed.staff) ? parsed.staff : undefined,
-                  attendance: Array.isArray(parsed.attendance) ? parsed.attendance : undefined,
-                  notices: Array.isArray(parsed.notices) ? parsed.notices : undefined,
-                  admissions: Array.isArray(parsed.admissions) ? parsed.admissions : undefined,
-                  examRoutines: Array.isArray(parsed.examRoutines) ? parsed.examRoutines : undefined,
-                  examRoutineSheets: Array.isArray(parsed.examRoutineSheets)
-                    ? parsed.examRoutineSheets
-                    : undefined,
-                  examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : undefined,
-                  results: Array.isArray(parsed.results)
-                    ? (parsed.results as unknown as ExamResultRecord[])
-                    : undefined,
-                  fees: Array.isArray(parsed.fees) ? parsed.fees : undefined,
-                  teacherSalaries: Array.isArray(parsed.teacherSalaries)
-                    ? parsed.teacherSalaries
-                    : undefined,
-                  schoolExpenses: Array.isArray(parsed.schoolExpenses)
-                    ? parsed.schoolExpenses
-                    : undefined,
-                  leaves: Array.isArray(parsed.leaves) ? parsed.leaves : undefined,
-                  certificates: Array.isArray(parsed.certificates) ? parsed.certificates : undefined,
-                  notifications: Array.isArray(parsed.notifications) ? parsed.notifications : undefined,
-                  phoneRegistry: Array.isArray(parsed.phoneRegistry) ? parsed.phoneRegistry : undefined,
-                  adminApprovalRequests: Array.isArray(parsed.adminApprovalRequests)
-                    ? parsed.adminApprovalRequests
-                    : undefined,
-                  deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : undefined,
-                },
-                explicitDeleted,
-                markSystem.gradeScale,
-                false
-              );
+            const explicitDeleted = getExplicitDeletedIdsSync();
+            const localCollections: CloudSnapshotCollections = {
+              settings,
+              users: users as unknown as Array<Record<string, unknown>>,
+              students: students as unknown as Array<Record<string, unknown>>,
+              staff: staff as unknown as Array<Record<string, unknown>>,
+              attendance: attendance as unknown as Array<Record<string, unknown>>,
+              notices: notices as unknown as Array<Record<string, unknown>>,
+              admissions: admissions as unknown as Array<Record<string, unknown>>,
+              examRoutines: examRoutines as unknown as Array<Record<string, unknown>>,
+              examRoutineSheets: examRoutineSheets as unknown as Array<Record<string, unknown>>,
+              examSchedules: examSchedules as unknown as Array<Record<string, unknown>>,
+              results,
+              fees: fees as unknown as Array<Record<string, unknown>>,
+              teacherSalaries: teacherSalaries as unknown as Array<Record<string, unknown>>,
+              schoolExpenses: schoolExpenses as unknown as Array<Record<string, unknown>>,
+              leaves: leaves as unknown as Array<Record<string, unknown>>,
+              certificates: certificates as unknown as Array<Record<string, unknown>>,
+              notifications: notifications as unknown as Array<Record<string, unknown>>,
+              phoneRegistry: phoneRegistry as unknown as Array<Record<string, unknown>>,
+              adminApprovalRequests: adminApprovalRequests as unknown as Array<Record<string, unknown>>,
+              deletedIds: explicitDeleted,
+            };
 
-              suppressAutoSyncUntilRef.current = Date.now() + 4000;
+            const remoteCollections: CloudSnapshotCollections | null =
+              driveResult && backupHasMeaningfulRecords(driveResult.parsed)
+                ? {
+                    settings: (driveResult.parsed.settings as Partial<SchoolSettings>) || undefined,
+                    users: Array.isArray(driveResult.parsed.users) ? driveResult.parsed.users : undefined,
+                    students: Array.isArray(driveResult.parsed.students) ? driveResult.parsed.students : undefined,
+                    staff: Array.isArray(driveResult.parsed.staff) ? driveResult.parsed.staff : undefined,
+                    attendance: Array.isArray(driveResult.parsed.attendance) ? driveResult.parsed.attendance : undefined,
+                    notices: Array.isArray(driveResult.parsed.notices) ? driveResult.parsed.notices : undefined,
+                    admissions: Array.isArray(driveResult.parsed.admissions) ? driveResult.parsed.admissions : undefined,
+                    examRoutines: Array.isArray(driveResult.parsed.examRoutines) ? driveResult.parsed.examRoutines : undefined,
+                    examRoutineSheets: Array.isArray(driveResult.parsed.examRoutineSheets)
+                      ? driveResult.parsed.examRoutineSheets
+                      : undefined,
+                    examSchedules: Array.isArray(driveResult.parsed.examSchedules) ? driveResult.parsed.examSchedules : undefined,
+                    results: Array.isArray(driveResult.parsed.results)
+                      ? (driveResult.parsed.results as unknown as ExamResultRecord[])
+                      : undefined,
+                    fees: Array.isArray(driveResult.parsed.fees) ? driveResult.parsed.fees : undefined,
+                    teacherSalaries: Array.isArray(driveResult.parsed.teacherSalaries)
+                      ? driveResult.parsed.teacherSalaries
+                      : undefined,
+                    schoolExpenses: Array.isArray(driveResult.parsed.schoolExpenses)
+                      ? driveResult.parsed.schoolExpenses
+                      : undefined,
+                    leaves: Array.isArray(driveResult.parsed.leaves) ? driveResult.parsed.leaves : undefined,
+                    certificates: Array.isArray(driveResult.parsed.certificates) ? driveResult.parsed.certificates : undefined,
+                    notifications: Array.isArray(driveResult.parsed.notifications) ? driveResult.parsed.notifications : undefined,
+                    phoneRegistry: Array.isArray(driveResult.parsed.phoneRegistry) ? driveResult.parsed.phoneRegistry : undefined,
+                    adminApprovalRequests: Array.isArray(driveResult.parsed.adminApprovalRequests)
+                      ? driveResult.parsed.adminApprovalRequests
+                      : undefined,
+                    deletedIds: Array.isArray(driveResult.parsed.deletedIds) ? driveResult.parsed.deletedIds : undefined,
+                  }
+                : null;
 
-              const nextSettings: SchoolSettings = {
-                ...DEFAULT_SCHOOL_SETTINGS,
-                ...settings,
-                ...(merged.settings || {}),
-                googleDriveBackupUrl: activeUrl,
-                language: uiLanguageRef.current,
-              };
-              const nextUsers = (merged.users || users) as unknown as UserProfile[];
-              const nextStudents = (merged.students || students) as unknown as StudentRecord[];
-              const nextStaff = (merged.staff || staff) as unknown as StaffMember[];
-              const nextAttendance = (merged.attendance || attendance) as unknown as AttendanceRecord[];
-              const nextNotices = (merged.notices || notices) as unknown as NoticeRecord[];
-              const nextAdmissions = (merged.admissions || admissions) as unknown as AdmissionRecord[];
-              const nextExamRoutines = (merged.examRoutines || examRoutines) as unknown as ExamRoutineRecord[];
-              const nextExamRoutineSheets = (merged.examRoutineSheets || examRoutineSheets) as unknown as MasterExamRoutineRecord[];
-              const nextExamSchedules = (merged.examSchedules || examSchedules) as unknown as ExamScheduleRecord[];
-              const nextResults = (merged.results || results) as ExamResultRecord[];
-              const nextFees = (merged.fees || fees) as unknown as FeeReceiptRecord[];
-              const nextTeacherSalaries = (merged.teacherSalaries || teacherSalaries) as unknown as TeacherSalaryTransaction[];
-              const nextSchoolExpenses = (merged.schoolExpenses || schoolExpenses) as unknown as SchoolExpenseRecord[];
-              const nextLeaves = (merged.leaves || leaves) as unknown as LeaveRecord[];
-              const nextCertificates = (merged.certificates || certificates) as unknown as CertificateRecord[];
-              const nextNotifications = (merged.notifications || notifications) as unknown as NotificationRecord[];
-              const nextPhoneRegistry = (merged.phoneRegistry || phoneRegistry) as unknown as PhoneRegistryRecord[];
-              const nextApprovals = mergeAdminApprovalRequests(
-                loadAdminApprovalRequests(),
-                (merged.adminApprovalRequests || []) as unknown as AdminApprovalRequest[]
-              );
+            const diff = diffAndMergeDriveSnapshots(
+              localCollections,
+              remoteCollections,
+              explicitDeleted,
+              markSystem.gradeScale
+            );
+            const { merged, hasRemoteChanges, hasLocalChanges, localChangesCount } = diff;
+
+            const nextSettings: SchoolSettings = {
+              ...DEFAULT_SCHOOL_SETTINGS,
+              ...settings,
+              ...(merged.settings || {}),
+              googleDriveBackupUrl: activeUrl,
+              language: uiLanguageRef.current,
+            };
+            const nextUsers = (merged.users || users) as unknown as UserProfile[];
+            const nextStudents = (merged.students || students) as unknown as StudentRecord[];
+            const nextStaff = (merged.staff || staff) as unknown as StaffMember[];
+            const nextAttendance = (merged.attendance || attendance) as unknown as AttendanceRecord[];
+            const nextNotices = (merged.notices || notices) as unknown as NoticeRecord[];
+            const nextAdmissions = (merged.admissions || admissions) as unknown as AdmissionRecord[];
+            const nextExamRoutines = (merged.examRoutines || examRoutines) as unknown as ExamRoutineRecord[];
+            const nextExamRoutineSheets = (merged.examRoutineSheets || examRoutineSheets) as unknown as MasterExamRoutineRecord[];
+            const nextExamSchedules = (merged.examSchedules || examSchedules) as unknown as ExamScheduleRecord[];
+            const nextResults = (merged.results || results) as ExamResultRecord[];
+            const nextFees = (merged.fees || fees) as unknown as FeeReceiptRecord[];
+            const nextTeacherSalaries = (merged.teacherSalaries || teacherSalaries) as unknown as TeacherSalaryTransaction[];
+            const nextSchoolExpenses = (merged.schoolExpenses || schoolExpenses) as unknown as SchoolExpenseRecord[];
+            const nextLeaves = (merged.leaves || leaves) as unknown as LeaveRecord[];
+            const nextCertificates = (merged.certificates || certificates) as unknown as CertificateRecord[];
+            const nextNotifications = (merged.notifications || notifications) as unknown as NotificationRecord[];
+            const nextPhoneRegistry = (merged.phoneRegistry || phoneRegistry) as unknown as PhoneRegistryRecord[];
+            const nextApprovals = mergeAdminApprovalRequests(
+              loadAdminApprovalRequests(),
+              (merged.adminApprovalRequests || []) as unknown as AdminApprovalRequest[]
+            );
+            const mergedNotifications = mergeIncomingNotifications(nextNotifications);
+
+            // Step A: Apply newer remote records into local React state & offline caches ONLY if Drive had changes
+            if (hasRemoteChanges) {
+              suppressAutoSyncUntilRef.current = Date.now() + 4500;
 
               if (Array.isArray(merged.deletedIds) && merged.deletedIds.length > 0) {
                 void recordExplicitDeletionLocally(merged.deletedIds);
@@ -11673,7 +11760,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setSchoolExpenses((prev) => reconcileListIncremental(prev, nextSchoolExpenses));
               setLeaves((prev) => reconcileListIncremental(prev, nextLeaves));
               setCertificates((prev) => reconcileListIncremental(prev, nextCertificates));
-              const mergedNotifications = mergeIncomingNotifications(nextNotifications);
               setNotificationsIfChanged(mergedNotifications);
               setAdminApprovalRequests((prev) => {
                 const next = reconcileListIncremental(prev, nextApprovals);
@@ -11682,35 +11768,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               });
               setPhoneRegistry((prev) => reconcileListIncremental(prev, nextPhoneRegistry));
 
-              const mergedSnapshotPayload = {
-                version: 2,
-                marksWipeVersion: MARKS_WIPE_VERSION,
-                exportedAt: new Date().toISOString(),
-                schoolId: SCHOOL_ID,
-                settings: nextSettings,
-                users: nextUsers,
-                students: nextStudents,
-                staff: nextStaff,
-                attendance: nextAttendance,
-                notices: nextNotices,
-                admissions: nextAdmissions,
-                examRoutines: nextExamRoutines,
-                examRoutineSheets: nextExamRoutineSheets,
-                examSchedules: nextExamSchedules,
-                results: nextResults,
-                fees: nextFees,
-                teacherSalaries: nextTeacherSalaries,
-                schoolExpenses: nextSchoolExpenses,
-                leaves: nextLeaves,
-                certificates: nextCertificates,
-                notifications: mergedNotifications,
-                phoneRegistry: nextPhoneRegistry,
-                adminApprovalRequests: nextApprovals,
-                deletedIds: merged.deletedIds || explicitDeleted,
-              };
-              saveLocalDbSnapshot(JSON.stringify(mergedSnapshotPayload));
-
-              // Mirror merged multi-device snapshot into offline cache & local auth fallback DB
               mirrorMergedSnapshotToLocalAuthStore({
                 settings: nextSettings,
                 users: nextUsers,
@@ -11753,16 +11810,79 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 certificates: nextCertificates,
                 notifications: mergedNotifications,
               });
+            }
 
-              const nowIso = new Date().toISOString();
+            const masterSnapshotPayload = {
+              version: 2,
+              fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+              folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+              syncMode: 'patch_in_place',
+              marksWipeVersion: MARKS_WIPE_VERSION,
+              exportedAt: new Date().toISOString(),
+              schoolId: SCHOOL_ID,
+              settings: nextSettings,
+              users: nextUsers,
+              students: nextStudents,
+              staff: nextStaff,
+              attendance: nextAttendance,
+              notices: nextNotices,
+              admissions: nextAdmissions,
+              examRoutines: nextExamRoutines,
+              examRoutineSheets: nextExamRoutineSheets,
+              examSchedules: nextExamSchedules,
+              results: nextResults,
+              fees: nextFees,
+              teacherSalaries: nextTeacherSalaries,
+              schoolExpenses: nextSchoolExpenses,
+              leaves: nextLeaves,
+              certificates: nextCertificates,
+              notifications: mergedNotifications,
+              phoneRegistry: nextPhoneRegistry,
+              adminApprovalRequests: nextApprovals,
+              deletedIds: merged.deletedIds || explicitDeleted,
+            };
+            const serializedMasterJson = JSON.stringify(masterSnapshotPayload);
+            saveLocalDbSnapshot(serializedMasterJson);
+
+            // Step B: Push/Patch single ccsc_school_master_data.json file IN PLACE ONLY if local changes exist
+            const pendingOfflineFlag = getGdrivePendingSync();
+            const shouldPushToDrive =
+              hasLocalChanges || (remoteCollections === null && pendingOfflineFlag);
+
+            if (shouldPushToDrive) {
+              try {
+                const { syncedAt } = await pushBackupToGoogleDrive(activeUrl, serializedMasterJson);
+                lastSyncedFingerprintRef.current = latestFingerprintRef.current;
+                setCloudLastSyncAt(syncedAt);
+                setStoredGdriveLastSyncAt(syncedAt);
+                setCloudSyncStatus('synced');
+                setCloudSyncError('');
+                setGdrivePendingSync(false);
+                savedLocalChangesToDrive = Math.max(1, localChangesCount);
+                driveSyncOutcome = 'pushed_to_drive';
+              } catch {
+                setGdrivePendingSync(true);
+                setCloudSyncStatus(
+                  typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error'
+                );
+                driveSyncOutcome = hasRemoteChanges ? 'pulled_from_drive' : 'none';
+              }
+            } else {
+              // Nothing changed locally — skip Drive upload completely to avoid redundant writes
+              const nowIso = cloudLastSyncAt || new Date().toISOString();
+              lastSyncedFingerprintRef.current = latestFingerprintRef.current;
               setCloudLastSyncAt(nowIso);
               setStoredGdriveLastSyncAt(nowIso);
               setCloudSyncStatus('synced');
               setCloudSyncError('');
               setGdrivePendingSync(false);
+              driveSyncOutcome = hasRemoteChanges ? 'pulled_from_drive' : 'already_up_to_date';
             }
           } catch {
             // Graceful offline/network fallback — local data remains intact
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+              setCloudSyncStatus('offline');
+            }
           }
         } else if (latestSnapshotRef.current) {
           saveLocalDbSnapshot(latestSnapshotRef.current);
@@ -11783,10 +11903,31 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (!opts?.silentToast) {
-        pushToast(
-          'success',
-          uiLanguageRef.current === 'bn' ? 'সিঙ্ক সম্পন্ন' : 'Synced'
-        );
+        const isBn = uiLanguageRef.current === 'bn';
+        if (driveSyncOutcome === 'pushed_to_drive') {
+          const count = Math.max(1, savedLocalChangesToDrive);
+          pushToast(
+            'success',
+            isBn
+              ? `ড্রাইভে ${fmtDigits(count, 'bn')}টি নতুন পরিবর্তন সংরক্ষিত হয়েছে`
+              : `Saved ${count} new ${count === 1 ? 'change' : 'changes'} to Drive`
+          );
+        } else if (driveSyncOutcome === 'pulled_from_drive') {
+          pushToast(
+            'success',
+            isBn ? 'গুগল ড্রাইভের সাথে সিঙ্ক হয়েছে' : 'Synced with Drive'
+          );
+        } else if (driveSyncOutcome === 'already_up_to_date') {
+          pushToast(
+            'info',
+            isBn ? 'ইতিমধ্যেই আপ-টু-ডেট আছে' : 'Already up to date'
+          );
+        } else {
+          pushToast(
+            'success',
+            isBn ? 'সিঙ্ক সম্পন্ন' : 'Synced'
+          );
+        }
       }
     },
     [
@@ -11795,11 +11936,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       admissions,
       attendance,
       certificates,
+      cloudLastSyncAt,
       currentProfile,
       examRoutineSheets,
       examRoutines,
       examSchedules,
-      executeGoogleDrivePush,
       fees,
       firebaseUser,
       isMobileMode,

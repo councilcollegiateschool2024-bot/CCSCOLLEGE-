@@ -21,6 +21,7 @@ import {
   normalizeSubjectKey,
   resolveOfficialSubject,
 } from './utils';
+import { normalizePhone } from './phone';
 import { pickNewestMarkSystem } from './markSystemStorage';
 import { mergeNotificationLists } from './notificationEngine';
 
@@ -446,13 +447,270 @@ export interface CloudSnapshotCollections {
   deletedIds?: string[];
 }
 
+function normalizePhoneKey(record: Record<string, unknown>): string {
+  const code = String(record.phoneCode || '').trim();
+  const direct = String(record.normalizedPhone || '').trim();
+  if (direct) return normalizePhone(direct, code || undefined);
+  const raw = String(
+    record.phone || record.guardianPhone || record.phoneNumber || record.mobile || ''
+  ).trim();
+  return raw ? normalizePhone(raw, code || undefined) : '';
+}
+
+function normalizeIsoDateKey(val: unknown): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : s.toLowerCase();
+}
+
+function mergeRecordMediaPreserve<T extends Record<string, unknown>>(winner: T, loser: T): T {
+  const needsAvatar =
+    !winner.avatarUrl && typeof loser.avatarUrl === 'string' && loser.avatarUrl.length > 0;
+  const needsSig =
+    !winner.signatureDataUrl &&
+    typeof loser.signatureDataUrl === 'string' &&
+    loser.signatureDataUrl.length > 0;
+  if (!needsAvatar && !needsSig) return winner;
+  return {
+    ...winner,
+    ...(needsAvatar ? { avatarUrl: loser.avatarUrl } : {}),
+    ...(needsSig ? { signatureDataUrl: loser.signatureDataUrl } : {}),
+  };
+}
+
 /**
- * Performs a non-destructive multi-device merge between a local snapshot and a remote cloud snapshot.
- * - Combines `deletedIds` so explicit deletions propagate across devices.
- * - Merges `results` subject-by-subject (`mergeExamResultLists`), preserving Teacher A's Bangla
- *   marks alongside Teacher B's English marks AND respecting `clearedSubjectKeys`.
- * - Merges every other collection by ID + newest `updatedAt` timestamp.
- * - Preserves the newest `markSystem` and non-empty institutional settings.
+ * Strictly deduplicates attendance records by `(personId + date)` (and `targetType`),
+ * keeping the newest `updatedAt` (or richer check-out record on timestamp tie).
+ */
+export function deduplicateAttendanceRecords(
+  records: Array<Record<string, unknown>>,
+  deletedSet: Set<string>,
+  studentIdRemap?: Map<string, string>
+): Array<Record<string, unknown>> {
+  const byKey = new Map<string, Record<string, unknown>>();
+  for (const raw of records || []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || '').trim();
+    if (id && deletedSet.has(id)) continue;
+
+    const rawPersonId = String(raw.targetId || raw.personId || raw.studentId || raw.staffId || '').trim();
+    const mappedPersonId =
+      (rawPersonId && studentIdRemap?.get(rawPersonId)) || rawPersonId;
+    const dateKey = normalizeIsoDateKey(raw.date);
+    const targetType = String(raw.targetType || 'student').trim().toLowerCase();
+    const item =
+      mappedPersonId && mappedPersonId !== rawPersonId
+        ? { ...raw, targetId: mappedPersonId }
+        : raw;
+
+    const dedupKey =
+      mappedPersonId && dateKey
+        ? `${targetType}|${mappedPersonId.toLowerCase()}|${dateKey}`
+        : id
+          ? `id|${id}`
+          : '';
+    if (!dedupKey) continue;
+
+    const prev = byKey.get(dedupKey);
+    if (!prev) {
+      byKey.set(dedupKey, item);
+      continue;
+    }
+
+    const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+    const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+    if (nextTs > prevTs) {
+      byKey.set(dedupKey, item);
+    } else if (nextTs === prevTs) {
+      const prevScore = (prev.checkOutTime ? 2 : 0) + (prev.checkInTime ? 1 : 0);
+      const nextScore = (item.checkOutTime ? 2 : 0) + (item.checkInTime ? 1 : 0);
+      if (nextScore > prevScore) {
+        byKey.set(dedupKey, item);
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Strictly deduplicates staff/teacher records by `id` and normalized `phone`,
+ * preserving newest `updatedAt` and non-empty photo/signature media.
+ */
+export function deduplicateStaffRecords(
+  records: Array<Record<string, unknown>>,
+  deletedSet: Set<string>
+): Array<Record<string, unknown>> {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of records || []) {
+    const id = String(item?.id || '').trim();
+    if (!id || deletedSet.has(id)) continue;
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, item);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+      byId.set(
+        id,
+        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
+      );
+    }
+  }
+
+  const byPhone = new Map<string, Record<string, unknown>>();
+  const withoutPhone: Array<Record<string, unknown>> = [];
+  for (const item of byId.values()) {
+    const phoneKey = normalizePhoneKey(item);
+    if (!phoneKey) {
+      withoutPhone.push(item);
+      continue;
+    }
+    const prev = byPhone.get(phoneKey);
+    if (!prev) {
+      byPhone.set(phoneKey, item);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+      byPhone.set(
+        phoneKey,
+        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
+      );
+    }
+  }
+
+  return [...Array.from(byPhone.values()), ...withoutPhone];
+}
+
+/**
+ * Strictly deduplicates user accounts by `uid`/`id`, and by normalized `phone` (+ `class` + `roll`
+ * for students so distinct siblings sharing a guardian phone are never collapsed).
+ */
+export function deduplicateUserRecords(
+  records: Array<Record<string, unknown>>,
+  deletedSet: Set<string>
+): Array<Record<string, unknown>> {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of records || []) {
+    const id = String(item?.uid || item?.id || '').trim();
+    if (!id || deletedSet.has(id)) continue;
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, item);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+      byId.set(
+        id,
+        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
+      );
+    }
+  }
+
+  const byComposite = new Map<string, Record<string, unknown>>();
+  for (const item of byId.values()) {
+    const id = String(item.uid || item.id || '').trim();
+    const role = String(item.role || 'student').trim().toLowerCase();
+    const phoneKey = normalizePhoneKey(item);
+    let compKey = `id|${id}`;
+
+    if (phoneKey) {
+      if (role === 'student') {
+        const cls = normalizeClassNameKey(String(item.studentClass || item.className || ''));
+        const roll = normalizeRollKey(String(item.rollNumber || ''));
+        if (cls && roll) {
+          compKey = `stu|${phoneKey}|${cls}|${roll}`;
+        }
+      } else {
+        compKey = `staff|${phoneKey}|${role}`;
+      }
+    }
+
+    const prev = byComposite.get(compKey);
+    if (!prev) {
+      byComposite.set(compKey, item);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+      byComposite.set(
+        compKey,
+        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
+      );
+    }
+  }
+
+  return Array.from(byComposite.values());
+}
+
+/**
+ * Deduplicates students by `id`, `(class + section + roll + session)`, AND normalized
+ * `(phone + roll + class)` so duplicate student rows never accumulate across Drive syncs.
+ */
+function deduplicateStudentsStrict(
+  studentsList: StudentRecord[],
+  resultsList: ExamResultRecord[]
+): {
+  students: StudentRecord[];
+  idRemap: Map<string, string>;
+  removedStudentIds: string[];
+} {
+  const firstPass = deduplicateStudentProfiles(studentsList, resultsList);
+  const idRemap = new Map<string, string>(firstPass.idRemap);
+  const removedStudentIds = [...firstPass.removedStudentIds];
+
+  // Second pass: collapse any remaining active students sharing identical (normalizedPhone + roll + class)
+  const byPhoneRollClass = new Map<string, StudentRecord>();
+  const finalStudents: StudentRecord[] = [];
+  for (const stu of firstPass.students) {
+    const isInactive = stu.status === 'left' || stu.status === 'alumni';
+    const phoneKey = normalizePhoneKey(stu as unknown as Record<string, unknown>);
+    const cls = normalizeClassNameKey(stu.className);
+    const roll = normalizeRollKey(stu.rollNumber);
+    if (isInactive || !phoneKey || !cls || !roll) {
+      finalStudents.push(stu);
+      continue;
+    }
+    const key = `${phoneKey}|${cls}|${roll}`;
+    const prev = byPhoneRollClass.get(key);
+    if (!prev) {
+      byPhoneRollClass.set(key, stu);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(stu.updatedAt), toTimestampMs(stu.createdAt));
+      if (nextTs > prevTs) {
+        const merged = mergeRecordMediaPreserve(
+          stu as unknown as Record<string, unknown>,
+          prev as unknown as Record<string, unknown>
+        ) as unknown as StudentRecord;
+        byPhoneRollClass.set(key, merged);
+        idRemap.set(prev.id, merged.id);
+        removedStudentIds.push(prev.id);
+      } else {
+        const merged = mergeRecordMediaPreserve(
+          prev as unknown as Record<string, unknown>,
+          stu as unknown as Record<string, unknown>
+        ) as unknown as StudentRecord;
+        byPhoneRollClass.set(key, merged);
+        idRemap.set(stu.id, merged.id);
+        removedStudentIds.push(stu.id);
+      }
+    }
+  }
+
+  return {
+    students: [...Array.from(byPhoneRollClass.values()), ...finalStudents],
+    idRemap,
+    removedStudentIds,
+  };
+}
+
+/**
+ * Performs a non-destructive multi-device merge between a local snapshot and a remote cloud snapshot
+ * with strict per-collection deduplication:
+ * - Students & Teachers: by `id` (and normalized `phone` + `roll` + `class`)
+ * - Marks (`results`): by `(studentId + examId + subjectId)`
+ * - Attendance: by `(personId + date)`
+ * - Notices, Fees, Receipts & Approvals: by unique `id`
  */
 export function mergeCloudSnapshots(
   localSnap: CloudSnapshotCollections,
@@ -515,7 +773,7 @@ export function mergeCloudSnapshots(
     preferLocalOnTie
   ) as unknown as StudentRecord[];
 
-  const studentDedup = deduplicateStudentProfiles(mergedStudentsRaw, mergedResultsRaw);
+  const studentDedup = deduplicateStudentsStrict(mergedStudentsRaw, mergedResultsRaw);
   const resultDedup = deduplicateAndCanonicalizeResults(
     mergedResultsRaw,
     studentDedup.students,
@@ -526,27 +784,31 @@ export function mergeCloudSnapshots(
   for (const id of resultDedup.removedResultIds) deletedSet.add(id);
   const mergedResults = resultDedup.results;
 
+  const mergedUsersRaw = mergeCollectionRecordsById(
+    asList(localSnap.users),
+    asList(remoteSnap.users),
+    deletedSet,
+    preferLocalOnTie
+  );
+  const mergedStaffRaw = mergeCollectionRecordsById(
+    asList(localSnap.staff),
+    asList(remoteSnap.staff),
+    deletedSet,
+    preferLocalOnTie
+  );
+  const mergedAttendanceRaw = mergeCollectionRecordsById(
+    asList(localSnap.attendance),
+    asList(remoteSnap.attendance),
+    deletedSet,
+    preferLocalOnTie
+  );
+
   return {
     settings: mergedSettings,
-    users: mergeCollectionRecordsById(
-      asList(localSnap.users),
-      asList(remoteSnap.users),
-      deletedSet,
-      preferLocalOnTie
-    ),
+    users: deduplicateUserRecords(mergedUsersRaw, deletedSet),
     students: studentDedup.students as unknown as Array<Record<string, unknown>>,
-    staff: mergeCollectionRecordsById(
-      asList(localSnap.staff),
-      asList(remoteSnap.staff),
-      deletedSet,
-      preferLocalOnTie
-    ),
-    attendance: mergeCollectionRecordsById(
-      asList(localSnap.attendance),
-      asList(remoteSnap.attendance),
-      deletedSet,
-      preferLocalOnTie
-    ),
+    staff: deduplicateStaffRecords(mergedStaffRaw, deletedSet),
+    attendance: deduplicateAttendanceRecords(mergedAttendanceRaw, deletedSet, studentDedup.idRemap),
     notices: mergeCollectionRecordsById(
       asList(localSnap.notices),
       asList(remoteSnap.notices),
@@ -631,5 +893,203 @@ export function mergeCloudSnapshots(
       preferLocalOnTie
     ),
     deletedIds: Array.from(deletedSet).slice(-2000),
+  };
+}
+
+/**
+ * Strictly deduplicates a single school snapshot across every collection prior to upload or diffing.
+ */
+export function deduplicateSchoolSnapshot(
+  snap: CloudSnapshotCollections,
+  extraDeletedIds: string[] = [],
+  gradeScale?: MarkSystemConfig['gradeScale']
+): CloudSnapshotCollections {
+  return mergeCloudSnapshots(snap, {}, extraDeletedIds, gradeScale, true);
+}
+
+function stableRecordSignature(item: Record<string, unknown>): string {
+  const normalized: Record<string, unknown> = {};
+  const keys = Object.keys(item || {}).sort();
+  for (const k of keys) {
+    if (k === 'googleDriveLastSyncAt') continue;
+    normalized[k] = item[k];
+  }
+  try {
+    return JSON.stringify(normalized);
+  } catch {
+    return String(item.id || item.uid || '');
+  }
+}
+
+function countCollectionDiff(
+  baseList: Array<Record<string, unknown>> | undefined,
+  mergedList: Array<Record<string, unknown>> | undefined,
+  keyExtractor?: (item: Record<string, unknown>) => string
+): number {
+  const baseArr = Array.isArray(baseList) ? baseList : [];
+  const mergedArr = Array.isArray(mergedList) ? mergedList : [];
+  const getKey =
+    keyExtractor ||
+    ((item: Record<string, unknown>) => String(item?.id || item?.uid || '').trim());
+
+  const baseMap = new Map<string, string>();
+  for (const item of baseArr) {
+    const k = getKey(item);
+    if (k) baseMap.set(k, stableRecordSignature(item));
+  }
+
+  let diffs = 0;
+  const mergedKeys = new Set<string>();
+  for (const item of mergedArr) {
+    const k = getKey(item);
+    if (!k) continue;
+    mergedKeys.add(k);
+    const prevSig = baseMap.get(k);
+    if (prevSig === undefined) {
+      diffs += 1;
+    } else if (prevSig !== stableRecordSignature(item)) {
+      diffs += 1;
+    }
+  }
+  for (const k of baseMap.keys()) {
+    if (!mergedKeys.has(k)) {
+      diffs += 1;
+    }
+  }
+  return diffs;
+}
+
+function areSettingsDifferent(
+  a: Partial<SchoolSettings> | undefined,
+  b: Partial<SchoolSettings> | undefined
+): boolean {
+  const stripVolatile = (s: Partial<SchoolSettings> | undefined) => {
+    const copy = { ...(s || {}) } as Record<string, unknown>;
+    delete copy.googleDriveLastSyncAt;
+    delete copy.updatedAt;
+    delete copy.language;
+    return copy;
+  };
+  try {
+    return (
+      stableRecordSignature(stripVolatile(a)) !== stableRecordSignature(stripVolatile(b))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface TwoWayDriveSyncDiffResult {
+  merged: CloudSnapshotCollections;
+  remoteChangesCount: number;
+  localChangesCount: number;
+  hasRemoteChanges: boolean;
+  hasLocalChanges: boolean;
+}
+
+/**
+ * Computes a strict two-way diff & deduplicated merge between the local state and the remote
+ * `ccsc_school_master_data.json` copy in Google Drive:
+ * - `hasRemoteChanges`: true ONLY if Google Drive has records/fields newer or absent locally.
+ * - `hasLocalChanges`: true ONLY if local state has new/modified records or deletions not yet in Drive.
+ */
+export function diffAndMergeDriveSnapshots(
+  localSnap: CloudSnapshotCollections,
+  remoteSnap: CloudSnapshotCollections | null,
+  extraDeletedIds: string[] = [],
+  gradeScale?: MarkSystemConfig['gradeScale']
+): TwoWayDriveSyncDiffResult {
+  const combinedDeleted = Array.from(
+    new Set<string>([
+      ...(extraDeletedIds || []),
+      ...(Array.isArray(localSnap.deletedIds) ? localSnap.deletedIds : []),
+      ...(Array.isArray(remoteSnap?.deletedIds) ? remoteSnap.deletedIds : []),
+    ])
+  );
+
+  const dedupedLocal = deduplicateSchoolSnapshot(localSnap, combinedDeleted, gradeScale);
+
+  // If remote file doesn't exist or is empty yet, push local data once to initialize master JSON
+  if (!remoteSnap) {
+    const localCount =
+      (dedupedLocal.students?.length || 0) +
+      (dedupedLocal.staff?.length || 0) +
+      (dedupedLocal.notices?.length || 0) +
+      (dedupedLocal.attendance?.length || 0) +
+      (dedupedLocal.results?.length || 0) +
+      (dedupedLocal.admissions?.length || 0) +
+      (dedupedLocal.fees?.length || 0) +
+      (dedupedLocal.adminApprovalRequests?.length || 0);
+    return {
+      merged: dedupedLocal,
+      remoteChangesCount: 0,
+      localChangesCount: Math.max(1, localCount),
+      hasRemoteChanges: false,
+      hasLocalChanges: true,
+    };
+  }
+
+  const dedupedRemote = deduplicateSchoolSnapshot(remoteSnap, combinedDeleted, gradeScale);
+  const merged = mergeCloudSnapshots(dedupedLocal, dedupedRemote, combinedDeleted, gradeScale, true);
+
+  const attendanceKey = (item: Record<string, unknown>) =>
+    `${String(item.targetType || 'student').toLowerCase()}|${String(item.targetId || item.personId || item.id || '').toLowerCase()}|${normalizeIsoDateKey(item.date)}`;
+
+  const collections: Array<{
+    key: keyof CloudSnapshotCollections;
+    keyExtractor?: (item: Record<string, unknown>) => string;
+  }> = [
+    { key: 'users' },
+    { key: 'students' },
+    { key: 'staff' },
+    { key: 'attendance', keyExtractor: attendanceKey },
+    { key: 'notices' },
+    { key: 'admissions' },
+    { key: 'examRoutines' },
+    { key: 'examRoutineSheets' },
+    { key: 'examSchedules' },
+    { key: 'results' },
+    { key: 'fees' },
+    { key: 'teacherSalaries' },
+    { key: 'schoolExpenses' },
+    { key: 'leaves' },
+    { key: 'certificates' },
+    { key: 'notifications' },
+    { key: 'phoneRegistry' },
+    { key: 'adminApprovalRequests' },
+  ];
+
+  let remoteChangesCount = 0;
+  let localChangesCount = 0;
+
+  for (const { key, keyExtractor } of collections) {
+    const localArr = dedupedLocal[key] as Array<Record<string, unknown>> | undefined;
+    const remoteArr = dedupedRemote[key] as Array<Record<string, unknown>> | undefined;
+    const mergedArr = merged[key] as Array<Record<string, unknown>> | undefined;
+
+    remoteChangesCount += countCollectionDiff(localArr, mergedArr, keyExtractor);
+    localChangesCount += countCollectionDiff(remoteArr, mergedArr, keyExtractor);
+  }
+
+  if (areSettingsDifferent(dedupedLocal.settings, merged.settings)) {
+    remoteChangesCount += 1;
+  }
+  if (areSettingsDifferent(dedupedRemote.settings, merged.settings)) {
+    localChangesCount += 1;
+  }
+
+  // Also detect if local has newly added explicit deletions not yet recorded in remote
+  const remoteDeletedSet = new Set(Array.isArray(remoteSnap.deletedIds) ? remoteSnap.deletedIds : []);
+  const newLocalDeletions = (merged.deletedIds || []).filter((id) => !remoteDeletedSet.has(id)).length;
+  if (newLocalDeletions > 0) {
+    localChangesCount += newLocalDeletions;
+  }
+
+  return {
+    merged,
+    remoteChangesCount,
+    localChangesCount,
+    hasRemoteChanges: remoteChangesCount > 0,
+    hasLocalChanges: localChangesCount > 0,
   };
 }

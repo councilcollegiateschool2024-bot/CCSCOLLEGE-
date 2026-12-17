@@ -3873,7 +3873,15 @@ function buildApiRouter(): express.Router {
       res.status(401).json({ error: 'Authentication required for Google Drive sync.' });
       return;
     }
-    const body = (req.body || {}) as { url?: string; snapshot?: string; isTest?: boolean };
+    const body = (req.body || {}) as {
+      url?: string;
+      snapshot?: string;
+      isTest?: boolean;
+      fileName?: string;
+      folderName?: string;
+      fileId?: string;
+      mode?: string;
+    };
     const isTest = Boolean(body.isTest);
     const snapshot = typeof body.snapshot === 'string' ? body.snapshot : '';
     if (!snapshot || snapshot.length < 2) {
@@ -3900,8 +3908,19 @@ function buildApiRouter(): express.Router {
       return;
     }
 
+    const syncParams = new URLSearchParams({
+      fileName: String(body.fileName || 'ccsc_school_master_data.json').slice(0, 120),
+      folderName: String(body.folderName || 'CCS_School_Sync').slice(0, 80),
+      mode: 'patch_in_place',
+      noZip: '1',
+    });
+    if (typeof body.fileId === 'string' && body.fileId.trim()) {
+      syncParams.set('fileId', body.fileId.trim().slice(0, 120));
+    }
+    const postUrlWithParams = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${syncParams.toString()}`;
+
     try {
-      const result = await fetchGoogleDriveWithSafeRedirects(targetUrl, {
+      const result = await fetchGoogleDriveWithSafeRedirects(postUrlWithParams, {
         method: 'POST',
         body: snapshot,
       });
@@ -3911,12 +3930,21 @@ function buildApiRouter(): express.Router {
         });
         return;
       }
+      let returnedFileId: string | undefined;
+      try {
+        const parsedResp = JSON.parse(result.text || '{}') as { fileId?: unknown };
+        if (typeof parsedResp.fileId === 'string' && parsedResp.fileId.trim()) {
+          returnedFileId = parsedResp.fileId.trim();
+        }
+      } catch {
+        // Non-JSON text response from Apps Script is acceptable
+      }
       const syncedAt = new Date().toISOString();
       if (isAdminOrAbove(authCtx.user) || targetUrl === String(dbState.settings.googleDriveBackupUrl || '').trim()) {
         dbState.settings.googleDriveLastSyncAt = syncedAt;
         saveDb();
       }
-      res.json({ ok: true, syncedAt });
+      res.json({ ok: true, syncedAt, ...(returnedFileId ? { fileId: returnedFileId } : {}) });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to reach Google Drive Web App URL.',
@@ -3924,23 +3952,33 @@ function buildApiRouter(): express.Router {
     }
   });
 
-  // Google Drive Cloud Restore Proxy (GET with strict redirect host verification)
+  // Google Drive Master File Read Proxy (GET with strict redirect host verification)
   router.post('/gdrive/restore', async (req: Request, res: Response) => {
     const authCtx = getAuthenticatedUser(req);
     const allowedUnauthInitial = !authCtx && isFreshServerStore();
     if (!authCtx && !allowedUnauthInitial) {
       res.status(403).json({
-        error: 'Please log in as Headteacher or Admin to restore over an existing school database.',
+        error: 'Please log in to sync or restore school records from Google Drive.',
       });
       return;
     }
-    if (authCtx && !isAdminOrAbove(authCtx.user)) {
-      res.status(403).json({ error: 'Only Headteacher or Admin can restore from Google Drive.' });
+
+    const body = (req.body || {}) as {
+      url?: string;
+      fileName?: string;
+      folderName?: string;
+      fileId?: string;
+    };
+    const configuredUrl = getEffectiveServerBackupUrl();
+    const requestedUrl = String(body.url || '').trim();
+    const isCustomUrlOverride = Boolean(requestedUrl && requestedUrl !== configuredUrl);
+
+    if (authCtx && isCustomUrlOverride && !isAdminOrAbove(authCtx.user)) {
+      res.status(403).json({ error: 'Only Headteacher or Admin can restore from a custom Google Drive URL.' });
       return;
     }
 
-    const body = (req.body || {}) as { url?: string };
-    const candidateUrl = String(body.url || '').trim() || getEffectiveServerBackupUrl();
+    const candidateUrl = requestedUrl || configuredUrl;
     if (!isAllowedGoogleDriveUrl(candidateUrl)) {
       res.status(400).json({
         error:
@@ -3949,18 +3987,31 @@ function buildApiRouter(): express.Router {
       return;
     }
 
+    const readParams = new URLSearchParams({
+      fileName: String(body.fileName || 'ccsc_school_master_data.json').slice(0, 120),
+      folderName: String(body.folderName || 'CCS_School_Sync').slice(0, 80),
+      mode: 'read_single',
+      noZip: '1',
+      v: String(Date.now()),
+    });
+    if (typeof body.fileId === 'string' && body.fileId.trim()) {
+      readParams.set('fileId', body.fileId.trim().slice(0, 120));
+    }
+    const readUrlWithParams = `${candidateUrl}${candidateUrl.includes('?') ? '&' : '?'}${readParams.toString()}`;
+
     try {
-      const result = await fetchGoogleDriveWithSafeRedirects(candidateUrl, { method: 'GET' });
+      const result = await fetchGoogleDriveWithSafeRedirects(readUrlWithParams, { method: 'GET' });
       if (!result.ok) {
         res.status(502).json({
           error: `Google Drive Web App returned HTTP ${result.status}. Ensure Web App access is set to "Anyone".`,
         });
         return;
       }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json({ ok: true, rawJson: result.text });
     } catch (err) {
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to fetch backup from Google Drive.',
+        error: err instanceof Error ? err.message : 'Unable to fetch master file from Google Drive.',
       });
     }
   });

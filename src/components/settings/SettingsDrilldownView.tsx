@@ -2816,8 +2816,8 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 <p className="text-[11px] text-[#65676B] mt-1.5 leading-relaxed">
                   {tx(
                     language,
-                    'Automatically backs up every record, photo, document, and signature in the background and auto-restores on a fresh install.',
-                    'প্রতিটি তথ্য, ছবি, ডকুমেন্ট ও স্বাক্ষর পরিবর্তনের সাথে সাথেই স্বয়ংক্রিয়ভাবে গুগল ড্রাইভে ব্যাকআপ হবে।'
+                    'Syncs incrementally with a single persistent file (ccsc_school_master_data.json) in place—never creating duplicate records or multiple ZIP backups. Tapping Home automatically pulls newer changes and uploads only modified data.',
+                    'একটি মাত্র স্থায়ী ফাইল (ccsc_school_master_data.json) ইন-প্লেস আপডেট করে—কোনো ডুপ্লিকেট তথ্য বা একাধিক ZIP ফাইল তৈরি হয় না। হোম বাটনে ক্লিক করলে স্বয়ংক্রিয়ভাবে নতুন পরিবর্তন সিঙ্ক হয়।'
                   )}
                 </p>
               </div>

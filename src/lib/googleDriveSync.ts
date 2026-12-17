@@ -3,10 +3,14 @@ import { fmtDigits } from './i18n';
 import { appendCacheBustParams } from './appVersion';
 
 const STORAGE_KEY_GDRIVE_URL = 'ccs_gdrive_backup_url_v1';
+const STORAGE_KEY_GDRIVE_FILE_ID = 'ccs_gdrive_master_file_id_v1';
 const STORAGE_KEY_GDRIVE_LAST_SYNC = 'ccs_gdrive_last_sync_at_v1';
 const STORAGE_KEY_GDRIVE_PENDING = 'ccs_gdrive_pending_sync_v1';
 const STORAGE_KEY_LOCAL_DB_SNAPSHOT = 'ccs_local_db_snapshot_v1';
 const SESSION_KEY_AUTO_RESTORE_ATTEMPTED = 'ccs_gdrive_auto_restore_attempted_v1';
+
+export const MASTER_DRIVE_SYNC_FOLDER_NAME = 'CCS_School_Sync';
+export const MASTER_DRIVE_BACKUP_FILE_NAME = 'ccsc_school_master_data.json';
 
 const ALLOWED_GDRIVE_HOSTS = new Set([
   'script.google.com',
@@ -18,6 +22,8 @@ export interface ParsedSchoolBackup {
   exportedAt?: string;
   schoolId?: string;
   marksWipeVersion?: string;
+  fileId?: string;
+  fileName?: string;
   settings?: Record<string, unknown>;
   users?: Array<Record<string, unknown>>;
   students?: Array<Record<string, unknown>>;
@@ -41,25 +47,75 @@ export interface ParsedSchoolBackup {
 }
 
 export const GOOGLE_APPS_SCRIPT_TEMPLATE = `// Paste into script.google.com -> Deploy -> New deployment -> Web app (Execute as: Me, Access: Anyone)
-const BACKUP_FILE_NAME = 'CCS_School_Management_Backup.json';
+// Maintains ONE single persistent JSON file (ccsc_school_master_data.json) and updates it in place (NO duplicate or ZIP files).
+const SYNC_FOLDER_NAME = 'CCS_School_Sync';
+const MASTER_FILE_NAME = 'ccsc_school_master_data.json';
+const LEGACY_FILE_NAME = 'CCS_School_Management_Backup.json';
 
-function getOrCreateBackupFile() {
-  const files = DriveApp.getFilesByName(BACKUP_FILE_NAME);
-  if (files.hasNext()) return files.next();
-  return DriveApp.createFile(BACKUP_FILE_NAME, '{}', MimeType.PLAIN_TEXT);
+function getOrCreateSyncFolder() {
+  const folders = DriveApp.getFoldersByName(SYNC_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(SYNC_FOLDER_NAME);
+}
+
+function getOrCreateMasterFile(preferredFileId) {
+  if (preferredFileId) {
+    try {
+      const byId = DriveApp.getFileById(preferredFileId);
+      if (byId && !byId.isTrashed()) {
+        if (byId.getName() !== MASTER_FILE_NAME) byId.setName(MASTER_FILE_NAME);
+        return byId;
+      }
+    } catch (err) {}
+  }
+
+  const folder = getOrCreateSyncFolder();
+  const folderFiles = folder.getFilesByName(MASTER_FILE_NAME);
+  if (folderFiles.hasNext()) {
+    const primary = folderFiles.next();
+    while (folderFiles.hasNext()) {
+      try { folderFiles.next().setTrashed(true); } catch (err) {}
+    }
+    return primary;
+  }
+
+  const rootFiles = DriveApp.getFilesByName(MASTER_FILE_NAME);
+  if (rootFiles.hasNext()) {
+    const existing = rootFiles.next();
+    try { existing.moveTo(folder); } catch (err) {}
+    return existing;
+  }
+
+  const legacyFiles = DriveApp.getFilesByName(LEGACY_FILE_NAME);
+  if (legacyFiles.hasNext()) {
+    const migrated = legacyFiles.next();
+    migrated.setName(MASTER_FILE_NAME);
+    try { migrated.moveTo(folder); } catch (err) {}
+    return migrated;
+  }
+
+  return folder.createFile(MASTER_FILE_NAME, '{}', MimeType.PLAIN_TEXT);
 }
 
 function doPost(e) {
   const content = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
-  const file = getOrCreateBackupFile();
-  file.setContent(content);
+  const fileIdParam = (e && e.parameter && e.parameter.fileId) ? String(e.parameter.fileId) : '';
+  const file = getOrCreateMasterFile(fileIdParam);
+  file.setContent(content); // Patch existing single file in place
   return ContentService
-    .createTextOutput(JSON.stringify({ ok: true, updatedAt: new Date().toISOString() }))
+    .createTextOutput(JSON.stringify({
+      ok: true,
+      mode: 'patch_in_place',
+      fileId: file.getId(),
+      fileName: MASTER_FILE_NAME,
+      updatedAt: new Date().toISOString()
+    }))
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function doGet() {
-  const file = getOrCreateBackupFile();
+function doGet(e) {
+  const fileIdParam = (e && e.parameter && e.parameter.fileId) ? String(e.parameter.fileId) : '';
+  const file = getOrCreateMasterFile(fileIdParam);
   return ContentService
     .createTextOutput(file.getBlob().getDataAsString() || '{}')
     .setMimeType(ContentService.MimeType.JSON);
@@ -175,6 +231,36 @@ export function setStoredGdriveUrl(url: string): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function getStoredGdriveFileId(): string {
+  try {
+    return (window.localStorage.getItem(STORAGE_KEY_GDRIVE_FILE_ID) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredGdriveFileId(fileId: string): void {
+  try {
+    const clean = String(fileId || '').trim();
+    if (!clean) return;
+    window.localStorage.setItem(STORAGE_KEY_GDRIVE_FILE_ID, clean);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildMasterFileRequestUrl(cleanUrl: string, mode: 'patch_in_place' | 'read_single'): string {
+  const storedId = getStoredGdriveFileId();
+  const params = new URLSearchParams();
+  params.set('fileName', MASTER_DRIVE_BACKUP_FILE_NAME);
+  params.set('folderName', MASTER_DRIVE_SYNC_FOLDER_NAME);
+  params.set('mode', mode);
+  params.set('noZip', '1');
+  if (storedId) params.set('fileId', storedId);
+  const sep = cleanUrl.includes('?') ? '&' : '?';
+  return `${cleanUrl}${sep}${params.toString()}`;
 }
 
 export function getStoredGdriveLastSyncAt(): string {
@@ -340,7 +426,7 @@ export async function pushBackupToGoogleDrive(
   url: string,
   jsonSnapshot: string,
   options?: { isTest?: boolean }
-): Promise<{ syncedAt: string; viaProxy: boolean }> {
+): Promise<{ syncedAt: string; viaProxy: boolean; fileId?: string }> {
   const cleanUrl = url.trim();
   if (!isValidGoogleDriveWebhookUrl(cleanUrl)) {
     throw new Error(
@@ -352,31 +438,59 @@ export async function pushBackupToGoogleDrive(
     throw new Error('Offline');
   }
 
-  // 1. Direct browser POST with Content-Type: text/plain (simple request avoids CORS preflight)
+  const storedFileId = getStoredGdriveFileId();
+  const targetPostUrl = buildMasterFileRequestUrl(cleanUrl, 'patch_in_place');
+
+  // Attach single-file in-place patch metadata without altering any school records
+  let normalizedPayload = jsonSnapshot;
+  try {
+    const parsedObj = JSON.parse(jsonSnapshot) as Record<string, unknown>;
+    if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
+      parsedObj.fileName = MASTER_DRIVE_BACKUP_FILE_NAME;
+      parsedObj.folderName = MASTER_DRIVE_SYNC_FOLDER_NAME;
+      if (storedFileId) parsedObj.fileId = storedFileId;
+      parsedObj.syncMode = 'patch_in_place';
+      normalizedPayload = JSON.stringify(parsedObj);
+    }
+  } catch {
+    // Keep original JSON string if already pre-serialized
+  }
+
+  // 1. Direct browser POST (patches single ccsc_school_master_data.json file in place)
   try {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 18000);
-    const response = await fetch(cleanUrl, {
+    const response = await fetch(targetPostUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: jsonSnapshot,
+      body: normalizedPayload,
       redirect: 'follow',
       signal: controller.signal,
     });
     window.clearTimeout(timeoutId);
 
-    // Treat any HTTP 2xx (including HTTP 200), 3xx redirect from Apps Script, or opaque response as success
     if (
       response.ok ||
       response.type === 'opaque' ||
       response.status === 0 ||
       (response.status >= 200 && response.status < 400)
     ) {
-      return { syncedAt: new Date().toISOString(), viaProxy: false };
+      let returnedFileId = storedFileId;
+      if (response.type !== 'opaque') {
+        try {
+          const respJson = (await response.json()) as { fileId?: unknown };
+          if (typeof respJson?.fileId === 'string' && respJson.fileId.trim()) {
+            returnedFileId = respJson.fileId.trim();
+            setStoredGdriveFileId(returnedFileId);
+          }
+        } catch {
+          // Opaque or text response from Apps Script
+        }
+      }
+      return { syncedAt: new Date().toISOString(), viaProxy: false, fileId: returnedFileId || undefined };
     }
-    // Explicit 4xx rejection from Google Apps Script deployment permissions
     if (response.status >= 400 && response.status < 500) {
       throw new Error(
         `Google Drive Web App rejected the request (HTTP ${response.status}). Ensure deployment access is set to "Anyone".`
@@ -389,11 +503,9 @@ export async function pushBackupToGoogleDrive(
     if (directErr instanceof Error && directErr.message.includes('rejected the request')) {
       throw directErr;
     }
-    // Google Apps Script 302 redirect to script.googleusercontent.com can trigger a browser CORS error;
-    // proceed to server proxy or no-cors fallback below.
   }
 
-  // 2. Hardened server-side proxy fallback (when Express backend & session are available)
+  // 2. Hardened server-side proxy fallback (patches ccsc_school_master_data.json in place)
   try {
     const proxyController = new AbortController();
     const proxyTimeoutId = window.setTimeout(() => proxyController.abort(), 18000);
@@ -406,7 +518,11 @@ export async function pushBackupToGoogleDrive(
       },
       body: JSON.stringify({
         url: options?.isTest ? cleanUrl : undefined,
-        snapshot: jsonSnapshot,
+        fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+        folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+        fileId: storedFileId || undefined,
+        mode: 'patch_in_place',
+        snapshot: normalizedPayload,
         isTest: Boolean(options?.isTest),
       }),
       signal: proxyController.signal,
@@ -418,21 +534,23 @@ export async function pushBackupToGoogleDrive(
       const proxyData = (await proxyRes.json().catch(() => ({}))) as {
         ok?: boolean;
         syncedAt?: string;
+        fileId?: string;
         error?: string;
       };
       if (proxyRes.ok && proxyData.ok) {
+        if (typeof proxyData.fileId === 'string' && proxyData.fileId.trim()) {
+          setStoredGdriveFileId(proxyData.fileId.trim());
+        }
         return {
           syncedAt: proxyData.syncedAt || new Date().toISOString(),
           viaProxy: true,
+          fileId: proxyData.fileId || storedFileId || undefined,
         };
       }
-      // Only stop immediately on explicit validation errors (HTTP 400)
       if (proxyRes.status === 400 && proxyData.error) {
         throw new Error(proxyData.error);
       }
     }
-    // If proxy returned non-JSON (e.g. SPA HTML HTTP 200 in static/APK mode) or 401/502,
-    // fall through cleanly to direct no-cors POST below instead of throwing a false "HTTP 200" error.
   } catch (proxyErr) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       throw new Error('Offline');
@@ -446,13 +564,13 @@ export async function pushBackupToGoogleDrive(
   try {
     const fallbackController = new AbortController();
     const fallbackTimeoutId = window.setTimeout(() => fallbackController.abort(), 18000);
-    const opaqueResponse = await fetch(cleanUrl, {
+    const opaqueResponse = await fetch(targetPostUrl, {
       method: 'POST',
       mode: 'no-cors',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: jsonSnapshot,
+      body: normalizedPayload,
       redirect: 'follow',
       signal: fallbackController.signal,
     });
@@ -464,7 +582,7 @@ export async function pushBackupToGoogleDrive(
       opaqueResponse.status === 0 ||
       (opaqueResponse.status >= 200 && opaqueResponse.status < 400)
     ) {
-      return { syncedAt: new Date().toISOString(), viaProxy: false };
+      return { syncedAt: new Date().toISOString(), viaProxy: false, fileId: storedFileId || undefined };
     }
     throw new Error(
       `Google Drive sync failed (HTTP ${opaqueResponse.status}). Ensure your Web App deployment allows public access.`
@@ -482,8 +600,8 @@ export async function pushBackupToGoogleDrive(
 }
 
 /**
- * Fetches (`GET`) the latest saved JSON backup snapshot from the Google Drive Apps Script Web App URL.
- * Uses direct browser GET first, with hardened server-side proxy fallback (`/api/gdrive/restore`) for CORS redirects.
+ * Fetches (`GET`) the single persistent `ccsc_school_master_data.json` file from Google Drive.
+ * Uses direct browser GET first (with cache-busting params), with hardened server-side proxy fallback.
  */
 export async function fetchBackupFromGoogleDrive(url: string): Promise<{
   rawJson: string;
@@ -496,11 +614,14 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
     );
   }
 
+  const storedFileId = getStoredGdriveFileId();
+  const targetGetUrl = appendCacheBustParams(buildMasterFileRequestUrl(cleanUrl, 'read_single'));
+
   // 1. Direct browser GET with cache-busting timestamp/version query params
   try {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
-    const res = await fetch(appendCacheBustParams(cleanUrl), {
+    const timeoutId = window.setTimeout(() => controller.abort(), 16000);
+    const res = await fetch(targetGetUrl, {
       method: 'GET',
       redirect: 'follow',
       cache: 'no-store',
@@ -510,11 +631,14 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
     if (res.ok) {
       const text = await res.text();
       const parsed = parseBackupSnapshot(text);
+      if (typeof parsed.fileId === 'string' && parsed.fileId.trim()) {
+        setStoredGdriveFileId(parsed.fileId.trim());
+      }
       return { rawJson: JSON.stringify(parsed), parsed };
     }
   } catch {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      throw new Error('You are currently offline. Please connect to the internet to restore from Google Drive.');
+      throw new Error('You are currently offline. Please connect to the internet to sync with Google Drive.');
     }
     // Fall back to hardened proxy if CORS redirect blocked direct browser GET
   }
@@ -528,12 +652,17 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
     },
-    body: JSON.stringify({ url: cleanUrl }),
+    body: JSON.stringify({
+      url: cleanUrl,
+      fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+      folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+      fileId: storedFileId || undefined,
+    }),
   });
   const contentType = (proxyRes.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
     throw new Error(
-      'Unable to download backup from Google Drive. Ensure your Apps Script Web App deployment access is set to "Anyone".'
+      'Unable to download master sync file from Google Drive. Ensure your Apps Script Web App deployment access is set to "Anyone".'
     );
   }
   const proxyData = (await proxyRes.json().catch(() => ({}))) as {
@@ -543,9 +672,12 @@ export async function fetchBackupFromGoogleDrive(url: string): Promise<{
   };
   if (!proxyRes.ok || !proxyData.ok || !proxyData.rawJson) {
     throw new Error(
-      proxyData.error || `Failed to download backup from Google Drive (HTTP ${proxyRes.status}).`
+      proxyData.error || `Failed to download master sync file from Google Drive (HTTP ${proxyRes.status}).`
     );
   }
   const parsed = parseBackupSnapshot(proxyData.rawJson);
+  if (typeof parsed.fileId === 'string' && parsed.fileId.trim()) {
+    setStoredGdriveFileId(parsed.fileId.trim());
+  }
   return { rawJson: JSON.stringify(parsed), parsed };
 }
