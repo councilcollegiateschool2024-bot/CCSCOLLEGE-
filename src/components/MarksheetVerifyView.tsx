@@ -27,6 +27,7 @@ import {
 import {
   formatDateDMY,
   formatOrdinalRank,
+  isSamePhoneNumber,
   normalizeOfficialSchoolAddress,
   resolveActiveMarksheetSubjects,
   resolveSchoolLogoUrl,
@@ -57,7 +58,7 @@ const FALLBACK_SCHOOL_SETTINGS: SchoolSettings = {
   defaultExamFee: 300,
   schoolLat: 25.885,
   schoolLng: 88.248,
-  geofenceRadiusMeters: 250,
+  geofenceRadiusMeters: 100,
   attendanceStartTime: '08:00',
   standardOutTime: '14:00',
   lateThresholdTime: '08:30',
@@ -421,7 +422,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
         (u) =>
           (matchedStudent?.ownerId && u.uid === matchedStudent.ownerId) ||
           (matchedStudent?.normalizedPhone &&
-            u.normalizedPhone === matchedStudent.normalizedPhone &&
+            isSamePhoneNumber(u.normalizedPhone, matchedStudent.normalizedPhone) &&
             u.role === 'student') ||
           (u.role === 'student' &&
             String(u.studentClass || '').trim().toLowerCase() === record.className.trim().toLowerCase() &&

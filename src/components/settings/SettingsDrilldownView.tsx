@@ -38,6 +38,13 @@ import {
   X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
+import {
+  captureLiveHighAccuracyPosition,
+  DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  MAX_CAMPUS_GEOFENCE_RADIUS_METERS,
+  MIN_CAMPUS_GEOFENCE_RADIUS_METERS,
+  normalizeCampusRadiusMeters,
+} from '../../lib/geofence';
 import { playNotificationChime } from '../../lib/notificationSound';
 import {
   formatSyncTimestampDMYHM,
@@ -61,6 +68,8 @@ import {
   getCurrentHHMM,
   getRoleLabel,
   getTodayISO,
+  isSamePhoneNumber,
+  normalizeBdPhone,
   normalizeLocalDateISO,
   normalizeTimeTo24h,
   SCHOOL_LOGO_URL,
@@ -311,7 +320,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
   const buildGpsFormState = () => ({
     schoolLat: settings.schoolLat,
     schoolLng: settings.schoolLng,
-    geofenceRadiusMeters: settings.geofenceRadiusMeters || 1000,
+    geofenceRadiusMeters: normalizeCampusRadiusMeters(settings.geofenceRadiusMeters),
     attendanceStartTime: normalizeTimeTo24h(settings.attendanceStartTime) || '08:00',
     lateThresholdTime: normalizeTimeTo24h(settings.lateThresholdTime) || '08:30',
     standardOutTime: normalizeTimeTo24h(settings.standardOutTime) || '14:00',
@@ -414,11 +423,12 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       if (!['headteacher', 'assistant_headteacher', 'teacher'].includes(m.roleType)) continue;
       const linkedUsr = users.find(
         (u) =>
-          (m.normalizedPhone && u.normalizedPhone === m.normalizedPhone) ||
+          (m.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)) ||
           (m.ownerId && u.uid === m.ownerId)
       );
       const phone = m.normalizedPhone || linkedUsr?.normalizedPhone || '';
-      if (phone) seenPhones.add(phone);
+      const phoneKey = normalizeBdPhone(phone);
+      if (phoneKey) seenPhones.add(phoneKey);
       seenIds.add(m.id);
       list.push({
         key: m.id,
@@ -435,7 +445,8 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     for (const u of users) {
       if (u.status !== 'approved') continue;
       if (!['headteacher', 'assistant_headteacher', 'teacher'].includes(u.role)) continue;
-      if (u.normalizedPhone && seenPhones.has(u.normalizedPhone)) continue;
+      const uPhoneKey = normalizeBdPhone(u.normalizedPhone || u.phoneNumber);
+      if (uPhoneKey && seenPhones.has(uPhoneKey)) continue;
       if (seenIds.has(u.uid)) continue;
       list.push({
         key: u.uid,
@@ -452,49 +463,65 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
   }, [staff, users]);
 
   // Handlers
-  const handleCaptureLiveCampusGps = () => {
-    if (!navigator.geolocation) {
+  const handleCaptureLiveCampusGps = async () => {
+    if (!canEditSettings) {
       pushToast(
         'error',
         tx(
           language,
-          'Geolocation is not supported in this browser.',
-          'এই ব্রাউজারে লোকেশন সেবা সমর্থিত নয়।'
+          'Only Headteacher (Md. Sohel Rana) or Admin can update School Campus GPS coordinates.',
+          'শুধুমাত্র প্রধান শিক্ষক (মোঃ সোহেল রানা) বা অ্যাডমিন স্কুল ক্যাম্পাসের জিপিএস অবস্থান পরিবর্তন করতে পারবেন।'
         )
       );
       return;
     }
+    setGpsSaveError(null);
+    setGpsSaveSuccess(false);
     setCapturingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGpsForm((prev) => ({
-          ...prev,
-          schoolLat: Number(pos.coords.latitude.toFixed(6)),
-          schoolLng: Number(pos.coords.longitude.toFixed(6)),
-        }));
-        setCapturingGps(false);
-        pushToast(
-          'success',
-          tx(
-            language,
-            'Live campus GPS coordinates captured. Click Save Permanently to lock.',
-            'বিদ্যালয়ের বর্তমান জিপিএস অবস্থান সংগ্রহ হয়েছে। স্থায়ীভাবে সংরক্ষণ করতে সেভ বাটনে ক্লিক করুন।'
-          )
-        );
-      },
-      () => {
-        setCapturingGps(false);
-        pushToast(
-          'error',
-          tx(
-            language,
-            'Unable to capture live GPS. Please allow location access.',
-            'জিপিএস অবস্থান সংগ্রহ করা যায়নি। অনুগ্রহ করে লোকেশন অনুমতি দিন।'
-          )
-        );
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    try {
+      const result = await captureLiveHighAccuracyPosition();
+      if (!result.ok) {
+        const msg = language === 'bn' ? result.detailBn : result.detailEn;
+        setGpsSaveError(msg);
+        pushToast('error', msg);
+        return;
+      }
+      const { lat, lng, accuracyMeters } = result.position;
+      const lockedRadius = normalizeCampusRadiusMeters(gpsForm.geofenceRadiusMeters);
+      await saveSettings({
+        schoolLat: lat,
+        schoolLng: lng,
+        geofenceRadiusMeters: lockedRadius,
+      });
+      setGpsForm((prev) => ({
+        ...prev,
+        schoolLat: lat,
+        schoolLng: lng,
+        geofenceRadiusMeters: lockedRadius,
+      }));
+      setGpsSaveSuccess(true);
+      pushToast(
+        'success',
+        tx(
+          language,
+          `School Campus GPS locked at ${lat.toFixed(6)}, ${lng.toFixed(6)} (Radius: ${lockedRadius}m${accuracyMeters ? `, GPS ±${accuracyMeters}m` : ''}).`,
+          `স্কুল ক্যাম্পাস জিপিএস লক করা হয়েছে: ${fmtDigits(lat.toFixed(6), 'bn')}, ${fmtDigits(lng.toFixed(6), 'bn')} (সীমা: ${fmtDigits(lockedRadius, 'bn')} মি.)।`
+        )
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tx(
+              language,
+              'Unable to lock School Campus GPS coordinates.',
+              'স্কুল ক্যাম্পাসের জিপিএস অবস্থান লক করা যায়নি।'
+            );
+      setGpsSaveError(msg);
+      pushToast('error', msg);
+    } finally {
+      setCapturingGps(false);
+    }
   };
 
   const handleDownloadBackup = async () => {
@@ -650,12 +677,12 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     {
       key: 'attendance_qr_rules',
       categoryId: 'school_academic',
-      titleEn: 'Attendance & QR Rules',
-      titleBn: 'হাজিরা ও QR নিয়মাবলি',
-      subtitleEn: `${fmtDigits(settings.geofenceRadiusMeters || 1000, 'en')}m campus location, cutoff time, and auto-absence rules`,
-      subtitleBn: `${fmtDigits(settings.geofenceRadiusMeters || 1000, 'bn')} মিটার ক্যাম্পাস অবস্থান, কাট-অফ সময় ও অটো-অনুপস্থিতি নিয়ম`,
+      titleEn: 'School Campus / Geofence & Attendance',
+      titleBn: 'স্কুল ক্যাম্পাস / জিওফেন্স ও হাজিরা',
+      subtitleEn: `${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'en')}m campus geofence, GPS coordinates, and attendance timing rules`,
+      subtitleBn: `${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'bn')} মিটার ক্যাম্পাস জিওফেন্স, জিপিএস অবস্থান ও হাজিরা সময়সূচি`,
       keywords:
-        'attendance qr geofence 1000m gps latitude longitude campus location cutoff time late threshold auto absence lock',
+        'school campus geofence attendance qr 100m gps latitude longitude campus location boundary radius cutoff time late threshold auto absence lock',
       iconBg: 'bg-indigo-50',
       iconColor: 'text-indigo-600',
       icon: <MapPin className="w-5 h-5" />,
@@ -1438,7 +1465,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                           (c) =>
                             (currentAssign.staffId && c.staffId === currentAssign.staffId) ||
                             (currentAssign.userId && c.userId === currentAssign.userId) ||
-                            (currentAssign.phone && c.phone === currentAssign.phone)
+                            (currentAssign.phone && isSamePhoneNumber(c.phone, currentAssign.phone))
                         )?.key || ''
                       : '';
                     const selectedCand = classTeacherCandidates.find((c) => c.key === selectedKey);
@@ -1695,18 +1722,23 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
 
         return (
           <div className="space-y-4">
-            {/* Campus Geofence Card */}
+            {/* School Campus / Geofence Card */}
             <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold text-[#050505]">
-                    {tx(language, 'Campus GPS Geofence', 'ক্যাম্পাস জিপিএস জিওফেন্স')}
-                  </h3>
-                  <p className="text-xs text-[#65676B] mt-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm sm:text-base font-bold text-[#050505]">
+                      {tx(language, 'School Campus / Geofence', 'স্কুল ক্যাম্পাস / জিওফেন্স')}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold uppercase tracking-wide">
+                      {tx(language, 'Strict GPS Enforced', 'কঠোর জিপিএস চালু')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#65676B] mt-0.5 leading-relaxed">
                     {tx(
                       language,
-                      'Define campus GPS coordinates and allowed attendance check-in radius (default 1000m).',
-                      'বিদ্যালয়ের জিপিএস অবস্থান এবং হাজিরার অনুমোদিত দূরত্ব নির্ধারণ করুন (ডিফল্ট ১০০০ মিটার)।'
+                      `Attendance is strictly allowed ONLY inside this campus radius (default ${DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS}m). Editable only by Headteacher (Md. Sohel Rana) or Admin.`,
+                      `হাজিরা শুধুমাত্র এই ক্যাম্পাস সীমার ভেতরেই দেওয়া যাবে (ডিফল্ট ${fmtDigits(DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS, 'bn')} মিটার)। শুধুমাত্র প্রধান শিক্ষক (মোঃ সোহেল রানা) বা অ্যাডমিন এটি পরিবর্তন করতে পারবেন।`
                     )}
                   </p>
                 </div>
@@ -1715,22 +1747,25 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                   type="button"
                   disabled={capturingGps || !canEditSettings}
                   onClick={() => {
-                    setGpsSaveSuccess(false);
-                    handleCaptureLiveCampusGps();
+                    void handleCaptureLiveCampusGps();
                   }}
-                  className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] disabled:opacity-50 text-[#1877F2] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+                  className="w-full sm:w-auto min-h-[44px] px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-xs transition-colors"
                 >
                   <Navigation className="w-4 h-4 shrink-0" />
                   {capturingGps
-                    ? tx(language, 'Locating...', 'অবস্থান নেওয়া হচ্ছে...')
-                    : tx(language, 'Use Current Location', 'বর্তমান অবস্থান ব্যবহার করুন')}
+                    ? tx(language, 'Locking Campus GPS...', 'ক্যাম্পাস জিপিএস লক হচ্ছে...')
+                    : tx(
+                        language,
+                        'Set Current Location as School Campus',
+                        'বর্তমান অবস্থানকে স্কুল ক্যাম্পাস হিসেবে সেট করুন'
+                      )}
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] block">
-                    {tx(language, 'Latitude', 'অক্ষাংশ (Latitude)')}
+                    {tx(language, 'Campus Latitude', 'ক্যাম্পাস অক্ষাংশ (Latitude)')}
                   </label>
                   <input
                     type="number"
@@ -1746,7 +1781,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] block">
-                    {tx(language, 'Longitude', 'দ্রাঘিমাংশ (Longitude)')}
+                    {tx(language, 'Campus Longitude', 'ক্যাম্পাস দ্রাঘিমাংশ (Longitude)')}
                   </label>
                   <input
                     type="number"
@@ -1762,25 +1797,57 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] block">
-                    {tx(language, 'Geofence Radius (meters)', 'জিওফেন্স দূরত্ব (মিটার)')}
+                    {tx(language, 'Allowed Radius (meters)', 'অনুমোদিত দূরত্ব (মিটার)')}
                   </label>
                   <input
                     type="number"
-                    min={50}
-                    max={50000}
+                    min={MIN_CAMPUS_GEOFENCE_RADIUS_METERS}
+                    max={MAX_CAMPUS_GEOFENCE_RADIUS_METERS}
                     disabled={!canEditSettings}
                     value={gpsForm.geofenceRadiusMeters}
                     onChange={(e) => {
                       setGpsSaveSuccess(false);
                       setGpsForm((p) => ({
                         ...p,
-                        geofenceRadiusMeters: Number(e.target.value) || 1000,
+                        geofenceRadiusMeters:
+                          Number(e.target.value) || DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
                       }));
                     }}
                     className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
                   />
                 </div>
               </div>
+
+              {canEditSettings && (
+                <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-[#F0F2F5]">
+                  <span className="text-[11px] font-semibold text-[#65676B]">
+                    {tx(language, 'Quick Campus Radius Presets:', 'দ্রুত ক্যাম্পাস সীমা নির্বাচন:')}
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[50, 100, 150, 250].map((preset) => {
+                      const active = Number(gpsForm.geofenceRadiusMeters) === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setGpsSaveSuccess(false);
+                            setGpsForm((p) => ({ ...p, geofenceRadiusMeters: preset }));
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold font-mono tabular-nums border transition-colors ${
+                            active
+                              ? 'bg-[#1877F2] border-[#1877F2] text-white'
+                              : 'bg-[#F0F2F5] border-transparent text-[#050505] hover:bg-[#E4E6EB]'
+                          }`}
+                        >
+                          {fmtDigits(preset, language)}
+                          {tx(language, 'm', ' মি.')}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* School Timing & Auto-Absence Card */}

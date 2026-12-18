@@ -27,11 +27,13 @@ import { appendCacheBustParams } from './appVersion';
 import type { AdminApprovalRequest } from './adminApproval';
 import {
   isSamePhone,
+  normalizeBdPhone,
   normalizePhone as normalizeLocalPhone,
   toAsciiPhoneDigits,
   toE164Phone,
   toSubscriberNumber,
 } from './phone';
+import { evaluateCampusGeofence } from './geofence';
 import {
   calculateOverallResult,
   deduplicateAndCanonicalizeResults,
@@ -806,11 +808,13 @@ function writeLocalVerifiedUids(uids: string[]): void {
 function localUserMatchesPhone(
   u: UserProfile,
   targetPhone: string,
-  students: StudentRecord[]
+  students: StudentRecord[],
+  staffList: StaffMember[] = []
 ): boolean {
-  if (!targetPhone) return false;
+  const targetCanon = normalizeBdPhone(targetPhone);
+  if (!targetCanon) return false;
   const userPhone = u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || '');
-  if (userPhone && isSamePhone(userPhone, targetPhone)) return true;
+  if (userPhone && normalizeBdPhone(userPhone) === targetCanon) return true;
   if (u.role === 'student') {
     const linked = students.find(
       (s) =>
@@ -822,14 +826,28 @@ function localUserMatchesPhone(
       const stuPhone =
         String(linked.normalizedPhone || '').trim() ||
         normBdPhone(linked.phoneCode || '+880', linked.phoneNumber || '');
-      if (stuPhone && isSamePhone(stuPhone, targetPhone)) return true;
+      if (stuPhone && normalizeBdPhone(stuPhone) === targetCanon) return true;
       const guardianPhone =
         String(stuRecord.guardianNormalizedPhone || '').trim() ||
         normBdPhone(
           String(stuRecord.guardianPhoneCode || linked.phoneCode || '+880'),
           String(stuRecord.guardianPhoneNumber || '')
         );
-      if (guardianPhone && isSamePhone(guardianPhone, targetPhone)) return true;
+      if (guardianPhone && normalizeBdPhone(guardianPhone) === targetCanon) return true;
+    }
+  } else if (staffList.length > 0) {
+    const expectedStaffId = u.uid.startsWith('usr_stf_') ? u.uid.slice('usr_stf_'.length) : '';
+    const linkedStaff = staffList.find(
+      (s) =>
+        s.ownerId === u.uid ||
+        s.id === u.uid ||
+        (expectedStaffId && s.id === expectedStaffId)
+    );
+    if (linkedStaff) {
+      const staffPhone =
+        String(linkedStaff.normalizedPhone || '').trim() ||
+        normBdPhone(linkedStaff.phoneCode || '+880', linkedStaff.phoneNumber || '');
+      if (staffPhone && normalizeBdPhone(staffPhone) === targetCanon) return true;
     }
   }
   return false;
@@ -847,7 +865,7 @@ function getLocalSiblingAccountsForUser(
   verifiedSet.add(user.uid);
   const matches = store.users.filter((u) => {
     if (u.status !== 'approved') return false;
-    const samePhone = localUserMatchesPhone(u, anchorPhone, store.students);
+    const samePhone = localUserMatchesPhone(u, anchorPhone, store.students, store.staff);
     if (!samePhone) return false;
     if (u.role === 'student') return true;
     return u.uid === user.uid || verifiedSet.has(u.uid);
@@ -921,7 +939,7 @@ export async function loginWithMobileApi(input: {
       throw new Error('Please enter a valid mobile number and password.');
     }
     const candidates = store.users.filter((u) =>
-      localUserMatchesPhone(u, enteredLocalPhone, store.students)
+      localUserMatchesPhone(u, enteredLocalPhone, store.students, store.staff)
     );
     if (candidates.length === 0) {
       throw new Error('Account not found for this phone number.');
@@ -1009,7 +1027,7 @@ export async function switchSiblingAccountApi(targetUid: string): Promise<{
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
         u.status === 'approved' &&
-        localUserMatchesPhone(u, current.normalizedPhone || '', store.students) &&
+        localUserMatchesPhone(u, current.normalizedPhone || '', store.students, store.staff) &&
         (u.role === 'student' || u.uid === current.uid || verifiedSet.has(u.uid))
     );
     if (!target) {
@@ -1075,10 +1093,10 @@ export async function registerWithMobileApi(input: {
       throw new Error('Full Name must contain English letters only (A-Z, spaces, dots, or hyphens).');
     }
     const norm = normBdPhone(input.phoneCode, input.phoneNumber);
-    const isValidBd =
-      (input.phoneCode || '+880') === '+880'
-        ? /^\+8801[3-9]\d{8}$/.test(norm)
-        : norm.length >= 10;
+    const isBdPrefix = ['+880', '+88', '880', '88', ''].includes(String(input.phoneCode || '+880').trim());
+    const isValidBd = isBdPrefix
+      ? /^\+8801[3-9]\d{8}$/.test(norm)
+      : norm.length >= 10;
     if (!norm || !isValidBd) {
       throw new Error('Please enter a valid 11-digit Bangladeshi mobile number (e.g. 01712345678).');
     }
@@ -2397,7 +2415,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
 
         if (adm.studentPhotoUrl && adm.normalizedPhone) {
           store.users = store.users.map((u) =>
-            u.normalizedPhone === adm.normalizedPhone && u.role === 'student'
+            isSamePhone(u.normalizedPhone, adm.normalizedPhone) && u.role === 'student'
               ? { ...u, avatarUrl: adm.studentPhotoUrl, updatedAt: now }
               : u
           );
@@ -2587,16 +2605,41 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             : payload.targetType === 'staff'
               ? 'staff'
               : 'student';
+      const resolvedStatus = action === 'markBypassPresent' ? 'present' : payload.status || 'present';
+      let verifiedGeoPatch: Record<string, unknown> = {};
+      if (
+        action === 'markStaffCheckIn' ||
+        (action === 'markStudentAttendance' &&
+          (resolvedStatus === 'present' || resolvedStatus === 'late'))
+      ) {
+        const geoEval = evaluateCampusGeofence(
+          payload.lat,
+          payload.lng,
+          store.settings.schoolLat,
+          store.settings.schoolLng,
+          store.settings.geofenceRadiusMeters
+        );
+        if (!geoEval.validCoordinates || !geoEval.withinGeofence) {
+          throw new Error(geoEval.messageEn);
+        }
+        verifiedGeoPatch = {
+          lat: Number(Number(payload.lat).toFixed(6)),
+          lng: Number(Number(payload.lng).toFixed(6)),
+          distanceMeters: geoEval.distanceMeters,
+          withinGeofence: true,
+        };
+      }
       const dateStr = String(payload.date || '').slice(0, 10);
       const targetId = String(payload.targetId || '').trim();
       const deterministicId = `${dateStr}_${targetId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const rec = {
         ...payload,
+        ...verifiedGeoPatch,
         id: deterministicId,
         targetType,
         targetId,
         date: dateStr,
-        status: action === 'markBypassPresent' ? 'present' : payload.status || 'present',
+        status: resolvedStatus,
         isAutoAbsent: false,
         ...(action === 'markBypassPresent' ? { isBypassPresent: true } : {}),
         createdAt: now,

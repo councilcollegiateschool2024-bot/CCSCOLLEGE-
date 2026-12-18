@@ -42,6 +42,7 @@ import {
   getEducationYearOptions,
   isImageFileCandidate,
   isStudentEnrolledInYear,
+  matchesPhoneSearchQuery,
   optimizeProfilePhotoFile,
   PROFILE_PHOTO_HELPER_NOTE_BN,
   PROFILE_PHOTO_HELPER_NOTE_EN,
@@ -281,6 +282,17 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       .filter((s) => (classFilter === 'All' ? true : s.className === classFilter))
       .filter((s) => {
         if (!q) return true;
+        if (
+          matchesPhoneSearchQuery(
+            debouncedSearchText,
+            s.normalizedPhone,
+            s.phoneNumber,
+            s.guardianNormalizedPhone,
+            s.guardianPhoneNumber
+          )
+        ) {
+          return true;
+        }
         return [
           s.fullName,
           s.fullNameBn,

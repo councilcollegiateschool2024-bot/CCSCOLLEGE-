@@ -74,7 +74,7 @@ const DEFAULT_PRINT_SETTINGS: SchoolSettings = {
   defaultExamFee: 600,
   schoolLat: 25.8856,
   schoolLng: 88.2672,
-  geofenceRadiusMeters: 1000,
+  geofenceRadiusMeters: 100,
   attendanceStartTime: '08:00',
   standardOutTime: '14:00',
   lateThresholdTime: '08:30',

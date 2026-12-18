@@ -43,9 +43,14 @@ import {
   getCurrentHHMM,
   getOfficialPrintableMeta,
   getTodayISO,
-  haversineMeters,
+  isSamePhoneNumber,
   parseTimeToMinutes,
 } from '../../lib/utils';
+import {
+  normalizeCampusRadiusMeters,
+  verifyLiveCampusGeofence,
+  type LiveGeofenceCheckResult,
+} from '../../lib/geofence';
 import type { MarksheetVerificationRecord } from '../../types';
 import { BypassPresentModal } from '../BypassPresentModal';
 import { MarksheetVerifyView } from '../MarksheetVerifyView';
@@ -63,6 +68,7 @@ type QrRejectionCode =
   | 'ID_NOT_FOUND'
   | 'ALREADY_MARKED_TODAY'
   | 'OUT_OF_RANGE'
+  | 'GPS_UNAVAILABLE'
   | 'INACTIVE_ACCOUNT'
   | 'HOLIDAY_CLOSED'
   | 'TIME_UP'
@@ -76,6 +82,8 @@ interface QrScanFeedback {
   headlineBn: string;
   detailEn?: string;
   detailBn?: string;
+  campusBadgeEn?: string;
+  campusBadgeBn?: string;
   personName?: string;
   personIdOrRoll?: string;
   classOrRole?: string;
@@ -147,7 +155,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     initialRecord: MarksheetVerificationRecord | null;
   } | null>(null);
   const [liveHHMM, setLiveHHMM] = useState<string>(() => getCurrentHHMM());
-  const cachedGpsRef = useRef<{ lat: number; lng: number; capturedAt: number } | null>(null);
+  const [verifyingGps, setVerifyingGps] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<{
     state: 'idle' | 'checking' | 'inside' | 'outside' | 'unavailable';
     distanceMeters?: number;
@@ -162,7 +170,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
 
   const officialSchoolCode =
     String(settings.schoolCode || OFFICIAL_SCHOOL_CODE).trim() || OFFICIAL_SCHOOL_CODE;
-  const geofenceRadius = Number(settings.geofenceRadiusMeters) || 1000;
+  const geofenceRadius = normalizeCampusRadiusMeters(settings.geofenceRadiusMeters);
   const cutoffState = evaluateAttendanceCutoffState(settings, liveHHMM);
   const cutoffEnabled = cutoffState.cutoffEnabled;
   const cutoffTimeStr = cutoffState.cutoffTimeStr;
@@ -173,51 +181,26 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const todayHolidayInfo = getSchoolHolidayInfoForDate(getTodayISO(), settings);
   const isTimeUpNow = cutoffState.isPastCutoff && !todayHolidayInfo.isHoliday;
 
-  const probeCampusGeofence = async (
-    forceFresh = false
-  ): Promise<{
-    available: boolean;
-    lat: number;
-    lng: number;
-    distanceMeters: number;
-    withinGeofence: boolean;
-  }> => {
-    const cached = cachedGpsRef.current;
-    if (!forceFresh && cached && Date.now() - cached.capturedAt < 90000) {
-      const dist = haversineMeters(cached.lat, cached.lng, settings.schoolLat, settings.schoolLng);
-      const inside = dist <= geofenceRadius;
-      setGpsStatus({ state: inside ? 'inside' : 'outside', distanceMeters: dist });
-      return { available: true, lat: cached.lat, lng: cached.lng, distanceMeters: dist, withinGeofence: inside };
-    }
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatus({ state: 'unavailable' });
-      return { available: false, lat: settings.schoolLat, lng: settings.schoolLng, distanceMeters: 0, withinGeofence: true };
-    }
-    setGpsStatus((prev) => (prev.state === 'idle' ? { state: 'checking' } : prev));
-    return new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-          cachedGpsRef.current = { lat, lng, capturedAt: Date.now() };
-          const dist = haversineMeters(lat, lng, settings.schoolLat, settings.schoolLng);
-          const inside = dist <= geofenceRadius;
-          setGpsStatus({ state: inside ? 'inside' : 'outside', distanceMeters: dist });
-          resolve({ available: true, lat, lng, distanceMeters: dist, withinGeofence: inside });
-        },
-        () => {
-          setGpsStatus({ state: 'unavailable' });
-          resolve({
-            available: false,
-            lat: settings.schoolLat,
-            lng: settings.schoolLng,
-            distanceMeters: 0,
-            withinGeofence: true,
-          });
-        },
-        { enableHighAccuracy: true, timeout: 4500, maximumAge: 60000 }
+  const probeCampusGeofence = async (): Promise<LiveGeofenceCheckResult> => {
+    setVerifyingGps(true);
+    setGpsStatus({ state: 'checking' });
+    try {
+      const result = await verifyLiveCampusGeofence(
+        settings.schoolLat,
+        settings.schoolLng,
+        geofenceRadius
       );
-    });
+      if (result.ok) {
+        setGpsStatus({ state: 'inside', distanceMeters: result.distanceMeters });
+      } else if (result.reason === 'OUTSIDE_CAMPUS') {
+        setGpsStatus({ state: 'outside', distanceMeters: result.distanceMeters });
+      } else {
+        setGpsStatus({ state: 'unavailable' });
+      }
+      return result;
+    } finally {
+      setVerifyingGps(false);
+    }
   };
 
   const availableStudents = isStudent ? linkedStudents : students;
@@ -537,22 +520,21 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         return;
       }
 
-      // 3. Campus Geofence Check (e.g., 1000m school geofence)
-      const geoCheck = await probeCampusGeofence(false);
-      if (geoCheck.available && !geoCheck.withinGeofence) {
-        const rangeEn = `Outside School Geofence: You are outside the ${geofenceRadius}m campus radius.`;
-        const rangeBn = `বিদ্যালয় সীমার বাইরে: আপনি ${fmtDigits(geofenceRadius, 'bn')} মিটার ক্যাম্পাস জিওফেন্সের বাইরে রয়েছেন।`;
+      // 3. Strict Live High-Accuracy Campus Geofence Check (NEVER bypasses if GPS is off/denied or outside radius)
+      const geoCheck = await probeCampusGeofence();
+      if (!geoCheck.ok) {
+        const isOutside = geoCheck.reason === 'OUTSIDE_CAMPUS';
         presentScanFeedback({
           outcome: 'error',
-          reasonCode: 'OUT_OF_RANGE',
-          headlineEn: rangeEn,
-          headlineBn: rangeBn,
-          detailEn: `Current distance from campus: ${geoCheck.distanceMeters}m (Allowed radius: ${geofenceRadius}m).`,
-          detailBn: `ক্যাম্পাস থেকে বর্তমান দূরত্ব: ${fmtDigits(geoCheck.distanceMeters, 'bn')} মিটার (অনুমোদিত সীমা: ${fmtDigits(geofenceRadius, 'bn')} মিটার)।`,
+          reasonCode: isOutside ? 'OUT_OF_RANGE' : 'GPS_UNAVAILABLE',
+          headlineEn: geoCheck.headlineEn,
+          headlineBn: geoCheck.headlineBn,
+          detailEn: geoCheck.detailEn,
+          detailBn: geoCheck.detailBn,
           rawCode: raw,
           scanTime: nowTimeDisplay,
         });
-        pushToast('error', tx(language, rangeEn, rangeBn));
+        pushToast('error', language === 'bn' ? geoCheck.detailBn : geoCheck.detailEn);
         return;
       }
 
@@ -622,7 +604,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         // Account status guard
         const linkedAccount = users.find(
           (u) =>
-            (matchedStudent.normalizedPhone && u.normalizedPhone === matchedStudent.normalizedPhone) ||
+            (matchedStudent.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, matchedStudent.normalizedPhone)) ||
             u.uid === matchedStudent.ownerId
         );
         if (
@@ -710,9 +692,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           return;
         }
 
-        // 6. Save Student Attendance (deterministic YYYY-MM-DD_MemberID)
+        // 6. Save Student Attendance (deterministic YYYY-MM-DD_MemberID with live verified campus GPS)
         const markStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
-        await markStudentAttendance(matchedStudent, today, markStatus);
+        await markStudentAttendance(matchedStudent, today, markStatus, {
+          lat: geoCheck.lat,
+          lng: geoCheck.lng,
+          distanceMeters: geoCheck.distanceMeters,
+          withinGeofence: true,
+        });
         const statusWordEn = markStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = markStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
         presentScanFeedback({
@@ -721,12 +708,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
           detailEn:
             markStatus === 'late'
-              ? `${matchedStudent.fullName} · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
-              : `${matchedStudent.fullName} · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
+              ? `${matchedStudent.fullName} · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}) · ${geoCheck.badgeEn}.`
+              : `${matchedStudent.fullName} · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn} · ${geoCheck.badgeEn}.`,
           detailBn:
             markStatus === 'late'
-              ? `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
-              : `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
+              ? `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে) · ${geoCheck.badgeBn}।`
+              : `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে · ${geoCheck.badgeBn}।`,
+          campusBadgeEn: geoCheck.badgeEn,
+          campusBadgeBn: geoCheck.badgeBn,
           personName: displayName,
           personIdOrRoll: idOrRollLabel,
           classOrRole: classLabel,
@@ -738,8 +727,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           'success',
           tx(
             language,
-            `Attendance Recorded Successfully: ${matchedStudent.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
-            `হাজিরা সফল: ${displayName} (${statusWordBn} · ${nowTimeDisplayBn})`
+            `Attendance Recorded Successfully: ${matchedStudent.fullName} (${statusWordEn} · ${geoCheck.badgeEn})`,
+            `হাজিরা সফল: ${displayName} (${statusWordBn} · ${geoCheck.badgeBn})`
           )
         );
         return;
@@ -758,7 +747,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
 
         const linkedStaffUser = users.find(
           (u) =>
-            (matchedStaff.normalizedPhone && u.normalizedPhone === matchedStaff.normalizedPhone) ||
+            (matchedStaff.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, matchedStaff.normalizedPhone)) ||
             u.uid === matchedStaff.ownerId
         );
         if (
@@ -835,7 +824,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           return;
         }
 
-        // 6. Save Staff Attendance (deterministic YYYY-MM-DD_MemberID with real GPS coords)
+        // 6. Save Staff Attendance (deterministic YYYY-MM-DD_MemberID with live verified campus GPS)
         const staffStatus: 'present' | 'late' = nowMin > lateMin ? 'late' : 'present';
         await markStaffCheckIn(
           matchedStaff.id,
@@ -844,7 +833,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           geoCheck.lat,
           geoCheck.lng,
           geoCheck.distanceMeters,
-          geoCheck.withinGeofence
+          true
         );
         const statusWordEn = staffStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = staffStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
@@ -854,12 +843,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
           detailEn:
             staffStatus === 'late'
-              ? `${matchedStaff.fullName} · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}).`
-              : `${matchedStaff.fullName} · ${roleLabel} · Marked Present on time at ${nowTimeDisplayEn}.`,
+              ? `${matchedStaff.fullName} · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}) · ${geoCheck.badgeEn}.`
+              : `${matchedStaff.fullName} · ${roleLabel} · Marked Present on time at ${nowTimeDisplayEn} · ${geoCheck.badgeEn}.`,
           detailBn:
             staffStatus === 'late'
-              ? `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে)।`
-              : `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে।`,
+              ? `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে) · ${geoCheck.badgeBn}।`
+              : `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে · ${geoCheck.badgeBn}।`,
+          campusBadgeEn: geoCheck.badgeEn,
+          campusBadgeBn: geoCheck.badgeBn,
           personName: staffName,
           personIdOrRoll: staffIdLabel,
           classOrRole: roleLabel,
@@ -871,28 +862,32 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           'success',
           tx(
             language,
-            `Attendance Recorded Successfully: ${matchedStaff.fullName} (${statusWordEn} at ${nowTimeDisplayEn})`,
-            `হাজিরা সফল: ${staffName} (${statusWordBn} · ${nowTimeDisplayBn})`
+            `Attendance Recorded Successfully: ${matchedStaff.fullName} (${statusWordEn} · ${geoCheck.badgeEn})`,
+            `হাজিরা সফল: ${staffName} (${statusWordBn} · ${geoCheck.badgeBn})`
           )
         );
       }
-    } catch {
+    } catch (err) {
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'System Error: Please check your GPS location and internet connection and try again.';
+      const isGeofenceReject = /outside school campus|location|gps/i.test(errMsg);
       presentScanFeedback({
         outcome: 'error',
-        reasonCode: 'SYSTEM_ERROR',
-        headlineEn: 'System Error: Please check your internet connection and try again.',
-        headlineBn: 'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।',
+        reasonCode: isGeofenceReject ? 'OUT_OF_RANGE' : 'SYSTEM_ERROR',
+        headlineEn: isGeofenceReject
+          ? 'Outside School Campus'
+          : 'Attendance Failed',
+        headlineBn: isGeofenceReject
+          ? 'বিদ্যালয় ক্যাম্পাসের বাইরে'
+          : 'হাজিরা সংরক্ষণ ব্যর্থ হয়েছে',
+        detailEn: errMsg,
+        detailBn: errMsg,
         rawCode: raw,
         scanTime: nowTimeDisplay,
       });
-      pushToast(
-        'error',
-        tx(
-          language,
-          'System Error: Please check your internet connection and try again.',
-          'সিস্টেম এরর! ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
-        )
-      );
+      pushToast('error', errMsg);
     }
   };
 
@@ -1497,21 +1492,42 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {gpsStatus.state === 'outside' && (
-                <button
-                  type="button"
-                  onClick={() => void probeCampusGeofence(true)}
-                  className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
-                >
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                disabled={verifyingGps}
+                onClick={() => void probeCampusGeofence()}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                  gpsStatus.state === 'outside' || gpsStatus.state === 'unavailable'
+                    ? 'bg-rose-100 border-rose-300 text-rose-800'
+                    : gpsStatus.state === 'inside'
+                      ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                      : 'bg-white/90 border-emerald-300 text-emerald-800 hover:bg-white'
+                }`}
+              >
+                {verifyingGps ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
                   <MapPin className="w-3.5 h-3.5" />
-                  {tx(
-                    language,
-                    `Out of Range (${gpsStatus.distanceMeters}m)`,
-                    `সীমার বাইরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
-                  )}
-                </button>
-              )}
+                )}
+                {verifyingGps
+                  ? tx(language, 'Checking GPS...', 'GPS যাচাই হচ্ছে...')
+                  : gpsStatus.state === 'inside'
+                    ? tx(
+                        language,
+                        `Inside Campus (${gpsStatus.distanceMeters ?? 0}m)`,
+                        `ক্যাম্পাসের ভেতরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
+                      )
+                    : gpsStatus.state === 'outside'
+                      ? tx(
+                          language,
+                          `Outside Campus (${gpsStatus.distanceMeters ?? 0}m)`,
+                          `ক্যাম্পাসের বাইরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
+                        )
+                      : gpsStatus.state === 'unavailable'
+                        ? tx(language, 'GPS Off / Retry', 'GPS বন্ধ / আবার চেষ্টা')
+                        : tx(language, 'Check Campus GPS', 'ক্যাম্পাস GPS দেখুন')}
+              </button>
               <span
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold font-mono tabular-nums whitespace-nowrap ${
                   isTimeUpNow ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
@@ -1523,6 +1539,19 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               </span>
             </div>
           </div>
+
+          {verifyingGps && (
+            <div className="rounded-2xl border border-[#D8E5FA] bg-[#E7F3FF] px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-[#1877F2]">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>
+                {tx(
+                  language,
+                  'Verifying live high-accuracy GPS location against Council Collegiate School and College campus boundary...',
+                  'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ ক্যাম্পাস সীমার সাথে লাইভ হাই-অ্যাকিউরেসি জিপিএস অবস্থান যাচাই করা হচ্ছে...'
+                )}
+              </span>
+            </div>
+          )}
 
           {/* Hidden single file input triggered directly by Gallery QR buttons (100% reliable on mobile & Android WebView) */}
           <input
@@ -1912,6 +1941,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               >
                 {language === 'bn' ? scanFeedback.headlineBn : scanFeedback.headlineEn}
               </h3>
+              {(scanFeedback.campusBadgeEn || scanFeedback.campusBadgeBn) && (
+                <div className="pt-1 flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#16a34a] text-white text-xs font-extrabold shadow-xs">
+                    <MapPin className="w-3.5 h-3.5" />
+                    {language === 'bn' ? scanFeedback.campusBadgeBn : scanFeedback.campusBadgeEn}
+                  </span>
+                </div>
+              )}
               {(scanFeedback.detailEn || scanFeedback.detailBn) && (
                 <p
                   className={`text-sm font-semibold leading-relaxed pt-0.5 ${

@@ -58,6 +58,7 @@ import {
   formatDisplayMobile,
   getTodayISO,
   isNewAdmissionForEducationYear,
+  isSamePhoneNumber,
 } from '../lib/utils';
 import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
 import { canClassTeacherEditClass } from '../lib/adminApproval';
@@ -288,7 +289,7 @@ export const EntityProfileModal: React.FC = () => {
       Boolean(currentProfile?.uid && resolved.linkedUser?.uid === currentProfile.uid) ||
       Boolean(
         currentProfile?.normalizedPhone &&
-          resolved.staffMember?.normalizedPhone === currentProfile.normalizedPhone
+          isSamePhoneNumber(resolved.staffMember?.normalizedPhone, currentProfile.normalizedPhone)
       );
     return isOwn;
   })();

@@ -27,12 +27,14 @@ import {
 } from '../types';
 import {
   isSamePhone,
+  matchesPhoneSearchQuery,
+  normalizeBdPhone,
   normalizePhone as normalizeLocalPhone,
   toAsciiPhoneDigits,
   toE164Phone,
 } from './phone';
 
-export { normalizeLocalPhone };
+export { matchesPhoneSearchQuery, normalizeBdPhone, normalizeLocalPhone };
 
 const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
   ? import.meta.env.BASE_URL || '/'
@@ -484,13 +486,18 @@ export async function optimizeDocumentImageFile(file: File): Promise<string> {
 }
 
 export function formatDisplayMobile(normalizedPhone?: string, phoneNumber?: string): string {
+  const source = (normalizedPhone || '').trim() || (phoneNumber || '').trim();
+  if (!source) return '';
+  const bd = normalizeBdPhone(source);
+  if (bd.startsWith('01') && bd.length === 11) {
+    return bd;
+  }
   const norm = (normalizedPhone || '').trim();
   if (norm.startsWith('+880') && norm.length >= 13) {
     return `0${norm.slice(4)}`;
   }
   if (norm) return norm;
   const local = (phoneNumber || '').trim();
-  if (!local) return '';
   return local.startsWith('0') || local.startsWith('+') ? local : `0${local}`;
 }
 
@@ -560,7 +567,7 @@ export function resolveAssignedClassTeacher(
     (m) =>
       (assigned.staffId && m.id === assigned.staffId) ||
       (assigned.userId && (m.id === assigned.userId || m.ownerId === assigned.userId)) ||
-      (assigned.phone && m.normalizedPhone && m.normalizedPhone === assigned.phone)
+      (assigned.phone && m.normalizedPhone && isSamePhone(m.normalizedPhone, assigned.phone))
   );
 
   const matchedUser = usersList.find(
@@ -568,8 +575,8 @@ export function resolveAssignedClassTeacher(
       (assigned.userId && (u.uid === assigned.userId || u.id === assigned.userId)) ||
       (matchedStaff?.normalizedPhone &&
         u.normalizedPhone &&
-        u.normalizedPhone === matchedStaff.normalizedPhone) ||
-      (assigned.phone && u.normalizedPhone && u.normalizedPhone === assigned.phone)
+        isSamePhone(u.normalizedPhone, matchedStaff.normalizedPhone)) ||
+      (assigned.phone && u.normalizedPhone && isSamePhone(u.normalizedPhone, assigned.phone))
   );
 
   return {
@@ -605,7 +612,7 @@ export function isUserAssignedClassTeacherForClass(
   const myPhone = (currentProfile?.normalizedPhone || '').trim();
   if (myPhone) {
     for (const s of staffList) {
-      if (s.normalizedPhone && s.normalizedPhone === myPhone) {
+      if (s.normalizedPhone && isSamePhone(s.normalizedPhone, myPhone)) {
         myIds.add(s.id);
       }
     }
@@ -618,7 +625,7 @@ export function isUserAssignedClassTeacherForClass(
 
   if (assigned.userId && myIds.has(assigned.userId)) return true;
   if (assigned.staffId && myIds.has(assigned.staffId)) return true;
-  if (myPhone && assigned.phone && assigned.phone === myPhone) return true;
+  if (myPhone && assigned.phone && isSamePhone(assigned.phone, myPhone)) return true;
   return false;
 }
 
@@ -641,7 +648,7 @@ export function canonicalPhoneKey(rawOrCode: string, phoneNumber?: string): stri
   if (phoneNumber !== undefined) {
     return normalizeLocalPhone(phoneNumber, rawOrCode);
   }
-  return normalizeLocalPhone(rawOrCode);
+  return normalizeBdPhone(rawOrCode);
 }
 
 export function isSamePhoneNumber(a?: string | null, b?: string | null): boolean {

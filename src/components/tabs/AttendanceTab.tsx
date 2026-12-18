@@ -12,6 +12,7 @@ import {
   getTodayISO,
 } from '../../lib/utils';
 import { BypassPresentModal, type BypassTargetPreset } from '../BypassPresentModal';
+import { CampusSelfCheckInCard } from '../CampusSelfCheckInCard';
 import { GovernmentLeaveListSection } from '../GovernmentLeaveListSection';
 import {
   classifyAttendanceByTime,
@@ -160,6 +161,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
           <GovernmentLeaveListSection />
         ) : (
           <>
+        <CampusSelfCheckInCard />
         <HomeAttendanceReportSection />
 
         <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -391,7 +393,10 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
       )}
 
       {mode === 'qr' ? (
-        <QrScannerPage defaultMode="scanner" />
+        <div className="space-y-4">
+          <CampusSelfCheckInCard />
+          <QrScannerPage defaultMode="scanner" />
+        </div>
       ) : mode === 'holidays' ? (
         <GovernmentLeaveListSection />
       ) : (

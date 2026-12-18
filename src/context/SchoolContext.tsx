@@ -29,6 +29,10 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
+  DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  evaluateCampusGeofence,
+} from '../lib/geofence';
+import {
   BOOTSTRAPPED_HEADTEACHER_EMAIL,
   buildAttendanceDocId,
   calculateOverallResult,
@@ -414,7 +418,7 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   defaultExamFee: 600,
   schoolLat: 25.8856,
   schoolLng: 88.2672,
-  geofenceRadiusMeters: 1000,
+  geofenceRadiusMeters: DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
   attendanceStartTime: '08:00',
   lateThresholdTime: '08:30',
   standardOutTime: '14:00',
@@ -557,7 +561,12 @@ interface SchoolContextValue {
   addStaff: (input: Omit<StaffMember, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
   updateStaff: (staffId: string, patch: Partial<StaffMember>) => Promise<void>;
   deleteStaff: (member: StaffMember) => Promise<void>;
-  markStudentAttendance: (student: StudentRecord, date: string, status: AttendanceRecord['status']) => Promise<void>;
+  markStudentAttendance: (
+    student: StudentRecord,
+    date: string,
+    status: AttendanceRecord['status'],
+    geo?: { lat: number; lng: number; distanceMeters?: number; withinGeofence?: boolean }
+  ) => Promise<void>;
   markStaffCheckIn: (
     memberId: string,
     memberName: string,
@@ -1189,7 +1198,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!targetPhones.includes(p)) targetPhones.push(p);
       });
       for (const u of users) {
-        if (u.normalizedPhone && targetPhones.includes(u.normalizedPhone)) {
+        if (u.normalizedPhone && targetPhones.some((tp) => isSamePhoneNumber(u.normalizedPhone, tp))) {
           if (!targetUserIds.includes(u.uid)) targetUserIds.push(u.uid);
         }
         if (student?.ownerId && u.uid === student.ownerId && u.role === 'student') {
@@ -1473,7 +1482,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
       .map((m) => {
         const matchedUser = hydratedUsers.find(
-          (u) => u.normalizedPhone && u.normalizedPhone === m.normalizedPhone
+          (u) => u.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)
         );
         const savedMedia =
           cachedMediaMap[m.id] || (matchedUser ? cachedMediaMap[matchedUser.uid] : undefined);
@@ -3823,8 +3832,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ? staff.find(
             (s) =>
               s.ownerId === authUser.uid ||
-              (prevNorm && s.normalizedPhone === prevNorm) ||
-              (newNorm && s.normalizedPhone === newNorm)
+              (prevNorm && isSamePhoneNumber(s.normalizedPhone, prevNorm)) ||
+              (newNorm && isSamePhoneNumber(s.normalizedPhone, newNorm))
           )
         : undefined;
 
@@ -4464,7 +4473,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if ((patch.role ?? targetUser?.role) === 'student') {
           const linkedStu = students.find(
             (s) =>
-              (s.normalizedPhone && matchPhones.includes(s.normalizedPhone)) ||
+              (s.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(s.normalizedPhone, mp))) ||
               (targetUser?.fullName &&
                 s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
                 (!targetUser.studentClass || s.className === targetUser.studentClass))
@@ -4475,7 +4484,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else {
           const linkedStf = staff.find(
             (m) =>
-              (m.normalizedPhone && matchPhones.includes(m.normalizedPhone)) ||
+              (m.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(m.normalizedPhone, mp))) ||
               m.ownerId === targetUid ||
               (targetUser?.fullName &&
                 m.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase())
@@ -4515,8 +4524,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setStudents((prev) =>
               prev.map((s) => {
                 const match =
-                  (targetUser?.normalizedPhone && s.normalizedPhone === targetUser.normalizedPhone) ||
-                  (updatedUser.normalizedPhone && s.normalizedPhone === updatedUser.normalizedPhone);
+                  (targetUser?.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, targetUser.normalizedPhone)) ||
+                  (updatedUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, updatedUser.normalizedPhone));
                 if (!match) return s;
                 return {
                   ...s,
@@ -4558,8 +4567,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               prev.map((m) => {
                 const match =
                   m.ownerId === targetUid ||
-                  (targetUser?.normalizedPhone && m.normalizedPhone === targetUser.normalizedPhone) ||
-                  (updatedUser.normalizedPhone && m.normalizedPhone === updatedUser.normalizedPhone);
+                  (targetUser?.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, targetUser.normalizedPhone)) ||
+                  (updatedUser.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, updatedUser.normalizedPhone));
                 if (!match) return m;
                 return {
                   ...m,
@@ -4782,8 +4791,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const linkedStf = staff.find(
             (m) =>
               m.ownerId === targetUid ||
-              (targetUser?.normalizedPhone && m.normalizedPhone === targetUser.normalizedPhone) ||
-              (nextNormalizedPhone && m.normalizedPhone === nextNormalizedPhone)
+              (targetUser?.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, targetUser.normalizedPhone)) ||
+              (nextNormalizedPhone && isSamePhoneNumber(m.normalizedPhone, nextNormalizedPhone))
           );
           if (linkedStf) {
             try {
@@ -4907,7 +4916,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const htStaff = staff.find(
         (s) =>
           s.roleType === 'headteacher' ||
-          (currentHt.normalizedPhone && s.normalizedPhone === currentHt.normalizedPhone)
+          (currentHt.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, currentHt.normalizedPhone))
       );
       if (htStaff) {
         await updateDoc(doc(db, 'staff', htStaff.id), {
@@ -4964,7 +4973,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             isProtected: false,
             updatedAt: serverTimestamp(),
           });
-          const prevStaff = staff.find((s) => s.normalizedPhone === prev.normalizedPhone);
+          const prevStaff = staff.find((s) => isSamePhoneNumber(s.normalizedPhone, prev.normalizedPhone));
           if (prevStaff) {
             await updateDoc(doc(db, 'staff', prevStaff.id), {
               roleType: 'teacher',
@@ -4972,7 +4981,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
           }
         }
-        const targetStaff = staff.find((s) => s.normalizedPhone === target.normalizedPhone);
+        const targetStaff = staff.find((s) => isSamePhoneNumber(s.normalizedPhone, target.normalizedPhone));
         if (targetStaff) {
           await updateDoc(doc(db, 'staff', targetStaff.id), {
             roleType: 'headteacher',
@@ -5386,8 +5395,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const linkedStuUser = users.find(
           (u) =>
             u.role === 'student' &&
-            ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
-              (norm && u.normalizedPhone === norm))
+            ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
+              (norm && isSamePhoneNumber(u.normalizedPhone, norm)))
         );
         if (linkedStuUser) {
           try {
@@ -5615,7 +5624,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             (u) =>
               u.role === 'student' &&
               ((s.ownerId && u.uid === s.ownerId) ||
-                (s.normalizedPhone && u.normalizedPhone === s.normalizedPhone))
+                (s.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, s.normalizedPhone)))
           );
           if (linkedUser) {
             try {
@@ -5775,7 +5784,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? users.find(
               (u) =>
                 u.role !== 'student' &&
-                ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
+                ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
                   u.uid === existing.ownerId)
             )
           : null;
@@ -5919,8 +5928,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const linkedStaffUser = users.find(
           (u) =>
             u.role !== 'student' &&
-            ((existing.normalizedPhone && u.normalizedPhone === existing.normalizedPhone) ||
-              (norm && u.normalizedPhone === norm) ||
+            ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
+              (norm && isSamePhoneNumber(u.normalizedPhone, norm)) ||
               u.uid === existing.ownerId)
         );
         if (linkedStaffUser) {
@@ -6077,7 +6086,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         targetPhone = (stu?.normalizedPhone || stu?.phoneNumber || '').trim();
         const stuUser = users.find(
           (u) =>
-            (targetPhone && u.normalizedPhone === targetPhone) ||
+            (targetPhone && isSamePhoneNumber(u.normalizedPhone, targetPhone)) ||
             (u.role === 'student' &&
               u.studentClass?.toLowerCase() === (className || stu?.className || '').toLowerCase() &&
               u.studentRoll === stu?.rollNumber)
@@ -6088,7 +6097,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         const stf = staff.find((s) => s.id === targetId || s.ownerId === targetId);
         const usr = users.find(
-          (u) => u.uid === targetId || (stf?.normalizedPhone && u.normalizedPhone === stf.normalizedPhone)
+          (u) => u.uid === targetId || (stf?.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, stf.normalizedPhone))
         );
         targetPhone = (stf?.normalizedPhone || usr?.normalizedPhone || '').trim();
         if (usr) personTargetUid = usr.uid;
@@ -6166,8 +6175,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const markStudentAttendance = useCallback(
-    async (student: StudentRecord, date: string, status: AttendanceRecord['status']) => {
+    async (
+      student: StudentRecord,
+      date: string,
+      status: AttendanceRecord['status'],
+      geo?: { lat: number; lng: number; distanceMeters?: number; withinGeofence?: boolean }
+    ) => {
       if (!authUser) return;
+      let verifiedGeo: { lat: number; lng: number; distanceMeters: number; withinGeofence: boolean } | null = null;
+      if (status === 'present' || status === 'late') {
+        const geoEval = evaluateCampusGeofence(
+          geo?.lat,
+          geo?.lng,
+          settings.schoolLat,
+          settings.schoolLng,
+          settings.geofenceRadiusMeters
+        );
+        if (!geoEval.validCoordinates || !geoEval.withinGeofence) {
+          throw new Error(geoEval.messageEn);
+        }
+        verifiedGeo = {
+          lat: Number(geo!.lat),
+          lng: Number(geo!.lng),
+          distanceMeters: geoEval.distanceMeters,
+          withinGeofence: true,
+        };
+      }
       const nowTime = getCurrentHHMM();
       const notifyStudentAttendance = (recordedTime: string) => {
         // Never send push or in-app bell notifications when marked Absent (keep only in Attendance Reports & Absence Call List)
@@ -6203,6 +6236,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           rollNumber: student.rollNumber.slice(0, 30),
           status,
           inTime: nowTime,
+          ...(verifiedGeo || {}),
         });
         await refreshServerState();
         notifyStudentAttendance(nowTime);
@@ -6218,7 +6252,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           await updateDoc(doc(db, 'attendance', existing.id), {
             status,
             ...(status === 'present' || status === 'late'
-              ? { inTime: effectiveTime, isAutoAbsent: false }
+              ? { inTime: effectiveTime, isAutoAbsent: false, ...(verifiedGeo || {}) }
               : status === 'leave'
                 ? { isAutoAbsent: false }
                 : {}),
@@ -6251,6 +6285,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           rollNumber: student.rollNumber.slice(0, 30),
           status,
           inTime: status === 'present' || status === 'late' ? nowTime : '',
+          ...(verifiedGeo || {}),
           isAutoAbsent: false,
           markedBy: authUser.uid,
           schoolId: SCHOOL_ID,
@@ -6278,6 +6313,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       isMobileMode,
       refreshServerState,
       resolveStudentTargetContacts,
+      settings.geofenceRadiusMeters,
+      settings.schoolLat,
+      settings.schoolLng,
       triggerNotification,
       triggerThreeDayLateAlarmFirestore,
     ]
@@ -6290,10 +6328,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       roleType: string,
       lat: number,
       lng: number,
-      distanceMeters: number,
-      withinGeofence: boolean
+      _distanceMeters: number,
+      _withinGeofence: boolean
     ) => {
       if (!authUser) return;
+      const geoEval = evaluateCampusGeofence(
+        lat,
+        lng,
+        settings.schoolLat,
+        settings.schoolLng,
+        settings.geofenceRadiusMeters
+      );
+      if (!geoEval.validCoordinates || !geoEval.withinGeofence) {
+        throw new Error(geoEval.messageEn);
+      }
+      const verifiedDistance = geoEval.distanceMeters;
+      const verifiedWithinGeofence = true;
       const date = getTodayISO();
       const inTime = getCurrentHHMM();
       const cutoffState = evaluateAttendanceCutoffState(settings, inTime);
@@ -6336,12 +6386,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           inTime,
           lat,
           lng,
-          distanceMeters,
-          withinGeofence,
+          distanceMeters: verifiedDistance,
+          withinGeofence: verifiedWithinGeofence,
         });
         await refreshServerState();
         notifyStaffAttendanceAlert();
-        pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
+        pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
         return;
       }
       const existing = attendance.find(
@@ -6355,11 +6405,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             isAutoAbsent: false,
             lat,
             lng,
-            distanceMeters,
-            withinGeofence,
+            distanceMeters: verifiedDistance,
+            withinGeofence: verifiedWithinGeofence,
             updatedAt: serverTimestamp(),
           });
-          pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
+          pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
           notifyStaffAttendanceAlert();
           if (isLate) {
             void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
@@ -6384,15 +6434,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           overtimeMinutes: 0,
           lat,
           lng,
-          distanceMeters,
-          withinGeofence,
+          distanceMeters: verifiedDistance,
+          withinGeofence: verifiedWithinGeofence,
           isAutoAbsent: false,
           markedBy: authUser.uid,
           schoolId: SCHOOL_ID,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `Checked in at ${formatTime12h(inTime)} (${distanceMeters}m from campus)`);
+        pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
         notifyStaffAttendanceAlert();
         if (isLate) {
           void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
@@ -9781,7 +9831,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const id = generateSafeId('sal');
       const matchedUser = users.find(
         (u) =>
-          (member.normalizedPhone && u.normalizedPhone === member.normalizedPhone) ||
+          (member.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, member.normalizedPhone)) ||
           (member.ownerId && u.uid === member.ownerId)
       );
       const payload = {

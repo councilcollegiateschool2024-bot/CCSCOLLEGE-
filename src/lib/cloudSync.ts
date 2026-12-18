@@ -21,7 +21,12 @@ import {
   normalizeSubjectKey,
   resolveOfficialSubject,
 } from './utils';
-import { normalizePhone } from './phone';
+import {
+  normalizeBdPhone,
+  normalizePhone,
+  toE164Phone,
+  toSubscriberNumber,
+} from './phone';
 import { pickNewestMarkSystem } from './markSystemStorage';
 import { mergeNotificationLists } from './notificationEngine';
 
@@ -448,13 +453,113 @@ export interface CloudSnapshotCollections {
 }
 
 function normalizePhoneKey(record: Record<string, unknown>): string {
-  const code = String(record.phoneCode || '').trim();
-  const direct = String(record.normalizedPhone || '').trim();
-  if (direct) return normalizePhone(direct, code || undefined);
-  const raw = String(
-    record.phone || record.guardianPhone || record.phoneNumber || record.mobile || ''
+  const code = String(record.phoneCode || record.guardianPhoneCode || '').trim();
+  const isBdCode = !code || ['+880', '+88', '880', '88'].includes(code);
+  const direct = String(
+    record.normalizedPhone || record.guardianNormalizedPhone || ''
   ).trim();
-  return raw ? normalizePhone(raw, code || undefined) : '';
+  if (direct) {
+    return isBdCode ? normalizeBdPhone(direct) : normalizePhone(direct, code);
+  }
+  const raw = String(
+    record.phone ||
+      record.guardianPhone ||
+      record.phoneNumber ||
+      record.guardianPhoneNumber ||
+      record.mobile ||
+      ''
+  ).trim();
+  if (!raw) return '';
+  return isBdCode ? normalizeBdPhone(raw) : normalizePhone(raw, code);
+}
+
+/**
+ * Canonicalizes phone fields on synced records so two copies differing only by
+ * `+88`, `+880`, `88`, `880`, or missing leading `0` resolve identically in
+ * Google Drive sync diffs and deduplication.
+ */
+function canonicalizeSyncRecordPhoneFields<T extends Record<string, unknown>>(record: T): T {
+  const rawCode = String(record.phoneCode || '+880').trim() || '+880';
+  const rawSource = String(record.normalizedPhone || '').trim() || String(record.phoneNumber || '').trim();
+  let next: Record<string, unknown> | null = null;
+
+  if (rawSource) {
+    const bdCanon = normalizeBdPhone(rawSource);
+    const isBd =
+      ['+880', '+88', '880', '88'].includes(rawCode) ||
+      (bdCanon.startsWith('01') && bdCanon.length === 11);
+    const cleanCode = isBd ? '+880' : rawCode;
+    const cleanE164 = toE164Phone(rawSource, cleanCode);
+    const cleanSub = toSubscriberNumber(rawSource, cleanCode);
+    if (
+      (cleanE164 && record.normalizedPhone !== cleanE164) ||
+      (cleanSub && record.phoneNumber !== undefined && record.phoneNumber !== cleanSub) ||
+      (record.phoneCode !== undefined && record.phoneCode !== cleanCode)
+    ) {
+      next = {
+        ...record,
+        ...(cleanE164 ? { normalizedPhone: cleanE164 } : {}),
+        ...(cleanSub && record.phoneNumber !== undefined ? { phoneNumber: cleanSub } : {}),
+        ...(record.phoneCode !== undefined ? { phoneCode: cleanCode } : {}),
+      };
+    }
+  }
+
+  const rawGuardianSource =
+    String(record.guardianNormalizedPhone || '').trim() ||
+    String(record.guardianPhoneNumber || '').trim();
+  if (rawGuardianSource) {
+    const rawGCode = String(record.guardianPhoneCode || record.phoneCode || '+880').trim() || '+880';
+    const gBdCanon = normalizeBdPhone(rawGuardianSource);
+    const gIsBd =
+      ['+880', '+88', '880', '88'].includes(rawGCode) ||
+      (gBdCanon.startsWith('01') && gBdCanon.length === 11);
+    const cleanGCode = gIsBd ? '+880' : rawGCode;
+    const cleanGE164 = toE164Phone(rawGuardianSource, cleanGCode);
+    const cleanGSub = toSubscriberNumber(rawGuardianSource, cleanGCode);
+    if (
+      (cleanGE164 && record.guardianNormalizedPhone !== cleanGE164) ||
+      (cleanGSub && record.guardianPhoneNumber !== undefined && record.guardianPhoneNumber !== cleanGSub)
+    ) {
+      next = {
+        ...(next || record),
+        ...(cleanGE164 ? { guardianNormalizedPhone: cleanGE164 } : {}),
+        ...(cleanGSub && record.guardianPhoneNumber !== undefined
+          ? { guardianPhoneNumber: cleanGSub }
+          : {}),
+        ...(record.guardianPhoneCode !== undefined ? { guardianPhoneCode: cleanGCode } : {}),
+      };
+    }
+  }
+
+  return (next as T) || record;
+}
+
+function deduplicatePhoneRegistryRecords(
+  records: Array<Record<string, unknown>>,
+  deletedSet: Set<string>
+): Array<Record<string, unknown>> {
+  const byPhone = new Map<string, Record<string, unknown>>();
+  for (const raw of records || []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || '').trim();
+    if (id && deletedSet.has(id)) continue;
+    const item = canonicalizeSyncRecordPhoneFields(raw);
+    const phoneKey =
+      normalizeBdPhone(item.normalizedPhone || (id.startsWith('p_') ? id.slice(2) : id)) || id;
+    if (!phoneKey) continue;
+    const prev = byPhone.get(phoneKey);
+    if (!prev) {
+      byPhone.set(phoneKey, item);
+    } else {
+      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
+      if (nextTs >= prevTs) {
+        byPhone.set(phoneKey, item);
+      }
+    }
+  }
+  return Array.from(byPhone.values());
 }
 
 function normalizeIsoDateKey(val: unknown): string {
@@ -805,9 +910,11 @@ export function mergeCloudSnapshots(
 
   return {
     settings: mergedSettings,
-    users: deduplicateUserRecords(mergedUsersRaw, deletedSet),
-    students: studentDedup.students as unknown as Array<Record<string, unknown>>,
-    staff: deduplicateStaffRecords(mergedStaffRaw, deletedSet),
+    users: deduplicateUserRecords(mergedUsersRaw, deletedSet).map(canonicalizeSyncRecordPhoneFields),
+    students: (studentDedup.students as unknown as Array<Record<string, unknown>>).map(
+      canonicalizeSyncRecordPhoneFields
+    ),
+    staff: deduplicateStaffRecords(mergedStaffRaw, deletedSet).map(canonicalizeSyncRecordPhoneFields),
     attendance: deduplicateAttendanceRecords(mergedAttendanceRaw, deletedSet, studentDedup.idRemap),
     notices: mergeCollectionRecordsById(
       asList(localSnap.notices),
@@ -820,7 +927,7 @@ export function mergeCloudSnapshots(
       asList(remoteSnap.admissions),
       deletedSet,
       preferLocalOnTie
-    ),
+    ).map(canonicalizeSyncRecordPhoneFields),
     examRoutines: mergeCollectionRecordsById(
       asList(localSnap.examRoutines),
       asList(remoteSnap.examRoutines),
@@ -880,11 +987,14 @@ export function mergeCloudSnapshots(
           asList(localSnap.notifications) as unknown as NotificationRecord[]
         )
     ).filter((n) => !deletedSet.has(n.id)) as unknown as Array<Record<string, unknown>>,
-    phoneRegistry: mergeCollectionRecordsById(
-      asList(localSnap.phoneRegistry),
-      asList(remoteSnap.phoneRegistry),
-      deletedSet,
-      preferLocalOnTie
+    phoneRegistry: deduplicatePhoneRegistryRecords(
+      mergeCollectionRecordsById(
+        asList(localSnap.phoneRegistry),
+        asList(remoteSnap.phoneRegistry),
+        deletedSet,
+        preferLocalOnTie
+      ),
+      deletedSet
     ),
     adminApprovalRequests: mergeCollectionRecordsById(
       asList(localSnap.adminApprovalRequests),

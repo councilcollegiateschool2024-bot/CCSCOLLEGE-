@@ -43,6 +43,7 @@ import {
   getLocalizedHeadteacherName,
   getTodayISO,
   isStudentEnrolledInYear,
+  matchesPhoneSearchQuery,
   normalizeLocalDateISO,
   toLocalDateISO,
 } from '../../lib/utils';
@@ -875,7 +876,14 @@ export const EconomicAccountPage: React.FC = () => {
         s.fullName.toLowerCase().includes(q) ||
         (s.fullNameBn || '').toLowerCase().includes(q) ||
         String(s.rollNumber || '').toLowerCase().includes(q) ||
-        String(s.phoneNumber || '').toLowerCase().includes(q)
+        String(s.phoneNumber || '').toLowerCase().includes(q) ||
+        matchesPhoneSearchQuery(
+          debouncedStudentSearch,
+          s.normalizedPhone,
+          s.phoneNumber,
+          s.guardianNormalizedPhone,
+          s.guardianPhoneNumber
+        )
       );
     });
   }, [activeStudents, debouncedStudentSearch, selectedClass, selectedEduYear, settings.academicSession]);

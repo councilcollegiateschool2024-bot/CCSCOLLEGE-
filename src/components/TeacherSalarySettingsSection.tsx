@@ -15,7 +15,11 @@ import {
   getCurrentYYYYMM,
   isValidYYYYMM,
 } from '../lib/salaryUtils';
-import { formatDisplayMobile, sortPersonnelHeadteacherFirst } from '../lib/utils';
+import {
+  formatDisplayMobile,
+  matchesPhoneSearchQuery,
+  sortPersonnelHeadteacherFirst,
+} from '../lib/utils';
 
 interface DraftSalaryRow {
   rate: string;
@@ -106,7 +110,8 @@ export const TeacherSalarySettingsSection: React.FC = () => {
         t.fullName.toLowerCase().includes(q) ||
         (t.fullNameBn || '').toLowerCase().includes(q) ||
         (t.designation || '').toLowerCase().includes(q) ||
-        phone.includes(q)
+        phone.includes(q) ||
+        matchesPhoneSearchQuery(searchQuery, t.normalizedPhone, t.phoneNumber)
       );
     });
   }, [activeTeachers, searchQuery]);

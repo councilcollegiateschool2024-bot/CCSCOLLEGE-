@@ -6,11 +6,18 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   isSamePhone,
+  normalizeBdPhone,
   normalizePhone,
   toAsciiPhoneDigits,
   toE164Phone,
   toSubscriberNumber,
 } from './src/lib/phone.ts';
+import {
+  DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  evaluateCampusGeofence,
+  MAX_CAMPUS_GEOFENCE_RADIUS_METERS,
+  MIN_CAMPUS_GEOFENCE_RADIUS_METERS,
+} from './src/lib/geofence.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function readCliArg(flag: string): string | undefined {
@@ -836,7 +843,7 @@ const INITIAL_CORE_ACCOUNTS: InitialCoreAccountSpec[] = [
 
 function findCoreAccountSpec(user: Pick<StoredUser, 'uid' | 'normalizedPhone'>): InitialCoreAccountSpec | undefined {
   return INITIAL_CORE_ACCOUNTS.find(
-    (spec) => spec.uid === user.uid || spec.normalizedPhone === user.normalizedPhone
+    (spec) => spec.uid === user.uid || isSamePhoneServer(spec.normalizedPhone, user.normalizedPhone)
   );
 }
 
@@ -955,7 +962,7 @@ function canonicalPhoneKeyServer(rawOrCode: unknown, phoneNumber?: unknown): str
   if (phoneNumber !== undefined) {
     return normalizePhone(phoneNumber, rawOrCode);
   }
-  return normalizePhone(rawOrCode);
+  return normalizeBdPhone(rawOrCode);
 }
 
 function isSamePhoneServer(a?: unknown, b?: unknown): boolean {
@@ -1362,7 +1369,7 @@ function createInitialSeedState(): SchoolDbState {
       defaultExamFee: 600,
       schoolLat: 25.8856,
       schoolLng: 88.2672,
-      geofenceRadiusMeters: 1000,
+      geofenceRadiusMeters: DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
       attendanceStartTime: '08:00',
       lateThresholdTime: '08:30',
       standardOutTime: '14:00',
@@ -1770,11 +1777,13 @@ function buildSiblingSummaryFromUserServer(
 function userMatchesPhoneServer(
   u: StoredUser,
   targetPhone: string,
-  students: Record<string, unknown>[]
+  students: Record<string, unknown>[],
+  staffList: Record<string, unknown>[] = []
 ): boolean {
-  if (!targetPhone) return false;
+  const targetCanon = normalizeBdPhone(targetPhone);
+  if (!targetCanon) return false;
   const userPhone = u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber);
-  if (userPhone && isSamePhoneServer(userPhone, targetPhone)) {
+  if (userPhone && normalizeBdPhone(userPhone) === targetCanon) {
     return true;
   }
   if (u.role === 'student') {
@@ -1783,14 +1792,28 @@ function userMatchesPhoneServer(
       const stuPhone =
         String(linked.normalizedPhone || '').trim() ||
         normalizePhoneServer(String(linked.phoneCode || '+880'), String(linked.phoneNumber || ''));
-      if (stuPhone && isSamePhoneServer(stuPhone, targetPhone)) return true;
+      if (stuPhone && normalizeBdPhone(stuPhone) === targetCanon) return true;
       const guardianPhone =
         String(linked.guardianNormalizedPhone || '').trim() ||
         normalizePhoneServer(
           String(linked.guardianPhoneCode || linked.phoneCode || '+880'),
           String(linked.guardianPhoneNumber || '')
         );
-      if (guardianPhone && isSamePhoneServer(guardianPhone, targetPhone)) return true;
+      if (guardianPhone && normalizeBdPhone(guardianPhone) === targetCanon) return true;
+    }
+  } else if (staffList.length > 0) {
+    const expectedStaffId = u.uid.startsWith('usr_stf_') ? u.uid.slice('usr_stf_'.length) : '';
+    const linkedStaff = staffList.find(
+      (s) =>
+        String(s.ownerId || '') === u.uid ||
+        String(s.id || '') === u.uid ||
+        (expectedStaffId && String(s.id || '') === expectedStaffId)
+    );
+    if (linkedStaff) {
+      const staffPhone =
+        String(linkedStaff.normalizedPhone || '').trim() ||
+        normalizePhoneServer(String(linkedStaff.phoneCode || '+880'), String(linkedStaff.phoneNumber || ''));
+      if (staffPhone && normalizeBdPhone(staffPhone) === targetCanon) return true;
     }
   }
   return false;
@@ -1808,7 +1831,7 @@ function getSiblingAccountSummariesForUserServer(
   verifiedSet.add(user.uid);
   const samePhoneApproved = state.users.filter((u) => {
     if (u.status !== 'approved') return false;
-    const samePhone = userMatchesPhoneServer(u, anchorPhone, state.students);
+    const samePhone = userMatchesPhoneServer(u, anchorPhone, state.students, state.staff);
     if (!samePhone) return false;
     // Always allow switching to any approved Student sibling sharing this normalized mobile number,
     // plus the active user themselves, plus any non-student account whose password was verified in this session.
@@ -3165,13 +3188,13 @@ function resolveAssignedClassTeacherServer(className: string): {
   const staffRec = dbState.staff.find(
     (s) =>
       (staffId && String(s.id) === staffId) ||
-      (entryPhone && String(s.normalizedPhone || '') === entryPhone)
+      (entryPhone && isSamePhoneServer(s.normalizedPhone, entryPhone))
   );
   const staffPhone = String(staffRec?.normalizedPhone || entryPhone || '').trim();
   const userRec = dbState.users.find(
     (u) =>
       (entryUserId && u.uid === entryUserId) ||
-      (staffPhone && u.normalizedPhone === staffPhone) ||
+      (staffPhone && isSamePhoneServer(u.normalizedPhone, staffPhone)) ||
       (staffRec?.ownerId && u.uid === String(staffRec.ownerId))
   );
 
@@ -3193,7 +3216,7 @@ function isUserAssignedClassTeacherServer(u: StoredUser, className?: string): bo
   const ct = resolveAssignedClassTeacherServer(cls);
   if (!ct) return false;
   if (ct.userId && ct.userId === u.uid) return true;
-  if (ct.phone && u.normalizedPhone && ct.phone === u.normalizedPhone) return true;
+  if (ct.phone && u.normalizedPhone && isSamePhoneServer(ct.phone, u.normalizedPhone)) return true;
   return false;
 }
 
@@ -3364,7 +3387,7 @@ function maybeTriggerThreeDayLateAlarmServer(
     targetPhone = String(stu?.normalizedPhone || stu?.guardianPhone || '').trim();
     const stuUser = dbState.users.find(
       (u) =>
-        (targetPhone && u.normalizedPhone === targetPhone) ||
+        (targetPhone && isSamePhoneServer(u.normalizedPhone, targetPhone)) ||
         (u.role === 'student' &&
           String(u.studentClass || '').toLowerCase() === targetClass.toLowerCase() &&
           String(u.studentRoll || '') === String(stu?.rollNumber || ''))
@@ -3377,7 +3400,7 @@ function maybeTriggerThreeDayLateAlarmServer(
       (s) => String(s.id) === targetId || String(s.ownerId || '') === targetId
     );
     const usr = dbState.users.find(
-      (u) => u.uid === targetId || (stf?.normalizedPhone && u.normalizedPhone === String(stf.normalizedPhone))
+      (u) => u.uid === targetId || (stf?.normalizedPhone && isSamePhoneServer(u.normalizedPhone, stf.normalizedPhone))
     );
     targetName = String(stf?.fullName || usr?.fullName || 'Teacher / Staff').trim();
     targetPhone = String(stf?.normalizedPhone || usr?.normalizedPhone || '').trim();
@@ -4097,10 +4120,10 @@ function buildApiRouter(): express.Router {
     }
 
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
-    const isValidBdMobile =
-      phoneCode === '+880'
-        ? /^\+8801[3-9]\d{8}$/.test(normalizedPhone)
-        : normalizedPhone.length >= 10;
+    const isBdPrefix = ['+880', '+88', '880', '88', ''].includes(phoneCode.trim());
+    const isValidBdMobile = isBdPrefix
+      ? /^\+8801[3-9]\d{8}$/.test(normalizedPhone)
+      : normalizedPhone.length >= 10;
     if (!normalizedPhone || !isValidBdMobile) {
       res.status(400).json({
         error: 'Please enter a valid 11-digit Bangladeshi mobile number.',
@@ -4323,7 +4346,7 @@ function buildApiRouter(): express.Router {
 
     const defaultPwd = getStandardDefaultPassword();
     const phoneCandidates = dbState.users.filter((u) =>
-      userMatchesPhoneServer(u, localNormalizedPhone, dbState.students)
+      userMatchesPhoneServer(u, localNormalizedPhone, dbState.students, dbState.staff)
     );
 
     if (phoneCandidates.length === 0) {
@@ -4442,7 +4465,7 @@ function buildApiRouter(): express.Router {
       (u) =>
         (u.uid === targetUid || u.id === targetUid) &&
         u.status === 'approved' &&
-        userMatchesPhoneServer(u, user.normalizedPhone, dbState.students) &&
+        userMatchesPhoneServer(u, user.normalizedPhone, dbState.students, dbState.staff) &&
         (u.role === 'student' || u.uid === user.uid || verifiedSet.has(u.uid))
     );
     if (!targetUser) {
@@ -4738,8 +4761,9 @@ function buildApiRouter(): express.Router {
     const phoneCode = String(body.phoneCode || '+880').trim().slice(0, 10);
     const phoneNumber = String(body.phoneNumber || '').trim().slice(0, 30);
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
+    const canonicalPhone = normalizeBdPhone(normalizedPhone || phoneNumber);
 
-    const rateKey = `fp_check_${req.ip || 'local'}_${normalizedPhone}`;
+    const rateKey = `fp_check_${req.ip || 'local'}_${canonicalPhone || normalizedPhone}`;
     if (!checkRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many attempts. Please wait a few minutes.' });
       return;
@@ -4754,7 +4778,9 @@ function buildApiRouter(): express.Router {
       saveDb();
     }
 
-    const user = dbState.users.find((u) => u.normalizedPhone === normalizedPhone);
+    const user = dbState.users.find((u) =>
+      userMatchesPhoneServer(u, canonicalPhone || normalizedPhone, dbState.students, dbState.staff)
+    );
     if (!user) {
       res.status(404).json({ error: 'No account found with this mobile number.' });
       return;
@@ -4775,8 +4801,9 @@ function buildApiRouter(): express.Router {
     const phoneCode = String(body.phoneCode || '+880').trim().slice(0, 10);
     const phoneNumber = String(body.phoneNumber || '').trim().slice(0, 30);
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
+    const otpKey = normalizeBdPhone(normalizedPhone || phoneNumber) || normalizedPhone;
 
-    const rateKey = `fp_send_${req.ip || 'local'}_${normalizedPhone}`;
+    const rateKey = `fp_send_${req.ip || 'local'}_${otpKey}`;
     if (!checkRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes.' });
       return;
@@ -4787,13 +4814,15 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    const user = dbState.users.find((u) => u.normalizedPhone === normalizedPhone);
+    const user = dbState.users.find((u) =>
+      userMatchesPhoneServer(u, otpKey, dbState.students, dbState.staff)
+    );
     if (!user) {
       res.status(404).json({ error: 'No account found with this mobile number.' });
       return;
     }
 
-    const existingOtp = otpRecoveryStore.get(normalizedPhone);
+    const existingOtp = otpRecoveryStore.get(otpKey);
     const now = Date.now();
     if (existingOtp && existingOtp.resendAvailableAt > now) {
       const waitSecs = Math.ceil((existingOtp.resendAvailableAt - now) / 1000);
@@ -4821,7 +4850,7 @@ function buildApiRouter(): express.Router {
     }
 
     const { salt, hash } = hashPassword(otp);
-    otpRecoveryStore.set(normalizedPhone, {
+    otpRecoveryStore.set(otpKey, {
       normalizedPhone,
       uid: user.uid,
       otpSalt: salt,
@@ -4848,8 +4877,9 @@ function buildApiRouter(): express.Router {
     const phoneNumber = String(body.phoneNumber || '').trim().slice(0, 30);
     const otp = String(body.otp || '').replace(/\D/g, '').trim();
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
+    const otpKey = normalizeBdPhone(normalizedPhone || phoneNumber) || normalizedPhone;
 
-    const rateKey = `fp_verify_${req.ip || 'local'}_${normalizedPhone}`;
+    const rateKey = `fp_verify_${req.ip || 'local'}_${otpKey}`;
     if (!checkRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many OTP verification attempts. Please wait a few minutes.' });
       return;
@@ -4864,19 +4894,19 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    const record = otpRecoveryStore.get(normalizedPhone);
+    const record = otpRecoveryStore.get(otpKey);
     if (!record || !record.otpHash || !record.otpSalt) {
       res.status(400).json({ error: 'No active OTP found. Please request a new 6-digit OTP.' });
       return;
     }
     const now = Date.now();
     if (now > record.expiresAt) {
-      otpRecoveryStore.delete(normalizedPhone);
+      otpRecoveryStore.delete(otpKey);
       res.status(400).json({ error: 'OTP has expired (5-minute limit). Please request a new OTP.' });
       return;
     }
     if (record.attempts >= 5) {
-      otpRecoveryStore.delete(normalizedPhone);
+      otpRecoveryStore.delete(otpKey);
       res.status(429).json({ error: 'Too many incorrect OTP attempts. Please request a new OTP.' });
       return;
     }
@@ -4885,7 +4915,7 @@ function buildApiRouter(): express.Router {
     if (!valid) {
       record.attempts += 1;
       if (record.attempts >= 5) {
-        otpRecoveryStore.delete(normalizedPhone);
+        otpRecoveryStore.delete(otpKey);
         res.status(429).json({ error: 'Too many incorrect OTP attempts. Please request a new OTP.' });
         return;
       }
@@ -4916,8 +4946,9 @@ function buildApiRouter(): express.Router {
     const newPassword = String(body.newPassword || '');
     const confirmNewPassword = String(body.confirmNewPassword || '');
     const normalizedPhone = normalizePhoneServer(phoneCode, phoneNumber);
+    const otpKey = normalizeBdPhone(normalizedPhone || phoneNumber) || normalizedPhone;
 
-    const rateKey = `fp_reset_${req.ip || 'local'}_${normalizedPhone}`;
+    const rateKey = `fp_reset_${req.ip || 'local'}_${otpKey}`;
     if (!checkRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many reset attempts. Please wait a few minutes.' });
       return;
@@ -4940,13 +4971,13 @@ function buildApiRouter(): express.Router {
       return;
     }
 
-    const record = otpRecoveryStore.get(normalizedPhone);
+    const record = otpRecoveryStore.get(otpKey);
     if (!record || !record.resetTokenHash || !record.resetTokenExpiresAt) {
       res.status(400).json({ error: 'Password reset session expired. Please verify OTP again.' });
       return;
     }
     if (Date.now() > record.resetTokenExpiresAt) {
-      otpRecoveryStore.delete(normalizedPhone);
+      otpRecoveryStore.delete(otpKey);
       res.status(400).json({ error: 'Password reset session expired. Please request a new OTP.' });
       return;
     }
@@ -4965,10 +4996,10 @@ function buildApiRouter(): express.Router {
     }
 
     const user = dbState.users.find(
-      (u) => u.uid === record.uid && u.normalizedPhone === normalizedPhone
+      (u) => u.uid === record.uid && userMatchesPhoneServer(u, otpKey, dbState.students, dbState.staff)
     );
     if (!user) {
-      otpRecoveryStore.delete(normalizedPhone);
+      otpRecoveryStore.delete(otpKey);
       res.status(404).json({ error: 'No account found with this mobile number.' });
       return;
     }
@@ -4980,7 +5011,7 @@ function buildApiRouter(): express.Router {
     user.updatedAt = new Date().toISOString();
     // Invalidate existing sessions after password reset
     dbState.sessions = dbState.sessions.filter((s) => s.uid !== user.uid);
-    otpRecoveryStore.delete(normalizedPhone);
+    otpRecoveryStore.delete(otpKey);
     saveDb();
 
     res.json({
@@ -5276,7 +5307,7 @@ function buildApiRouter(): express.Router {
       const ownAdmissions = dbState.admissions.filter(
         (a) =>
           a.submittedBy === user.uid ||
-          (user.normalizedPhone && a.normalizedPhone === user.normalizedPhone)
+          (user.normalizedPhone && isSamePhoneServer(a.normalizedPhone, user.normalizedPhone))
       );
       const publishedNotices = dbState.notices.filter((n) => n.status === 'published');
       const ownNotifications = dbState.notifications.filter((n) => {
@@ -5295,10 +5326,10 @@ function buildApiRouter(): express.Router {
         const targetPhones = Array.isArray(n.targetPhones) ? (n.targetPhones as string[]) : [];
         const targetRoles = Array.isArray(n.targetRoles) ? (n.targetRoles as string[]) : [];
         if (n.targetUid === user.uid || targetUserIds.includes(user.uid)) return true;
-        if (user.normalizedPhone && targetPhones.includes(user.normalizedPhone)) return true;
+        if (user.normalizedPhone && targetPhones.some((p) => isSamePhoneServer(p, user.normalizedPhone))) return true;
         if (
           n.alarmType === 'consecutive_late_person' &&
-          ((user.normalizedPhone && String(n.lateTargetPhone || '') === user.normalizedPhone) ||
+          ((user.normalizedPhone && isSamePhoneServer(n.lateTargetPhone, user.normalizedPhone)) ||
             linkedStudentIds.has(String(n.lateTargetId || '')))
         ) {
           return true;
@@ -6562,6 +6593,33 @@ function buildApiRouter(): express.Router {
                   return;
                 }
                 dbState.settings.googleDriveBackupUrl = candidate;
+              } else if (key === 'schoolLat') {
+                const latNum = Number(payload.schoolLat);
+                if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+                  res.status(400).json({ error: 'Latitude must be a valid number between -90 and 90.' });
+                  return;
+                }
+                dbState.settings.schoolLat = Number(latNum.toFixed(6));
+              } else if (key === 'schoolLng') {
+                const lngNum = Number(payload.schoolLng);
+                if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+                  res.status(400).json({ error: 'Longitude must be a valid number between -180 and 180.' });
+                  return;
+                }
+                dbState.settings.schoolLng = Number(lngNum.toFixed(6));
+              } else if (key === 'geofenceRadiusMeters') {
+                const radNum = Math.round(Number(payload.geofenceRadiusMeters));
+                if (
+                  !Number.isFinite(radNum) ||
+                  radNum < MIN_CAMPUS_GEOFENCE_RADIUS_METERS ||
+                  radNum > MAX_CAMPUS_GEOFENCE_RADIUS_METERS
+                ) {
+                  res.status(400).json({
+                    error: `Allowed campus radius must be between ${MIN_CAMPUS_GEOFENCE_RADIUS_METERS}m and ${MAX_CAMPUS_GEOFENCE_RADIUS_METERS}m.`,
+                  });
+                  return;
+                }
+                dbState.settings.geofenceRadiusMeters = radNum;
               } else if (stringMaxLengths[key]) {
                 dbState.settings[key] = String(payload[key] ?? '').trim().slice(0, stringMaxLengths[key]);
               } else {
@@ -8893,12 +8951,68 @@ function buildApiRouter(): express.Router {
         }
 
         case 'markStudentAttendance': {
-          if (!isStaffOrAbove(user)) {
-            res.status(403).json({ error: 'Authorized staff required to mark attendance.' });
-            return;
-          }
           const date = String(payload.date || getTodayISO()).slice(0, 10);
           const targetId = String(payload.targetId || '').trim();
+          const requestedStatus = String(payload.status || 'present');
+          const validStatuses = new Set(['present', 'late', 'absent', 'leave']);
+          const safeStatus = validStatuses.has(requestedStatus) ? requestedStatus : 'present';
+
+          const isStaffCaller = isStaffOrAbove(user);
+          let resolvedTargetName = String(payload.targetName || '').slice(0, 120);
+          let resolvedClassName = String(payload.className || '').slice(0, 40);
+          let resolvedRollNumber = String(payload.rollNumber || '').slice(0, 30);
+          if (!isStaffCaller) {
+            // Allow approved students to record ONLY their own self check-in for today
+            const ownStudent = dbState.students.find(
+              (s) =>
+                s.id === targetId &&
+                s.status !== 'left' &&
+                s.status !== 'alumni' &&
+                (s.ownerId === user.uid ||
+                  (user.normalizedPhone &&
+                    (isSamePhoneServer(s.normalizedPhone, user.normalizedPhone) ||
+                      isSamePhoneServer(s.guardianNormalizedPhone, user.normalizedPhone))))
+            );
+            if (!ownStudent || date !== getTodayISO() || (safeStatus !== 'present' && safeStatus !== 'late')) {
+              res.status(403).json({ error: 'Authorized staff or own student self check-in required.' });
+              return;
+            }
+            resolvedTargetName = String(ownStudent.fullName || '').slice(0, 120);
+            resolvedClassName = String(ownStudent.className || '').slice(0, 40);
+            resolvedRollNumber = String(ownStudent.rollNumber || '').slice(0, 30);
+          }
+
+          let verifiedGeoFields: {
+            lat?: number;
+            lng?: number;
+            distanceMeters?: number;
+            withinGeofence?: boolean;
+          } = {};
+          if (safeStatus === 'present' || safeStatus === 'late') {
+            const geoEval = evaluateCampusGeofence(
+              payload.lat,
+              payload.lng,
+              dbState.settings.schoolLat,
+              dbState.settings.schoolLng,
+              dbState.settings.geofenceRadiusMeters
+            );
+            if (!geoEval.validCoordinates || !geoEval.withinGeofence) {
+              res.status(403).json({
+                error: geoEval.messageEn,
+                code: geoEval.validCoordinates ? 'OUTSIDE_CAMPUS' : 'GPS_REQUIRED',
+                distanceMeters: geoEval.distanceMeters,
+                allowedRadiusMeters: geoEval.allowedRadiusMeters,
+              });
+              return;
+            }
+            verifiedGeoFields = {
+              lat: Number(Number(payload.lat).toFixed(6)),
+              lng: Number(Number(payload.lng).toFixed(6)),
+              distanceMeters: geoEval.distanceMeters,
+              withinGeofence: true,
+            };
+          }
+
           const cleanInTime = normalizeTimeTo24hServer(payload.inTime) || getCurrentHHMMServer();
           const deterministicId = buildAttendanceDocIdServer(date, targetId);
           const existingIdx = dbState.attendance.findIndex(
@@ -8906,18 +9020,28 @@ function buildApiRouter(): express.Router {
               a.id === deterministicId ||
               (a.date === date && a.targetType === 'student' && a.targetId === targetId)
           );
+          if (
+            !isStaffCaller &&
+            existingIdx >= 0 &&
+            (dbState.attendance[existingIdx].status === 'present' ||
+              dbState.attendance[existingIdx].status === 'late')
+          ) {
+            res.status(409).json({ error: 'Attendance already recorded for today.' });
+            return;
+          }
           if (existingIdx >= 0) {
             dbState.attendance[existingIdx] = {
               ...dbState.attendance[existingIdx],
-              status: payload.status,
+              status: safeStatus,
               inTime:
-                payload.status === 'present' || payload.status === 'late'
+                safeStatus === 'present' || safeStatus === 'late'
                   ? normalizeTimeTo24hServer(payload.inTime) ||
                     String(dbState.attendance[existingIdx].inTime || cleanInTime).slice(0, 16)
                   : String(dbState.attendance[existingIdx].inTime || ''),
-              ...(payload.status === 'present' ||
-              payload.status === 'late' ||
-              payload.status === 'leave'
+              ...verifiedGeoFields,
+              ...(safeStatus === 'present' ||
+              safeStatus === 'late' ||
+              safeStatus === 'leave'
                 ? { isAutoAbsent: false }
                 : {}),
               updatedAt: nowIso,
@@ -8928,12 +9052,13 @@ function buildApiRouter(): express.Router {
               date,
               targetType: 'student',
               targetId,
-              targetName: String(payload.targetName || ''),
-              className: String(payload.className || ''),
-              rollNumber: String(payload.rollNumber || ''),
-              status: payload.status,
+              targetName: resolvedTargetName,
+              className: resolvedClassName,
+              rollNumber: resolvedRollNumber,
+              status: safeStatus,
               inTime:
-                payload.status === 'present' || payload.status === 'late' ? cleanInTime : '',
+                safeStatus === 'present' || safeStatus === 'late' ? cleanInTime : '',
+              ...verifiedGeoFields,
               isAutoAbsent: false,
               markedBy: user.uid,
               schoolId: SCHOOL_ID,
@@ -8941,7 +9066,7 @@ function buildApiRouter(): express.Router {
               updatedAt: nowIso,
             });
           }
-          if (payload.status === 'late') {
+          if (safeStatus === 'late') {
             maybeTriggerThreeDayLateAlarmServer('student', targetId, date, cleanInTime, user.uid);
           }
           saveDb();
@@ -8954,6 +9079,24 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Staff account required for GPS attendance.' });
             return;
           }
+          const geoEval = evaluateCampusGeofence(
+            payload.lat,
+            payload.lng,
+            dbState.settings.schoolLat,
+            dbState.settings.schoolLng,
+            dbState.settings.geofenceRadiusMeters
+          );
+          if (!geoEval.validCoordinates || !geoEval.withinGeofence) {
+            res.status(403).json({
+              error: geoEval.messageEn,
+              code: geoEval.validCoordinates ? 'OUTSIDE_CAMPUS' : 'GPS_REQUIRED',
+              distanceMeters: geoEval.distanceMeters,
+              allowedRadiusMeters: geoEval.allowedRadiusMeters,
+            });
+            return;
+          }
+          const verifiedLat = Number(Number(payload.lat).toFixed(6));
+          const verifiedLng = Number(Number(payload.lng).toFixed(6));
           const date = String(payload.date || getTodayISO()).slice(0, 10);
           const targetId = String(payload.targetId || user.uid).trim();
           const inTime = normalizeTimeTo24hServer(payload.inTime) || getCurrentHHMMServer();
@@ -8971,10 +9114,10 @@ function buildApiRouter(): express.Router {
               roleType: String(payload.roleType || dbState.attendance[existingIdx].roleType || user.role),
               status: payload.status || 'present',
               inTime,
-              lat: Number(payload.lat || 0),
-              lng: Number(payload.lng || 0),
-              distanceMeters: Number(payload.distanceMeters || 0),
-              withinGeofence: Boolean(payload.withinGeofence),
+              lat: verifiedLat,
+              lng: verifiedLng,
+              distanceMeters: geoEval.distanceMeters,
+              withinGeofence: true,
               isAutoAbsent: false,
               updatedAt: nowIso,
             };
@@ -8992,10 +9135,10 @@ function buildApiRouter(): express.Router {
               outTime: '',
               workMinutes: 0,
               overtimeMinutes: 0,
-              lat: Number(payload.lat || 0),
-              lng: Number(payload.lng || 0),
-              distanceMeters: Number(payload.distanceMeters || 0),
-              withinGeofence: Boolean(payload.withinGeofence),
+              lat: verifiedLat,
+              lng: verifiedLng,
+              distanceMeters: geoEval.distanceMeters,
+              withinGeofence: true,
               isAutoAbsent: false,
               markedBy: user.uid,
               schoolId: SCHOOL_ID,
@@ -11270,7 +11413,7 @@ function buildApiRouter(): express.Router {
           // Also notify the linked student/guardian account directly if registered
           if (rec.studentOwnerPhone) {
             const linkedStudentUser = dbState.users.find(
-              (u) => u.role === 'student' && u.normalizedPhone === rec.studentOwnerPhone
+              (u) => u.role === 'student' && isSamePhoneServer(u.normalizedPhone, rec.studentOwnerPhone)
             );
             if (linkedStudentUser) {
               pushNotificationInDb(
@@ -11846,7 +11989,7 @@ function buildApiRouter(): express.Router {
           const staffNorm = String(staffRec.normalizedPhone || '');
           const linkedStaffUser = dbState.users.find(
             (u) =>
-              (staffNorm && u.normalizedPhone === staffNorm) ||
+              (staffNorm && isSamePhoneServer(u.normalizedPhone, staffNorm)) ||
               (staffRec.ownerId && u.uid === String(staffRec.ownerId))
           );
 

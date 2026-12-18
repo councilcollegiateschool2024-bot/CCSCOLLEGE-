@@ -46,6 +46,9 @@ import {
   getRoleLabel,
   getTodayISO,
   isImageFileCandidate,
+  isSamePhoneNumber,
+  matchesPhoneSearchQuery,
+  normalizeBdPhone,
   optimizeProfilePhotoFile,
   PROFILE_PHOTO_HELPER_NOTE_BN,
   PROFILE_PHOTO_HELPER_NOTE_EN,
@@ -157,12 +160,14 @@ export const StaffPage: React.FC = () => {
   const enrichedStaff = useMemo(() => {
     const userByPhone = new Map(
       users
-        .filter((u) => u.normalizedPhone)
-        .map((u) => [u.normalizedPhone as string, u])
+        .filter((u) => u.normalizedPhone || u.phoneNumber)
+        .map((u) => [normalizeBdPhone(u.normalizedPhone || u.phoneNumber), u] as const)
+        .filter(([k]) => Boolean(k))
     );
 
     const merged: StaffMember[] = staff.map((m) => {
-      const linked = m.normalizedPhone ? userByPhone.get(m.normalizedPhone) : undefined;
+      const mKey = normalizeBdPhone(m.normalizedPhone || m.phoneNumber);
+      const linked = mKey ? userByPhone.get(mKey) : undefined;
       const syncedRole: StaffMember['roleType'] =
         linked &&
         linked.status === 'approved' &&
@@ -222,7 +227,7 @@ export const StaffPage: React.FC = () => {
       if (u.status !== 'approved' || u.role !== 'headteacher') continue;
       const alreadyPresent = merged.some(
         (m) =>
-          (u.normalizedPhone && m.normalizedPhone === u.normalizedPhone) ||
+          (u.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, u.normalizedPhone)) ||
           (u.uid === 'core_headteacher_sohel' && m.id === 'stf_headteacher_sohel')
       );
       if (!alreadyPresent) {
@@ -287,6 +292,9 @@ export const StaffPage: React.FC = () => {
       })
       .filter((m) => {
         if (!q) return true;
+        if (matchesPhoneSearchQuery(debouncedSearchText, m.normalizedPhone, m.phoneNumber)) {
+          return true;
+        }
         return [
           m.fullName,
           m.fullNameBn,

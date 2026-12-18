@@ -14,7 +14,9 @@ import { useSchool } from '../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
 import {
   formatDisplayMobile,
+  isSamePhoneNumber,
   isUserAssignedClassTeacherForClass,
+  matchesPhoneSearchQuery,
   resolveAssignedClassTeacher,
   sortPersonnelHeadteacherFirst,
 } from '../lib/utils';
@@ -27,23 +29,13 @@ interface GlobalSearchModalProps {
   onOpenClassList: (className: string) => void;
 }
 
-function digitsOnly(val?: string): string {
-  return String(val || '').replace(/\D/g, '');
-}
-
 function matchesPhoneQuery(
   rawQuery: string,
   normalizedPhone?: string,
-  phoneNumber?: string
+  phoneNumber?: string,
+  ...extraPhones: Array<string | undefined>
 ): boolean {
-  const qDigits = digitsOnly(rawQuery);
-  if (qDigits.length < 3) return false;
-  const candidates = [
-    digitsOnly(normalizedPhone),
-    digitsOnly(phoneNumber),
-    digitsOnly(formatDisplayMobile(normalizedPhone, phoneNumber)),
-  ].filter(Boolean);
-  return candidates.some((c) => c.includes(qDigits));
+  return matchesPhoneSearchQuery(rawQuery, normalizedPhone, phoneNumber, ...extraPhones);
 }
 
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
@@ -92,7 +84,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     // Identify linked staff profile for Teachers / Staff
     const myStaff = staff.find(
       (m) =>
-        (currentProfile?.normalizedPhone && m.normalizedPhone === currentProfile.normalizedPhone) ||
+        (currentProfile?.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone)) ||
         (currentProfile?.uid && m.ownerId === currentProfile.uid && m.fullName === currentProfile.fullName)
     );
 
@@ -233,7 +225,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         .some((v) => String(v).toLowerCase().includes(q));
 
       if (textHit) return true;
-      if (permissions.canViewMobile && matchesPhoneQuery(raw, s.normalizedPhone, s.phoneNumber)) {
+      if (
+        permissions.canViewMobile &&
+        matchesPhoneQuery(raw, s.normalizedPhone, s.phoneNumber, s.guardianNormalizedPhone, s.guardianPhoneNumber)
+      ) {
         return true;
       }
       return false;

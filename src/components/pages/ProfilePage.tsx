@@ -28,6 +28,7 @@ import {
   formatDateDMYDash,
   formatDisplayMobile,
   getOfficialPrintableMeta,
+  isSamePhoneNumber,
 } from '../../lib/utils';
 import type { UploadedDocumentFile } from '../../types';
 import { AssignedClassSubjectsDisplay } from '../AssignedClassSubjectsEditor';
@@ -83,7 +84,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
       staff.find(
         (m) =>
           (currentProfile.normalizedPhone &&
-            m.normalizedPhone === currentProfile.normalizedPhone) ||
+            isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone)) ||
           m.ownerId === currentProfile.uid ||
           m.fullName.trim().toLowerCase() === currentProfile.fullName.trim().toLowerCase()
       ) || null

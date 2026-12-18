@@ -51,7 +51,9 @@ import {
   getEducationYearOptions,
   getOfficialPrintableMeta,
   isImageFileCandidate,
+  normalizeBdPhone,
   optimizeProfilePhotoFile,
+  parseSmartPhoneInput,
   PROFILE_PHOTO_HELPER_NOTE_BN,
   PROFILE_PHOTO_HELPER_NOTE_EN,
   resolveClassFeeStructure,
@@ -618,7 +620,7 @@ export const AdmissionPage: React.FC = () => {
         'মাতার নাম (ইংরেজিতে) আবশ্যক।'
       );
     }
-    const cleanPhoneDigits = form.phoneNumber.replace(/\D/g, '');
+    const cleanPhoneDigits = normalizeBdPhone(form.phoneNumber).replace(/\D/g, '');
     if (cleanPhoneDigits.length < 7) {
       errs.phoneNumber = tx(
         language,
@@ -636,7 +638,7 @@ export const AdmissionPage: React.FC = () => {
           'অন্যান্য অভিভাবক নির্বাচন করলে অভিভাবকের নাম দেওয়া বাধ্যতামূলক।'
         );
       }
-      const gDigits = form.guardianPhoneNumber.replace(/\D/g, '');
+      const gDigits = normalizeBdPhone(form.guardianPhoneNumber).replace(/\D/g, '');
       if (gDigits.length < 7) {
         errs.guardianPhoneNumber = tx(
           language,
@@ -1605,7 +1607,12 @@ export const AdmissionPage: React.FC = () => {
                       required
                       value={form.phoneNumber}
                       onChange={(e) => {
-                        setForm((p) => ({ ...p, phoneNumber: e.target.value }));
+                        const parsed = parseSmartPhoneInput(e.target.value, form.phoneCode);
+                        setForm((p) => ({
+                          ...p,
+                          phoneCode: parsed.phoneCode,
+                          phoneNumber: parsed.phoneNumber,
+                        }));
                         clearFieldError('phoneNumber');
                       }}
                       placeholder=""
@@ -1770,7 +1777,12 @@ export const AdmissionPage: React.FC = () => {
                         required
                         value={form.guardianPhoneNumber}
                         onChange={(e) => {
-                          setForm((p) => ({ ...p, guardianPhoneNumber: e.target.value }));
+                          const parsed = parseSmartPhoneInput(e.target.value, form.guardianPhoneCode);
+                          setForm((p) => ({
+                            ...p,
+                            guardianPhoneCode: parsed.phoneCode,
+                            guardianPhoneNumber: parsed.phoneNumber,
+                          }));
                           clearFieldError('guardianPhoneNumber');
                         }}
                         placeholder=""

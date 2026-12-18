@@ -76,6 +76,7 @@ import {
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
   getTabulationSubjectColumnsForClass,
+  isSamePhoneNumber,
   isStudentEnrolledInYear,
   localizeExamName,
   matchesExamFilter,
@@ -248,7 +249,7 @@ export const ResultsPage: React.FC = () => {
 
     const matchingStaff = staff.find(
       (m) =>
-        (currentProfile.normalizedPhone && m.normalizedPhone === currentProfile.normalizedPhone) ||
+        (currentProfile.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone)) ||
         m.fullName.trim().toLowerCase() === currentProfile.fullName.trim().toLowerCase()
     );
 
@@ -4519,7 +4520,7 @@ export const ResultsPage: React.FC = () => {
                       (u) =>
                         (msStudent.ownerId && u.uid === msStudent.ownerId) ||
                         (msStudent.normalizedPhone &&
-                          u.normalizedPhone === msStudent.normalizedPhone &&
+                          isSamePhoneNumber(u.normalizedPhone, msStudent.normalizedPhone) &&
                           u.role === 'student') ||
                         (u.role === 'student' &&
                           normalizeClassNameKey(u.studentClass || '') ===

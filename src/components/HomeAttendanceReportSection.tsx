@@ -29,6 +29,7 @@ import {
   getEducationYearOptions,
   getTodayISO,
   isStudentEnrolledInYear,
+  matchesPhoneSearchQuery,
   normalizeLocalDateISO,
   parseTimeToMinutes,
   sanitizeTelHref,
@@ -751,7 +752,14 @@ export const HomeAttendanceReportSection: React.FC = () => {
         (stu.fullNameBn || '').toLowerCase().includes(q) ||
         String(stu.rollNumber || '').toLowerCase().includes(q) ||
         (stu.guardianName || '').toLowerCase().includes(q) ||
-        (stu.normalizedPhone || '').includes(q)
+        (stu.normalizedPhone || '').includes(q) ||
+        matchesPhoneSearchQuery(
+          debouncedStudentSearch,
+          stu.normalizedPhone,
+          stu.phoneNumber,
+          stu.guardianNormalizedPhone,
+          stu.guardianPhoneNumber
+        )
       );
     });
   }, [
@@ -950,7 +958,8 @@ export const HomeAttendanceReportSection: React.FC = () => {
       return (
         item.name.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
-        item.phoneDisplay.toLowerCase().includes(q)
+        item.phoneDisplay.toLowerCase().includes(q) ||
+        matchesPhoneSearchQuery(debouncedAbsentSearch, item.phoneDisplay)
       );
     });
   }, [absentFilter, debouncedAbsentSearch, todayAbsenceList]);

@@ -13,6 +13,7 @@ import {
   type UploadedDocumentFile,
   type UserProfile,
 } from '../types';
+import { isSamePhone } from './phone';
 
 export interface PersonAttendanceStats {
   totalDays: number;
@@ -467,7 +468,7 @@ export function findLinkedUserForStaff(
         u.id === staffMember.id ||
         (staffMember.normalizedPhone &&
           u.normalizedPhone &&
-          u.normalizedPhone === staffMember.normalizedPhone) ||
+          isSamePhone(u.normalizedPhone, staffMember.normalizedPhone)) ||
         (staffMember.email && u.email && u.email.toLowerCase() === staffMember.email.toLowerCase())
     ) || null
   );
@@ -485,7 +486,7 @@ export function findLinkedStaffForUser(
       (m) =>
         m.id === user.uid ||
         m.id === user.id ||
-        (user.normalizedPhone && m.normalizedPhone && m.normalizedPhone === user.normalizedPhone) ||
+        (user.normalizedPhone && m.normalizedPhone && isSamePhone(m.normalizedPhone, user.normalizedPhone)) ||
         (user.email && m.email && m.email.toLowerCase() === user.email.toLowerCase())
     ) || null
   );
@@ -514,7 +515,7 @@ export function findLinkedUserForStudent(
           (!u.linkedStudentId || u.linkedStudentId === student.id) &&
           (!u.uid.startsWith('usr_stu_') || u.uid === safeUid) &&
           u.normalizedPhone &&
-          u.normalizedPhone === student.normalizedPhone
+          isSamePhone(u.normalizedPhone, student.normalizedPhone)
       )
     : [];
 
