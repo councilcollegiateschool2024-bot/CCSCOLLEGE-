@@ -2921,27 +2921,47 @@ export function compareMeritRanking(
     rollNumber?: string;
   }
 ): number {
-  // Priority 0: Students with at least one attempted subject rank above completely absent students
-  const attA = Array.isArray(a.subjects) ? countAttemptedSubjects(a) : Number(a.obtainedTotal || 0) > 0 ? 1 : 0;
-  const attB = Array.isArray(b.subjects) ? countAttemptedSubjects(b) : Number(b.obtainedTotal || 0) > 0 ? 1 : 0;
-  if ((attA > 0) !== (attB > 0)) return attA > 0 ? -1 : 1;
+  const isPassed = (r: {
+    subjects?: SubjectMark[];
+    failedSubjectCount?: number;
+    passedSubjectCount?: number;
+    obtainedTotal?: number;
+    gpa?: number;
+    letterGrade?: string;
+  }): boolean => {
+    const attempted = Array.isArray(r.subjects)
+      ? countAttemptedSubjects(r)
+      : Number(r.obtainedTotal || 0) > 0 || Number(r.gpa || 0) > 0
+        ? 1
+        : 0;
+    if (attempted <= 0) return false;
+    if (countFailedSubjects(r) > 0) return false;
+    const grade = String(r.letterGrade || '').trim().toUpperCase();
+    if (grade === 'F') return false;
+    return Number(r.gpa || 0) > 0;
+  };
 
-  // Priority 1: Failed subject count ascending (0 fails first -> 1 fail -> 2 fails -> ...)
-  const failDiff = countFailedSubjects(a) - countFailedSubjects(b);
-  if (failDiff !== 0) return failDiff;
+  const passedA = isPassed(a);
+  const passedB = isPassed(b);
 
-  // Priority 2: Passed subject count descending (more passed subjects ranks higher)
-  const passDiff = countPassedSubjects(b) - countPassedSubjects(a);
-  if (passDiff !== 0) return passDiff;
+  // 1. Passed students strictly above Failed / unattempted students
+  if (passedA !== passedB) return passedA ? -1 : 1;
 
-  // Priority 3: Total obtained marks descending (highest to lowest within same fail & pass count)
+  // 2. Failed students at the bottom, ordered strictly by Roll Number ascending
+  if (!passedA && !passedB) {
+    return compareRollAsc(a.rollNumber, b.rollNumber);
+  }
+
+  // 3. Passed students ordered by highest GPA descending (2-decimal precision)
+  const gpaA = Math.round((Number(a.gpa) || 0) * 100);
+  const gpaB = Math.round((Number(b.gpa) || 0) * 100);
+  if (gpaB !== gpaA) return gpaB - gpaA;
+
+  // 4. Tie-breaker: highest Total Marks descending
   const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
   if (totalDiff !== 0) return totalDiff;
 
-  // Priority 4: GPA descending, then Roll Number ascending
-  const gpaDiff = (Number(b.gpa) || 0) - (Number(a.gpa) || 0);
-  if (gpaDiff !== 0) return gpaDiff;
-
+  // 5. Final tie-breaker: Roll Number ascending
   return compareRollAsc(a.rollNumber, b.rollNumber);
 }
 

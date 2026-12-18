@@ -395,11 +395,9 @@ function resolveTabulationCellText(
 }
 
 /**
- * Re-export canonical Pass-First, Fail-Count & Pass-Count Merit Comparator:
- * 1) Failed Subject Count ascending (0 fails -> 1 fail -> 2 fails...)
- * 2) Passed Subject Count descending
- * 3) Total Obtained Marks descending (highest to lowest)
- * 4) GPA descending, then Roll Number ascending
+ * Re-export canonical Tabulation-2 Merit Comparator:
+ * 1) Passed students first: highest GPA desc -> highest Total Marks desc -> Roll Number asc
+ * 2) Failed students at bottom: Roll Number asc
  */
 export const compareTabulationMeritDesc = compareMeritRanking;
 
@@ -501,8 +499,7 @@ export function sortTabulationRowsDescending<T extends TabulationRowData>(
   return sorted.map((row) => {
     const missedConductedExam =
       maxAttemptedInClass > 0 && row.attemptedCount < maxAttemptedInClass;
-    const eligibleForMerit = row.passed && !missedConductedExam;
-    const meritPosition = eligibleForMerit ? nextMeritRank++ : null;
+    const meritPosition = row.passed ? nextMeritRank++ : null;
 
     return {
       ...row,
@@ -648,15 +645,17 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     [resolvedColumns]
   );
 
+  const showMeritCol = sortMode === 'merit';
+
   const pages = useMemo(
     () =>
       packTabulationRowsIntoPages(rankedRows, {
         subjectColumns: resolvedColumns,
         sortMode,
-        nameColWidthPx: 155,
+        nameColWidthPx: showMeritCol ? 155 : 165,
         maxRowsOverride: rowsPerPage && rowsPerPage > 0 ? Math.floor(rowsPerPage) : undefined,
       }),
-    [rankedRows, resolvedColumns, rowsPerPage, sortMode]
+    [rankedRows, resolvedColumns, rowsPerPage, showMeritCol, sortMode]
   );
 
   const totalPages = Math.max(1, pages.length);
@@ -705,17 +704,18 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   const showActionCol = Boolean(onViewMarksheet && !paginateForPrint);
 
   // Explicit proportional pixel widths across the 1120px A4 Landscape sheet (1096px inner table width)
-  // Roll (36px) + Student Name (155px) + balanced Subject columns + Total (68px) + GPA (48px) + Grade (48px) + Merit (48px)
+  // Tabulation-1 (Roll Order): NO Merit column; freed 48px is redistributed evenly across Name, Summary, and Subject columns.
+  // Tabulation-2 (Merit Order): Includes Merit column (Total, GPA, Grade, Merit).
   const PRINT_PAGE_WIDTH_PX = TABULATION_A4_LANDSCAPE_WIDTH_PX;
   const PRINT_INNER_WIDTH_PX = 1096;
 
   const colWidths = useMemo(() => {
     const rollW = 36;
-    const nameW = 155;
-    const totalW = 68;
-    const gpaW = 48;
-    const gradeW = 48;
-    const meritW = 48;
+    const nameW = showMeritCol ? 155 : 165;
+    const totalW = showMeritCol ? 68 : 74;
+    const gpaW = showMeritCol ? 48 : 54;
+    const gradeW = showMeritCol ? 48 : 54;
+    const meritW = showMeritCol ? 48 : 0;
     const viewW = showActionCol ? 50 : 0;
 
     const fixedSum = rollW + nameW + totalW + gpaW + gradeW + meritW + viewW;
@@ -773,7 +773,13 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
     const subColPxList: number[] = [];
     resolvedColumns.forEach((col) => {
       const subCount = Math.max(1, col.subColumns.length);
-      const perSub = col.hasBreakdown ? 38 : 84;
+      const perSub = col.hasBreakdown
+        ? showMeritCol
+          ? 38
+          : 42
+        : showMeritCol
+          ? 84
+          : 92;
       for (let s = 0; s < subCount; s += 1) {
         subColPxList.push(perSub);
       }
@@ -792,7 +798,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       viewW,
       tableMinWidthPx,
     };
-  }, [paginateForPrint, resolvedColumns, showActionCol, totalSubColCount]);
+  }, [paginateForPrint, resolvedColumns, showActionCol, showMeritCol, totalSubColCount]);
 
   // Exact sticky left pixel offsets for on-screen horizontal mobile scroll (disabled completely during PDF/print)
   const stickyRollLeft = 0;
@@ -1086,7 +1092,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                   <col style={{ width: `${colWidths.totalW}px` }} />
                   <col style={{ width: `${colWidths.gpaW}px` }} />
                   <col style={{ width: `${colWidths.gradeW}px` }} />
-                  <col style={{ width: `${colWidths.meritW}px` }} />
+                  {showMeritCol && <col style={{ width: `${colWidths.meritW}px` }} />}
                   {showActionCol && <col style={{ width: `${colWidths.viewW}px` }} />}
                 </colgroup>
 
@@ -1149,7 +1155,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                     <th style={groupThStyle()}>Total</th>
                     <th style={groupThStyle()}>GPA</th>
                     <th style={groupThStyle()}>Grade</th>
-                    <th style={groupThStyle()}>Merit</th>
+                    {showMeritCol && <th style={groupThStyle()}>Merit</th>}
                     {showActionCol && (
                       <th className="no-print" style={groupThStyle()}>
                         View
@@ -1250,14 +1256,16 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                     >
                       L.G.
                     </th>
-                    <th
-                      style={subThStyle({
-                        backgroundColor: '#f8fafc',
-                        color: '#334155',
-                      })}
-                    >
-                      Pos.
-                    </th>
+                    {showMeritCol && (
+                      <th
+                        style={subThStyle({
+                          backgroundColor: '#f8fafc',
+                          color: '#334155',
+                        })}
+                      >
+                        Pos.
+                      </th>
+                    )}
                     {showActionCol && (
                       <th
                         className="no-print"
@@ -1553,25 +1561,29 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           )}
                         </td>
 
-                        <td
-                          style={bodyTdStyle({
-                            fontWeight: 700,
-                            backgroundColor: stickyBgHex,
-                            whiteSpace: 'nowrap',
-                          })}
-                          className="font-mono-num"
-                        >
-                          {meritLabel ? (
-                            <span
-                              data-pdf-badge="true"
-                              className={`pdf-badge inline-block px-1.5 py-[1px] rounded border font-extrabold text-[8.5px] leading-[1.15] ${meritBadgeClass}`}
-                            >
-                              {meritLabel}
-                            </span>
-                          ) : (
-                            <span style={{ color: '#64748b', fontWeight: 600 }}>&mdash;</span>
-                          )}
-                        </td>
+                        {showMeritCol && (
+                          <td
+                            style={bodyTdStyle({
+                              fontWeight: 700,
+                              backgroundColor: stickyBgHex,
+                              whiteSpace: 'nowrap',
+                            })}
+                            className="font-mono-num"
+                          >
+                            {meritLabel ? (
+                              <span
+                                data-pdf-badge="true"
+                                className={`pdf-badge inline-block px-1.5 py-[1px] rounded border font-extrabold text-[8.5px] leading-[1.15] ${meritBadgeClass}`}
+                              >
+                                {meritLabel}
+                              </span>
+                            ) : row.attemptedCount > 0 && !row.passed ? (
+                              <span style={{ color: '#E41E3F', fontWeight: 700 }}>Fail</span>
+                            ) : (
+                              <span style={{ color: '#64748b', fontWeight: 600 }}>&mdash;</span>
+                            )}
+                          </td>
+                        )}
 
                         {showActionCol && (
                           <td
