@@ -1,12 +1,22 @@
 export const DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS = 100;
 export const MIN_CAMPUS_GEOFENCE_RADIUS_METERS = 50;
 export const MAX_CAMPUS_GEOFENCE_RADIUS_METERS = 50000;
+export const DEFAULT_CAMPUS_MAP_URL = 'https://maps.app.goo.gl/3ek87yWJ1SBG1b9g8';
+export const CAMPUS_RADIUS_PRESET_METERS = [50, 100, 150, 200, 500, 1000] as const;
 
-export const LIVE_GPS_OPTIONS: PositionOptions = {
+export const HIGH_ACCURACY_GPS_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 10000,
-  maximumAge: 0,
+  maximumAge: 5000,
 };
+
+export const STANDARD_ACCURACY_GPS_OPTIONS: PositionOptions = {
+  enableHighAccuracy: false,
+  timeout: 10000,
+  maximumAge: 30000,
+};
+
+export const LIVE_GPS_OPTIONS: PositionOptions = HIGH_ACCURACY_GPS_OPTIONS;
 
 const EN_TO_BN_DIGITS: Record<string, string> = {
   '0': '০',
@@ -21,8 +31,25 @@ const EN_TO_BN_DIGITS: Record<string, string> = {
   '9': '৯',
 };
 
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
 function toBanglaDigits(value: number | string): string {
   return String(value).replace(/[0-9]/g, (d) => EN_TO_BN_DIGITS[d] || d);
+}
+
+function toAsciiDigits(value: string): string {
+  return String(value || '').replace(/[০-৯]/g, (d) => BN_TO_EN_DIGITS[d] || d);
 }
 
 export function isValidGpsCoordinate(lat: unknown, lng: unknown): boolean {
@@ -41,6 +68,66 @@ export function normalizeCampusRadiusMeters(rawRadius: unknown): number {
     return DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS;
   }
   return Math.min(MAX_CAMPUS_GEOFENCE_RADIUS_METERS, n);
+}
+
+export function sanitizeCampusMapUrl(rawUrl: unknown): string {
+  const trimmed = String(rawUrl ?? '').trim().slice(0, 500);
+  if (!trimmed) return DEFAULT_CAMPUS_MAP_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed;
+    }
+  } catch {
+    // Fallback to official campus link if malformed
+  }
+  return DEFAULT_CAMPUS_MAP_URL;
+}
+
+/**
+ * Parses pasted GPS coordinates in common formats:
+ * - "25.9234, 88.2512" / "25.9234,88.2512" / "25.9234 88.2512" / "25.9234; 88.2512"
+ * - Google Maps URLs containing "@lat,lng", "q=lat,lng", "ll=lat,lng", or "!3dlat!4dlng"
+ * - Supports both English and Bangla digits
+ */
+export function parsePastedCoordinates(rawInput: string): { lat: number; lng: number } | null {
+  const normalized = toAsciiDigits(String(rawInput || '')).trim();
+  if (!normalized) return null;
+
+  const tryPair = (latStr: string, lngStr: string): { lat: number; lng: number } | null => {
+    const lat = Number(latStr);
+    const lng = Number(lngStr);
+    if (!isValidGpsCoordinate(lat, lng)) return null;
+    return {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+    };
+  };
+
+  // 1. Google Maps !3d<lat>!4d<lng> pattern (exact pin coordinates in Google Maps URLs)
+  const bangMatch = normalized.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+  if (bangMatch) {
+    const res = tryPair(bangMatch[1], bangMatch[2]);
+    if (res) return res;
+  }
+
+  // 2. Google Maps @lat,lng or q=lat,lng or ll=lat,lng pattern
+  const urlMatch = normalized.match(/(?:@|[?&](?:q|ll|query|center)=)(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/i);
+  if (urlMatch) {
+    const res = tryPair(urlMatch[1], urlMatch[2]);
+    if (res) return res;
+  }
+
+  // 3. Direct "lat, lng" / "lat; lng" / "lat lng" pair (optionally wrapped in parentheses or labels)
+  const directMatch = normalized.match(
+    /(-?\d{1,2}(?:\.\d+)?)\s*[,;\s/]+\s*(-?\d{1,3}(?:\.\d+)?)/
+  );
+  if (directMatch) {
+    const res = tryPair(directMatch[1], directMatch[2]);
+    if (res) return res;
+  }
+
+  return null;
 }
 
 /**
@@ -76,12 +163,26 @@ export interface CampusGeofenceEvaluation {
   messageBn: string;
 }
 
-export function formatOutsideCampusMessageEn(distanceMeters: number): string {
-  return `Outside School Campus: Attendance is only allowed inside Council Collegiate School and College. You are currently ${distanceMeters} meters away from the campus.`;
+export function formatOutsideCampusMessageEn(
+  distanceMeters: number,
+  allowedRadiusMeters?: number
+): string {
+  const radiusSuffix =
+    typeof allowedRadiusMeters === 'number' && Number.isFinite(allowedRadiusMeters)
+      ? ` (allowed radius: ${allowedRadiusMeters}m)`
+      : '';
+  return `Outside School Campus: Attendance is only allowed inside Council Collegiate School and College. You are currently ${distanceMeters} meters away from the campus${radiusSuffix}.`;
 }
 
-export function formatOutsideCampusMessageBn(distanceMeters: number): string {
-  return `বিদ্যালয় ক্যাম্পাসের বাইরে: শুধুমাত্র কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ ক্যাম্পাসের ভেতর থেকেই হাজিরা দেওয়া যাবে। আপনি বর্তমানে ক্যাম্পাস থেকে ${toBanglaDigits(distanceMeters)} মিটার দূরে অবস্থান করছেন।`;
+export function formatOutsideCampusMessageBn(
+  distanceMeters: number,
+  allowedRadiusMeters?: number
+): string {
+  const radiusSuffix =
+    typeof allowedRadiusMeters === 'number' && Number.isFinite(allowedRadiusMeters)
+      ? ` (অনুমোদিত সীমা: ${toBanglaDigits(allowedRadiusMeters)} মিটার)`
+      : '';
+  return `বিদ্যালয় ক্যাম্পাসের বাইরে: শুধুমাত্র কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ ক্যাম্পাসের ভেতর থেকেই হাজিরা দেওয়া যাবে। আপনি বর্তমানে ক্যাম্পাস থেকে ${toBanglaDigits(distanceMeters)} মিটার দূরে অবস্থান করছেন${radiusSuffix}।`;
 }
 
 export function formatInsideCampusBadgeEn(distanceMeters: number): string {
@@ -119,9 +220,9 @@ export function evaluateCampusGeofence(
       distanceMeters: 0,
       allowedRadiusMeters,
       messageEn:
-        'Location / GPS Required: Please turn on device Location/GPS, allow location access, and try again.',
+        'Device GPS is turned off. Please turn on device Location/GPS, allow location access, and try again.',
       messageBn:
-        'লোকেশন / জিপিএস প্রয়োজন: অনুগ্রহ করে আপনার ফোনের লোকেশন/জিপিএস চালু করুন, লোকেশন অনুমতি দিন এবং আবার চেষ্টা করুন।',
+        'ডিভাইসের জিপিএস বন্ধ আছে। অনুগ্রহ করে আপনার ফোনের লোকেশন/জিপিএস চালু করুন, লোকেশন অনুমতি দিন এবং আবার চেষ্টা করুন।',
     };
   }
 
@@ -140,10 +241,10 @@ export function evaluateCampusGeofence(
     allowedRadiusMeters,
     messageEn: withinGeofence
       ? formatInsideCampusBadgeEn(distanceMeters)
-      : formatOutsideCampusMessageEn(distanceMeters),
+      : formatOutsideCampusMessageEn(distanceMeters, allowedRadiusMeters),
     messageBn: withinGeofence
       ? formatInsideCampusBadgeBn(distanceMeters)
-      : formatOutsideCampusMessageBn(distanceMeters),
+      : formatOutsideCampusMessageBn(distanceMeters, allowedRadiusMeters),
   };
 }
 
@@ -176,6 +277,8 @@ export type LiveGeofenceCheckResult =
       accuracyMeters?: number;
       distanceMeters?: number;
       allowedRadiusMeters: number;
+      shortReasonEn: string;
+      shortReasonBn: string;
       headlineEn: string;
       headlineBn: string;
       detailEn: string;
@@ -188,11 +291,61 @@ export interface CapturedGpsPosition {
   accuracyMeters: number;
 }
 
+type SinglePositionAttempt =
+  | { ok: true; position: CapturedGpsPosition }
+  | { ok: false; code: number; invalidCoords?: boolean };
+
+function requestPositionOnce(options: PositionOptions): Promise<SinglePositionAttempt> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: SinglePositionAttempt) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const accuracyMeters = Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : 0;
+          if (!isValidGpsCoordinate(lat, lng)) {
+            finish({ ok: false, code: 2, invalidCoords: true });
+            return;
+          }
+          finish({
+            ok: true,
+            position: { lat, lng, accuracyMeters },
+          });
+        },
+        (err) => {
+          finish({ ok: false, code: typeof err?.code === 'number' ? err.code : 2 });
+        },
+        options
+      );
+    } catch {
+      finish({ ok: false, code: 2 });
+    }
+  });
+}
+
+/**
+ * Two-step WebView & Browser geolocation capture:
+ * 1. First tries High Accuracy (`enableHighAccuracy: true, timeout: 10000, maximumAge: 5000`).
+ * 2. If High Accuracy times out or fails indoors (code 3 or 2), automatically retries with
+ *    Standard Accuracy (`enableHighAccuracy: false, timeout: 10000, maximumAge: 30000`)
+ *    before returning a clear error reason.
+ */
 export async function captureLiveHighAccuracyPosition(): Promise<
   | { ok: true; position: CapturedGpsPosition }
   | {
       ok: false;
       reason: Exclude<LiveGeofenceFailureReason, 'OUTSIDE_CAMPUS' | 'CAMPUS_NOT_CONFIGURED'>;
+      shortReasonEn: string;
+      shortReasonBn: string;
       headlineEn: string;
       headlineBn: string;
       detailEn: string;
@@ -203,6 +356,8 @@ export async function captureLiveHighAccuracyPosition(): Promise<
     return {
       ok: false,
       reason: 'GPS_UNSUPPORTED',
+      shortReasonEn: 'Device GPS is unavailable',
+      shortReasonBn: 'ডিভাইসে জিপিএস সমর্থিত নয়',
       headlineEn: 'Location / GPS Unavailable',
       headlineBn: 'লোকেশন / জিপিএস পাওয়া যায়নি',
       detailEn:
@@ -212,78 +367,81 @@ export async function captureLiveHighAccuracyPosition(): Promise<
     };
   }
 
-  return new Promise((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        const accuracyMeters = Number.isFinite(pos.coords.accuracy)
-          ? Math.round(pos.coords.accuracy)
-          : 0;
-        if (!isValidGpsCoordinate(lat, lng)) {
-          resolve({
-            ok: false,
-            reason: 'GPS_UNAVAILABLE',
-            headlineEn: 'Location / GPS Signal Unavailable',
-            headlineBn: 'লোকেশন / জিপিএস সিগন্যাল পাওয়া যায়নি',
-            detailEn:
-              'Could not read valid GPS coordinates. Please turn on device Location/GPS (High Accuracy mode) and try again.',
-            detailBn:
-              'সঠিক জিপিএস অবস্থান পাওয়া যায়নি। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস (High Accuracy মোড) চালু করে আবার চেষ্টা করুন।',
-          });
-          return;
-        }
-        resolve({
-          ok: true,
-          position: { lat, lng, accuracyMeters },
-        });
-      },
-      (err) => {
-        if (err && err.code === 1) {
-          resolve({
-            ok: false,
-            reason: 'GPS_PERMISSION_DENIED',
-            headlineEn: 'Location Permission Required',
-            headlineBn: 'লোকেশন অনুমতি প্রয়োজন',
-            detailEn:
-              'Location access was denied. Please turn on device Location/GPS, allow location permission for this app in your phone/browser settings, and try again.',
-            detailBn:
-              'লোকেশন অনুমতি বাতিল করা হয়েছে। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস চালু করুন, অ্যাপ/ব্রাউজার সেটিংস থেকে লোকেশন অনুমতি দিন এবং আবার চেষ্টা করুন।',
-          });
-          return;
-        }
-        if (err && err.code === 3) {
-          resolve({
-            ok: false,
-            reason: 'GPS_TIMEOUT',
-            headlineEn: 'GPS Location Timed Out',
-            headlineBn: 'জিপিএস লোকেশন সময় শেষ',
-            detailEn:
-              'Unable to acquire a live GPS fix within 10 seconds. Please turn on device Location/GPS, move to an open spot inside the campus, and try again.',
-            detailBn:
-              '১০ সেকেন্ডের মধ্যে লাইভ জিপিএস সিগন্যাল পাওয়া যায়নি। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস চালু করুন এবং ক্যাম্পাসের খোলা স্থানে এসে আবার চেষ্টা করুন।',
-          });
-          return;
-        }
-        resolve({
-          ok: false,
-          reason: 'GPS_UNAVAILABLE',
-          headlineEn: 'Location / GPS Turned Off or Unavailable',
-          headlineBn: 'লোকেশন / জিপিএস বন্ধ বা পাওয়া যায়নি',
-          detailEn:
-            'Please turn on your device Location/GPS and try again. Attendance cannot be recorded without live campus GPS verification.',
-          detailBn:
-            'অনুগ্রহ করে আপনার ডিভাইসের লোকেশন/জিপিএস চালু করে আবার চেষ্টা করুন। লাইভ ক্যাম্পাস জিপিএস যাচাই ছাড়া হাজিরা সংরক্ষণ করা যাবে না।',
-        });
-      },
-      LIVE_GPS_OPTIONS
-    );
-  });
+  // Step 1: Try High Accuracy GPS first
+  const highAcc = await requestPositionOnce(HIGH_ACCURACY_GPS_OPTIONS);
+  if (highAcc.ok) {
+    return { ok: true, position: highAcc.position };
+  }
+
+  // Permission explicitly denied — do not stall retrying
+  if (highAcc.code === 1) {
+    return {
+      ok: false,
+      reason: 'GPS_PERMISSION_DENIED',
+      shortReasonEn: 'Location permission denied',
+      shortReasonBn: 'লোকেশন অনুমতি বাতিল',
+      headlineEn: 'Location permission denied',
+      headlineBn: 'লোকেশন অনুমতি বাতিল করা হয়েছে',
+      detailEn:
+        'Location permission denied. Please allow Location access for this app in your phone or browser settings, turn on GPS, and tap Retry.',
+      detailBn:
+        'লোকেশন অনুমতি বাতিল করা হয়েছে। অনুগ্রহ করে ফোন বা ব্রাউজার সেটিংস থেকে এই অ্যাপের লোকেশন অনুমতি চালু করুন, জিপিএস অন করুন এবং আবার চেষ্টা করুন।',
+    };
+  }
+
+  // Step 2: Automatic fallback to Standard Accuracy (network/Wi-Fi/cell) when High Accuracy times out or struggles indoors
+  const stdAcc = await requestPositionOnce(STANDARD_ACCURACY_GPS_OPTIONS);
+  if (stdAcc.ok) {
+    return { ok: true, position: stdAcc.position };
+  }
+
+  if (stdAcc.code === 1) {
+    return {
+      ok: false,
+      reason: 'GPS_PERMISSION_DENIED',
+      shortReasonEn: 'Location permission denied',
+      shortReasonBn: 'লোকেশন অনুমতি বাতিল',
+      headlineEn: 'Location permission denied',
+      headlineBn: 'লোকেশন অনুমতি বাতিল করা হয়েছে',
+      detailEn:
+        'Location permission denied. Please allow Location access for this app in your phone or browser settings, turn on GPS, and tap Retry.',
+      detailBn:
+        'লোকেশন অনুমতি বাতিল করা হয়েছে। অনুগ্রহ করে ফোন বা ব্রাউজার সেটিংস থেকে এই অ্যাপের লোকেশন অনুমতি চালু করুন, জিপিএস অন করুন এবং আবার চেষ্টা করুন।',
+    };
+  }
+
+  if (stdAcc.code === 3) {
+    return {
+      ok: false,
+      reason: 'GPS_TIMEOUT',
+      shortReasonEn: 'Device GPS is turned off',
+      shortReasonBn: 'ডিভাইসের GPS বন্ধ বা সিগন্যাল নেই',
+      headlineEn: 'Device GPS is turned off or timed out',
+      headlineBn: 'ডিভাইসের জিপিএস বন্ধ অথবা সময় শেষ',
+      detailEn:
+        'Unable to read your location after high-accuracy and standard-accuracy attempts. Please make sure device Location/GPS is turned ON and tap Retry.',
+      detailBn:
+        'হাই-অ্যাকিউরেসি ও স্ট্যান্ডার্ড উভয় চেষ্টায় লোকেশন পাওয়া যায়নি। অনুগ্রহ করে আপনার ফোনের লোকেশন/জিপিএস চালু আছে কিনা নিশ্চিত করে আবার চেষ্টা করুন।',
+    };
+  }
+
+  return {
+    ok: false,
+    reason: 'GPS_UNAVAILABLE',
+    shortReasonEn: 'Device GPS is turned off',
+    shortReasonBn: 'ডিভাইসের GPS বন্ধ আছে',
+    headlineEn: 'Device GPS is turned off',
+    headlineBn: 'ডিভাইসের জিপিএস বন্ধ আছে',
+    detailEn:
+      'Device GPS is turned off or location signal is unavailable. Please turn on your phone Location/GPS and tap Retry.',
+    detailBn:
+      'ডিভাইসের জিপিএস বন্ধ আছে অথবা লোকেশন সিগন্যাল পাওয়া যাচ্ছে না। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস চালু করে আবার চেষ্টা করুন।',
+  };
 }
 
 /**
- * Strictly fetches live high-accuracy GPS (no stale cache) and validates
- * whether the user is physically inside the saved school campus boundary.
+ * Fetches live device location (High Accuracy with automatic Standard Accuracy fallback)
+ * and validates whether the user is physically inside the saved school campus boundary.
  */
 export async function verifyLiveCampusGeofence(
   schoolLat: unknown,
@@ -298,6 +456,8 @@ export async function verifyLiveCampusGeofence(
       inside: false,
       reason: 'CAMPUS_NOT_CONFIGURED',
       allowedRadiusMeters,
+      shortReasonEn: 'Campus GPS not set',
+      shortReasonBn: 'ক্যাম্পাস GPS সেট করা নেই',
       headlineEn: 'School Campus Location Not Set',
       headlineBn: 'স্কুল ক্যাম্পাসের অবস্থান নির্ধারিত নয়',
       detailEn:
@@ -314,6 +474,8 @@ export async function verifyLiveCampusGeofence(
       inside: false,
       reason: fix.reason,
       allowedRadiusMeters,
+      shortReasonEn: fix.shortReasonEn,
+      shortReasonBn: fix.shortReasonBn,
       headlineEn: fix.headlineEn,
       headlineBn: fix.headlineBn,
       detailEn: fix.detailEn,
@@ -340,6 +502,8 @@ export async function verifyLiveCampusGeofence(
       accuracyMeters,
       distanceMeters: evaluation.distanceMeters,
       allowedRadiusMeters: evaluation.allowedRadiusMeters,
+      shortReasonEn: `Outside Campus (${evaluation.distanceMeters}m away)`,
+      shortReasonBn: `ক্যাম্পাসের বাইরে (${toBanglaDigits(evaluation.distanceMeters)} মি. দূরে)`,
       headlineEn: 'Outside School Campus',
       headlineBn: 'বিদ্যালয় ক্যাম্পাসের বাইরে',
       detailEn: evaluation.messageEn,

@@ -18,6 +18,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.DownloadListener;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
@@ -45,9 +46,12 @@ public class MainActivity extends BridgeActivity {
         "https://councilcollegiateschool2024-bot.github.io/CCSCOLLEGE-/";
     private static final String LOCAL_FALLBACK_URL = "https://localhost/";
     private static final int CAMERA_PERMISSION_REQUEST_CODE = 1001;
+    private static final int LOCATION_PERMISSION_REQUEST_CODE = 1002;
 
     private boolean usingLocalFallback = false;
     private PermissionRequest pendingWebPermissionRequest = null;
+    private String pendingGeoOrigin = null;
+    private GeolocationPermissions.Callback pendingGeoCallback = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -268,8 +272,8 @@ public class MainActivity extends BridgeActivity {
         // Expose native Android Base64 Download bridge so filenames are preserved cleanly
         webView.addJavascriptInterface(new AndroidDownloadBridge(), "Android");
 
-        // 1. Extend Capacitor BridgeWebChromeClient so BOTH <input type="file"> (Gallery QR upload)
-        //    AND live camera (QR Scanner) permissions work reliably inside the APK
+        // 1. Extend Capacitor BridgeWebChromeClient so <input type="file"> (Gallery QR upload),
+        //    live camera (QR Scanner), AND WebView GPS Geolocation permissions work reliably inside the APK
         webView.setWebChromeClient(new BridgeWebChromeClient(currentBridge) {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
@@ -287,6 +291,44 @@ public class MainActivity extends BridgeActivity {
                                 MainActivity.this,
                                 new String[]{Manifest.permission.CAMERA},
                                 CAMERA_PERMISSION_REQUEST_CODE
+                            );
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onGeolocationPermissionsShowPrompt(
+                final String origin,
+                final GeolocationPermissions.Callback callback
+            ) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean hasFine = ContextCompat.checkSelfPermission(
+                            MainActivity.this,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED;
+                        boolean hasCoarse = ContextCompat.checkSelfPermission(
+                            MainActivity.this,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED;
+
+                        if (hasFine || hasCoarse) {
+                            callback.invoke(origin, true, false);
+                        } else {
+                            if (pendingGeoCallback != null) {
+                                pendingGeoCallback.invoke(pendingGeoOrigin, false, false);
+                            }
+                            pendingGeoOrigin = origin;
+                            pendingGeoCallback = callback;
+                            ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                },
+                                LOCATION_PERMISSION_REQUEST_CODE
                             );
                         }
                     }
@@ -369,6 +411,17 @@ public class MainActivity extends BridgeActivity {
                 pendingWebPermissionRequest.deny();
             }
             pendingWebPermissionRequest = null;
+        } else if (requestCode == LOCATION_PERMISSION_REQUEST_CODE && pendingGeoCallback != null) {
+            boolean granted = false;
+            for (int result : grantResults) {
+                if (result == PackageManager.PERMISSION_GRANTED) {
+                    granted = true;
+                    break;
+                }
+            }
+            pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
+            pendingGeoOrigin = null;
+            pendingGeoCallback = null;
         }
     }
 
@@ -406,6 +459,7 @@ public class MainActivity extends BridgeActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setGeolocationEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);

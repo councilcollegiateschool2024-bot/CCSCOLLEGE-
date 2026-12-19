@@ -159,6 +159,10 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const [gpsStatus, setGpsStatus] = useState<{
     state: 'idle' | 'checking' | 'inside' | 'outside' | 'unavailable';
     distanceMeters?: number;
+    shortReasonEn?: string;
+    shortReasonBn?: string;
+    detailEn?: string;
+    detailBn?: string;
   }>({ state: 'idle' });
 
   useEffect(() => {
@@ -181,6 +185,10 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const todayHolidayInfo = getSchoolHolidayInfoForDate(getTodayISO(), settings);
   const isTimeUpNow = cutoffState.isPastCutoff && !todayHolidayInfo.isHoliday;
 
+  useEffect(() => {
+    setGpsStatus({ state: 'idle' });
+  }, [settings.schoolLat, settings.schoolLng, geofenceRadius]);
+
   const probeCampusGeofence = async (): Promise<LiveGeofenceCheckResult> => {
     setVerifyingGps(true);
     setGpsStatus({ state: 'checking' });
@@ -191,11 +199,29 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         geofenceRadius
       );
       if (result.ok) {
-        setGpsStatus({ state: 'inside', distanceMeters: result.distanceMeters });
+        setGpsStatus({
+          state: 'inside',
+          distanceMeters: result.distanceMeters,
+          shortReasonEn: result.badgeEn,
+          shortReasonBn: result.badgeBn,
+        });
       } else if (result.reason === 'OUTSIDE_CAMPUS') {
-        setGpsStatus({ state: 'outside', distanceMeters: result.distanceMeters });
+        setGpsStatus({
+          state: 'outside',
+          distanceMeters: result.distanceMeters,
+          shortReasonEn: result.shortReasonEn,
+          shortReasonBn: result.shortReasonBn,
+          detailEn: result.detailEn,
+          detailBn: result.detailBn,
+        });
       } else {
-        setGpsStatus({ state: 'unavailable' });
+        setGpsStatus({
+          state: 'unavailable',
+          shortReasonEn: result.shortReasonEn,
+          shortReasonBn: result.shortReasonBn,
+          detailEn: result.detailEn,
+          detailBn: result.detailBn,
+        });
       }
       return result;
     } finally {
@@ -356,7 +382,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
    * Complete QR Attendance Scan Handler:
    * 1. Parse JSON / official CCS ID QR format & verify schoolCode ("491957") + id
    * 2. Verify daily cutoff time strictly (Bangladesh timezone, never before Start Time)
-   * 3. Verify campus geofence range (default 1000m)
+   * 3. Verify campus geofence range dynamically (default 100m, editable by Headteacher/Admin in Settings)
    * 4. Verify member exists in students/staff database & account is active
    * 5. Prevent duplicate attendance for today (YYYY-MM-DD Bangladesh date)
    * 6. Record deterministic attendance & display clear green Attendance Successful card/toast
@@ -1521,11 +1547,16 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                     : gpsStatus.state === 'outside'
                       ? tx(
                           language,
-                          `Outside Campus (${gpsStatus.distanceMeters ?? 0}m)`,
-                          `ক্যাম্পাসের বাইরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
+                          gpsStatus.shortReasonEn || `Outside Campus (${gpsStatus.distanceMeters ?? 0}m away)`,
+                          gpsStatus.shortReasonBn ||
+                            `ক্যাম্পাসের বাইরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি. দূরে)`
                         )
                       : gpsStatus.state === 'unavailable'
-                        ? tx(language, 'GPS Off / Retry', 'GPS বন্ধ / আবার চেষ্টা')
+                        ? tx(
+                            language,
+                            `${gpsStatus.shortReasonEn || 'GPS Off'} · Retry`,
+                            `${gpsStatus.shortReasonBn || 'GPS বন্ধ'} · আবার চেষ্টা`
+                          )
                         : tx(language, 'Check Campus GPS', 'ক্যাম্পাস GPS দেখুন')}
               </button>
               <span
@@ -1546,10 +1577,42 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               <span>
                 {tx(
                   language,
-                  'Verifying live high-accuracy GPS location against Council Collegiate School and College campus boundary...',
-                  'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ ক্যাম্পাস সীমার সাথে লাইভ হাই-অ্যাকিউরেসি জিপিএস অবস্থান যাচাই করা হচ্ছে...'
+                  'Checking GPS... Verifying live location against Council Collegiate School and College campus boundary...',
+                  'GPS যাচাই হচ্ছে... কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ ক্যাম্পাস সীমার সাথে আপনার লাইভ অবস্থান মিলিয়ে দেখা হচ্ছে...'
                 )}
               </span>
+            </div>
+          )}
+
+          {!verifyingGps && (gpsStatus.state === 'outside' || gpsStatus.state === 'unavailable') && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1 text-rose-800">
+                <MapPin className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold">
+                    {tx(
+                      language,
+                      gpsStatus.shortReasonEn || 'Device GPS is turned off',
+                      gpsStatus.shortReasonBn || 'ডিভাইসের GPS বন্ধ আছে'
+                    )}
+                  </p>
+                  {(gpsStatus.detailEn || gpsStatus.detailBn) && (
+                    <p className="text-[11px] font-medium text-rose-700 mt-0.5 leading-snug">
+                      {language === 'bn'
+                        ? gpsStatus.detailBn || gpsStatus.detailEn
+                        : gpsStatus.detailEn || gpsStatus.detailBn}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void probeCampusGeofence()}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {tx(language, 'Retry GPS', 'আবার চেষ্টা করুন')}
+              </button>
             </div>
           )}
 

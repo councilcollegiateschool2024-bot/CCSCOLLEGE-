@@ -14,9 +14,11 @@ import {
 } from './src/lib/phone.ts';
 import {
   DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  DEFAULT_CAMPUS_MAP_URL,
   evaluateCampusGeofence,
   MAX_CAMPUS_GEOFENCE_RADIUS_METERS,
   MIN_CAMPUS_GEOFENCE_RADIUS_METERS,
+  sanitizeCampusMapUrl,
 } from './src/lib/geofence.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1370,6 +1372,7 @@ function createInitialSeedState(): SchoolDbState {
       schoolLat: 25.8856,
       schoolLng: 88.2672,
       geofenceRadiusMeters: DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+      campusMapUrl: DEFAULT_CAMPUS_MAP_URL,
       attendanceStartTime: '08:00',
       lateThresholdTime: '08:30',
       standardOutTime: '14:00',
@@ -6176,7 +6179,7 @@ function buildApiRouter(): express.Router {
             'schoolGrade', 'schoolGradeBn', 'approvedPosts', 'vacantPosts',
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
-            'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
+            'schoolLng', 'geofenceRadiusMeters', 'campusMapUrl', 'attendanceStartTime', 'lateThresholdTime',
             'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
             'governmentHolidays', 'governmentHolidaysCustomizedYears', 'resultPublications', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',
@@ -6206,6 +6209,7 @@ function buildApiRouter(): express.Router {
             schoolGradeBn: 80,
             establishedYear: 16,
             address: 240,
+            campusMapUrl: 500,
             attendanceCutoffTime: 10,
             headteacherName: 120,
             headteacherNameBn: 120,
@@ -6519,6 +6523,15 @@ function buildApiRouter(): express.Router {
                   return;
                 }
                 dbState.settings.geofenceRadiusMeters = radNum;
+              } else if (key === 'campusMapUrl') {
+                const rawMapUrl = String(payload.campusMapUrl ?? '').trim();
+                if (rawMapUrl && !/^https?:\/\//i.test(rawMapUrl)) {
+                  res.status(400).json({
+                    error: 'School Google Maps link must start with https:// or http://.',
+                  });
+                  return;
+                }
+                dbState.settings.campusMapUrl = sanitizeCampusMapUrl(rawMapUrl);
               } else if (stringMaxLengths[key]) {
                 dbState.settings[key] = String(payload[key] ?? '').trim().slice(0, stringMaxLengths[key]);
               } else {

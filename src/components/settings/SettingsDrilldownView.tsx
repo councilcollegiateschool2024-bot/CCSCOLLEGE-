@@ -9,12 +9,14 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  ClipboardPaste,
   Clock,
   Cloud,
   CloudOff,
   Copy,
   DatabaseBackup,
   Download,
+  ExternalLink,
   GraduationCap,
   KeyRound,
   Languages,
@@ -39,11 +41,16 @@ import {
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import {
+  CAMPUS_RADIUS_PRESET_METERS,
   captureLiveHighAccuracyPosition,
   DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  DEFAULT_CAMPUS_MAP_URL,
+  isValidGpsCoordinate,
   MAX_CAMPUS_GEOFENCE_RADIUS_METERS,
   MIN_CAMPUS_GEOFENCE_RADIUS_METERS,
   normalizeCampusRadiusMeters,
+  parsePastedCoordinates,
+  sanitizeCampusMapUrl,
 } from '../../lib/geofence';
 import { playNotificationChime } from '../../lib/notificationSound';
 import {
@@ -318,9 +325,10 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
 
   // Attendance & QR Geofence form
   const buildGpsFormState = () => ({
-    schoolLat: settings.schoolLat,
-    schoolLng: settings.schoolLng,
-    geofenceRadiusMeters: normalizeCampusRadiusMeters(settings.geofenceRadiusMeters),
+    schoolLat: Number.isFinite(Number(settings.schoolLat)) ? String(settings.schoolLat) : '25.8856',
+    schoolLng: Number.isFinite(Number(settings.schoolLng)) ? String(settings.schoolLng) : '88.2672',
+    geofenceRadiusMeters: String(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters)),
+    campusMapUrl: sanitizeCampusMapUrl(settings.campusMapUrl),
     attendanceStartTime: normalizeTimeTo24h(settings.attendanceStartTime) || '08:00',
     lateThresholdTime: normalizeTimeTo24h(settings.lateThresholdTime) || '08:30',
     standardOutTime: normalizeTimeTo24h(settings.standardOutTime) || '14:00',
@@ -330,6 +338,11 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
   });
 
   const [gpsForm, setGpsForm] = useState(buildGpsFormState);
+  const [pasteCoordsInput, setPasteCoordsInput] = useState('');
+  const [pasteCoordsFeedback, setPasteCoordsFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [newHolidayDate, setNewHolidayDate] = useState<string>('');
   const [gpsSaveError, setGpsSaveError] = useState<string | null>(null);
   const [gpsSaveSuccess, setGpsSaveSuccess] = useState(false);
@@ -357,6 +370,8 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     } else if (activePage === 'attendance_qr_rules') {
       setGpsSaveError(null);
       setGpsSaveSuccess(false);
+      setPasteCoordsInput('');
+      setPasteCoordsFeedback(null);
       setGpsForm(buildGpsFormState());
     } else if (activePage === 'classes_subjects_routines') {
       setClassTeachersDraft({ ...(settings.classTeachers || {}) });
@@ -488,16 +503,19 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       }
       const { lat, lng, accuracyMeters } = result.position;
       const lockedRadius = normalizeCampusRadiusMeters(gpsForm.geofenceRadiusMeters);
+      const lockedMapUrl = sanitizeCampusMapUrl(gpsForm.campusMapUrl);
       await saveSettings({
         schoolLat: lat,
         schoolLng: lng,
         geofenceRadiusMeters: lockedRadius,
+        campusMapUrl: lockedMapUrl,
       });
       setGpsForm((prev) => ({
         ...prev,
-        schoolLat: lat,
-        schoolLng: lng,
-        geofenceRadiusMeters: lockedRadius,
+        schoolLat: lat.toFixed(6),
+        schoolLng: lng.toFixed(6),
+        geofenceRadiusMeters: String(lockedRadius),
+        campusMapUrl: lockedMapUrl,
       }));
       setGpsSaveSuccess(true);
       pushToast(
@@ -677,12 +695,12 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     {
       key: 'attendance_qr_rules',
       categoryId: 'school_academic',
-      titleEn: 'School Campus / Geofence & Attendance',
-      titleBn: 'স্কুল ক্যাম্পাস / জিওফেন্স ও হাজিরা',
-      subtitleEn: `${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'en')}m campus geofence, GPS coordinates, and attendance timing rules`,
-      subtitleBn: `${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'bn')} মিটার ক্যাম্পাস জিওফেন্স, জিপিএস অবস্থান ও হাজিরা সময়সূচি`,
+      titleEn: 'School Campus Geofence & Distance',
+      titleBn: 'স্কুল ক্যাম্পাস জিওফেন্স ও দূরত্ব',
+      subtitleEn: `Allowed radius: ${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'en')}m · GPS coordinates, Google Maps link & attendance rules`,
+      subtitleBn: `অনুমোদিত দূরত্ব: ${fmtDigits(normalizeCampusRadiusMeters(settings.geofenceRadiusMeters), 'bn')} মিটার · জিপিএস অবস্থান, গুগল ম্যাপস ও হাজিরা সময়সূচি`,
       keywords:
-        'school campus geofence attendance qr 100m gps latitude longitude campus location boundary radius cutoff time late threshold auto absence lock',
+        'school campus geofence distance attendance qr 50m 100m 150m 200m 500m 1000m gps latitude longitude google maps link paste coordinates boundary radius cutoff time late threshold auto absence lock',
       iconBg: 'bg-indigo-50',
       iconColor: 'text-indigo-600',
       icon: <MapPin className="w-5 h-5" />,
@@ -1614,46 +1632,180 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
         );
 
       case 'attendance_qr_rules': {
+        if (!canEditSettings) {
+          return (
+            <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-6 text-center space-y-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-bold text-[#050505]">
+                {tx(language, 'Headteacher & Admin Access Only', 'শুধুমাত্র প্রধান শিক্ষক ও অ্যাডমিনের জন্য')}
+              </h3>
+              <p className="text-xs text-[#65676B] max-w-md mx-auto leading-relaxed">
+                {tx(
+                  language,
+                  'School Campus Geofence & Distance settings can only be viewed and modified by Headteacher Md. Sohel Rana or Admin.',
+                  'স্কুল ক্যাম্পাস জিওফেন্স ও দূরত্বের সেটিংস শুধুমাত্র প্রধান শিক্ষক মোঃ সোহেল রানা অথবা অ্যাডমিন পরিবর্তন করতে পারবেন।'
+                )}
+              </p>
+            </div>
+          );
+        }
+
         const scheduleValidation = validateAttendanceScheduleTimes(gpsForm);
         const liveCutoffState = evaluateAttendanceCutoffState(gpsForm, settingsLiveHHMM);
         const isScannerAutoLocked = liveCutoffState.isPastCutoff;
+        const effectiveMapUrl = sanitizeCampusMapUrl(gpsForm.campusMapUrl);
+        const parsedPreviewLat = Number(gpsForm.schoolLat);
+        const parsedPreviewLng = Number(gpsForm.schoolLng);
+        const hasValidPreviewCoords = isValidGpsCoordinate(parsedPreviewLat, parsedPreviewLng);
+        const activeRadiusPreview = normalizeCampusRadiusMeters(gpsForm.geofenceRadiusMeters);
+
+        const applyPastedCoordinates = (rawText: string) => {
+          const parsed = parsePastedCoordinates(rawText);
+          if (!parsed) {
+            setPasteCoordsFeedback({
+              type: 'error',
+              text: tx(
+                language,
+                'Could not read coordinates. Paste as "25.9234, 88.2512" or a Google Maps link containing @lat,lng.',
+                'সঠিক স্থানাঙ্ক পাওয়া যায়নি। "25.9234, 88.2512" ফরম্যাটে অথবা @lat,lng যুক্ত গুগল ম্যাপস লিংক পেস্ট করুন।'
+              ),
+            });
+            return;
+          }
+          setGpsSaveError(null);
+          setGpsSaveSuccess(false);
+          setGpsForm((p) => ({
+            ...p,
+            schoolLat: parsed.lat.toFixed(6),
+            schoolLng: parsed.lng.toFixed(6),
+          }));
+          setPasteCoordsInput(`${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)}`);
+          setPasteCoordsFeedback({
+            type: 'success',
+            text: tx(
+              language,
+              `Applied coordinates: ${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)} — tap Save to lock permanently.`,
+              `স্থানাঙ্ক বসানো হয়েছে: ${fmtDigits(parsed.lat.toFixed(6), 'bn')}, ${fmtDigits(parsed.lng.toFixed(6), 'bn')} — স্থায়ীভাবে সংরক্ষণ করতে Save বাটনে ট্যাপ করুন।`
+            ),
+          });
+        };
+
+        const validateGeofenceDraft = (): {
+          ok: true;
+          lat: number;
+          lng: number;
+          radius: number;
+          mapUrl: string;
+        } | { ok: false; error: string } => {
+          const latNum = Number(gpsForm.schoolLat);
+          const lngNum = Number(gpsForm.schoolLng);
+          const radiusNum = Math.round(Number(gpsForm.geofenceRadiusMeters));
+          const rawMapUrl = String(gpsForm.campusMapUrl || '').trim();
+
+          if (!isValidGpsCoordinate(latNum, lngNum)) {
+            return {
+              ok: false,
+              error: tx(
+                language,
+                'Please enter valid Campus Latitude (-90 to 90) and Longitude (-180 to 180).',
+                'অনুগ্রহ করে সঠিক ক্যাম্পাস অক্ষাংশ (-৯০ থেকে ৯০) ও দ্রাঘিমাংশ (-১৮০ থেকে ১৮০) লিখুন।'
+              ),
+            };
+          }
+          if (
+            !Number.isFinite(radiusNum) ||
+            radiusNum < MIN_CAMPUS_GEOFENCE_RADIUS_METERS ||
+            radiusNum > MAX_CAMPUS_GEOFENCE_RADIUS_METERS
+          ) {
+            return {
+              ok: false,
+              error: tx(
+                language,
+                `Allowed Attendance Radius must be between ${MIN_CAMPUS_GEOFENCE_RADIUS_METERS}m and ${MAX_CAMPUS_GEOFENCE_RADIUS_METERS}m.`,
+                `অনুমোদিত হাজিরা দূরত্ব ${fmtDigits(MIN_CAMPUS_GEOFENCE_RADIUS_METERS, 'bn')} মিটার থেকে ${fmtDigits(MAX_CAMPUS_GEOFENCE_RADIUS_METERS, 'bn')} মিটারের মধ্যে হতে হবে।`
+              ),
+            };
+          }
+          if (rawMapUrl && !/^https?:\/\//i.test(rawMapUrl)) {
+            return {
+              ok: false,
+              error: tx(
+                language,
+                'Campus Google Maps link must start with https:// or http://.',
+                'গুগল ম্যাপস লিংক অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।'
+              ),
+            };
+          }
+          return {
+            ok: true,
+            lat: Number(latNum.toFixed(6)),
+            lng: Number(lngNum.toFixed(6)),
+            radius: radiusNum,
+            mapUrl: sanitizeCampusMapUrl(rawMapUrl),
+          };
+        };
+
+        const handleSaveGeofenceOnly = async () => {
+          setGpsSaveError(null);
+          setGpsSaveSuccess(false);
+          const geoDraft = validateGeofenceDraft();
+          if (!geoDraft.ok) {
+            setGpsSaveError(geoDraft.error);
+            pushToast('error', geoDraft.error);
+            return;
+          }
+
+          setSavingSection('geofence');
+          try {
+            await saveSettings({
+              schoolLat: geoDraft.lat,
+              schoolLng: geoDraft.lng,
+              geofenceRadiusMeters: geoDraft.radius,
+              campusMapUrl: geoDraft.mapUrl,
+            });
+            setGpsForm((prev) => ({
+              ...prev,
+              schoolLat: geoDraft.lat.toFixed(6),
+              schoolLng: geoDraft.lng.toFixed(6),
+              geofenceRadiusMeters: String(geoDraft.radius),
+              campusMapUrl: geoDraft.mapUrl,
+            }));
+            setPasteCoordsFeedback(null);
+            setGpsSaveSuccess(true);
+            pushToast(
+              'success',
+              tx(
+                language,
+                `Campus Geofence saved: ${geoDraft.lat.toFixed(6)}, ${geoDraft.lng.toFixed(6)} · Allowed Radius: ${geoDraft.radius}m`,
+                `ক্যাম্পাস জিওফেন্স সংরক্ষিত হয়েছে: ${fmtDigits(geoDraft.lat.toFixed(6), 'bn')}, ${fmtDigits(geoDraft.lng.toFixed(6), 'bn')} · অনুমোদিত সীমা: ${fmtDigits(geoDraft.radius, 'bn')} মি.`
+              )
+            );
+          } catch (err) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : tx(
+                    language,
+                    'Unable to save Campus Geofence & Distance settings.',
+                    'ক্যাম্পাস জিওফেন্স ও দূরত্ব সেটিংস সংরক্ষণ করা যায়নি।'
+                  );
+            setGpsSaveError(msg);
+            pushToast('error', msg);
+          } finally {
+            setSavingSection(null);
+          }
+        };
 
         const handleSaveLocationAndTime = async () => {
           setGpsSaveError(null);
           setGpsSaveSuccess(false);
 
-          const latNum = Number(gpsForm.schoolLat);
-          const lngNum = Number(gpsForm.schoolLng);
-          const radiusNum = Math.round(Number(gpsForm.geofenceRadiusMeters));
-
-          if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
-            const msg = tx(
-              language,
-              'Please enter a valid Latitude between -90 and 90.',
-              'অনুগ্রহ করে -৯০ থেকে ৯০-এর মধ্যে সঠিক অক্ষাংশ লিখুন।'
-            );
-            setGpsSaveError(msg);
-            pushToast('error', msg);
-            return;
-          }
-          if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
-            const msg = tx(
-              language,
-              'Please enter a valid Longitude between -180 and 180.',
-              'অনুগ্রহ করে -১৮০ থেকে ১৮০-এর মধ্যে সঠিক দ্রাঘিমাংশ লিখুন।'
-            );
-            setGpsSaveError(msg);
-            pushToast('error', msg);
-            return;
-          }
-          if (!Number.isFinite(radiusNum) || radiusNum < 50 || radiusNum > 50000) {
-            const msg = tx(
-              language,
-              'Geofence Radius must be between 50m and 50,000m.',
-              'জিওফেন্স দূরত্ব ৫০ মিটার থেকে ৫০,০০০ মিটারের মধ্যে হতে হবে।'
-            );
-            setGpsSaveError(msg);
-            pushToast('error', msg);
+          const geoDraft = validateGeofenceDraft();
+          if (!geoDraft.ok) {
+            setGpsSaveError(geoDraft.error);
+            pushToast('error', geoDraft.error);
             return;
           }
 
@@ -1681,9 +1833,10 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
           setSavingSection('gps');
           try {
             await saveSettings({
-              schoolLat: Number(latNum.toFixed(6)),
-              schoolLng: Number(lngNum.toFixed(6)),
-              geofenceRadiusMeters: radiusNum,
+              schoolLat: geoDraft.lat,
+              schoolLng: geoDraft.lng,
+              geofenceRadiusMeters: geoDraft.radius,
+              campusMapUrl: geoDraft.mapUrl,
               attendanceStartTime: validation.normalized.attendanceStartTime,
               lateThresholdTime: validation.normalized.lateThresholdTime,
               attendanceCutoffTime: validation.normalized.attendanceCutoffTime,
@@ -1693,12 +1846,14 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
             });
             setGpsForm((prev) => ({
               ...prev,
-              schoolLat: Number(latNum.toFixed(6)),
-              schoolLng: Number(lngNum.toFixed(6)),
-              geofenceRadiusMeters: radiusNum,
+              schoolLat: geoDraft.lat.toFixed(6),
+              schoolLng: geoDraft.lng.toFixed(6),
+              geofenceRadiusMeters: String(geoDraft.radius),
+              campusMapUrl: geoDraft.mapUrl,
               ...validation.normalized!,
               schoolHolidays: cleanHolidays,
             }));
+            setPasteCoordsFeedback(null);
             setGpsSaveSuccess(true);
             pushToast(
               'success',
@@ -1722,23 +1877,30 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
 
         return (
           <div className="space-y-4">
-            {/* School Campus / Geofence Card */}
+            {/* School Campus Geofence & Distance Card */}
             <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm sm:text-base font-bold text-[#050505]">
-                      {tx(language, 'School Campus / Geofence', 'স্কুল ক্যাম্পাস / জিওফেন্স')}
+                      {tx(
+                        language,
+                        'School Campus Geofence & Distance',
+                        'স্কুল ক্যাম্পাস জিওফেন্স ও দূরত্ব'
+                      )}
                     </h3>
                     <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold uppercase tracking-wide">
                       {tx(language, 'Strict GPS Enforced', 'কঠোর জিপিএস চালু')}
                     </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] border border-[#CFE4FF] text-[#1877F2] text-[10px] font-extrabold uppercase tracking-wide">
+                      {tx(language, 'Headteacher / Admin Only', 'প্রধান শিক্ষক / অ্যাডমিন')}
+                    </span>
                   </div>
-                  <p className="text-xs text-[#65676B] mt-0.5 leading-relaxed">
+                  <p className="text-xs text-[#65676B] mt-1 leading-relaxed">
                     {tx(
                       language,
-                      `Attendance is strictly allowed ONLY inside this campus radius (default ${DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS}m). Editable only by Headteacher (Md. Sohel Rana) or Admin.`,
-                      `হাজিরা শুধুমাত্র এই ক্যাম্পাস সীমার ভেতরেই দেওয়া যাবে (ডিফল্ট ${fmtDigits(DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS, 'bn')} মিটার)। শুধুমাত্র প্রধান শিক্ষক (মোঃ সোহেল রানা) বা অ্যাডমিন এটি পরিবর্তন করতে পারবেন।`
+                      `Attendance via QR Scanner and Self Check-In is strictly allowed ONLY when the user is within the configured campus radius (default ${DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS}m). Synced automatically across devices via Google Drive.`,
+                      `QR স্ক্যানার ও সেলফ চেক-ইন হাজিরা শুধুমাত্র নির্ধারিত ক্যাম্পাস দূরত্বের ভেতর থেকেই গ্রহণ করা হবে (ডিফল্ট ${fmtDigits(DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS, 'bn')} মিটার)। পরিবর্তনগুলো স্বয়ংক্রিয়ভাবে গুগল ড্রাইভে সিঙ্ক হয়।`
                     )}
                   </p>
                 </div>
@@ -1756,12 +1918,128 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                     ? tx(language, 'Locking Campus GPS...', 'ক্যাম্পাস জিপিএস লক হচ্ছে...')
                     : tx(
                         language,
-                        'Set Current Location as School Campus',
-                        'বর্তমান অবস্থানকে স্কুল ক্যাম্পাস হিসেবে সেট করুন'
+                        'Set Current GPS as School Campus',
+                        'বর্তমান GPS-কে স্কুল ক্যাম্পাস সেট করুন'
                       )}
                 </button>
               </div>
 
+              {/* Official Google Maps Reference Link + Open in Google Maps Button */}
+              <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3.5 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <label className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                      {tx(
+                        language,
+                        'Official School Google Maps Link',
+                        'বিদ্যালয়ের অফিসিয়াল গুগল ম্যাপস লিংক'
+                      )}
+                    </label>
+                    <p className="text-[11px] text-[#65676B] mt-0.5">
+                      {tx(
+                        language,
+                        'Open the official Council Collegiate School and College campus pin in Google Maps to verify or copy exact coordinates.',
+                        'সঠিক অবস্থান যাচাই বা স্থানাঙ্ক কপি করতে গুগল ম্যাপসে বিদ্যালয়ের অফিসিয়াল লোকেশন খুলুন।'
+                      )}
+                    </p>
+                  </div>
+                  <a
+                    href={effectiveMapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    {tx(language, 'Open in Google Maps', 'গুগল ম্যাপসে খুলুন')}
+                  </a>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="url"
+                    disabled={!canEditSettings}
+                    value={gpsForm.campusMapUrl}
+                    placeholder={DEFAULT_CAMPUS_MAP_URL}
+                    onChange={(e) => {
+                      setGpsSaveSuccess(false);
+                      setGpsSaveError(null);
+                      setGpsForm((p) => ({ ...p, campusMapUrl: e.target.value }));
+                    }}
+                    className="flex-1 h-10 px-3 rounded-xl bg-white border border-[#D8DADF] focus:border-[#1877F2] focus:outline-none text-xs font-mono text-[#050505] disabled:opacity-60"
+                  />
+                  {gpsForm.campusMapUrl.trim() !== DEFAULT_CAMPUS_MAP_URL && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGpsSaveSuccess(false);
+                        setGpsForm((p) => ({ ...p, campusMapUrl: DEFAULT_CAMPUS_MAP_URL }));
+                      }}
+                      className="h-10 px-3 rounded-xl bg-white border border-[#D8DADF] hover:bg-[#F0F2F5] text-xs font-bold text-[#050505] whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      {tx(language, 'Reset Default', 'ডিফল্ট লিংক')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Paste Coordinates Box ("lat, lng" or Google Maps URL) */}
+              <div className="rounded-xl bg-[#F7F8FA] border border-[#E4E6EB] p-3.5 space-y-2">
+                <label className="text-xs font-bold text-[#050505] flex items-center gap-1.5">
+                  <ClipboardPaste className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                  {tx(language, 'Paste Coordinates ("lat, lng")', 'স্থানাঙ্ক পেস্ট করুন ("lat, lng")')}
+                </label>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    disabled={!canEditSettings}
+                    value={pasteCoordsInput}
+                    placeholder={tx(
+                      language,
+                      'e.g. 25.9234, 88.2512 or paste a Google Maps URL with @lat,lng',
+                      'যেমন: 25.9234, 88.2512 অথবা @lat,lng যুক্ত গুগল ম্যাপস লিংক পেস্ট করুন'
+                    )}
+                    onChange={(e) => {
+                      setPasteCoordsInput(e.target.value);
+                      if (pasteCoordsFeedback) setPasteCoordsFeedback(null);
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text');
+                      if (pasted && parsePastedCoordinates(pasted)) {
+                        e.preventDefault();
+                        applyPastedCoordinates(pasted);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && pasteCoordsInput.trim()) {
+                        e.preventDefault();
+                        applyPastedCoordinates(pasteCoordsInput);
+                      }
+                    }}
+                    className="flex-1 h-10 px-3 rounded-xl bg-white border border-[#D8DADF] focus:border-[#1877F2] focus:outline-none text-xs font-mono text-[#050505] disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    disabled={!canEditSettings || !pasteCoordsInput.trim()}
+                    onClick={() => applyPastedCoordinates(pasteCoordsInput)}
+                    className="h-10 px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-45 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {tx(language, 'Apply Coordinates', 'স্থানাঙ্ক বসান')}
+                  </button>
+                </div>
+                {pasteCoordsFeedback && (
+                  <p
+                    className={`text-[11px] font-semibold ${
+                      pasteCoordsFeedback.type === 'success'
+                        ? 'text-emerald-700'
+                        : 'text-rose-600'
+                    }`}
+                  >
+                    {pasteCoordsFeedback.text}
+                  </p>
+                )}
+              </div>
+
+              {/* Editable Latitude, Longitude, and Allowed Radius */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] block">
@@ -1769,12 +2047,14 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.000001"
                     disabled={!canEditSettings}
                     value={gpsForm.schoolLat}
                     onChange={(e) => {
                       setGpsSaveSuccess(false);
-                      setGpsForm((p) => ({ ...p, schoolLat: Number(e.target.value) }));
+                      setGpsSaveError(null);
+                      setGpsForm((p) => ({ ...p, schoolLat: e.target.value }));
                     }}
                     className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
                   />
@@ -1785,32 +2065,40 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.000001"
                     disabled={!canEditSettings}
                     value={gpsForm.schoolLng}
                     onChange={(e) => {
                       setGpsSaveSuccess(false);
-                      setGpsForm((p) => ({ ...p, schoolLng: Number(e.target.value) }));
+                      setGpsSaveError(null);
+                      setGpsForm((p) => ({ ...p, schoolLng: e.target.value }));
                     }}
                     className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-[#65676B] block">
-                    {tx(language, 'Allowed Radius (meters)', 'অনুমোদিত দূরত্ব (মিটার)')}
+                    {tx(
+                      language,
+                      'Allowed Attendance Radius (meters)',
+                      'অনুমোদিত হাজিরা দূরত্ব (মিটার)'
+                    )}
                   </label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min={MIN_CAMPUS_GEOFENCE_RADIUS_METERS}
                     max={MAX_CAMPUS_GEOFENCE_RADIUS_METERS}
+                    step={10}
                     disabled={!canEditSettings}
                     value={gpsForm.geofenceRadiusMeters}
                     onChange={(e) => {
                       setGpsSaveSuccess(false);
+                      setGpsSaveError(null);
                       setGpsForm((p) => ({
                         ...p,
-                        geofenceRadiusMeters:
-                          Number(e.target.value) || DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+                        geofenceRadiusMeters: e.target.value,
                       }));
                     }}
                     className="mt-1.5 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] border border-transparent focus:bg-white focus:border-[#1877F2] focus:outline-none text-sm font-mono tabular-nums text-[#050505] disabled:opacity-60"
@@ -1818,36 +2106,80 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                 </div>
               </div>
 
-              {canEditSettings && (
-                <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-[#F0F2F5]">
-                  <span className="text-[11px] font-semibold text-[#65676B]">
-                    {tx(language, 'Quick Campus Radius Presets:', 'দ্রুত ক্যাম্পাস সীমা নির্বাচন:')}
-                  </span>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {[50, 100, 150, 250].map((preset) => {
-                      const active = Number(gpsForm.geofenceRadiusMeters) === preset;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            setGpsSaveSuccess(false);
-                            setGpsForm((p) => ({ ...p, geofenceRadiusMeters: preset }));
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold font-mono tabular-nums border transition-colors ${
-                            active
-                              ? 'bg-[#1877F2] border-[#1877F2] text-white'
-                              : 'bg-[#F0F2F5] border-transparent text-[#050505] hover:bg-[#E4E6EB]'
-                          }`}
-                        >
-                          {fmtDigits(preset, language)}
-                          {tx(language, 'm', ' মি.')}
-                        </button>
-                      );
-                    })}
-                  </div>
+              {/* Quick-Select Radius Chips: 50m, 100m, 150m, 200m, 500m, 1000m */}
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#F0F2F5]">
+                <span className="text-[11px] font-semibold text-[#65676B]">
+                  {tx(language, 'Quick Allowed Distance:', 'দ্রুত দূরত্ব নির্বাচন:')}
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {CAMPUS_RADIUS_PRESET_METERS.map((preset) => {
+                    const active = Number(gpsForm.geofenceRadiusMeters) === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setGpsSaveSuccess(false);
+                          setGpsSaveError(null);
+                          setGpsForm((p) => ({ ...p, geofenceRadiusMeters: String(preset) }));
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-mono tabular-nums border transition-colors ${
+                          active
+                            ? 'bg-[#1877F2] border-[#1877F2] text-white shadow-xs'
+                            : 'bg-[#F0F2F5] border-transparent text-[#050505] hover:bg-[#E4E6EB]'
+                        }`}
+                      >
+                        {fmtDigits(preset, language)}
+                        {tx(language, 'm', ' মি.')}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
+
+              {/* Live Active Boundary Summary + Direct Save Campus Geofence Button */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#F0F2F5]">
+                <div className="text-[11px] text-[#65676B] font-mono tabular-nums space-y-0.5">
+                  <p className="font-bold text-[#050505]">
+                    {tx(
+                      language,
+                      `Active Geofence Preview: ${activeRadiusPreview}m around ${hasValidPreviewCoords ? `${parsedPreviewLat.toFixed(6)}, ${parsedPreviewLng.toFixed(6)}` : 'Invalid coordinates'}`,
+                      `সক্রিয় জিওফেন্স: ${fmtDigits(activeRadiusPreview, 'bn')} মিটার · ${hasValidPreviewCoords ? `${fmtDigits(parsedPreviewLat.toFixed(6), 'bn')}, ${fmtDigits(parsedPreviewLng.toFixed(6), 'bn')}` : 'অবৈধ স্থানাঙ্ক'}`
+                    )}
+                  </p>
+                  {hasValidPreviewCoords && (
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${parsedPreviewLat.toFixed(6)},${parsedPreviewLng.toFixed(6)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#1877F2] hover:underline font-sans font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {tx(
+                        language,
+                        'Verify saved pin on Google Maps',
+                        'সংরক্ষিত পিন গুগল ম্যাপসে যাচাই করুন'
+                      )}
+                    </a>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={savingSection === 'geofence' || savingSection === 'gps' || !canEditSettings}
+                  onClick={() => void handleSaveGeofenceOnly()}
+                  className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                >
+                  <Save className="w-4 h-4 shrink-0" />
+                  {savingSection === 'geofence'
+                    ? tx(language, 'Saving Geofence...', 'সংরক্ষণ হচ্ছে...')
+                    : tx(
+                        language,
+                        'Save Campus Geofence & Distance',
+                        'ক্যাম্পাস জিওফেন্স ও দূরত্ব সংরক্ষণ করুন'
+                      )}
+                </button>
+              </div>
             </div>
 
             {/* School Timing & Auto-Absence Card */}

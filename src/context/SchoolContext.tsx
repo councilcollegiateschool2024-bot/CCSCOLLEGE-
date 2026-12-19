@@ -30,7 +30,10 @@ import {
 } from '../lib/firebase';
 import {
   DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  DEFAULT_CAMPUS_MAP_URL,
   evaluateCampusGeofence,
+  normalizeCampusRadiusMeters,
+  sanitizeCampusMapUrl,
 } from '../lib/geofence';
 import {
   BOOTSTRAPPED_HEADTEACHER_EMAIL,
@@ -459,6 +462,7 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   schoolLat: 25.8856,
   schoolLng: 88.2672,
   geofenceRadiusMeters: DEFAULT_CAMPUS_GEOFENCE_RADIUS_METERS,
+  campusMapUrl: DEFAULT_CAMPUS_MAP_URL,
   attendanceStartTime: '08:00',
   lateThresholdTime: '08:30',
   standardOutTime: '14:00',
@@ -3443,12 +3447,51 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
+      const touchesGeofence =
+        patch.schoolLat !== undefined ||
+        patch.schoolLng !== undefined ||
+        patch.geofenceRadiusMeters !== undefined ||
+        patch.campusMapUrl !== undefined;
+      if (touchesGeofence) {
+        if (
+          !['headteacher', 'admin'].includes(actualRole) ||
+          !['headteacher', 'admin'].includes(effectiveRole)
+        ) {
+          throw new Error(
+            'Only Headteacher (Md. Sohel Rana) or Admin can update School Campus Geofence & Distance settings.'
+          );
+        }
+        if (patch.schoolLat !== undefined) {
+          const latNum = Number(patch.schoolLat);
+          if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+            throw new Error('Latitude must be a valid number between -90 and 90.');
+          }
+          sanitizedPatch.schoolLat = Number(latNum.toFixed(6));
+        }
+        if (patch.schoolLng !== undefined) {
+          const lngNum = Number(patch.schoolLng);
+          if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+            throw new Error('Longitude must be a valid number between -180 and 180.');
+          }
+          sanitizedPatch.schoolLng = Number(lngNum.toFixed(6));
+        }
+        if (patch.geofenceRadiusMeters !== undefined) {
+          sanitizedPatch.geofenceRadiusMeters = normalizeCampusRadiusMeters(
+            patch.geofenceRadiusMeters
+          );
+        }
+        if (patch.campusMapUrl !== undefined) {
+          sanitizedPatch.campusMapUrl = sanitizeCampusMapUrl(patch.campusMapUrl);
+        }
+      }
+
       // Permanently lock the official built-in Council Collegiate School and College logo
       const nextLogo = SCHOOL_LOGO_URL;
       const nextEstablished =
         typeof sanitizedPatch.establishedYear === 'string'
           ? sanitizedPatch.establishedYear.trim().slice(0, 16) || '2024'
           : settings.establishedYear || '2024';
+      const nowIso = new Date().toISOString();
 
       if (isMobileMode) {
         const res = await runSchoolActionApi('saveSettings', {
@@ -3464,6 +3507,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(returnedSettings || {}),
           establishedYear: nextEstablished,
           schoolLogoUrl: nextLogo,
+          updatedAt:
+            (returnedSettings?.updatedAt as string | undefined) || nowIso,
         };
         setSettings(nextMerged);
         if (sanitizedPatch.language === 'en' || sanitizedPatch.language === 'bn') {
@@ -3503,6 +3548,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           schoolLogoUrl: nextLogo,
           schoolId: SCHOOL_ID,
           updatedBy: authUser.uid,
+          updatedAt: nowIso,
         };
         setSettings(localCopy);
         if (sanitizedPatch.language === 'en' || sanitizedPatch.language === 'bn') {
@@ -3512,6 +3558,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         void persistSchoolSettingsLocally(localCopy);
         setCachedSchoolLogo(nextLogo);
+        setGdrivePendingSync(true);
         if (sanitizedPatch.markSystem) {
           void persistMarkSystemLocally(normalizeMarkSystemConfig(sanitizedPatch.markSystem));
         }

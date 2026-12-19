@@ -239,7 +239,7 @@ service cloud.firestore {
           'schoolGrade', 'schoolGradeBn', 'approvedPosts', 'vacantPosts',
           'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
           'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
-          'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
+          'schoolLng', 'geofenceRadiusMeters', 'campusMapUrl', 'attendanceStartTime', 'lateThresholdTime',
           'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
           'governmentHolidays', 'governmentHolidaysCustomizedYears', 'resultPublications', 'overtimeEnabled',
           'headteacherName', 'headteacherNameBn',
@@ -284,6 +284,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'schoolLogoUrl', 350000)
         && isValidOptionalNumber(data, 'defaultMonthlyFee')
         && isValidOptionalNumber(data, 'defaultExamFee')
+        && isValidOptionalString(data, 'campusMapUrl', 500)
         && isValidOptionalString(data, 'attendanceStartTime', 10)
         && isValidOptionalString(data, 'lateThresholdTime', 10)
         && isValidOptionalString(data, 'standardOutTime', 10)
@@ -1160,7 +1161,7 @@ service cloud.firestore {
             'schoolGrade', 'schoolGradeBn', 'approvedPosts', 'vacantPosts',
             'reservedPosts', 'isModelSchool', 'establishedYear', 'address', 'schoolLogoUrl',
             'language', 'academicSession', 'defaultMonthlyFee', 'defaultExamFee', 'schoolLat',
-            'schoolLng', 'geofenceRadiusMeters', 'attendanceStartTime', 'lateThresholdTime',
+            'schoolLng', 'geofenceRadiusMeters', 'campusMapUrl', 'attendanceStartTime', 'lateThresholdTime',
             'standardOutTime', 'attendanceCutoffTime', 'attendanceCutoffEnabled', 'schoolHolidays',
             'governmentHolidays', 'governmentHolidaysCustomizedYears', 'overtimeEnabled',
             'headteacherName', 'headteacherNameBn',

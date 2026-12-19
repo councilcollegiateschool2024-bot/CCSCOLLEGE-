@@ -102,6 +102,7 @@
         "schoolLat": { "type": "number" },
         "schoolLng": { "type": "number" },
         "geofenceRadiusMeters": { "type": "number" },
+        "campusMapUrl": { "type": "string", "maxLength": 500, "description": "Official Google Maps link for the school campus reference" },
         "attendanceStartTime": { "type": "string", "maxLength": 10 },
         "lateThresholdTime": { "type": "string", "maxLength": 10 },
         "standardOutTime": { "type": "string", "maxLength": 10 },

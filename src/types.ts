@@ -266,6 +266,7 @@ export interface SchoolSettings {
   schoolLat: number;
   schoolLng: number;
   geofenceRadiusMeters: number;
+  campusMapUrl?: string;
   attendanceStartTime: string;
   lateThresholdTime: string;
   standardOutTime: string;

@@ -187,6 +187,24 @@ jobs:
                   "$1    <uses-permission android:name=\"android.permission.CAMERA\" />\n"
                 );
               }
+              if (!mf.includes("android.permission.ACCESS_FINE_LOCATION")) {
+                mf = mf.replace(
+                  /(android\.permission\.INTERNET[^\n]*\n)/,
+                  "$1    <uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />\n"
+                );
+              }
+              if (!mf.includes("android.permission.ACCESS_COARSE_LOCATION")) {
+                mf = mf.replace(
+                  /(android\.permission\.INTERNET[^\n]*\n)/,
+                  "$1    <uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />\n"
+                );
+              }
+              if (!mf.includes("android.hardware.location.gps")) {
+                mf = mf.replace(
+                  /(android\.permission\.ACCESS_COARSE_LOCATION[^\n]*\n)/,
+                  "$1    <uses-feature android:name=\"android.hardware.location.gps\" android:required=\"false\" />\n"
+                );
+              }
               fs.writeFileSync(manifest, mf);
             }
           '
