@@ -220,55 +220,61 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     canClassTeacherEditClass(stu.className, currentProfile, staff, settings);
 
   const openEditForm = (stu: StudentRecord) => {
+    // Isolate an independent clone of the target student so editing never mutates sibling references
+    const cloned: StudentRecord = { ...stu };
     const initialHasOther = detectHasOtherGuardian({
-      guardianType: stu.guardianType,
-      guardianName: stu.guardianName,
-      guardianNameBn: stu.guardianNameBn,
-      fatherName: stu.fatherName,
+      guardianType: cloned.guardianType,
+      guardianName: cloned.guardianName,
+      guardianNameBn: cloned.guardianNameBn,
+      fatherName: cloned.fatherName,
     });
-    const normPresent = normalizeStructuredAddress(stu.presentAddress);
-    const sameAddr = Boolean(stu.sameAsPresentAddress);
-    const normPerm = sameAddr ? normPresent : normalizeStructuredAddress(stu.permanentAddress);
-    setEditingId(stu.id);
+    const normPresent = { ...normalizeStructuredAddress(cloned.presentAddress) };
+    const sameAddr = Boolean(cloned.sameAsPresentAddress);
+    const normPerm = sameAddr
+      ? { ...normPresent }
+      : { ...normalizeStructuredAddress(cloned.permanentAddress) };
+    setEditingId(cloned.id);
     setForm({
-      fullName: stu.fullName || '',
-      fullNameBn: stu.fullNameBn || '',
-      fatherName: stu.fatherName || '',
-      fatherNameBn: stu.fatherNameBn || '',
-      motherName: stu.motherName || '',
-      motherNameBn: stu.motherNameBn || '',
-      className: stu.className || CLASS_LIST[0],
-      section: stu.section || 'A',
-      rollNumber: stu.rollNumber || '',
-      session: stu.session || defaultYear,
+      fullName: cloned.fullName || '',
+      fullNameBn: cloned.fullNameBn || '',
+      fatherName: cloned.fatherName || '',
+      fatherNameBn: cloned.fatherNameBn || '',
+      motherName: cloned.motherName || '',
+      motherNameBn: cloned.motherNameBn || '',
+      className: cloned.className || CLASS_LIST[0],
+      section: cloned.section || 'A',
+      rollNumber: cloned.rollNumber || '',
+      session: cloned.session || defaultYear,
       hasOtherGuardian: initialHasOther,
-      guardianName: initialHasOther ? stu.guardianName || '' : '',
-      guardianNameBn: initialHasOther ? stu.guardianNameBn || '' : '',
-      guardianRelation: initialHasOther ? stu.guardianRelation || '' : '',
-      phoneCode: stu.phoneCode || '+880',
-      phoneNumber: stu.phoneNumber || '',
-      address: stu.address || '',
+      guardianName: initialHasOther ? cloned.guardianName || '' : '',
+      guardianNameBn: initialHasOther ? cloned.guardianNameBn || '' : '',
+      guardianRelation: initialHasOther ? cloned.guardianRelation || '' : '',
+      phoneCode: cloned.phoneCode || '+880',
+      phoneNumber: cloned.phoneNumber || '',
+      address: cloned.address || '',
       presentAddress: normPresent,
       permanentAddress: normPerm,
       sameAsPresentAddress: sameAddr,
-      avatarUrl: stu.avatarUrl || '',
-      identityDocType: stu.identityDocType || 'birth_certificate',
-      identityDoc: stu.identityDoc || null,
-      fatherNidDoc: stu.fatherNidDoc || null,
-      motherNidDoc: stu.motherNidDoc || null,
-      nidDocuments: stu.nidDocuments || [],
-      bloodGroup: stu.bloodGroup || '',
-      dateOfBirth: stu.dateOfBirth || '',
-      gender: stu.gender || 'Male',
-      dafEnabled: stu.customAdmissionFee !== undefined && stu.customAdmissionFee !== null,
+      avatarUrl: cloned.avatarUrl || '',
+      identityDocType: cloned.identityDocType || 'birth_certificate',
+      identityDoc: cloned.identityDoc ? { ...cloned.identityDoc } : null,
+      fatherNidDoc: cloned.fatherNidDoc ? { ...cloned.fatherNidDoc } : null,
+      motherNidDoc: cloned.motherNidDoc ? { ...cloned.motherNidDoc } : null,
+      nidDocuments: Array.isArray(cloned.nidDocuments)
+        ? cloned.nidDocuments.map((d) => ({ ...d }))
+        : [],
+      bloodGroup: cloned.bloodGroup || '',
+      dateOfBirth: cloned.dateOfBirth || '',
+      gender: cloned.gender || 'Male',
+      dafEnabled: cloned.customAdmissionFee !== undefined && cloned.customAdmissionFee !== null,
       customAdmissionFee:
-        stu.customAdmissionFee !== undefined && stu.customAdmissionFee !== null
-          ? String(stu.customAdmissionFee)
+        cloned.customAdmissionFee !== undefined && cloned.customAdmissionFee !== null
+          ? String(cloned.customAdmissionFee)
           : '',
-      dmfEnabled: stu.customMonthlyFee !== undefined && stu.customMonthlyFee !== null,
+      dmfEnabled: cloned.customMonthlyFee !== undefined && cloned.customMonthlyFee !== null,
       customMonthlyFee:
-        stu.customMonthlyFee !== undefined && stu.customMonthlyFee !== null
-          ? String(stu.customMonthlyFee)
+        cloned.customMonthlyFee !== undefined && cloned.customMonthlyFee !== null
+          ? String(cloned.customMonthlyFee)
           : '',
       previousDueAmount: '',
       previousDueNote: '',
@@ -409,6 +415,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     const inputEl = e.currentTarget;
     const file = inputEl.files?.[0];
     if (!file) return;
+    // Capture the exact student ID at invocation time so async processing never writes to another student
+    const targetStudentId = editingId;
     setPhotoError('');
     if (!isImageFileCandidate(file)) {
       const msg = tx(
@@ -426,9 +434,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       const optimized = await optimizeProfilePhotoFile(file);
       // Show immediate preview in form state
       setForm((p) => ({ ...p, avatarUrl: optimized }));
-      if (editingId && canDirectEdit) {
-        // Persist compressed 300x300 JPEG immediately (localStorage + IndexedDB fallback + backend)
-        await updateStudent(editingId, { avatarUrl: optimized });
+      if (targetStudentId && canDirectEdit) {
+        // Persist compressed 300x300 JPEG strictly under this unique student.id
+        await updateStudent(targetStudentId, { avatarUrl: optimized });
       } else {
         pushToast(
           'success',

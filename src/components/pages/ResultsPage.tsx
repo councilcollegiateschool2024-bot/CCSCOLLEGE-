@@ -37,7 +37,10 @@ import {
   buildMarksheetVerifyUrl,
   renderMarksheetToPngDataUrl,
 } from '../../lib/marksheetImage';
-import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
+import {
+  getLocalProfileMediaSync,
+  getProfileMediaEntryForId,
+} from '../../lib/markSystemStorage';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadMarksheetPdfFromElement,
@@ -4515,18 +4518,16 @@ export const ResultsPage: React.FC = () => {
                     }`
                   : '—';
 
+                const expectedStudentUid = msStudent?.id
+                  ? `usr_stu_${String(msStudent.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+                  : '';
                 const linkedStudentUser = msStudent
                   ? users.find(
                       (u) =>
-                        (msStudent.ownerId && u.uid === msStudent.ownerId) ||
-                        (msStudent.normalizedPhone &&
-                          isSamePhoneNumber(u.normalizedPhone, msStudent.normalizedPhone) &&
-                          u.role === 'student') ||
-                        (u.role === 'student' &&
-                          normalizeClassNameKey(u.studentClass || '') ===
-                            normalizeClassNameKey(activeMarksheet.className) &&
-                          String(u.studentRoll || '').trim() ===
-                            String(activeMarksheet.rollNumber).trim())
+                        u.role === 'student' &&
+                        ((u.linkedStudentId && u.linkedStudentId === msStudent.id) ||
+                          (expectedStudentUid &&
+                            (u.uid === expectedStudentUid || u.id === expectedStudentUid)))
                     )
                   : undefined;
                 const mediaMap = getLocalProfileMediaSync();
@@ -4538,9 +4539,8 @@ export const ResultsPage: React.FC = () => {
                     msStudentAny?.image ||
                     msStudentAny?.avatar ||
                     linkedStudentUser?.avatarUrl ||
-                    (msStudent?.id ? mediaMap[msStudent.id]?.avatarUrl : '') ||
-                    (msStudent?.ownerId ? mediaMap[msStudent.ownerId]?.avatarUrl : '') ||
-                    (linkedStudentUser?.uid ? mediaMap[linkedStudentUser.uid]?.avatarUrl : '') ||
+                    getProfileMediaEntryForId(mediaMap, msStudent?.id)?.avatarUrl ||
+                    getProfileMediaEntryForId(mediaMap, linkedStudentUser?.uid)?.avatarUrl ||
                     msLocalSnapshot.studentAvatarUrl ||
                     ''
                 ).trim();

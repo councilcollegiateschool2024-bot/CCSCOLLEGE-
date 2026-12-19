@@ -103,17 +103,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const canManageDueFee = ['headteacher', 'admin', 'accountant'].includes(effectiveRole);
 
   const resolvedLinkedStudent = useMemo(() => {
-    if (student) return student;
+    if (student) return { ...student };
     if (user && user.role === 'student') {
-      return findLinkedStudentsForProfile(user, students)[0] || null;
+      const matched = findLinkedStudentsForProfile(user, students)[0] || null;
+      return matched ? { ...matched } : null;
     }
     return null;
   }, [student, students, user]);
 
   const resolvedLinkedStaff = useMemo(() => {
-    if (staffMember) return staffMember;
+    if (staffMember) return { ...staffMember };
     if (user && user.role !== 'student') {
-      return findLinkedStaffForUser(user, staff);
+      const matched = findLinkedStaffForUser(user, staff);
+      return matched ? { ...matched } : null;
     }
     return null;
   }, [staff, staffMember, user]);
@@ -238,46 +240,62 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         ? 'student'
         : (resolvedLinkedStaff?.roleType as UserRole) || 'teacher');
 
+    // When editing a student record, ALWAYS prioritize that specific student's own fields first
+    // so no linked user fallback can ever bleed a sibling's name, class, roll, or photo into the form.
+    const preferStudent = Boolean(resolvedLinkedStudent) && (Boolean(student) || inferredRole === 'student');
+
     setFullName(
-      user?.fullName || resolvedLinkedStudent?.fullName || resolvedLinkedStaff?.fullName || ''
+      preferStudent
+        ? resolvedLinkedStudent?.fullName || user?.fullName || ''
+        : user?.fullName || resolvedLinkedStudent?.fullName || resolvedLinkedStaff?.fullName || ''
     );
     setFullNameBn(
-      user?.fullNameBn || resolvedLinkedStudent?.fullNameBn || resolvedLinkedStaff?.fullNameBn || ''
+      preferStudent
+        ? resolvedLinkedStudent?.fullNameBn || user?.fullNameBn || ''
+        : user?.fullNameBn || resolvedLinkedStudent?.fullNameBn || resolvedLinkedStaff?.fullNameBn || ''
     );
-    const initFather =
-      user?.fatherName || resolvedLinkedStudent?.fatherName || resolvedLinkedStaff?.fatherName || '';
-    const initFatherBn =
-      user?.fatherNameBn ||
-      resolvedLinkedStudent?.fatherNameBn ||
-      resolvedLinkedStaff?.fatherNameBn ||
-      '';
-    const initMother =
-      user?.motherName || resolvedLinkedStudent?.motherName || resolvedLinkedStaff?.motherName || '';
-    const initMotherBn =
-      user?.motherNameBn ||
-      resolvedLinkedStudent?.motherNameBn ||
-      resolvedLinkedStaff?.motherNameBn ||
-      '';
-    const initGuardianName =
-      user?.guardianName ||
-      resolvedLinkedStudent?.guardianName ||
-      resolvedLinkedStaff?.guardianName ||
-      '';
-    const initGuardianNameBn =
-      user?.guardianNameBn ||
-      resolvedLinkedStudent?.guardianNameBn ||
-      resolvedLinkedStaff?.guardianNameBn ||
-      '';
-    const initGuardianType =
-      user?.guardianType ||
-      resolvedLinkedStudent?.guardianType ||
-      resolvedLinkedStaff?.guardianType ||
-      '';
-    const initGuardianRelation =
-      user?.guardianRelation ||
-      resolvedLinkedStudent?.guardianRelation ||
-      resolvedLinkedStaff?.guardianRelation ||
-      '';
+    const initFather = preferStudent
+      ? resolvedLinkedStudent?.fatherName || user?.fatherName || ''
+      : user?.fatherName || resolvedLinkedStudent?.fatherName || resolvedLinkedStaff?.fatherName || '';
+    const initFatherBn = preferStudent
+      ? resolvedLinkedStudent?.fatherNameBn || user?.fatherNameBn || ''
+      : user?.fatherNameBn ||
+        resolvedLinkedStudent?.fatherNameBn ||
+        resolvedLinkedStaff?.fatherNameBn ||
+        '';
+    const initMother = preferStudent
+      ? resolvedLinkedStudent?.motherName || user?.motherName || ''
+      : user?.motherName || resolvedLinkedStudent?.motherName || resolvedLinkedStaff?.motherName || '';
+    const initMotherBn = preferStudent
+      ? resolvedLinkedStudent?.motherNameBn || user?.motherNameBn || ''
+      : user?.motherNameBn ||
+        resolvedLinkedStudent?.motherNameBn ||
+        resolvedLinkedStaff?.motherNameBn ||
+        '';
+    const initGuardianName = preferStudent
+      ? resolvedLinkedStudent?.guardianName || user?.guardianName || ''
+      : user?.guardianName ||
+        resolvedLinkedStudent?.guardianName ||
+        resolvedLinkedStaff?.guardianName ||
+        '';
+    const initGuardianNameBn = preferStudent
+      ? resolvedLinkedStudent?.guardianNameBn || user?.guardianNameBn || ''
+      : user?.guardianNameBn ||
+        resolvedLinkedStudent?.guardianNameBn ||
+        resolvedLinkedStaff?.guardianNameBn ||
+        '';
+    const initGuardianType = preferStudent
+      ? resolvedLinkedStudent?.guardianType || user?.guardianType || ''
+      : user?.guardianType ||
+        resolvedLinkedStudent?.guardianType ||
+        resolvedLinkedStaff?.guardianType ||
+        '';
+    const initGuardianRelation = preferStudent
+      ? resolvedLinkedStudent?.guardianRelation || user?.guardianRelation || ''
+      : user?.guardianRelation ||
+        resolvedLinkedStudent?.guardianRelation ||
+        resolvedLinkedStaff?.guardianRelation ||
+        '';
     const initialHasOther = detectHasOtherGuardian({
       guardianType: initGuardianType,
       guardianName: initGuardianName,
@@ -296,47 +314,75 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setGuardianError('');
 
     setPhoneCode(
-      user?.phoneCode || resolvedLinkedStudent?.phoneCode || resolvedLinkedStaff?.phoneCode || '+880'
+      preferStudent
+        ? resolvedLinkedStudent?.phoneCode || user?.phoneCode || '+880'
+        : user?.phoneCode || resolvedLinkedStudent?.phoneCode || resolvedLinkedStaff?.phoneCode || '+880'
     );
     setPhoneNumber(
-      user?.phoneNumber ||
-        resolvedLinkedStudent?.phoneNumber ||
-        resolvedLinkedStaff?.phoneNumber ||
-        ''
+      preferStudent
+        ? resolvedLinkedStudent?.phoneNumber || user?.phoneNumber || ''
+        : user?.phoneNumber ||
+          resolvedLinkedStudent?.phoneNumber ||
+          resolvedLinkedStaff?.phoneNumber ||
+          ''
     );
     setBloodGroup(
-      user?.bloodGroup || resolvedLinkedStudent?.bloodGroup || resolvedLinkedStaff?.bloodGroup || ''
+      preferStudent
+        ? resolvedLinkedStudent?.bloodGroup || user?.bloodGroup || ''
+        : user?.bloodGroup || resolvedLinkedStudent?.bloodGroup || resolvedLinkedStaff?.bloodGroup || ''
     );
-    const sourcePresent =
-      user?.presentAddress ||
-      resolvedLinkedStudent?.presentAddress ||
-      resolvedLinkedStaff?.presentAddress;
-    const sourcePermanent =
-      user?.permanentAddress ||
-      resolvedLinkedStudent?.permanentAddress ||
-      resolvedLinkedStaff?.permanentAddress;
+    const sourcePresent = preferStudent
+      ? resolvedLinkedStudent?.presentAddress || user?.presentAddress
+      : user?.presentAddress ||
+        resolvedLinkedStudent?.presentAddress ||
+        resolvedLinkedStaff?.presentAddress;
+    const sourcePermanent = preferStudent
+      ? resolvedLinkedStudent?.permanentAddress || user?.permanentAddress
+      : user?.permanentAddress ||
+        resolvedLinkedStudent?.permanentAddress ||
+        resolvedLinkedStaff?.permanentAddress;
     const nextPresent = normalizeStructuredAddress(sourcePresent);
     const nextSame = Boolean(
-      user?.sameAsPresentAddress ??
-        resolvedLinkedStudent?.sameAsPresentAddress ??
-        resolvedLinkedStaff?.sameAsPresentAddress ??
-        false
+      preferStudent
+        ? resolvedLinkedStudent?.sameAsPresentAddress ?? user?.sameAsPresentAddress ?? false
+        : user?.sameAsPresentAddress ??
+          resolvedLinkedStudent?.sameAsPresentAddress ??
+          resolvedLinkedStaff?.sameAsPresentAddress ??
+          false
     );
     setPresentAddress(nextPresent);
     setSameAsPresentAddress(nextSame);
     setPermanentAddress(nextSame ? nextPresent : normalizeStructuredAddress(sourcePermanent));
     setAvatarUrl(
-      user?.avatarUrl || resolvedLinkedStudent?.avatarUrl || resolvedLinkedStaff?.avatarUrl || ''
+      preferStudent
+        ? resolvedLinkedStudent?.avatarUrl || user?.avatarUrl || ''
+        : user?.avatarUrl || resolvedLinkedStudent?.avatarUrl || resolvedLinkedStaff?.avatarUrl || ''
     );
     setRole(inferredRole);
     setStatus(user?.status || 'approved');
 
     // Student fields
-    setDateOfBirth(user?.dateOfBirth || resolvedLinkedStudent?.dateOfBirth || '');
-    setGender(user?.gender || resolvedLinkedStudent?.gender || '');
-    setStudentClass(user?.studentClass || resolvedLinkedStudent?.className || CLASS_LIST[0]);
+    setDateOfBirth(
+      preferStudent
+        ? resolvedLinkedStudent?.dateOfBirth || user?.dateOfBirth || ''
+        : user?.dateOfBirth || resolvedLinkedStudent?.dateOfBirth || ''
+    );
+    setGender(
+      preferStudent
+        ? resolvedLinkedStudent?.gender || user?.gender || ''
+        : user?.gender || resolvedLinkedStudent?.gender || ''
+    );
+    setStudentClass(
+      preferStudent
+        ? resolvedLinkedStudent?.className || user?.studentClass || CLASS_LIST[0]
+        : user?.studentClass || resolvedLinkedStudent?.className || CLASS_LIST[0]
+    );
     setStudentSection(resolvedLinkedStudent?.section || 'A');
-    setStudentRoll(user?.studentRoll || resolvedLinkedStudent?.rollNumber || '');
+    setStudentRoll(
+      preferStudent
+        ? resolvedLinkedStudent?.rollNumber || user?.studentRoll || ''
+        : user?.studentRoll || resolvedLinkedStudent?.rollNumber || ''
+    );
 
     const targetEduYear = extractEducationYear(
       resolvedLinkedStudent?.session || settings.academicSession
@@ -402,16 +448,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setPhotoFeedback(null);
     setSaveError('');
     setSaveSuccess('');
+    const targetStudentId = resolvedLinkedStudent?.id || '';
+    const targetUserId = user?.uid || user?.id || '';
     setProcessingPhoto(true);
     try {
       const optimized = await optimizeProfilePhotoFile(file);
       // Immediate preview
       setAvatarUrl(optimized);
       const isDirectEditor = effectiveRole === 'headteacher' || effectiveRole === 'admin';
-      if (isDirectEditor && isStudentMode && resolvedLinkedStudent?.id) {
-        await updateStudent(resolvedLinkedStudent.id, { avatarUrl: optimized });
-      } else if (isDirectEditor && user?.uid) {
-        await updateUserAccount(user.uid || user.id, { avatarUrl: optimized });
+      if (isDirectEditor && isStudentMode && targetStudentId) {
+        // Strictly update ONLY this single student record by unique student.id
+        await updateStudent(targetStudentId, { avatarUrl: optimized });
+      } else if (isDirectEditor && targetUserId) {
+        await updateUserAccount(targetUserId, { avatarUrl: optimized });
         pushToast('success', tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে'));
       } else {
         pushToast(
@@ -662,9 +711,55 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         return;
       }
 
-      if (user) {
+      if (isStudentMode && resolvedLinkedStudent) {
+        // Always update student records strictly by unique student.id first (never by phone number)
+        await updateStudent(resolvedLinkedStudent.id, {
+          fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
+          dateOfBirth: dateOfBirth.trim(),
+          gender: gender.trim(),
+          className: studentClass.trim() || resolvedLinkedStudent.className,
+          section: studentSection.trim() || resolvedLinkedStudent.section || 'A',
+          rollNumber: studentRoll.trim() || resolvedLinkedStudent.rollNumber,
+          phoneCode,
+          phoneNumber: phoneNumber.trim(),
+          bloodGroup: bloodGroup.trim(),
+          ...structuredAddressPayload,
+          avatarUrl,
+          ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
+        });
+        // If a strictly 1:1 linked login account also has role/status/password changes, update ONLY that uid
+        const expectedStuUid = `usr_stu_${String(resolvedLinkedStudent.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+        const isStrict1to1User = Boolean(
+          user &&
+            user.role === 'student' &&
+            (user.linkedStudentId === resolvedLinkedStudent.id ||
+              user.uid === expectedStuUid ||
+              user.id === expectedStuUid)
+        );
+        const nextRole = isRoleLocked && user ? user.role : role;
+        const nextStatus = isRoleLocked ? 'approved' : status;
+        const needsAccountUpdate =
+          isStrict1to1User &&
+          user &&
+          (Boolean(trimmedPassword) || nextRole !== user.role || nextStatus !== user.status);
+        if (needsAccountUpdate && user) {
+          await updateUserAccount(user.uid || user.id, {
+            linkedStudentId: resolvedLinkedStudent.id,
+            role: nextRole,
+            status: nextStatus,
+            ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
+          });
+        }
+      } else if (user) {
         if (isStudentMode) {
           await updateUserAccount(user.uid || user.id, {
+            ...(user.linkedStudentId ? { linkedStudentId: user.linkedStudentId } : {}),
             fullName: trimmedName,
             fullNameBn: fullNameBn.trim(),
             fatherName: normalizedFather,
@@ -685,16 +780,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             avatarUrl,
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
-          const sectionChanged =
-            resolvedLinkedStudent &&
-            studentSection.trim() &&
-            studentSection.trim() !== (resolvedLinkedStudent.section || 'A');
-          if (resolvedLinkedStudent && (sectionChanged || dueFeeChanged)) {
-            await updateStudent(resolvedLinkedStudent.id, {
-              ...(sectionChanged ? { section: studentSection.trim(), avatarUrl } : {}),
-              ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
-            });
-          }
         } else {
           await updateUserAccount(user.uid || user.id, {
             fullName: trimmedName,
@@ -723,27 +808,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
         }
-      } else if (resolvedLinkedStudent) {
-        await updateStudent(resolvedLinkedStudent.id, {
-          fullName: trimmedName,
-          fullNameBn: fullNameBn.trim(),
-          fatherName: normalizedFather,
-          fatherNameBn: fatherNameBn.trim(),
-          motherName: normalizedMother,
-          motherNameBn: motherNameBn.trim(),
-          ...resolvedGuardianPayload,
-          dateOfBirth: dateOfBirth.trim(),
-          gender: gender.trim(),
-          className: studentClass.trim() || resolvedLinkedStudent.className,
-          section: studentSection.trim() || resolvedLinkedStudent.section || 'A',
-          rollNumber: studentRoll.trim() || resolvedLinkedStudent.rollNumber,
-          phoneCode,
-          phoneNumber: phoneNumber.trim(),
-          bloodGroup: bloodGroup.trim(),
-          ...structuredAddressPayload,
-          avatarUrl,
-          ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
-        });
       } else if (resolvedLinkedStaff) {
         await updateStaff(resolvedLinkedStaff.id, {
           fullName: trimmedName,

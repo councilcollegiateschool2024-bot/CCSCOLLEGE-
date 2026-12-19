@@ -2349,8 +2349,16 @@ export const EntityProfileModal: React.FC = () => {
         (canAdminEditProfile ||
           canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
           <AdminEditUserModal
-            user={canAdminEditProfile ? resolved.linkedUser : null}
-            student={s}
+            user={
+              canAdminEditProfile &&
+              resolved.linkedUser &&
+              (resolved.linkedUser.linkedStudentId === s.id ||
+                resolved.linkedUser.uid ===
+                  `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
+                ? { ...resolved.linkedUser }
+                : null
+            }
+            student={{ ...s }}
             onClose={() => setEditProfileOpen(false)}
           />
         )}

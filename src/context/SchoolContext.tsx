@@ -302,6 +302,7 @@ import {
   getIndexedDbDeletedAccountIds,
   getIndexedDbExplicitDeletedIds,
   getIndexedDbMarkSystem,
+  getAvatarMediaStorageKey,
   getIndexedDbProfileMedia,
   getIndexedDbResults,
   getIndexedDbSchoolSettings,
@@ -312,6 +313,7 @@ import {
   getLocalSchoolSettingsSync,
   getLocalSchoolSnapshotSync,
   getMergedProfileMediaAsync,
+  getProfileMediaEntryForId,
   MARKS_WIPE_VERSION,
   persistMarkSystemLocally,
   persistProfileMediaLocally,
@@ -1163,7 +1165,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         profileMediaCacheRef.current = merged;
         setCurrentProfile((prev) => {
           if (!prev) return prev;
-          const saved = merged[prev.uid] || merged[prev.id];
+          const saved =
+            getProfileMediaEntryForId(merged, prev.uid) ||
+            getProfileMediaEntryForId(merged, prev.id);
           if (saved?.avatarUrl && !prev.avatarUrl) {
             return { ...prev, avatarUrl: saved.avatarUrl };
           }
@@ -1171,7 +1175,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         setMobileUser((prev) => {
           if (!prev) return prev;
-          const saved = merged[prev.uid] || merged[prev.id];
+          const saved =
+            getProfileMediaEntryForId(merged, prev.uid) ||
+            getProfileMediaEntryForId(merged, prev.id);
           if (saved?.avatarUrl && !prev.avatarUrl) {
             return { ...prev, avatarUrl: saved.avatarUrl };
           }
@@ -1181,7 +1187,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           let changed = false;
           const next = prev.map((s) => {
             if (s.avatarUrl) return s;
-            const saved = merged[s.id] || (s.ownerId ? merged[s.ownerId] : undefined);
+            // Strictly look up photo by unique student.id ONLY (never ownerId or phone)
+            const saved = getProfileMediaEntryForId(merged, s.id);
             if (saved?.avatarUrl) {
               changed = true;
               return { ...s, avatarUrl: saved.avatarUrl };
@@ -1194,7 +1201,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           let changed = false;
           const next = prev.map((m) => {
             if (m.avatarUrl) return m;
-            const saved = merged[m.id] || (m.ownerId ? merged[m.ownerId] : undefined);
+            const saved = getProfileMediaEntryForId(merged, m.id);
             if (saved?.avatarUrl) {
               changed = true;
               return { ...m, avatarUrl: saved.avatarUrl };
@@ -1207,7 +1214,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           let changed = false;
           const next = prev.map((u) => {
             if (u.avatarUrl) return u;
-            const saved = merged[u.uid] || merged[u.id];
+            const saved =
+              getProfileMediaEntryForId(merged, u.uid) ||
+              getProfileMediaEntryForId(merged, u.id);
             if (saved?.avatarUrl) {
               changed = true;
               return { ...u, avatarUrl: saved.avatarUrl };
@@ -1426,7 +1435,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Never wipe an active logged-in user session during a background sync cycle
       if (!incoming) return prev;
       const incomingKey = incoming.uid || incoming.id || '';
-      const savedMedia = incomingKey && cachedMediaMap ? cachedMediaMap[incomingKey] : undefined;
+      const savedMedia =
+        incomingKey && cachedMediaMap
+          ? cachedMediaMap[getAvatarMediaStorageKey(incomingKey)] || cachedMediaMap[incomingKey]
+          : undefined;
       const isSameUser = Boolean(
         prev &&
           ((prev.uid && incoming.uid && prev.uid === incoming.uid) ||
@@ -1501,7 +1513,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       item: T
     ): T => {
       const key = item.uid || item.id || '';
-      const savedMedia = key ? cachedMediaMap[key] : undefined;
+      const savedMedia = key ? getProfileMediaEntryForId(cachedMediaMap, key) : undefined;
       if (!savedMedia) return item;
       return {
         ...item,
@@ -1657,10 +1669,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           u.role === 'student' &&
           (u.linkedStudentId === s.id || u.uid === expectedStuUid || u.id === expectedStuUid)
       );
+      // Strictly key student photo cache by unique student.id (and strict 1:1 student login uid) — NEVER by ownerId or phone
       const savedMedia =
-        cachedMediaMap[s.id] ||
-        (matchedUser ? cachedMediaMap[matchedUser.uid] || cachedMediaMap[matchedUser.id] : undefined) ||
-        (s.ownerId ? cachedMediaMap[s.ownerId] : undefined);
+        getProfileMediaEntryForId(cachedMediaMap, s.id) ||
+        (matchedUser
+          ? getProfileMediaEntryForId(cachedMediaMap, matchedUser.uid) ||
+            getProfileMediaEntryForId(cachedMediaMap, matchedUser.id)
+          : undefined);
       const resolvedAvatar =
         (s.avatarUrl && s.avatarUrl.trim()) ||
         (savedMedia?.avatarUrl && savedMedia.avatarUrl.trim()) ||
@@ -1675,11 +1690,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const hydratedStaff = rawStaffMerge.merged
       .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
       .map((m) => {
+        const expectedStaffUid = `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
         const matchedUser = hydratedUsers.find(
-          (u) => u.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)
+          (u) =>
+            u.role !== 'student' &&
+            (u.uid === expectedStaffUid ||
+              u.id === expectedStaffUid ||
+              (m.ownerId && u.uid === m.ownerId) ||
+              (u.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)))
         );
         const savedMedia =
-          cachedMediaMap[m.id] || (matchedUser ? cachedMediaMap[matchedUser.uid] : undefined);
+          getProfileMediaEntryForId(cachedMediaMap, m.id) ||
+          (matchedUser ? getProfileMediaEntryForId(cachedMediaMap, matchedUser.uid) : undefined);
         return {
           ...m,
           avatarUrl: m.avatarUrl || matchedUser?.avatarUrl || savedMedia?.avatarUrl || '',
@@ -2372,7 +2394,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setUsers(
             snap.docs.map((d) => {
               const u = { ...(d.data() as Omit<UserProfile, 'id'>), id: d.id };
-              const saved = cachedMedia[u.uid] || cachedMedia[u.id];
+              const saved =
+                getProfileMediaEntryForId(cachedMedia, u.uid) ||
+                getProfileMediaEntryForId(cachedMedia, u.id);
               return !u.avatarUrl && saved?.avatarUrl ? { ...u, avatarUrl: saved.avatarUrl } : u;
             })
           );
@@ -2490,7 +2514,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cachedMedia = { ...getLocalProfileMediaSync(), ...profileMediaCacheRef.current };
       return list.map((s) => {
         if (s.avatarUrl) return s;
-        const saved = cachedMedia[s.id] || (s.ownerId ? cachedMedia[s.ownerId] : undefined);
+        // Strictly look up student photo under unique student.id only (never ownerId or phone)
+        const saved = getProfileMediaEntryForId(cachedMedia, s.id);
         return saved?.avatarUrl ? { ...s, avatarUrl: saved.avatarUrl } : s;
       });
     });
@@ -2500,7 +2525,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
         .map((m) => {
           if (m.avatarUrl) return m;
-          const saved = cachedMedia[m.id] || (m.ownerId ? cachedMedia[m.ownerId] : undefined);
+          const saved = getProfileMediaEntryForId(cachedMedia, m.id);
           return saved?.avatarUrl ? { ...m, avatarUrl: saved.avatarUrl } : m;
         });
     });
@@ -4170,17 +4195,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           )
         : undefined;
 
-      // Immediately update in-memory cache + persist to localStorage with IndexedDB fallback
+      // Immediately update in-memory cache + persist to localStorage/IndexedDB under strict avatar_${id} keys
       const mediaUpdatedAt = new Date().toISOString();
-      profileMediaCacheRef.current = {
-        ...profileMediaCacheRef.current,
-        [authUser.uid]: {
-          ...(profileMediaCacheRef.current[authUser.uid] || {}),
-          avatarUrl: nextAvatarUrl,
-          ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
-          updatedAt: mediaUpdatedAt,
-        },
-      };
+      const ownMediaKey = getAvatarMediaStorageKey(authUser.uid);
+      if (ownMediaKey) {
+        profileMediaCacheRef.current = {
+          ...profileMediaCacheRef.current,
+          [ownMediaKey]: {
+            ...(getProfileMediaEntryForId(profileMediaCacheRef.current, authUser.uid) || {}),
+            avatarUrl: nextAvatarUrl,
+            ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
+            updatedAt: mediaUpdatedAt,
+          },
+        };
+      }
       await persistProfileMediaLocally(authUser.uid, {
         avatarUrl: nextAvatarUrl,
         ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
@@ -4196,7 +4224,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : {}),
       });
 
-      // Mirror avatar media cache onto linked Student / Staff IDs so Marksheets, Admit Cards & ID Cards sync instantly
+      // Mirror avatar media cache strictly onto this user's own 1:1 linked Student / Staff ID
       if (patch.avatarUrl !== undefined) {
         const extraMediaIds: string[] = [];
         if (linkedStaffRecord?.id) {
@@ -4211,10 +4239,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           await persistProfileMediaLocally(stu.id, { avatarUrl: nextAvatarUrl });
         }
         for (const extraId of extraMediaIds) {
+          const extraKey = getAvatarMediaStorageKey(extraId);
+          if (!extraKey) continue;
           profileMediaCacheRef.current = {
             ...profileMediaCacheRef.current,
-            [extraId]: {
-              ...(profileMediaCacheRef.current[extraId] || {}),
+            [extraKey]: {
+              ...(getProfileMediaEntryForId(profileMediaCacheRef.current, extraId) || {}),
               avatarUrl: nextAvatarUrl,
               updatedAt: mediaUpdatedAt,
             },
@@ -4812,20 +4842,23 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         Object.keys(patch).every((k) => k === 'role' || k === 'status') &&
         Object.keys(patch).length > 0;
 
-      // Persist updated profile photo locally for target user & linked student/staff records
+      // Persist updated profile photo locally under strict avatar_${id} keys
       if ('avatarUrl' in patch || 'signatureDataUrl' in patch) {
         const mediaPayload: { avatarUrl?: string; signatureDataUrl?: string } = {};
         if ('avatarUrl' in patch) mediaPayload.avatarUrl = patch.avatarUrl || '';
         if ('signatureDataUrl' in patch) mediaPayload.signatureDataUrl = patch.signatureDataUrl || '';
         const nowMediaIso = new Date().toISOString();
-        profileMediaCacheRef.current = {
-          ...profileMediaCacheRef.current,
-          [targetUid]: {
-            ...(profileMediaCacheRef.current[targetUid] || {}),
-            ...mediaPayload,
-            updatedAt: nowMediaIso,
-          },
-        };
+        const targetMediaKey = getAvatarMediaStorageKey(targetUid);
+        if (targetMediaKey) {
+          profileMediaCacheRef.current = {
+            ...profileMediaCacheRef.current,
+            [targetMediaKey]: {
+              ...(getProfileMediaEntryForId(profileMediaCacheRef.current, targetUid) || {}),
+              ...mediaPayload,
+              updatedAt: nowMediaIso,
+            },
+          };
+        }
         await persistProfileMediaLocally(targetUid, mediaPayload);
 
         const matchPhones = [
@@ -4836,46 +4869,48 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ].filter(Boolean) as string[];
 
         if ((patch.role ?? targetUser?.role) === 'student') {
-          const linkedStu =
-            students.find(
-              (s) =>
-                (targetUser?.linkedStudentId && s.id === targetUser.linkedStudentId) ||
-                targetUid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
-            ) ||
-            students.find(
-              (s) =>
-                targetUser?.fullName &&
-                s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
-                (!targetUser.studentClass || s.className === targetUser.studentClass)
-            );
+          // Strict 1:1 unique studentId match ONLY — NEVER match by phone or name
+          const directStuId = String(
+            patch.linkedStudentId || targetUser?.linkedStudentId || ''
+          ).trim();
+          const linkedStu = students.find(
+            (s) =>
+              (directStuId && s.id === directStuId) ||
+              targetUid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+          );
           if (linkedStu && 'avatarUrl' in patch) {
-            profileMediaCacheRef.current = {
-              ...profileMediaCacheRef.current,
-              [linkedStu.id]: {
-                ...(profileMediaCacheRef.current[linkedStu.id] || {}),
-                avatarUrl: patch.avatarUrl || '',
-                updatedAt: nowMediaIso,
-              },
-            };
+            const stuMediaKey = getAvatarMediaStorageKey(linkedStu.id);
+            if (stuMediaKey) {
+              profileMediaCacheRef.current = {
+                ...profileMediaCacheRef.current,
+                [stuMediaKey]: {
+                  ...(getProfileMediaEntryForId(profileMediaCacheRef.current, linkedStu.id) || {}),
+                  avatarUrl: patch.avatarUrl || '',
+                  updatedAt: nowMediaIso,
+                },
+              };
+            }
             await persistProfileMediaLocally(linkedStu.id, { avatarUrl: patch.avatarUrl || '' });
           }
         } else {
           const linkedStf = staff.find(
             (m) =>
-              (m.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(m.normalizedPhone, mp))) ||
               m.ownerId === targetUid ||
-              (targetUser?.fullName &&
-                m.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase())
+              targetUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+              (m.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(m.normalizedPhone, mp)))
           );
           if (linkedStf) {
-            profileMediaCacheRef.current = {
-              ...profileMediaCacheRef.current,
-              [linkedStf.id]: {
-                ...(profileMediaCacheRef.current[linkedStf.id] || {}),
-                ...mediaPayload,
-                updatedAt: nowMediaIso,
-              },
-            };
+            const stfMediaKey = getAvatarMediaStorageKey(linkedStf.id);
+            if (stfMediaKey) {
+              profileMediaCacheRef.current = {
+                ...profileMediaCacheRef.current,
+                [stfMediaKey]: {
+                  ...(getProfileMediaEntryForId(profileMediaCacheRef.current, linkedStf.id) || {}),
+                  ...mediaPayload,
+                  updatedAt: nowMediaIso,
+                },
+              };
+            }
             await persistProfileMediaLocally(linkedStf.id, mediaPayload);
           }
         }
@@ -4907,22 +4942,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setCurrentProfile((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
             setMobileUser((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
           }
-          // Immediately reflect photo/name/class/roll changes onto ONLY this student's exact linked record (never overwrite siblings)
+          // Immediately reflect photo/name/class/roll changes onto ONLY this student's exact linked record (strict ID ONLY — never phone/name)
           const targetRole = updatedUser.role;
           if (targetRole === 'student') {
-            const directLinkedId =
-              updatedUser.linkedStudentId || targetUser?.linkedStudentId || '';
+            const directLinkedId = String(
+              patch.linkedStudentId || updatedUser.linkedStudentId || targetUser?.linkedStudentId || ''
+            ).trim();
             setStudents((prev) =>
               prev.map((s) => {
                 const expectedUid = `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
-                const match =
-                  (directLinkedId && s.id === directLinkedId) ||
-                  targetUid === expectedUid ||
-                  (!directLinkedId &&
-                    targetUser?.fullName &&
-                    s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
-                    ((targetUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, targetUser.normalizedPhone)) ||
-                      (updatedUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, updatedUser.normalizedPhone))));
+                const match = directLinkedId
+                  ? s.id === directLinkedId
+                  : targetUid === expectedUid;
                 if (!match) return s;
                 return {
                   ...s,
@@ -5808,10 +5839,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(linkedStuUser ? [linkedStuUser.uid || linkedStuUser.id] : []),
         ].filter(Boolean);
         for (const mid of targetMediaIds) {
+          const mediaKey = getAvatarMediaStorageKey(mid);
+          if (!mediaKey) continue;
           profileMediaCacheRef.current = {
             ...profileMediaCacheRef.current,
-            [mid]: {
-              ...(profileMediaCacheRef.current[mid] || {}),
+            [mediaKey]: {
+              ...(getProfileMediaEntryForId(profileMediaCacheRef.current, mid) || {}),
               avatarUrl: nextAvatar,
               updatedAt: nowMediaIso,
             },
@@ -12701,7 +12734,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const cleanUsers = usersRes
               .filter((u) => !isBlockedTabassumName(u.fullName) && !isBlockedTabassumName(u.fullNameBn))
               .map((u) => {
-                const saved = cachedMedia[u.uid] || cachedMedia[u.id];
+                const saved =
+                  getProfileMediaEntryForId(cachedMedia, u.uid) ||
+                  getProfileMediaEntryForId(cachedMedia, u.id);
                 return !u.avatarUrl && saved?.avatarUrl ? { ...u, avatarUrl: saved.avatarUrl } : u;
               });
             setUsers((prev) => reconcileListIncremental(prev, cleanUsers, { deletedIds: deletedSet }));
@@ -12722,7 +12757,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const cachedMedia = profileMediaCacheRef.current;
             const hydratedSyncStudents = studentsRes.map((s) => {
               if (s.avatarUrl) return s;
-              const saved = cachedMedia[s.id] || (s.ownerId ? cachedMedia[s.ownerId] : undefined);
+              // Strictly key student photo cache by unique student.id ONLY (never ownerId or phone)
+              const saved = getProfileMediaEntryForId(cachedMedia, s.id);
               return saved?.avatarUrl ? { ...s, avatarUrl: saved.avatarUrl } : s;
             });
             setStudents((prev) =>
@@ -12735,7 +12771,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
               .map((m) => {
                 if (m.avatarUrl) return m;
-                const saved = cachedMedia[m.id] || (m.ownerId ? cachedMedia[m.ownerId] : undefined);
+                const saved = getProfileMediaEntryForId(cachedMedia, m.id);
                 return saved?.avatarUrl ? { ...m, avatarUrl: saved.avatarUrl } : m;
               });
             setStaff((prev) => reconcileListIncremental(prev, cleanStaff, { deletedIds: deletedSet }));

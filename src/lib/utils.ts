@@ -3654,7 +3654,8 @@ export function findLinkedStudentsForProfile(
 ): StudentRecord[] {
   if (!profile || students.length === 0) return [];
 
-  // 1. Strict 1:1 studentId link (prevents mixing siblings sharing the same mobile number)
+  // Strict 1:1 studentId link ONLY — NEVER match by phone number, guardian phone, or name
+  // so siblings sharing a guardian phone can never overwrite or mix each other's profiles.
   const linkedId = String(profile.linkedStudentId || '').trim();
   if (linkedId) {
     const exact = students.find((s) => s.id === linkedId);
@@ -3667,51 +3668,6 @@ export function findLinkedStudentsForProfile(
       (s) => `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` === uid
     );
     if (exactByUid) return [exactByUid];
-  }
-
-  const profilePhone =
-    profile.normalizedPhone ||
-    normalizePhone(profile.phoneCode || '+880', profile.phoneNumber || '');
-  const cleanName = String(profile.fullName || '').trim().toLowerCase();
-  const cleanClass = String(profile.studentClass || '').trim().toLowerCase();
-  const cleanRoll = String(profile.studentRoll || '').trim().toLowerCase();
-
-  if (profilePhone) {
-    const byPhone = students.filter((s) => isSamePhoneNumber(s.normalizedPhone, profilePhone));
-    if (byPhone.length === 1) return byPhone;
-    if (byPhone.length > 1) {
-      if (cleanName) {
-        const byPhoneAndName = byPhone.filter(
-          (s) => s.fullName.trim().toLowerCase() === cleanName
-        );
-        if (byPhoneAndName.length > 0) return [byPhoneAndName[0]];
-      }
-      if (cleanClass && cleanRoll) {
-        const byPhoneAndClassRoll = byPhone.filter(
-          (s) =>
-            s.className.toLowerCase() === cleanClass &&
-            String(s.rollNumber).trim().toLowerCase() === cleanRoll
-        );
-        if (byPhoneAndClassRoll.length > 0) return [byPhoneAndClassRoll[0]];
-      }
-      return [];
-    }
-  }
-
-  if (cleanClass && cleanRoll) {
-    const byClassRoll = students.filter(
-      (s) =>
-        s.className.toLowerCase() === cleanClass &&
-        String(s.rollNumber).trim().toLowerCase() === cleanRoll
-    );
-    if (byClassRoll.length > 0) return [byClassRoll[0]];
-  }
-
-  if (cleanName) {
-    const byName = students.filter(
-      (s) => s.fullName.trim().toLowerCase() === cleanName
-    );
-    if (byName.length > 0) return [byName[0]];
   }
 
   return [];

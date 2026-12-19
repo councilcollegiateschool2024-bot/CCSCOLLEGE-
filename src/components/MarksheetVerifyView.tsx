@@ -23,11 +23,11 @@ import {
   getLocalResultsSync,
   getLocalSchoolSettingsSync,
   getLocalSchoolSnapshotSync,
+  getProfileMediaEntryForId,
 } from '../lib/markSystemStorage';
 import {
   formatDateDMY,
   formatOrdinalRank,
-  isSamePhoneNumber,
   normalizeOfficialSchoolAddress,
   resolveActiveMarksheetSubjects,
   resolveSchoolLogoUrl,
@@ -409,28 +409,30 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
       );
       if (matchedStudent?.avatarUrl) return matchedStudent.avatarUrl;
       const mediaMap = getLocalProfileMediaSync();
-      if (record.studentId && mediaMap[record.studentId]?.avatarUrl) {
-        return mediaMap[record.studentId].avatarUrl || '';
+      const recAvatar = getProfileMediaEntryForId(mediaMap, record.studentId)?.avatarUrl;
+      if (recAvatar) {
+        return recAvatar;
       }
-      if (matchedStudent?.id && mediaMap[matchedStudent.id]?.avatarUrl) {
-        return mediaMap[matchedStudent.id].avatarUrl || '';
+      const stuAvatar = getProfileMediaEntryForId(mediaMap, matchedStudent?.id)?.avatarUrl;
+      if (stuAvatar) {
+        return stuAvatar;
       }
-      if (matchedStudent?.ownerId && mediaMap[matchedStudent.ownerId]?.avatarUrl) {
-        return mediaMap[matchedStudent.ownerId].avatarUrl || '';
-      }
-      const matchedUser = (snap?.users || []).find(
-        (u) =>
-          (matchedStudent?.ownerId && u.uid === matchedStudent.ownerId) ||
-          (matchedStudent?.normalizedPhone &&
-            isSamePhoneNumber(u.normalizedPhone, matchedStudent.normalizedPhone) &&
-            u.role === 'student') ||
-          (u.role === 'student' &&
-            String(u.studentClass || '').trim().toLowerCase() === record.className.trim().toLowerCase() &&
-            String(u.studentRoll || '').trim() === String(record.rollNumber).trim())
-      );
+      const targetStudentId = matchedStudent?.id || record.studentId || '';
+      const expectedStuUid = targetStudentId
+        ? `usr_stu_${String(targetStudentId).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+        : '';
+      const matchedUser = targetStudentId
+        ? (snap?.users || []).find(
+            (u) =>
+              u.role === 'student' &&
+              ((u.linkedStudentId && u.linkedStudentId === targetStudentId) ||
+                (expectedStuUid && (u.uid === expectedStuUid || u.id === expectedStuUid)))
+          )
+        : undefined;
       if (matchedUser?.avatarUrl) return matchedUser.avatarUrl;
-      if (matchedUser?.uid && mediaMap[matchedUser.uid]?.avatarUrl) {
-        return mediaMap[matchedUser.uid].avatarUrl || '';
+      const usrAvatar = getProfileMediaEntryForId(mediaMap, matchedUser?.uid)?.avatarUrl;
+      if (usrAvatar) {
+        return usrAvatar;
       }
     } catch {
       // ignore local storage lookup issues

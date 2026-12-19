@@ -384,26 +384,12 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
 
     const stuId = String(stu.id || '').trim();
     const expectedUid = `usr_stu_${stuId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
-    let existing = store.users.find(
+    // Strictly match ONLY by unique studentId / usr_stu_<id> — NEVER by phone or name
+    const existing = store.users.find(
       (u) =>
         u.role === 'student' &&
         ((stuId && u.linkedStudentId === stuId) || u.uid === expectedUid || u.id === expectedUid)
     );
-    if (!existing) {
-      const samePhoneUnlinked = store.users.filter(
-        (u) =>
-          u.role === 'student' &&
-          (!u.linkedStudentId || u.linkedStudentId === stuId) &&
-          isSamePhone(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
-      );
-      existing =
-        samePhoneUnlinked.find(
-          (u) => u.fullName.trim().toLowerCase() === String(stu.fullName || '').trim().toLowerCase()
-        ) ||
-        (samePhoneUnlinked.length === 1 && !samePhoneUnlinked[0].uid.startsWith('usr_stu_')
-          ? samePhoneUnlinked[0]
-          : undefined);
-    }
 
     if (!existing) {
       store.users.push({
@@ -1470,12 +1456,11 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         store.users[idx] = updatedUser;
 
         if (existingUser.role === 'student') {
-          const linkedStuIds = new Set(
-            findLinkedStudentsForProfile(existingUser, store.students).map((s) => s.id)
-          );
+          const directStuId = String(existingUser.linkedStudentId || '').trim();
+          const linkedStu = findLinkedStudentsForProfile(existingUser, store.students)[0] || null;
+          const targetStuId = directStuId || linkedStu?.id || '';
           store.students = store.students.map((stu) => {
-            const matches = linkedStuIds.has(stu.id) || stu.ownerId === existingUser.uid;
-            if (!matches) return stu;
+            if (!targetStuId || stu.id !== targetStuId) return stu;
             return {
               ...stu,
               fullName: updatedUser.fullName || stu.fullName,
@@ -1574,11 +1559,15 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         store.users[idx] = updatedUser;
 
         if (updatedUser.role === 'student') {
+          // Strict 1:1 unique studentId match ONLY — NEVER match by phone number, guardian phone, ownerId, or name
+          const directStuId = String(
+            updatedUser.linkedStudentId || existingUser.linkedStudentId || ''
+          ).trim();
           store.students = store.students.map((stu) => {
-            const matches =
-              stu.ownerId === updatedUser.uid ||
-              (prevNorm && isSamePhoneNumber(stu.normalizedPhone, prevNorm)) ||
-              (nextNorm && isSamePhoneNumber(stu.normalizedPhone, nextNorm));
+            const expectedUid = `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+            const matches = directStuId
+              ? stu.id === directStuId
+              : updatedUser.uid === expectedUid || updatedUser.id === expectedUid;
             if (!matches) return stu;
             return {
               ...stu,

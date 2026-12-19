@@ -493,57 +493,22 @@ export function findLinkedStaffForUser(
 }
 
 /**
- * Finds linked UserProfile for a StudentRecord.
+ * Strictly finds the single UserProfile bound 1:1 to a StudentRecord by unique ID ONLY.
+ * NEVER matches by phone number, guardian phone, or name so siblings sharing a phone
+ * can never overwrite or cross-contaminate each other.
  */
 export function findLinkedUserForStudent(
   student: StudentRecord,
   users: UserProfile[]
 ): UserProfile | null {
-  const safeUid = `usr_stu_${String(student.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
-  const exactById = users.find(
-    (u) =>
-      u.role === 'student' &&
-      (u.linkedStudentId === student.id || u.uid === safeUid || u.id === safeUid)
-  );
-  if (exactById) return exactById;
-
-  const studentName = String(student.fullName || '').trim().toLowerCase();
-  const samePhoneUsers = student.normalizedPhone
-    ? users.filter(
-        (u) =>
-          u.role === 'student' &&
-          (!u.linkedStudentId || u.linkedStudentId === student.id) &&
-          (!u.uid.startsWith('usr_stu_') || u.uid === safeUid) &&
-          u.normalizedPhone &&
-          isSamePhone(u.normalizedPhone, student.normalizedPhone)
-      )
-    : [];
-
-  if (samePhoneUsers.length > 0) {
-    const byName = samePhoneUsers.find(
-      (u) => String(u.fullName || '').trim().toLowerCase() === studentName
-    );
-    if (byName) return byName;
-    const byClassRoll = samePhoneUsers.find(
-      (u) =>
-        u.studentClass &&
-        u.studentRoll &&
-        u.studentClass.toLowerCase() === student.className.toLowerCase() &&
-        String(u.studentRoll).trim().toLowerCase() === String(student.rollNumber).trim().toLowerCase()
-    );
-    if (byClassRoll) return byClassRoll;
-    if (samePhoneUsers.length === 1 && !samePhoneUsers[0].linkedStudentId && !samePhoneUsers[0].uid.startsWith('usr_stu_')) {
-      return samePhoneUsers[0];
-    }
-  }
-
+  const studentId = String(student?.id || '').trim();
+  if (!studentId) return null;
+  const safeUid = `usr_stu_${studentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
   return (
     users.find(
       (u) =>
         u.role === 'student' &&
-        u.studentClass === student.className &&
-        u.studentRoll === student.rollNumber &&
-        (!studentName || String(u.fullName || '').trim().toLowerCase() === studentName)
+        (u.linkedStudentId === studentId || u.uid === safeUid || u.id === safeUid)
     ) || null
   );
 }

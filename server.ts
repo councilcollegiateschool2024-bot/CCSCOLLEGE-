@@ -1679,13 +1679,14 @@ function safeStudentUidForId(studentId: string): string {
 
 /**
  * Strictly finds the SINGLE StudentRecord owned by a Student user account.
- * Prioritizes linkedStudentId and usr_stu_<studentId> so siblings sharing a
- * guardian mobile number NEVER overwrite or view each other's isolated records.
+ * Matches ONLY by linkedStudentId or usr_stu_<studentId> — NEVER by phone number,
+ * guardian phone, or name — so siblings sharing a guardian mobile number can NEVER
+ * overwrite or view each other's isolated records.
  */
 function findOwnedStudentForUserServer(
   user: StoredUser,
   students: Array<Record<string, unknown>>,
-  prevNorm?: string
+  _prevNorm?: string
 ): Record<string, unknown> | undefined {
   if (user.linkedStudentId) {
     const exact = students.find((s) => String(s.id || '') === user.linkedStudentId);
@@ -1695,111 +1696,27 @@ function findOwnedStudentForUserServer(
     const byUid = students.find((s) => safeStudentUidForId(String(s.id || '')) === user.uid);
     if (byUid) return byUid;
   }
-  const phoneToMatch = user.normalizedPhone || prevNorm || '';
-  const cleanName = String(user.fullName || '').trim().toLowerCase();
-  const cleanClass = String(user.studentClass || '').trim().toLowerCase();
-  const cleanRoll = String(user.studentRoll || '').trim().toLowerCase();
-
-  if (phoneToMatch) {
-    const samePhone = students.filter((s) => {
-      const sNorm =
-        String(s.normalizedPhone || '') ||
-        normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || ''));
-      return Boolean(sNorm && isSamePhoneServer(sNorm, phoneToMatch));
-    });
-    if (samePhone.length === 1) return samePhone[0];
-    if (samePhone.length > 1) {
-      if (cleanName) {
-        const byName = samePhone.find(
-          (s) => String(s.fullName || '').trim().toLowerCase() === cleanName
-        );
-        if (byName) return byName;
-      }
-      if (cleanClass && cleanRoll) {
-        const byClassRoll = samePhone.find(
-          (s) =>
-            String(s.className || '').trim().toLowerCase() === cleanClass &&
-            String(s.rollNumber || '').trim().toLowerCase() === cleanRoll
-        );
-        if (byClassRoll) return byClassRoll;
-      }
-      return undefined;
-    }
-  }
-
-  if (cleanClass && cleanRoll) {
-    const byClassRoll = students.find(
-      (s) =>
-        String(s.className || '').trim().toLowerCase() === cleanClass &&
-        String(s.rollNumber || '').trim().toLowerCase() === cleanRoll &&
-        (!cleanName || String(s.fullName || '').trim().toLowerCase() === cleanName)
-    );
-    if (byClassRoll) return byClassRoll;
-  }
   return undefined;
 }
 
 /**
  * Strictly finds the SINGLE Student login account (`StoredUser`) linked to a StudentRecord.
- * Guarantees sibling accounts sharing a mobile number are never mixed.
+ * Matches ONLY by linkedStudentId === stuId or usr_stu_<stuId> — NEVER by phone number or name —
+ * guaranteeing sibling accounts sharing a mobile number are never mixed or overwritten.
  */
 function findOwnedUserForStudentServer(
   stu: Record<string, unknown>,
   users: StoredUser[],
-  prevNorm?: string
+  _prevNorm?: string
 ): StoredUser | undefined {
   const stuId = String(stu.id || '').trim();
-  const expectedUid = stuId ? safeStudentUidForId(stuId) : '';
-  const exact = users.find(
+  if (!stuId) return undefined;
+  const expectedUid = safeStudentUidForId(stuId);
+  return users.find(
     (u) =>
       u.role === 'student' &&
-      ((stuId && u.linkedStudentId === stuId) ||
-        (expectedUid && (u.uid === expectedUid || u.id === expectedUid)))
+      (u.linkedStudentId === stuId || u.uid === expectedUid || u.id === expectedUid)
   );
-  if (exact) return exact;
-
-  const stuNorm =
-    String(stu.normalizedPhone || '').trim() ||
-    normalizePhoneServer(String(stu.phoneCode || '+880'), String(stu.phoneNumber || '')) ||
-    prevNorm ||
-    '';
-  const stuName = String(stu.fullName || '').trim().toLowerCase();
-  const stuClass = String(stu.className || '').trim().toLowerCase();
-  const stuRoll = String(stu.rollNumber || '').trim().toLowerCase();
-
-  if (stuNorm) {
-    const unlinkedSamePhone = users.filter(
-      (u) =>
-        u.role === 'student' &&
-        (!u.linkedStudentId || u.linkedStudentId === stuId) &&
-        isSamePhoneServer(
-          u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-          stuNorm
-        )
-    );
-    if (unlinkedSamePhone.length > 0) {
-      if (stuName) {
-        const byName = unlinkedSamePhone.find(
-          (u) => String(u.fullName || '').trim().toLowerCase() === stuName
-        );
-        if (byName) return byName;
-      }
-      if (stuClass && stuRoll) {
-        const byClassRoll = unlinkedSamePhone.find(
-          (u) =>
-            String(u.studentClass || '').trim().toLowerCase() === stuClass &&
-            String(u.studentRoll || '').trim().toLowerCase() === stuRoll
-        );
-        if (byClassRoll) return byClassRoll;
-      }
-      // Only claim a generic phone-only account if it is NOT already linked to another student
-      // and no other student record has already claimed it
-      if (unlinkedSamePhone.length === 1 && !unlinkedSamePhone[0].linkedStudentId && !unlinkedSamePhone[0].uid.startsWith('usr_stu_')) {
-        return unlinkedSamePhone[0];
-      }
-    }
-  }
-  return undefined;
 }
 
 interface SiblingSummaryServer {

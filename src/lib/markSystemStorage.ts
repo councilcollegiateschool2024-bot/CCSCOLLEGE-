@@ -63,18 +63,20 @@ export interface PermanentSchoolSnapshot {
   notifications?: NotificationRecord[];
 }
 
+export interface PermanentProfileMediaEntry {
+  avatarUrl?: string;
+  signatureDataUrl?: string;
+  identityDoc?: UploadedDocumentFile | null;
+  fatherNidDoc?: UploadedDocumentFile | null;
+  motherNidDoc?: UploadedDocumentFile | null;
+  nidDocuments?: UploadedDocumentFile[];
+  academicCertificates?: UploadedDocumentFile[];
+  trainingCertificates?: UploadedDocumentFile[];
+  updatedAt: string;
+}
+
 export interface PermanentProfileMediaMap {
-  [uid: string]: {
-    avatarUrl?: string;
-    signatureDataUrl?: string;
-    identityDoc?: UploadedDocumentFile | null;
-    fatherNidDoc?: UploadedDocumentFile | null;
-    motherNidDoc?: UploadedDocumentFile | null;
-    nidDocuments?: UploadedDocumentFile[];
-    academicCertificates?: UploadedDocumentFile[];
-    trainingCertificates?: UploadedDocumentFile[];
-    updatedAt: string;
-  };
+  [uid: string]: PermanentProfileMediaEntry;
 }
 
 function sanitizeForStorage<T>(value: T): T {
@@ -389,6 +391,30 @@ export async function getMergedProfileMediaAsync(): Promise<PermanentProfileMedi
   return merged;
 }
 
+const PHONE_LIKE_KEY_RE = /^\+?\d{9,16}$/;
+
+export function isPhoneLikeStorageKey(key: string): boolean {
+  const cleaned = String(key || '').trim().replace(/[\s()-]/g, '');
+  return PHONE_LIKE_KEY_RE.test(cleaned);
+}
+
+export function getAvatarMediaStorageKey(entityId: string): string {
+  const clean = String(entityId || '').trim();
+  if (!clean || isPhoneLikeStorageKey(clean)) return '';
+  return clean.startsWith('avatar_') ? clean : `avatar_${clean}`;
+}
+
+export function getProfileMediaEntryForId(
+  map: PermanentProfileMediaMap | null | undefined,
+  entityId?: string | null
+): PermanentProfileMediaEntry | undefined {
+  if (!map || !entityId) return undefined;
+  const clean = String(entityId).trim();
+  if (!clean || isPhoneLikeStorageKey(clean)) return undefined;
+  const prefixedKey = getAvatarMediaStorageKey(clean);
+  return (prefixedKey ? map[prefixedKey] : undefined) || map[clean];
+}
+
 export async function persistProfileMediaLocally(
   uid: string,
   media: {
@@ -402,30 +428,37 @@ export async function persistProfileMediaLocally(
     trainingCertificates?: UploadedDocumentFile[];
   }
 ): Promise<{ savedToLocalStorage: boolean; savedToIndexedDb: boolean }> {
-  if (!uid) return { savedToLocalStorage: false, savedToIndexedDb: false };
+  const cleanId = String(uid || '').trim();
+  const storageKey = getAvatarMediaStorageKey(cleanId);
+  if (!storageKey) return { savedToLocalStorage: false, savedToIndexedDb: false };
   const existing = await getMergedProfileMediaAsync();
-  const prev = existing[uid] || { updatedAt: '' };
+  const prev = existing[storageKey] || existing[cleanId] || { updatedAt: '' };
+  const nextEntry: PermanentProfileMediaEntry = {
+    avatarUrl: media.avatarUrl !== undefined ? media.avatarUrl : prev.avatarUrl,
+    signatureDataUrl:
+      media.signatureDataUrl !== undefined ? media.signatureDataUrl : prev.signatureDataUrl,
+    identityDoc: media.identityDoc !== undefined ? media.identityDoc : prev.identityDoc,
+    fatherNidDoc: media.fatherNidDoc !== undefined ? media.fatherNidDoc : prev.fatherNidDoc,
+    motherNidDoc: media.motherNidDoc !== undefined ? media.motherNidDoc : prev.motherNidDoc,
+    nidDocuments: media.nidDocuments !== undefined ? media.nidDocuments : prev.nidDocuments,
+    academicCertificates:
+      media.academicCertificates !== undefined
+        ? media.academicCertificates
+        : prev.academicCertificates,
+    trainingCertificates:
+      media.trainingCertificates !== undefined
+        ? media.trainingCertificates
+        : prev.trainingCertificates,
+    updatedAt: new Date().toISOString(),
+  };
   const nextMap: PermanentProfileMediaMap = {
     ...existing,
-    [uid]: {
-      avatarUrl: media.avatarUrl !== undefined ? media.avatarUrl : prev.avatarUrl,
-      signatureDataUrl:
-        media.signatureDataUrl !== undefined ? media.signatureDataUrl : prev.signatureDataUrl,
-      identityDoc: media.identityDoc !== undefined ? media.identityDoc : prev.identityDoc,
-      fatherNidDoc: media.fatherNidDoc !== undefined ? media.fatherNidDoc : prev.fatherNidDoc,
-      motherNidDoc: media.motherNidDoc !== undefined ? media.motherNidDoc : prev.motherNidDoc,
-      nidDocuments: media.nidDocuments !== undefined ? media.nidDocuments : prev.nidDocuments,
-      academicCertificates:
-        media.academicCertificates !== undefined
-          ? media.academicCertificates
-          : prev.academicCertificates,
-      trainingCertificates:
-        media.trainingCertificates !== undefined
-          ? media.trainingCertificates
-          : prev.trainingCertificates,
-      updatedAt: new Date().toISOString(),
-    },
+    [storageKey]: nextEntry,
   };
+  // Remove legacy unprefixed duplicate key for the same ID so avatar_${id} is the single canonical key
+  if (cleanId !== storageKey && cleanId in nextMap) {
+    delete nextMap[cleanId];
+  }
 
   let savedToLocalStorage = false;
   if (typeof window !== 'undefined') {
@@ -471,7 +504,7 @@ export async function saveProfilePhotoLocally(
     new Set(
       (Array.isArray(entityIds) ? entityIds : [entityIds])
         .map((id) => String(id || '').trim())
-        .filter(Boolean)
+        .filter((id) => Boolean(id) && !isPhoneLikeStorageKey(id))
     )
   );
   if (ids.length === 0) {
