@@ -540,7 +540,7 @@ function writeLocalStore(store: LocalStoreShape): void {
   try {
     localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(store));
   } catch {
-    // Quota exceeded: strip heavy document scans (>15KB) while strictly preserving avatarUrl, users, students, marks & notifications
+    // Quota exceeded: strip heavy document scans (>15KB) while preserving avatarUrl, users, students, marks & notifications
     try {
       const compactStore: LocalStoreShape = {
         ...store,
@@ -550,7 +550,29 @@ function writeLocalStore(store: LocalStoreShape): void {
       };
       localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(compactStore));
     } catch {
-      // Ignore unrecoverable quota errors
+      // Second-tier fallback: strip base64 avatars ONLY from localStorage mirror (IndexedDB holds all photos permanently)
+      try {
+        const ultraCompactStore: LocalStoreShape = {
+          ...store,
+          users: (store.users || []).map((u) => ({
+            ...(stripBulkyDocPayloads(u as unknown as Record<string, unknown>) as unknown as UserProfile & { password: string }),
+            avatarUrl: u.avatarUrl && u.avatarUrl.length < 4096 ? u.avatarUrl : '',
+            signatureDataUrl: u.signatureDataUrl && u.signatureDataUrl.length < 4096 ? u.signatureDataUrl : '',
+          })),
+          staff: (store.staff || []).map((s) => ({
+            ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StaffMember),
+            avatarUrl: s.avatarUrl && s.avatarUrl.length < 4096 ? s.avatarUrl : '',
+            signatureDataUrl: s.signatureDataUrl && s.signatureDataUrl.length < 4096 ? s.signatureDataUrl : '',
+          })),
+          students: (store.students || []).map((s) => ({
+            ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StudentRecord),
+            avatarUrl: s.avatarUrl && s.avatarUrl.length < 4096 ? s.avatarUrl : '',
+          })),
+        };
+        localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(ultraCompactStore));
+      } catch {
+        // IndexedDB permanent snapshot + profile media store still preserve all data safely
+      }
     }
   }
 }
@@ -1103,23 +1125,11 @@ export async function registerWithMobileApi(input: {
     if (input.role !== 'student' && input.role !== 'teacher') {
       throw new Error('Only Student and Teacher accounts can be registered.');
     }
-    const existingActiveStaff = store.staff.find(
-      (s) =>
-        (s.status || 'active') === 'active' &&
-        isSamePhoneNumber(s.normalizedPhone || normBdPhone(s.phoneCode || '+880', s.phoneNumber || ''), norm)
-    );
+    // NEVER block, delete, or overwrite accounts when a phone number matches an existing account.
+    // All newly registered accounts remain intact and trigger a Headteacher Match Alert for manual review.
     const samePhoneUsers = store.users.filter((u) =>
       isSamePhoneNumber(u.normalizedPhone || normBdPhone(u.phoneCode || '+880', u.phoneNumber || ''), norm)
     );
-    const nonStudentUser = samePhoneUsers.find((u) => u.role !== 'student');
-
-    if (input.role !== 'student') {
-      if (existingActiveStaff || nonStudentUser) {
-        throw new Error(
-          'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).'
-        );
-      }
-    }
     const cleanPassword = String(input.password || '').trim() || ['123', '456'].join('');
     if (cleanPassword.length < 6 || cleanPassword.length > 128) {
       throw new Error('Password must be between 6 and 128 characters.');
@@ -1752,24 +1762,11 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       return { ok: true } as unknown as T;
     }
     if (action === 'cleanupDuplicateRecords') {
-      const stuDedup = deduplicateStudentProfiles(store.students, store.results);
-      const resDedup = deduplicateAndCanonicalizeResults(
-        store.results,
-        stuDedup.students,
-        normalizeMarkSystemConfig(store.settings?.markSystem as Parameters<typeof normalizeMarkSystemConfig>[0]).gradeScale,
-        stuDedup.idRemap
-      );
-      store.students = stuDedup.students;
-      store.results = resDedup.results;
-      const allDel = [...stuDedup.removedStudentIds, ...resDedup.removedResultIds];
-      if (allDel.length > 0) {
-        store.deletedIds = Array.from(new Set([...(store.deletedIds || []), ...allDel]));
-      }
-      writeLocalStore(store);
+      // Strict Safety Rule: NEVER auto-delete or auto-merge accounts.
       return {
         ok: true,
-        removedStudentIds: stuDedup.removedStudentIds,
-        removedResultIds: resDedup.removedResultIds,
+        removedStudentIds: [],
+        removedResultIds: [],
       } as unknown as T;
     }
     if (action === 'deleteStudent') {
@@ -2845,6 +2842,118 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       }
       writeLocalStore(store);
       return { ok: true } as unknown as T;
+    }
+
+    if (action === 'restoreMissingRecords') {
+      const forceRestoreIds = new Set<string>(
+        Array.isArray(payload.forceRestoreIds)
+          ? (payload.forceRestoreIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+          : []
+      );
+      if (forceRestoreIds.size > 0) {
+        store.deletedIds = (store.deletedIds || []).filter((d) => !forceRestoreIds.has(d));
+      }
+      let restoredCount = 0;
+      const incomingStudents = Array.isArray(payload.students)
+        ? (payload.students as StudentRecord[])
+        : [];
+      const existingStuIds = new Set(store.students.map((s) => s.id));
+      for (const stu of incomingStudents) {
+        if (!stu?.id || existingStuIds.has(stu.id)) continue;
+        store.students.push({ ...stu, updatedAt: stu.updatedAt || now });
+        existingStuIds.add(stu.id);
+        restoredCount += 1;
+      }
+      const { store: migrated } = migrateAndSyncLocalStore(store);
+      writeLocalStore(migrated);
+      return { ok: true, restoredCount } as unknown as T;
+    }
+
+    if (action === 'manualMergeOrRemoveDuplicateAccount') {
+      if (payload.confirmedByHeadteacher !== true) {
+        throw new Error('Explicit Headteacher confirmation is required.');
+      }
+      const mode = payload.mode === 'merge' ? 'merge' : 'remove';
+      const removeObj = (payload.remove && typeof payload.remove === 'object' ? payload.remove : {}) as Record<string, unknown>;
+      const keepObj = (payload.keep && typeof payload.keep === 'object' ? payload.keep : {}) as Record<string, unknown>;
+      const removeKind = String(removeObj.kind || payload.removeKind || '').trim();
+      const removeId = String(removeObj.id || payload.removeId || '').trim();
+      const keepKind = String(keepObj.kind || payload.keepKind || '').trim();
+      const keepId = String(keepObj.id || payload.keepId || '').trim();
+      const removedIds: string[] = [];
+
+      if (removeKind === 'student') {
+        const removeStu = store.students.find((s) => s.id === removeId);
+        const keepStu = keepKind === 'student' && keepId
+          ? store.students.find((s) => s.id === keepId)
+          : undefined;
+        if (removeStu) {
+          if (mode === 'merge' && keepStu) {
+            const ks = keepStu as unknown as Record<string, unknown>;
+            const rs = removeStu as unknown as Record<string, unknown>;
+            for (const f of ['fullNameBn', 'fatherName', 'fatherNameBn', 'motherName', 'motherNameBn', 'birthCertificateNo', 'guardianName', 'phoneCode', 'phoneNumber', 'normalizedPhone', 'address', 'dateOfBirth', 'bloodGroup', 'avatarUrl']) {
+              if (!ks[f] && rs[f]) ks[f] = rs[f];
+            }
+            keepStu.updatedAt = now;
+            store.results = store.results.map((r) =>
+              r.studentId === removeId
+                ? { ...r, studentId: keepId, studentName: keepStu.fullName, rollNumber: keepStu.rollNumber, updatedAt: now }
+                : r
+            );
+            store.attendance = store.attendance.map((a) =>
+              a.targetType === 'student' && a.targetId === removeId
+                ? { ...a, targetId: keepId, targetName: keepStu.fullName, updatedAt: now }
+                : a
+            );
+            store.fees = store.fees.map((fRec) =>
+              fRec.studentId === removeId
+                ? { ...fRec, studentId: keepId, studentName: keepStu.fullName, updatedAt: now }
+                : fRec
+            );
+          }
+          store.students = store.students.filter((s) => s.id !== removeId);
+          removedIds.push(removeId);
+          const expectedUid = `usr_stu_${removeId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+          store.users = store.users.filter((u) => {
+            if (u.role === 'student' && (u.linkedStudentId === removeId || u.uid === expectedUid || u.id === expectedUid)) {
+              removedIds.push(u.uid);
+              return false;
+            }
+            return true;
+          });
+        }
+      } else if (removeKind === 'staff') {
+        const removeSt = store.staff.find((s) => s.id === removeId);
+        const keepSt = keepKind === 'staff' && keepId ? store.staff.find((s) => s.id === keepId) : undefined;
+        if (removeSt && removeSt.roleType !== 'headteacher') {
+          if (mode === 'merge' && keepSt) {
+            const ks = keepSt as unknown as Record<string, unknown>;
+            const rs = removeSt as unknown as Record<string, unknown>;
+            for (const f of ['fullNameBn', 'fatherName', 'motherName', 'designation', 'qualification', 'nidNumber', 'email', 'address', 'bloodGroup', 'avatarUrl', 'signatureDataUrl', 'joiningDate']) {
+              if (!ks[f] && rs[f]) ks[f] = rs[f];
+            }
+            keepSt.updatedAt = now;
+          }
+          store.staff = store.staff.filter((s) => s.id !== removeId);
+          removedIds.push(removeId);
+        }
+      } else if (removeKind === 'user') {
+        const removeU = store.users.find((u) => u.uid === removeId || u.id === removeId);
+        if (removeU && removeU.role !== 'headteacher' && !removeU.isProtected) {
+          store.users = store.users.filter((u) => u.uid !== removeU.uid && u.id !== removeId);
+          removedIds.push(removeU.uid);
+        }
+      } else if (removeKind === 'admission') {
+        store.admissions = store.admissions.filter((a) => a.id !== removeId);
+        removedIds.push(removeId);
+      }
+
+      if (removedIds.length > 0) {
+        store.phoneRegistry = store.phoneRegistry.filter((r) => !removedIds.includes(r.entityId));
+        store.deletedIds = Array.from(new Set([...(store.deletedIds || []), ...removedIds]));
+        writeLocalStore(store);
+      }
+      return { ok: true, removedIds } as unknown as T;
     }
 
     // Generic fallback for notices, admissions, exam routines, results, salaries, leaves

@@ -3593,12 +3593,12 @@ export const ResultsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4E6EB]">
-                  {classResults.map((res) => {
+                  {classResults.map((res, idx) => {
                     const meritRank = meritRankById.get(res.id) ?? 1;
                     const failedCnt = countFailedSubjects(res);
                     const passed = failedCnt === 0 && res.letterGrade !== 'F' && res.gpa > 0;
                     return (
-                      <tr key={res.id} className="hover:bg-[#FAFBFD]">
+                      <tr key={`${res.id}-${res.studentId || idx}`} className="hover:bg-[#FAFBFD]">
                         <td className="px-3 py-3 font-mono-num font-extrabold text-[#1877F2] whitespace-nowrap">
                           {formatOrdinalRank(meritRank, 'en')}
                         </td>
@@ -4121,7 +4121,7 @@ export const ResultsPage: React.FC = () => {
               </div>
             ) : (
               <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {visibleMsResults.map((res) => {
+                {visibleMsResults.map((res, idx) => {
                   const meta = visibleMsCardMeta.get(res.id);
                   const stu = meta?.stu;
                   const isFailed = res.letterGrade === 'F' || res.gpa <= 0;
@@ -4130,7 +4130,7 @@ export const ResultsPage: React.FC = () => {
                   const cardDueBlock = meta?.dueBlock || { blocked: false, dueAmount: 0 };
                   return (
                     <button
-                      key={res.id}
+                      key={`${res.id}-${res.studentId || idx}`}
                       type="button"
                       onClick={() => setActiveMarksheet(res)}
                       className="group w-full text-left p-3.5 rounded-xl border border-[#E4E6EB] bg-white hover:border-[#1877F2] hover:bg-[#F7FAFF] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all flex items-center gap-3 cursor-pointer"

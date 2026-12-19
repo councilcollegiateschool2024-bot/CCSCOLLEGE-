@@ -639,8 +639,8 @@ export function deduplicateAttendanceRecords(
 }
 
 /**
- * Strictly deduplicates staff/teacher records by `id` and normalized `phone`,
- * preserving newest `updatedAt` and non-empty photo/signature media.
+ * Deduplicates staff/teacher records strictly by unique `id` ONLY.
+ * NEVER auto-deletes or auto-merges two distinct staff/teacher accounts because they share a phone number.
  */
 export function deduplicateStaffRecords(
   records: Array<Record<string, unknown>>,
@@ -662,34 +662,12 @@ export function deduplicateStaffRecords(
       );
     }
   }
-
-  const byPhone = new Map<string, Record<string, unknown>>();
-  const withoutPhone: Array<Record<string, unknown>> = [];
-  for (const item of byId.values()) {
-    const phoneKey = normalizePhoneKey(item);
-    if (!phoneKey) {
-      withoutPhone.push(item);
-      continue;
-    }
-    const prev = byPhone.get(phoneKey);
-    if (!prev) {
-      byPhone.set(phoneKey, item);
-    } else {
-      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
-      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
-      byPhone.set(
-        phoneKey,
-        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
-      );
-    }
-  }
-
-  return [...Array.from(byPhone.values()), ...withoutPhone];
+  return Array.from(byId.values());
 }
 
 /**
- * Strictly deduplicates user accounts by `uid`/`id`, and by normalized `phone` (+ `class` + `roll`
- * for students so distinct siblings sharing a guardian phone are never collapsed).
+ * Deduplicates user accounts strictly by unique `uid`/`id` ONLY.
+ * NEVER auto-deletes or auto-merges two distinct user accounts because they share a phone, name, class, or roll.
  */
 export function deduplicateUserRecords(
   records: Array<Record<string, unknown>>,
@@ -711,45 +689,13 @@ export function deduplicateUserRecords(
       );
     }
   }
-
-  const byComposite = new Map<string, Record<string, unknown>>();
-  for (const item of byId.values()) {
-    const id = String(item.uid || item.id || '').trim();
-    const role = String(item.role || 'student').trim().toLowerCase();
-    const phoneKey = normalizePhoneKey(item);
-    let compKey = `id|${id}`;
-
-    if (phoneKey) {
-      if (role === 'student') {
-        const cls = normalizeClassNameKey(String(item.studentClass || item.className || ''));
-        const roll = normalizeRollKey(String(item.rollNumber || ''));
-        if (cls && roll) {
-          compKey = `stu|${phoneKey}|${cls}|${roll}`;
-        }
-      } else {
-        compKey = `staff|${phoneKey}|${role}`;
-      }
-    }
-
-    const prev = byComposite.get(compKey);
-    if (!prev) {
-      byComposite.set(compKey, item);
-    } else {
-      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
-      const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
-      byComposite.set(
-        compKey,
-        nextTs >= prevTs ? mergeRecordMediaPreserve(item, prev) : mergeRecordMediaPreserve(prev, item)
-      );
-    }
-  }
-
-  return Array.from(byComposite.values());
+  return Array.from(byId.values());
 }
 
 /**
- * Deduplicates students by `id`, `(class + section + roll + session)`, AND normalized
- * `(phone + roll + class)` so duplicate student rows never accumulate across Drive syncs.
+ * Deduplicates students strictly by unique `studentId` (`id`) ONLY.
+ * NEVER merges or deletes two distinct students because they share a phone number
+ * (siblings share a guardian phone!) or temporarily share a roll number.
  */
 function deduplicateStudentsStrict(
   studentsList: StudentRecord[],
@@ -760,52 +706,10 @@ function deduplicateStudentsStrict(
   removedStudentIds: string[];
 } {
   const firstPass = deduplicateStudentProfiles(studentsList, resultsList);
-  const idRemap = new Map<string, string>(firstPass.idRemap);
-  const removedStudentIds = [...firstPass.removedStudentIds];
-
-  // Second pass: collapse any remaining active students sharing identical (normalizedPhone + roll + class)
-  const byPhoneRollClass = new Map<string, StudentRecord>();
-  const finalStudents: StudentRecord[] = [];
-  for (const stu of firstPass.students) {
-    const isInactive = stu.status === 'left' || stu.status === 'alumni';
-    const phoneKey = normalizePhoneKey(stu as unknown as Record<string, unknown>);
-    const cls = normalizeClassNameKey(stu.className);
-    const roll = normalizeRollKey(stu.rollNumber);
-    if (isInactive || !phoneKey || !cls || !roll) {
-      finalStudents.push(stu);
-      continue;
-    }
-    const key = `${phoneKey}|${cls}|${roll}`;
-    const prev = byPhoneRollClass.get(key);
-    if (!prev) {
-      byPhoneRollClass.set(key, stu);
-    } else {
-      const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
-      const nextTs = Math.max(toTimestampMs(stu.updatedAt), toTimestampMs(stu.createdAt));
-      if (nextTs > prevTs) {
-        const merged = mergeRecordMediaPreserve(
-          stu as unknown as Record<string, unknown>,
-          prev as unknown as Record<string, unknown>
-        ) as unknown as StudentRecord;
-        byPhoneRollClass.set(key, merged);
-        idRemap.set(prev.id, merged.id);
-        removedStudentIds.push(prev.id);
-      } else {
-        const merged = mergeRecordMediaPreserve(
-          prev as unknown as Record<string, unknown>,
-          stu as unknown as Record<string, unknown>
-        ) as unknown as StudentRecord;
-        byPhoneRollClass.set(key, merged);
-        idRemap.set(stu.id, merged.id);
-        removedStudentIds.push(stu.id);
-      }
-    }
-  }
-
   return {
-    students: [...Array.from(byPhoneRollClass.values()), ...finalStudents],
-    idRemap,
-    removedStudentIds,
+    students: firstPass.students,
+    idRemap: new Map<string, string>(firstPass.idRemap),
+    removedStudentIds: [...firstPass.removedStudentIds],
   };
 }
 
@@ -885,7 +789,7 @@ export function mergeCloudSnapshots(
     gradeScale,
     studentDedup.idRemap
   );
-  for (const id of studentDedup.removedStudentIds) deletedSet.add(id);
+  // NEVER auto-delete or auto-blacklist student accounts during sync!
   for (const id of resultDedup.removedResultIds) deletedSet.add(id);
   const mergedResults = resultDedup.results;
 

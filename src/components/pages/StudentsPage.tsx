@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Clock,
@@ -13,6 +14,7 @@ import {
   MapPin,
   Pencil,
   Phone,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
@@ -43,6 +45,7 @@ import {
   isImageFileCandidate,
   isStudentEnrolledInYear,
   matchesPhoneSearchQuery,
+  normalizeClassNameKey,
   optimizeProfilePhotoFile,
   PROFILE_PHOTO_HELPER_NOTE_BN,
   PROFILE_PHOTO_HELPER_NOTE_EN,
@@ -63,6 +66,7 @@ import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSe
 import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 import { SiblingBadge, SiblingsInSchoolCard } from '../SiblingsInfoCard';
 import { findExistingSiblingsByPhone, findSiblingsForStudent } from '../../lib/siblings';
+import { getMatchesForEntity } from '../../lib/accountMatchDetector';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
 
 interface StudentsPageProps {
@@ -80,17 +84,21 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     language,
     settings,
     students,
+    admissions,
     staff,
     attendance,
     leaves,
     adminApprovalRequests,
     updateStudent,
+    restoreHiddenClassStudents,
     addStudentExtraDue,
     submitAdminApprovalRequest,
     approveAdminApprovalRequest,
     rejectAdminApprovalRequest,
     pushToast,
     openEntityProfile,
+    accountMatchPairs,
+    openAccountMatchReview,
   } = useSchool();
 
   const pendingDeleteStudentIds = useMemo(
@@ -158,6 +166,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
+  const [statusViewMode, setStatusViewMode] = useState<'active' | 'pending_hidden' | 'all'>('active');
+  const [checkingHidden, setCheckingHidden] = useState(false);
+  const [restoreSummary, setRestoreSummary] = useState<string>('');
+  const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -266,20 +279,65 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const classStatusStats = useMemo(() => {
+    const targetClsKey = classFilter === 'All' ? '' : normalizeClassNameKey(classFilter);
+    const inClass = students.filter((s) =>
+      !targetClsKey ? true : normalizeClassNameKey(s.className) === targetClsKey
+    );
+    const activeAllYears = inClass.filter((s) => s.status !== 'left' && s.status !== 'alumni');
+    const pendingOrHidden = inClass.filter((s) => {
+      const st = String(s.status || 'active').trim().toLowerCase();
+      return st !== 'active' && st !== 'promoted' && st !== 'left' && st !== 'alumni';
+    });
+    const archivedOrLeft = inClass.filter((s) => s.status === 'left' || s.status === 'alumni');
+    const inSelectedYear = activeAllYears.filter((s) =>
+      yearFilter === 'All' ? true : isStudentEnrolledInYear(s, yearFilter, settings.academicSession)
+    );
+    const otherSessionCount = activeAllYears.length - inSelectedYear.length;
+    const pendingAdmissionsForClass = admissions.filter(
+      (a) =>
+        a.status === 'pending' &&
+        (!targetClsKey || normalizeClassNameKey(a.appliedClass) === targetClsKey)
+    );
+    return {
+      totalInClass: inClass.length,
+      activeInSelectedYear: inSelectedYear.length,
+      pendingOrHiddenCount: pendingOrHidden.length,
+      otherSessionCount,
+      archivedOrLeftCount: archivedOrLeft.length,
+      pendingAdmissionsCount: pendingAdmissionsForClass.length,
+    };
+  }, [admissions, classFilter, settings.academicSession, students, yearFilter]);
+
   const filteredStudents = useMemo(() => {
     const q = debouncedSearchText.trim().toLowerCase();
+    const targetClsKey = classFilter === 'All' ? '' : normalizeClassNameKey(classFilter);
     const classOrder = (cls: string) => {
-      const idx = CLASS_LIST.indexOf(cls as (typeof CLASS_LIST)[number]);
+      const idx = CLASS_LIST.findIndex(
+        (c) => normalizeClassNameKey(c) === normalizeClassNameKey(cls)
+      );
       return idx >= 0 ? idx : CLASS_LIST.length + 1;
     };
     return students
-      .filter((s) => s.status !== 'left' && s.status !== 'alumni')
+      .filter((s) => {
+        if (statusViewMode === 'all') return true;
+        if (statusViewMode === 'pending_hidden') {
+          const st = String(s.status || 'active').trim().toLowerCase();
+          const isPendingHidden = st !== 'active' && st !== 'promoted';
+          const isOtherYear =
+            yearFilter !== 'All' &&
+            !isStudentEnrolledInYear(s, yearFilter, settings.academicSession);
+          return isPendingHidden || isOtherYear;
+        }
+        return s.status !== 'left' && s.status !== 'alumni';
+      })
+      .filter((s) => {
+        if (statusViewMode !== 'active' || yearFilter === 'All') return true;
+        return isStudentEnrolledInYear(s, yearFilter, settings.academicSession);
+      })
       .filter((s) =>
-        yearFilter === 'All'
-          ? true
-          : isStudentEnrolledInYear(s, yearFilter, settings.academicSession)
+        !targetClsKey ? true : normalizeClassNameKey(s.className) === targetClsKey
       )
-      .filter((s) => (classFilter === 'All' ? true : s.className === classFilter))
       .filter((s) => {
         if (!q) return true;
         if (
@@ -313,11 +371,96 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           classOrder(a.className) - classOrder(b.className) ||
           compareRollAsc(a.rollNumber, b.rollNumber)
       );
-  }, [classFilter, debouncedSearchText, settings.academicSession, students, yearFilter]);
+  }, [classFilter, debouncedSearchText, settings.academicSession, statusViewMode, students, yearFilter]);
+
+  const handleRestoreHiddenStudents = async () => {
+    setCheckingHidden(true);
+    setRestoreSummary('');
+    try {
+      const targetSession = yearFilter === 'All' ? defaultYear : yearFilter;
+      const res = await restoreHiddenClassStudents(classFilter, targetSession);
+      const parts: string[] = [];
+      if (res.restoredCount > 0) {
+        parts.push(
+          tx(
+            language,
+            `Restored ${res.restoredCount} missing account(s)`,
+            `${fmtDigits(res.restoredCount, language)}টি লুকানো/হারানো শিক্ষার্থী পুনরুদ্ধার হয়েছে`
+          )
+        );
+      }
+      if (res.normalizedSessionCount > 0) {
+        parts.push(
+          tx(
+            language,
+            `fixed session on ${res.normalizedSessionCount} record(s)`,
+            `${fmtDigits(res.normalizedSessionCount, language)}টির সেশন ঠিক করা হয়েছে`
+          )
+        );
+      }
+      if (res.reactivatedCount > 0) {
+        parts.push(
+          tx(
+            language,
+            `unhid ${res.reactivatedCount} hidden/pending profile(s)`,
+            `${fmtDigits(res.reactivatedCount, language)}টি পেন্ডিং/লুকানো প্রোফাইল সক্রিয় হয়েছে`
+          )
+        );
+      }
+      const extras: string[] = [];
+      if (res.otherSessionCount > 0) {
+        extras.push(
+          tx(
+            language,
+            `${res.otherSessionCount} in other session(s)`,
+            `${fmtDigits(res.otherSessionCount, language)} জন অন্য সেশনে`
+          )
+        );
+      }
+      if (res.pendingAdmissionsCount > 0) {
+        extras.push(
+          tx(
+            language,
+            `${res.pendingAdmissionsCount} pending admission(s)`,
+            `${fmtDigits(res.pendingAdmissionsCount, language)}টি ভর্তি অনুমোদন অপেক্ষমাণ`
+          )
+        );
+      }
+      if (res.archivedCount > 0) {
+        extras.push(
+          tx(
+            language,
+            `${res.archivedCount} left/archived`,
+            `${fmtDigits(res.archivedCount, language)} জন বিদায়ী/আর্কাইভ`
+          )
+        );
+      }
+      const baseSummary =
+        parts.length > 0
+          ? `${parts.join(', ')}. ${localizeClassName(classFilter, language)} (${fmtDigits(targetSession, language)}): ${fmtDigits(res.totalVisibleInSession, language)} ${tx(language, 'active students visible.', 'জন সক্রিয় শিক্ষার্থী দৃশ্যমান।')}`
+          : tx(
+              language,
+              `Checked all ${classFilter} records: ${res.totalVisibleInSession} active student(s) visible in Session ${targetSession}.${extras.length ? ` (${extras.join(' · ')})` : ''}`,
+              `${localizeClassName(classFilter, language)} শ্রেণির সব রেকর্ড যাচাই সম্পন্ন: সেশন ${fmtDigits(targetSession, language)}-এ ${fmtDigits(res.totalVisibleInSession, language)} জন সক্রিয় শিক্ষার্থী দৃশ্যমান।${extras.length ? ` (${extras.join(' · ')})` : ''}`
+            );
+      setRestoreSummary(baseSummary);
+      setStatusViewMode('active');
+      pushToast('success', baseSummary);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tx(language, 'Unable to check hidden student records', 'শিক্ষার্থীর রেকর্ড যাচাই করা যায়নি');
+      pushToast('error', msg);
+    } finally {
+      setCheckingHidden(false);
+    }
+  };
 
   React.useEffect(() => {
     setVisibleCount(24);
-  }, [classFilter, yearFilter, debouncedSearchText]);
+    setRestoreSummary('');
+  }, [classFilter, yearFilter, debouncedSearchText, statusViewMode]);
 
   const visibleStudents = useMemo(
     () => filteredStudents.slice(0, visibleCount),
@@ -390,45 +533,53 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
     setPhotoError('');
     if (!isImageFileCandidate(file)) {
       const msg = tx(
         language,
-        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
-        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
+        'Photo rejected: Unsupported file format. Please choose an image from your gallery or camera.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। অনুগ্রহ করে গ্যালারি বা ক্যামেরা থেকে সঠিক ছবি নির্বাচন করুন।'
       );
       setPhotoError(msg);
       pushToast('error', msg);
+      inputEl.value = '';
       return;
     }
     setProcessingPhoto(true);
     try {
       const optimized = await optimizeProfilePhotoFile(file);
+      // Show immediate preview in form state
       setForm((p) => ({ ...p, avatarUrl: optimized }));
-      pushToast(
-        'info',
-        tx(
-          language,
-          'Student photo ready (300×300 px, under 100 KB). Save to apply permanently.',
-          'শিক্ষার্থীর ছবি প্রস্তুত হয়েছে (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)। সংরক্ষণ করতে ফর্মটি সেভ করুন।'
-        )
-      );
+      if (editingId && canDirectEdit) {
+        // Persist compressed 300x300 JPEG immediately (localStorage + IndexedDB fallback + backend)
+        await updateStudent(editingId, { avatarUrl: optimized });
+      } else {
+        pushToast(
+          'success',
+          tx(
+            language,
+            'Profile photo updated (click Submit to send changes for approval).',
+            'প্রোফাইল ছবি আপডেট হয়েছে (অনুমোদনের জন্য ফর্মটি সাবমিট করুন)।'
+          )
+        );
+      }
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
           : tx(
               language,
-              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
-              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+              'Unable to process or save profile photo. Please choose another image.',
+              'ছবি প্রক্রিয়াকরণ বা সংরক্ষণ করা যায়নি। অনুগ্রহ করে অন্য একটি ছবি নির্বাচন করুন।'
             );
       setPhotoError(msg);
       pushToast('error', msg);
     } finally {
       setProcessingPhoto(false);
+      inputEl.value = '';
     }
   };
 
@@ -820,7 +971,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between text-xs text-[#65676B] flex-wrap gap-1.5">
+            <div className="flex items-center justify-between text-xs text-[#65676B] flex-wrap gap-2">
               <span className="font-bold text-[#050505] inline-flex items-center gap-1.5 flex-wrap">
                 <GraduationCap className="w-4 h-4 text-[#1877F2]" />
                 {localizeClassName(classFilter, language)} ·{' '}
@@ -830,14 +981,74 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 · {tx(language, 'Sorted by Roll Number', 'রোল ক্রমানুসারে সাজানো')} (
                 {fmtDigits(filteredStudents.length, language)})
               </span>
-              <span className="text-[11px]">
-                {tx(
-                  language,
-                  'New student accounts are created via Sign Up or Admission Form approval.',
-                  'নতুন শিক্ষার্থী অ্যাকাউন্ট শুধুমাত্র সাইন আপ বা ভর্তি ফরম অনুমোদনের মাধ্যমে তৈরি হয়।'
+              <div className="flex items-center gap-2 flex-wrap">
+                {(classStatusStats.pendingOrHiddenCount > 0 ||
+                  classStatusStats.otherSessionCount > 0 ||
+                  classStatusStats.archivedOrLeftCount > 0 ||
+                  classStatusStats.pendingAdmissionsCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStatusViewMode((prev) =>
+                        prev === 'active'
+                          ? 'all'
+                          : prev === 'all'
+                            ? 'pending_hidden'
+                            : 'active'
+                      )
+                    }
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 ${
+                      statusViewMode !== 'active'
+                        ? 'bg-amber-100 border-amber-400 text-amber-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 text-amber-700" />
+                    {statusViewMode === 'active'
+                      ? tx(
+                          language,
+                          `Hidden / Other (${classStatusStats.pendingOrHiddenCount + classStatusStats.otherSessionCount + classStatusStats.archivedOrLeftCount}${classStatusStats.pendingAdmissionsCount > 0 ? ` · ${classStatusStats.pendingAdmissionsCount} Pending Adm` : ''})`,
+                          `লুকানো / অন্যান্য (${fmtDigits(classStatusStats.pendingOrHiddenCount + classStatusStats.otherSessionCount + classStatusStats.archivedOrLeftCount, language)}${classStatusStats.pendingAdmissionsCount > 0 ? ` · ${fmtDigits(classStatusStats.pendingAdmissionsCount, language)} পেন্ডিং ভর্তি` : ''})`
+                        )
+                      : statusViewMode === 'all'
+                        ? tx(language, 'Showing All Statuses (Tap for Hidden Only)', 'সব স্ট্যাটাস দৃশ্যমান (লুকানো দেখতে ট্যাপ করুন)')
+                        : tx(language, 'Showing Hidden/Other (Tap for Active)', 'লুকানো/অন্যান্য দৃশ্যমান (সক্রিয় দেখতে ট্যাপ করুন)')}
+                  </button>
                 )}
-              </span>
+                <button
+                  type="button"
+                  disabled={checkingHidden}
+                  onClick={handleRestoreHiddenStudents}
+                  className="min-h-[32px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] border border-[#1877F2]/30 text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+                >
+                  {checkingHidden ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  )}
+                  {tx(
+                    language,
+                    `Restore Hidden / Check All ${classFilter} Students`,
+                    `লুকানো পুনরুদ্ধার / সব ${localizeClassName(classFilter, language)} শিক্ষার্থী যাচাই`
+                  )}
+                </button>
+              </div>
             </div>
+            {restoreSummary && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  {restoreSummary}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRestoreSummary('')}
+                  className="text-[11px] font-bold text-emerald-700 hover:underline shrink-0"
+                >
+                  {tx(language, 'Dismiss', 'বন্ধ')}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Edit Student Form (Direct student creation disabled) */}
@@ -890,7 +1101,29 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   </div>
                 )}
                 <div className="flex items-center gap-2 flex-wrap">
-                  <label className="relative min-h-[36px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    ref={photoGalleryInputRef}
+                    type="file"
+                    accept="image/*"
+                    disabled={processingPhoto}
+                    onChange={handlePhotoUpload}
+                    className="hidden"
+                  />
+                  <input
+                    ref={photoCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="user"
+                    disabled={processingPhoto}
+                    onChange={handlePhotoUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={processingPhoto}
+                    onClick={() => photoGalleryInputRef.current?.click()}
+                    className="min-h-[36px] px-3 rounded-lg bg-white border border-[#CED0D4] hover:bg-[#F0F2F5] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
                     {processingPhoto ? (
                       <Loader2 className="w-3.5 h-3.5 text-[#1877F2] animate-spin" />
                     ) : (
@@ -903,34 +1136,28 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                           ? tx(language, 'Change Photo', 'ছবি পরিবর্তন করুন')
                           : tx(language, 'Upload Student Photo', 'শিক্ষার্থীর ছবি আপলোড করুন')}
                     </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      disabled={processingPhoto}
-                      onChange={handlePhotoUpload}
-                      className="sr-only"
-                    />
-                  </label>
-                  <label className="relative min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer">
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingPhoto}
+                    onClick={() => photoCameraInputRef.current?.click()}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
                     <Camera className="w-3.5 h-3.5 text-[#65676B]" />
                     <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="user"
-                      disabled={processingPhoto}
-                      onChange={handlePhotoUpload}
-                      className="sr-only"
-                    />
-                  </label>
+                  </button>
                   {form.avatarUrl && (
                     <button
                       type="button"
-                      onClick={() => {
+                      disabled={processingPhoto}
+                      onClick={async () => {
                         setForm((p) => ({ ...p, avatarUrl: '' }));
                         setPhotoError('');
+                        if (editingId && canDirectEdit) {
+                          await updateStudent(editingId, { avatarUrl: '' }).catch(() => {});
+                        }
                       }}
-                      className="text-xs font-semibold text-[#E41E3F] hover:underline"
+                      className="text-xs font-semibold text-[#E41E3F] hover:underline disabled:opacity-60"
                     >
                       {tx(language, 'Remove', 'মুছুন')}
                     </button>
@@ -1458,6 +1685,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 const paddedRoll = /^\d+$/.test(s.rollNumber.trim())
                   ? s.rollNumber.trim().padStart(2, '0')
                   : s.rollNumber.trim();
+                const studentMatches = getMatchesForEntity(accountMatchPairs, 'student', s.id);
+                const canReviewMatch = effectiveRole === 'headteacher' || effectiveRole === 'admin';
                 const telHref = s.normalizedPhone
                   ? `tel:${String(s.normalizedPhone).replace(/[^\d+]/g, '')}`
                   : '';
@@ -1465,7 +1694,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   <div
                     key={s.id}
                     onClick={() => openEntityProfile({ kind: 'student', studentId: s.id })}
-                    className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border border-transparent hover:border-[#CED0D4] hover:shadow-md transition-all p-4 space-y-2.5 cursor-pointer"
+                    className={`bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] border hover:shadow-md transition-all p-4 space-y-2.5 cursor-pointer ${
+                      studentMatches.length > 0
+                        ? 'border-amber-300 hover:border-amber-400'
+                        : 'border-transparent hover:border-[#CED0D4]'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -1509,6 +1742,28 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                               {fmtDigits(attStats.presentPercent, language)}%
                             </span>
                             <SiblingBadge count={studentSiblings.length} language={language} compact />
+                            {studentMatches.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (canReviewMatch) {
+                                    openAccountMatchReview(studentMatches[0].pairKey);
+                                  }
+                                }}
+                                title={tx(
+                                  language,
+                                  'Possible Match Detected — tap to review',
+                                  'সম্ভাব্য মিল পাওয়া গেছে — পর্যালোচনা করতে ট্যাপ করুন'
+                                )}
+                                className={`px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold inline-flex items-center gap-1 ${
+                                  canReviewMatch ? 'hover:bg-amber-200 cursor-pointer' : 'cursor-default'
+                                }`}
+                              >
+                                <AlertTriangle className="w-3 h-3 text-amber-700" />
+                                {tx(language, 'Possible Match Detected', 'সম্ভাব্য মিল পাওয়া গেছে')}
+                              </button>
+                            )}
                             {s.status === 'alumni' && (
                               <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                                 {localizeClassName(GRADUATED_CLASS_LABEL, language)}

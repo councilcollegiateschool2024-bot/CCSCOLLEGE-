@@ -47,6 +47,7 @@ import {
   resolveNotificationActionTab,
   sortNotificationsForUser,
 } from '../../lib/notificationEngine';
+import { extractMatchPairKeyFromRef } from '../../lib/accountMatchDetector';
 import {
   getAdminApprovalActionLabel,
   isDeleteApprovalAction,
@@ -134,6 +135,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     rejectExamSchedule,
     approveExamRoutineSheet,
     rejectExamRoutineSheet,
+    accountMatchPairs,
+    openAccountMatchReview,
     pushToast,
   } = useSchool();
 
@@ -267,9 +270,16 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   // Headteacher/Admin Approval modal to assign Roll Number, Section & Academic Session before enrollment
   const [approveAdmissionTarget, setApproveAdmissionTarget] = useState<AdmissionRecord | null>(null);
 
+  const activeMatchPairKeys = useMemo(
+    () => new Set(accountMatchPairs.map((p) => p.pairKey)),
+    [accountMatchPairs]
+  );
+
   const relevant = useMemo(() => {
-    const visible = notifications.filter((n) =>
-      isNotificationVisibleToUser(n, {
+    const visible = notifications.filter((n) => {
+      const pk = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+      if (pk && !activeMatchPairKeys.has(pk)) return false;
+      return isNotificationVisibleToUser(n, {
         userId: authUser?.uid,
         role: effectiveRole,
         normalizedPhone: currentProfile?.normalizedPhone,
@@ -278,10 +288,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         currentProfile,
         settings,
         staff,
-      })
-    );
+      });
+    });
     return sortNotificationsForUser(visible, authUser?.uid);
   }, [
+    activeMatchPairKeys,
     authUser?.uid,
     canSeeFees,
     currentProfile,
@@ -556,6 +567,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     // 1. Immediately mark as seen for this user & persist so unseen badge drops and item moves down
     if (!isNotificationSeenByUser(n, authUser?.uid)) {
       void markNotificationRead(n.id);
+    }
+    // 1b. If Headteacher/Admin taps a Possible Match / Duplicate Account alert, open the side-by-side Match Review Modal
+    const matchPairKey = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+    if (matchPairKey) {
+      openAccountMatchReview(matchPairKey);
+      return;
     }
     // 2. If Headteacher taps a Mark Edit Approval Request notification, open the dedicated Mark Edit Review Modal
     const linkedMarkEdit = findLinkedMarkEditRequest(n);
@@ -1077,12 +1094,15 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                   n.title.toLowerCase().includes('mismatch') ||
                   n.title.includes('অমিল') ||
                   (linkedAdm ? hasUnresolvedAdmissionMismatches(linkedAdm) : false);
+                const matchPairKey = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+                const isAccountMatchAlert = Boolean(matchPairKey);
                 const isLatePersonAlarm = n.alarmType === 'consecutive_late_person';
                 const isLateMgmtAlarm = n.alarmType === 'consecutive_late_management';
                 const isLateAlarm = isLatePersonAlarm || isLateMgmtAlarm;
                 const lateCallHref = isLateMgmtAlarm ? sanitizeTelHref(n.lateTargetPhone) : null;
                 const isActionableHint =
                   (canReviewActions &&
+                    !isAccountMatchAlert &&
                     (n.category === 'admission' || n.category === 'leave' || n.category === 'account')) ||
                   (isScheduleHtAlert && effectiveRole === 'headteacher') ||
                   (isScheduleAdminAlert && effectiveRole === 'admin') ||
@@ -1104,7 +1124,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         ? isSeen
                           ? 'bg-rose-50/35 hover:bg-rose-50/75 border-l-4 border-l-rose-400'
                           : 'bg-rose-50 hover:bg-rose-100/80 border-l-4 border-l-rose-600'
-                        : isLateAlarm
+                        : isLateAlarm || isAccountMatchAlert
                           ? isSeen
                             ? 'bg-amber-50/40 hover:bg-amber-50/80 border-l-4 border-l-amber-400'
                             : 'bg-amber-50 hover:bg-amber-100/70 border-l-4 border-l-amber-600'
@@ -1117,14 +1137,14 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                       className={`w-11 h-11 rounded-full ${
                         isMismatchAlert
                           ? 'bg-rose-100 text-rose-600'
-                          : isLateAlarm
+                          : isLateAlarm || isAccountMatchAlert
                             ? 'bg-amber-100 text-amber-700'
                             : bg
                       } flex items-center justify-center shrink-0 ${isSeen ? 'opacity-85' : ''}`}
                     >
                       {isMismatchAlert ? (
                         <AlertTriangle className="w-5 h-5 text-rose-600" />
-                      ) : isLateAlarm ? (
+                      ) : isLateAlarm || isAccountMatchAlert ? (
                         <ShieldAlert className="w-5 h-5 text-amber-700" />
                       ) : (
                         icon
@@ -1138,7 +1158,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                           } ${
                             isMismatchAlert
                               ? 'text-rose-800'
-                              : isLateAlarm
+                              : isLateAlarm || isAccountMatchAlert
                                 ? 'text-amber-950'
                                 : isSeen
                                   ? 'text-slate-700'
@@ -1147,6 +1167,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         >
                           {n.title}
                         </p>
+                        {isAccountMatchAlert && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-600 text-white">
+                            {tx(language, 'Possible Match Detected', 'সম্ভাব্য মিল পাওয়া গেছে')}
+                          </span>
+                        )}
                         {isMismatchAlert && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
                             {tx(language, 'Fix Errors First', 'আগে ত্রুটি সমাধান করুন')}
@@ -1203,6 +1228,22 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                           {formatTimestamp(n.createdAt, language)}
                         </p>
                         <div className="flex items-center gap-1.5">
+                          {isAccountMatchAlert && matchPairKey && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!isNotificationSeenByUser(n, authUser?.uid)) {
+                                  void markNotificationRead(n.id);
+                                }
+                                openAccountMatchReview(matchPairKey);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              {tx(language, 'Review Match', 'মিল পর্যালোচনা')}
+                            </button>
+                          )}
                           {isActionableHint && !isLateAlarm && (
                             <button
                               type="button"
@@ -1233,7 +1274,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         className={`w-2.5 h-2.5 rounded-full shrink-0 mt-2 ${
                           isMismatchAlert
                             ? 'bg-rose-600'
-                            : isLateAlarm
+                            : isLateAlarm || isAccountMatchAlert
                               ? 'bg-amber-600'
                               : 'bg-[#1877F2]'
                         }`}

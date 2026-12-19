@@ -59,6 +59,7 @@ import {
   makeExamSubjectKey,
   mergeExamResultLists,
   mergeSubjectMarksList,
+  normalizeClassNameKey,
   normalizeExamKey,
   normalizeMarkSystemConfig,
   normalizePhone,
@@ -108,6 +109,19 @@ import {
   playNotificationChime,
   unlockNotificationAudio,
 } from '../lib/notificationSound';
+import {
+  ACCOUNT_MATCH_REF_PREFIX,
+  detectAccountMatches,
+  extractMatchPairKeyFromRef,
+  getMatchedFieldLabel,
+  markAccountMatchAlerted,
+  readAlertedAccountMatches,
+  readDismissedAccountMatches,
+  saveDismissedAccountMatch,
+  type AccountEntityKind,
+  type AccountMatchPair,
+  type DismissedAccountMatchEntry,
+} from '../lib/accountMatchDetector';
 import {
   ADMIN_APPROVAL_EVENT_NAME,
   ADMIN_APPROVAL_STORAGE_KEY,
@@ -192,11 +206,33 @@ function reconcileListIncremental<T extends RecordWithId>(
     if (key) prevByKey.set(key, item);
   }
 
+  // Deduplicate incoming items by stable key (keep newest timestamp if duplicate IDs exist in source)
+  const dedupedIncoming: T[] = [];
+  const incomingIndexByKey = new Map<string, number>();
+  for (const item of filteredIncoming) {
+    const key = getRecordStableKey(item);
+    if (!key) {
+      dedupedIncoming.push(item);
+      continue;
+    }
+    const prevIdx = incomingIndexByKey.get(key);
+    if (prevIdx === undefined) {
+      incomingIndexByKey.set(key, dedupedIncoming.length);
+      dedupedIncoming.push(item);
+    } else {
+      const existingTs = getRecordTimestampMs(dedupedIncoming[prevIdx]);
+      const nextTs = getRecordTimestampMs(item);
+      if (nextTs >= existingTs) {
+        dedupedIncoming[prevIdx] = item;
+      }
+    }
+  }
+
   let changed = false;
   const nextItems: T[] = [];
   const seenKeys = new Set<string>();
 
-  for (const nextItem of filteredIncoming) {
+  for (const nextItem of dedupedIncoming) {
     const key = getRecordStableKey(nextItem);
     if (key) seenKeys.add(key);
     const existing = key ? prevByKey.get(key) : undefined;
@@ -268,6 +304,7 @@ import {
   getLocalResultsSync,
   getLocalSchoolSettingsSync,
   getLocalSchoolSnapshotSync,
+  getMergedProfileMediaAsync,
   MARKS_WIPE_VERSION,
   persistMarkSystemLocally,
   persistProfileMediaLocally,
@@ -276,6 +313,9 @@ import {
   persistSchoolSnapshotLocally,
   pickNewestMarkSystem,
   recordExplicitDeletionLocally,
+  removeExplicitDeletionIdsLocally,
+  saveProfilePhotoLocally,
+  type PermanentProfileMediaMap,
 } from '../lib/markSystemStorage';
 import {
   autoRestoreFromDriveApi,
@@ -552,6 +592,18 @@ interface SchoolContextValue {
   addStudent: (input: Omit<StudentRecord, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
   updateStudent: (studentId: string, patch: Partial<StudentRecord>) => Promise<void>;
   deleteStudent: (student: StudentRecord) => Promise<void>;
+  restoreHiddenClassStudents: (
+    className: string,
+    targetSession?: string
+  ) => Promise<{
+    restoredCount: number;
+    normalizedSessionCount: number;
+    reactivatedCount: number;
+    totalVisibleInSession: number;
+    otherSessionCount: number;
+    pendingAdmissionsCount: number;
+    archivedCount: number;
+  }>;
   promoteStudents: (studentIds: string[], targetClass: string, targetSession: string) => Promise<void>;
   applyPromotionDemotion: (params: {
     mode: 'promote' | 'demote';
@@ -919,6 +971,17 @@ interface SchoolContextValue {
   activeEntityProfile: EntityProfileTarget | null;
   openEntityProfile: (target: EntityProfileTarget) => void;
   closeEntityProfile: () => void;
+  accountMatchPairs: AccountMatchPair[];
+  activeAccountMatchPairKey: string | null;
+  openAccountMatchReview: (pairKey: string) => void;
+  closeAccountMatchReview: () => void;
+  keepBothMatchedAccounts: (pairKey: string) => Promise<void>;
+  manualMergeOrRemoveDuplicateAccount: (input: {
+    mode: 'merge' | 'remove';
+    keep: { kind: AccountEntityKind; id: string };
+    remove: { kind: AccountEntityKind; id: string };
+    confirmedByHeadteacher: boolean;
+  }) => Promise<void>;
 }
 
 const SchoolContext = createContext<SchoolContextValue | null>(null);
@@ -1015,6 +1078,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const closeEntityProfile = useCallback(() => {
     setActiveEntityProfile(null);
   }, []);
+  const [dismissedAccountMatches, setDismissedAccountMatches] = useState<
+    Record<string, DismissedAccountMatchEntry>
+  >(() => readDismissedAccountMatches());
+  const [activeAccountMatchPairKey, setActiveAccountMatchPairKey] = useState<string | null>(null);
+  const openAccountMatchReview = useCallback((pairKey: string) => {
+    const clean = String(pairKey || '').trim();
+    if (clean) setActiveAccountMatchPairKey(clean);
+  }, []);
+  const closeAccountMatchReview = useCallback(() => {
+    setActiveAccountMatchPairKey(null);
+  }, []);
 
   const isMobileMode = Boolean(mobileUser);
   const authLoading = !sessionChecked || (!mobileUser && !firebaseChecked);
@@ -1062,6 +1136,79 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const isMobileModeRef = useRef<boolean>(isMobileMode);
   isMobileModeRef.current = isMobileMode;
+
+  const profileMediaCacheRef = useRef<PermanentProfileMediaMap>(getLocalProfileMediaSync());
+
+  // Hydrate full profile photo cache from IndexedDB + localStorage on startup so photos persist across reloads even when localStorage is full
+  useEffect(() => {
+    let active = true;
+    void getMergedProfileMediaAsync()
+      .then((merged) => {
+        if (!active || !merged || Object.keys(merged).length === 0) return;
+        profileMediaCacheRef.current = merged;
+        setCurrentProfile((prev) => {
+          if (!prev) return prev;
+          const saved = merged[prev.uid] || merged[prev.id];
+          if (saved?.avatarUrl && !prev.avatarUrl) {
+            return { ...prev, avatarUrl: saved.avatarUrl };
+          }
+          return prev;
+        });
+        setMobileUser((prev) => {
+          if (!prev) return prev;
+          const saved = merged[prev.uid] || merged[prev.id];
+          if (saved?.avatarUrl && !prev.avatarUrl) {
+            return { ...prev, avatarUrl: saved.avatarUrl };
+          }
+          return prev;
+        });
+        setStudents((prev) => {
+          let changed = false;
+          const next = prev.map((s) => {
+            if (s.avatarUrl) return s;
+            const saved = merged[s.id] || (s.ownerId ? merged[s.ownerId] : undefined);
+            if (saved?.avatarUrl) {
+              changed = true;
+              return { ...s, avatarUrl: saved.avatarUrl };
+            }
+            return s;
+          });
+          return changed ? next : prev;
+        });
+        setStaff((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.avatarUrl) return m;
+            const saved = merged[m.id] || (m.ownerId ? merged[m.ownerId] : undefined);
+            if (saved?.avatarUrl) {
+              changed = true;
+              return { ...m, avatarUrl: saved.avatarUrl };
+            }
+            return m;
+          });
+          return changed ? next : prev;
+        });
+        setUsers((prev) => {
+          let changed = false;
+          const next = prev.map((u) => {
+            if (u.avatarUrl) return u;
+            const saved = merged[u.uid] || merged[u.id];
+            if (saved?.avatarUrl) {
+              changed = true;
+              return { ...u, avatarUrl: saved.avatarUrl };
+            }
+            return u;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {
+        // Non-fatal IDB hydration error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const areNotificationListsEquivalent = useCallback(
     (a: NotificationRecord[], b: NotificationRecord[]): boolean => {
@@ -1333,8 +1480,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const refreshServerState = useCallback(async () => {
     const data = await fetchSchoolStateApi();
-    const cachedMediaMap =
-      (await getIndexedDbProfileMedia().catch(() => null)) || getLocalProfileMediaSync();
+    const cachedMediaMap = await getMergedProfileMediaAsync();
+    profileMediaCacheRef.current = cachedMediaMap;
     const applyProfileMedia = <T extends { uid?: string; id?: string; avatarUrl?: string; signatureDataUrl?: string }>(
       item: T
     ): T => {
@@ -1475,7 +1622,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
 
     const studentsMerge = mergeProtected(data.students || [], cachedSnap?.students);
-    const hydratedStudents = studentsMerge.merged;
+    const hydratedStudents = studentsMerge.merged.map((s) => {
+      const expectedStuUid = `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+      const matchedUser = hydratedUsers.find(
+        (u) =>
+          u.role === 'student' &&
+          (u.linkedStudentId === s.id || u.uid === expectedStuUid || u.id === expectedStuUid)
+      );
+      const savedMedia =
+        cachedMediaMap[s.id] ||
+        (matchedUser ? cachedMediaMap[matchedUser.uid] || cachedMediaMap[matchedUser.id] : undefined) ||
+        (s.ownerId ? cachedMediaMap[s.ownerId] : undefined);
+      const resolvedAvatar =
+        (s.avatarUrl && s.avatarUrl.trim()) ||
+        (savedMedia?.avatarUrl && savedMedia.avatarUrl.trim()) ||
+        (matchedUser?.avatarUrl && matchedUser.avatarUrl.trim()) ||
+        '';
+      return resolvedAvatar && resolvedAvatar !== (s.avatarUrl || '')
+        ? { ...s, avatarUrl: resolvedAvatar }
+        : s;
+    });
 
     const rawStaffMerge = mergeProtected(data.staff || [], cachedSnap?.staff);
     const hydratedStaff = rawStaffMerge.merged
@@ -2152,7 +2318,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               id: snap.id,
               ...(snap.data() as Omit<UserProfile, 'id'>),
             };
-            const cachedMedia = getLocalProfileMediaSync();
+            const cachedMedia = { ...getLocalProfileMediaSync(), ...profileMediaCacheRef.current };
             setCurrentProfile((prev) =>
               mergeUserProfilePreservingSession(prev, incomingProfile, cachedMedia)
             );
@@ -2171,7 +2337,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       onSnapshot(
         usersQuery,
         (snap) => {
-          setUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserProfile, 'id'>) })));
+          const cachedMedia = { ...getLocalProfileMediaSync(), ...profileMediaCacheRef.current };
+          setUsers(
+            snap.docs.map((d) => {
+              const u = { ...(d.data() as Omit<UserProfile, 'id'>), id: d.id };
+              const saved = cachedMedia[u.uid] || cachedMedia[u.id];
+              return !u.avatarUrl && saved?.avatarUrl ? { ...u, avatarUrl: saved.avatarUrl } : u;
+            })
+          );
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'users')
       )
@@ -2272,8 +2445,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           q,
           (snap) => {
             const rawList = snap.docs.map((d) => ({
-              id: d.id,
               ...(d.data() as Record<string, unknown>),
+              id: d.id,
             })) as T[];
             setter(transform ? transform(rawList) : rawList);
           },
@@ -2282,10 +2455,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
     };
 
-    bindSchoolCollection<StudentRecord>('students', setStudents);
-    bindSchoolCollection<StaffMember>('staff', setStaff, (list) =>
-      list.filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
-    );
+    bindSchoolCollection<StudentRecord>('students', setStudents, (list) => {
+      const cachedMedia = { ...getLocalProfileMediaSync(), ...profileMediaCacheRef.current };
+      return list.map((s) => {
+        if (s.avatarUrl) return s;
+        const saved = cachedMedia[s.id] || (s.ownerId ? cachedMedia[s.ownerId] : undefined);
+        return saved?.avatarUrl ? { ...s, avatarUrl: saved.avatarUrl } : s;
+      });
+    });
+    bindSchoolCollection<StaffMember>('staff', setStaff, (list) => {
+      const cachedMedia = { ...getLocalProfileMediaSync(), ...profileMediaCacheRef.current };
+      return list
+        .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
+        .map((m) => {
+          if (m.avatarUrl) return m;
+          const saved = cachedMedia[m.id] || (m.ownerId ? cachedMedia[m.ownerId] : undefined);
+          return saved?.avatarUrl ? { ...m, avatarUrl: saved.avatarUrl } : m;
+        });
+    });
     bindSchoolCollection<AttendanceRecord>('attendance', setAttendance);
     bindSchoolCollection<NoticeRecord>('notices', setNotices);
     bindSchoolCollection<AdmissionRecord>('admissions', setAdmissions);
@@ -2298,8 +2485,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID)),
         (snap) => {
           const rawList = snap.docs.map((d) => ({
-            id: d.id,
             ...(d.data() as Record<string, unknown>),
+            id: d.id,
           })) as ExamResultRecord[];
           setResults(rawList);
           void persistResultsLocally(rawList);
@@ -2320,8 +2507,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         query(collection(db, 'marks'), where('schoolId', '==', SCHOOL_ID)),
         (snap) => {
           const liveMarks = snap.docs.map((d) => ({
-            id: d.id,
             ...(d.data() as Record<string, unknown>),
+            id: d.id,
           })) as SubjectMarkCloudDoc[];
           setAtomicMarks(liveMarks);
           marksHydrated = true;
@@ -2361,8 +2548,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         approvalsQuery,
         (snap) => {
           const liveReqs = snap.docs.map((d) => ({
-            id: d.id,
             ...(d.data() as Record<string, unknown>),
+            id: d.id,
           })) as AdminApprovalRequest[];
           setAdminApprovalRequests((prev) => {
             const merged = mergeAdminApprovalRequests(prev, liveReqs);
@@ -2726,113 +2913,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     users,
   ]);
 
-  // Duplicate Mobile Number Protection (strict across active records; excludes self/linked records & auto-prunes orphaned locks)
+  // NEVER block account creation/editing on matching mobile numbers.
+  // Any matching phone/name/class+roll/NID is preserved intact and surfaced via Headteacher Alert + Match Review Modal.
   const checkDuplicatePhone = useCallback(
     async (
-      normalized: string,
-      excludeEntityIds?: string | string[],
-      options?: { allowStudentSiblingShare?: boolean }
+      _normalized: string,
+      _excludeEntityIds?: string | string[],
+      _options?: { allowStudentSiblingShare?: boolean }
     ) => {
-      if (!normalized || normalized.length < 6) return;
-      const allowSiblingShare = Boolean(options?.allowStudentSiblingShare);
-      // Unlimited sibling student accounts & admissions may share any mobile number (including a Teacher's number).
-      if (allowSiblingShare) return;
-
-      const excludeSet = new Set<string>(
-        (Array.isArray(excludeEntityIds)
-          ? excludeEntityIds
-          : excludeEntityIds
-            ? [excludeEntityIds]
-            : []
-        )
-          .map((id) => String(id || '').trim())
-          .filter(Boolean)
-      );
-
-      const isNonStudentEntityActive = (entityId: string, entityType?: string): boolean => {
-        const cleanId = String(entityId || '').trim();
-        if (!cleanId) return false;
-        if (entityType === 'student' || entityType === 'admission') return false;
-        const matchedUser = users.find((u) => u.uid === cleanId || u.id === cleanId);
-        if (matchedUser) return matchedUser.role !== 'student';
-        if (staff.some((s) => s.id === cleanId)) return true;
-        return false;
-      };
-
-      // Duplicate phone check blocks ONLY duplicate Teacher / Staff accounts (never Students sharing a phone).
-      const userMatch = users.find(
-        (u) =>
-          !excludeSet.has(u.uid) &&
-          !excludeSet.has(u.id) &&
-          u.role !== 'student' &&
-          isSamePhoneNumber(
-            u.normalizedPhone || normalizePhone(u.phoneCode || '+880', u.phoneNumber || ''),
-            normalized
-          )
-      );
-      if (userMatch) {
-        throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already registered to another teacher/staff account.`
-        );
-      }
-
-      const staffMatch = staff.find(
-        (s) =>
-          !excludeSet.has(s.id) &&
-          isSamePhoneNumber(
-            s.normalizedPhone || normalizePhone(s.phoneCode || '+880', s.phoneNumber || ''),
-            normalized
-          )
-      );
-      if (staffMatch) {
-        throw new Error(
-          `Duplicate mobile number blocked: ${normalized} is already used by ${staffMatch.fullName}.`
-        );
-      }
-
-      const regId = phoneToRegistryId(normalized);
-      const localMatch = phoneRegistry.find(
-        (r) => (r.id === regId || isSamePhoneNumber(r.normalizedPhone, normalized)) && !excludeSet.has(r.entityId)
-      );
-      if (localMatch && localMatch.entityType !== 'student' && localMatch.entityType !== 'admission') {
-        if (isNonStudentEntityActive(localMatch.entityId, localMatch.entityType)) {
-          throw new Error(
-            `Duplicate mobile number blocked: ${normalized} is already registered to another ${localMatch.entityType} record.`
-          );
-        } else {
-          // Orphaned lock from a previously deleted non-student account — clean it automatically
-          try {
-            await deleteDoc(doc(db, 'phoneRegistry', localMatch.id));
-          } catch {
-            // Non-fatal cleanup
-          }
-        }
-      }
-
-      const regSnap = await getDoc(doc(db, 'phoneRegistry', regId));
-      if (regSnap.exists()) {
-        const regEntityId = String(regSnap.data().entityId || '');
-        const regEntityType = String(regSnap.data().entityType || '');
-        if (
-          !excludeSet.has(regEntityId) &&
-          regEntityType !== 'student' &&
-          regEntityType !== 'admission'
-        ) {
-          if (isNonStudentEntityActive(regEntityId, regEntityType)) {
-            throw new Error(
-              `Duplicate mobile number blocked: ${normalized} already exists in school staff records.`
-            );
-          } else {
-            try {
-              await deleteDoc(doc(db, 'phoneRegistry', regId));
-            } catch {
-              // Non-fatal cleanup
-            }
-          }
-        }
-      }
+      return;
     },
-    [phoneRegistry, staff, users]
+    []
   );
 
   const registerPhoneLock = useCallback(
@@ -3456,177 +3547,342 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [atomicMarks, canonicalStudents, markSystem.gradeScale, results]
   );
 
-  // Automatic, idempotent one-time cleanup of duplicate student profiles & duplicate/orphan result rows
-  // on app load / hydration. Guarded by signature ref to avoid infinite write loops & stay quota-safe.
-  const lastAutoCleanupSigRef = useRef<string>('');
-  const autoCleanupRunningRef = useRef<boolean>(false);
+  // SAFETY RULE: NEVER auto-delete, auto-hide, or auto-merge any accounts on load or sync.
+  // Instead, detect matching fields across accounts (phone, name, class + roll, Birth Cert / NID)
+  // and send a high-priority Headteacher alert so decisions are strictly manual.
+  const accountMatchPairs = useMemo<AccountMatchPair[]>(
+    () =>
+      detectAccountMatches({
+        students: canonicalStudents,
+        staff,
+        users,
+        admissions,
+        dismissedMap: dismissedAccountMatches,
+      }),
+    [admissions, canonicalStudents, dismissedAccountMatches, staff, users]
+  );
 
+  // Send Headteacher alert notification + chime ONLY for exact Unique ID (Birth Cert/NID) or Full-Profile matches,
+  // and automatically prune any stale partial-match alert notifications that no longer qualify.
   useEffect(() => {
-    if (!authUser || students.length === 0) return;
-    if (autoCleanupRunningRef.current) return;
+    if (!authUser) return;
+    if (canonicalStudents.length === 0 && staff.length === 0 && users.length === 0) return;
 
-    const stuDedup = deduplicateStudentProfiles(students, results);
-    const resDedup = deduplicateAndCanonicalizeResults(
-      results,
-      stuDedup.students,
-      markSystem.gradeScale,
-      stuDedup.idRemap
-    );
+    const activePairKeys = new Set(accountMatchPairs.map((p) => p.pairKey));
 
-    const hasDupStudents = stuDedup.removedStudentIds.length > 0;
-    const hasDupResults = resDedup.removedResultIds.length > 0;
-    const hasStaleResultMeta = resDedup.updatedResults.length > 0;
-
-    if (!hasDupStudents && !hasDupResults && !hasStaleResultMeta) {
-      return;
+    // Prune stale local `acct_match::` notifications that came from old partial name/phone matches
+    const storedNotifs = readStoredNotifications();
+    const cleanedStored = storedNotifs.filter((n) => {
+      const pk = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+      if (!pk) return true;
+      return activePairKeys.has(pk);
+    });
+    if (cleanedStored.length !== storedNotifs.length) {
+      writeStoredNotifications(cleanedStored);
+      setNotifications((prev) =>
+        prev.filter((n) => {
+          const pk = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+          if (!pk) return true;
+          return activePairKeys.has(pk);
+        })
+      );
     }
 
-    const sig = [
-      ...stuDedup.removedStudentIds.slice().sort(),
-      '::',
-      ...resDedup.removedResultIds.slice().sort(),
-      '::',
-      ...resDedup.updatedResults
-        .map((r) => `${r.id}:${r.studentId}:${r.studentName}:${r.rollNumber}:${r.subjects.length}`)
-        .sort(),
-    ].join('|');
+    if (accountMatchPairs.length === 0) return;
 
-    if (lastAutoCleanupSigRef.current === sig) return;
-    lastAutoCleanupSigRef.current = sig;
-    autoCleanupRunningRef.current = true;
+    const alreadyAlerted = readAlertedAccountMatches();
+    let triggeredAny = false;
 
-    const runCleanup = async () => {
-      try {
-        const allDeletedIds = [...stuDedup.removedStudentIds, ...resDedup.removedResultIds];
-
-        // 1. Immediately clean local React state & localStorage/IndexedDB cache
-        if (hasDupStudents) {
-          setStudents(stuDedup.students);
-        }
-        if (hasDupResults || hasStaleResultMeta) {
-          setResults(resDedup.results);
-          await persistResultsLocally(resDedup.results);
-        }
-        if (allDeletedIds.length > 0) {
-          await recordExplicitDeletionLocally(allDeletedIds);
-        }
-        const localSnap = getLocalSchoolSnapshotSync();
-        if (localSnap) {
-          void persistSchoolSnapshotLocally({
-            ...localSnap,
-            students: stuDedup.students,
-            results: resDedup.results,
-          });
-        }
-
-        // 2. Persist permanent cleanup to backend (mobile server/local store or Firestore)
-        const canPersistCloud =
-          actualRole === 'admin' || actualRole === 'headteacher' || effectiveRole === 'admin' || effectiveRole === 'headteacher';
-
-        if (isMobileMode) {
-          if (canPersistCloud || actualRole === 'teacher') {
-            await runSchoolActionApi('cleanupDuplicateRecords', {}).catch(() => {});
-          }
-          return;
-        }
-
-        if (!canPersistCloud) return;
-
-        // Firestore permanent cleanup (quota-safe batched/sequential upserts & deletes)
-        for (const mergedStu of stuDedup.mergedProfiles) {
-          try {
-            await setDoc(
-              doc(db, 'students', mergedStu.id),
-              {
-                fullName: mergedStu.fullName,
-                rollNumber: mergedStu.rollNumber,
-                className: mergedStu.className,
-                section: mergedStu.section || 'A',
-                ...(mergedStu.avatarUrl ? { avatarUrl: mergedStu.avatarUrl } : {}),
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
-          } catch {
-            // Non-fatal
-          }
-        }
-
-        for (const canonicalRec of resDedup.updatedResults) {
-          try {
-            await setDoc(
-              doc(db, 'results', canonicalRec.id),
-              {
-                studentId: canonicalRec.studentId,
-                studentName: canonicalRec.studentName,
-                rollNumber: canonicalRec.rollNumber,
-                subjects: canonicalRec.subjects.slice(0, 15),
-                clearedSubjectKeys: canonicalRec.clearedSubjectKeys || [],
-                totalMarks: canonicalRec.totalMarks,
-                obtainedTotal: canonicalRec.obtainedTotal,
-                gpa: canonicalRec.gpa,
-                letterGrade: canonicalRec.letterGrade,
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
-          } catch {
-            // Non-fatal
-          }
-        }
-
-        for (const delResId of resDedup.removedResultIds) {
-          await deleteDoc(doc(db, 'results', delResId)).catch(() => {});
-          await deleteDoc(doc(db, 'marksheetSnapshots', delResId)).catch(() => {});
-        }
-
-        for (const delStuId of stuDedup.removedStudentIds) {
-          await deleteDoc(doc(db, 'students', delStuId)).catch(() => {});
-        }
-
-        // Remap any atomic `/marks` docs that pointed to a removed duplicate studentId
-        if (stuDedup.idRemap.size > 0 && atomicMarks.length > 0) {
-          for (const m of atomicMarks) {
-            const remappedStuId = stuDedup.idRemap.get(m.studentId);
-            if (!remappedStuId) continue;
-            const targetStu = stuDedup.students.find((s) => s.id === remappedStuId);
-            const newMarkId = buildDeterministicMarkDocId({
-              session: m.session,
-              examName: m.examName,
-              className: m.className,
-              studentId: remappedStuId,
-              subject: m.subject,
-              subjectCode: m.subjectCode,
-            });
-            try {
-              const { id: _omitId, ...markFields } = m;
-              void _omitId;
-              await setDoc(
-                doc(db, 'marks', newMarkId),
-                {
-                  ...markFields,
-                  studentId: remappedStuId,
-                  studentName: targetStu?.fullName || m.studentName,
-                  rollNumber: targetStu?.rollNumber || m.rollNumber,
-                  updatedAt: serverTimestamp(),
-                },
-                { merge: true }
-              );
-              if (newMarkId !== m.id) {
-                await deleteDoc(doc(db, 'marks', m.id)).catch(() => {});
-              }
-            } catch {
-              // Non-fatal
-            }
-          }
-        }
-      } finally {
-        autoCleanupRunningRef.current = false;
+    for (const pair of accountMatchPairs) {
+      if (alreadyAlerted[pair.pairKey] === pair.matchedFieldsSignature) {
+        continue;
       }
-    };
 
-    void runCleanup();
-  }, [actualRole, atomicMarks, authUser, effectiveRole, isMobileMode, markSystem.gradeScale, results, students]);
+      // Mark alerted before emitting so we never loop or duplicate notifications
+      markAccountMatchAlerted(pair.pairKey, pair.matchedFieldsSignature);
+
+      const fieldsSummary = pair.matchedFields
+        .map((f) => `${getMatchedFieldLabel(f.field, 'en')} (${f.value})`)
+        .join(', ');
+
+      const alertTitle =
+        pair.matchReason === 'unique_id'
+          ? 'Exact Birth Cert / NID Match Detected'
+          : pair.matchReason === 'both'
+            ? 'Exact ID & Full-Profile Duplicate Detected'
+            : 'Full-Profile Duplicate Match Detected';
+
+      triggerNotification({
+        title: alertTitle,
+        message: `${pair.accountA.fullName || pair.accountA.roleLabel} ↔ ${pair.accountB.fullName || pair.accountB.roleLabel} matched on: ${fieldsSummary}. Tap to review — no account was auto-deleted or merged.`,
+        type: 'account',
+        relatedEntityType: 'user',
+        relatedEntityId: `${ACCOUNT_MATCH_REF_PREFIX}${pair.pairKey}`,
+        referenceId: `${ACCOUNT_MATCH_REF_PREFIX}${pair.pairKey}`,
+        targetRoles: ['headteacher', 'admin'],
+        targetUid: 'headteacher',
+        actionTab: 'notifications',
+      });
+      triggeredAny = true;
+    }
+
+    if (
+      triggeredAny &&
+      (actualRole === 'headteacher' ||
+        actualRole === 'admin' ||
+        effectiveRole === 'headteacher' ||
+        effectiveRole === 'admin')
+    ) {
+      playNotificationChime();
+    }
+  }, [
+    accountMatchPairs,
+    actualRole,
+    authUser,
+    canonicalStudents.length,
+    effectiveRole,
+    staff.length,
+    triggerNotification,
+    users.length,
+  ]);
+
+  const keepBothMatchedAccounts = useCallback(
+    async (pairKey: string) => {
+      const targetPair = accountMatchPairs.find((p) => p.pairKey === pairKey);
+      if (!targetPair) {
+        setActiveAccountMatchPairKey(null);
+        return;
+      }
+      const nextDismissed = saveDismissedAccountMatch(
+        targetPair.pairKey,
+        targetPair.matchedFieldsSignature,
+        authUser?.uid
+      );
+      setDismissedAccountMatches(nextDismissed);
+      setActiveAccountMatchPairKey((curr) => (curr === pairKey ? null : curr));
+
+      // Mark any linked match alert notifications as seen for current user
+      const refTarget = `${ACCOUNT_MATCH_REF_PREFIX}${pairKey}`;
+      const viewerId = authUser?.uid || '';
+      if (viewerId) {
+        const linkedNotifs = notifications.filter(
+          (n) => n.referenceId === refTarget || n.relatedEntityId === refTarget
+        );
+        for (const n of linkedNotifs) {
+          markNotificationSeenInStore(n.id, viewerId);
+        }
+      }
+      pushToast('success', 'Both accounts kept — warning badge cleared.');
+    },
+    [accountMatchPairs, authUser?.uid, notifications, pushToast]
+  );
+
+  const manualMergeOrRemoveDuplicateAccount = useCallback(
+    async (input: {
+      mode: 'merge' | 'remove';
+      keep: { kind: AccountEntityKind; id: string };
+      remove: { kind: AccountEntityKind; id: string };
+      confirmedByHeadteacher: boolean;
+    }) => {
+      const isHeadteacherOrAdmin =
+        actualRole === 'headteacher' ||
+        actualRole === 'admin' ||
+        effectiveRole === 'headteacher' ||
+        effectiveRole === 'admin';
+      if (!authUser || !isHeadteacherOrAdmin) {
+        throw new Error('Only Headteacher Md Sohel Rana or Admin can manually merge or remove duplicate accounts.');
+      }
+      if (input.confirmedByHeadteacher !== true) {
+        throw new Error('Explicit Headteacher confirmation is required before merging or removing an account.');
+      }
+      if (input.keep.kind === input.remove.kind && input.keep.id === input.remove.id) {
+        throw new Error('Cannot merge or remove an account into itself.');
+      }
+
+      const { mode, keep, remove } = input;
+
+      if (isMobileMode) {
+        await runSchoolActionApi('manualMergeOrRemoveDuplicateAccount', {
+          mode,
+          keep,
+          remove,
+          confirmedByHeadteacher: true,
+        });
+        const deletedIds = [remove.id];
+        if (remove.kind === 'student') deletedIds.push(`usr_stu_${remove.id}`);
+        if (remove.kind === 'staff') deletedIds.push(`usr_stf_${remove.id}`);
+        await recordExplicitDeletionLocally(deletedIds);
+        await refreshServerState();
+        setActiveAccountMatchPairKey(null);
+        pushToast(
+          'success',
+          mode === 'merge'
+            ? 'Accounts manually merged and duplicate removed by Headteacher.'
+            : 'Duplicate account manually removed by Headteacher.'
+        );
+        return;
+      }
+
+      // Firestore mode: strictly perform the explicitly confirmed merge/remove ONLY
+      const nowIso = new Date().toISOString();
+
+      if (mode === 'merge' && keep.kind === 'student' && remove.kind === 'student') {
+        const keepStu = students.find((s) => s.id === keep.id);
+        const remStu = students.find((s) => s.id === remove.id);
+        if (keepStu && remStu) {
+          const mergedPatch: Partial<StudentRecord> = {};
+          const copyIfMissing = <K extends keyof StudentRecord>(field: K) => {
+            const cur = keepStu[field];
+            const src = remStu[field];
+            if ((cur === undefined || cur === null || String(cur).trim() === '') && src !== undefined && src !== null && String(src).trim() !== '') {
+              mergedPatch[field] = src;
+            }
+          };
+          copyIfMissing('fullNameBn');
+          copyIfMissing('fatherName');
+          copyIfMissing('fatherNameBn');
+          copyIfMissing('motherName');
+          copyIfMissing('motherNameBn');
+          copyIfMissing('guardianName');
+          copyIfMissing('guardianNameBn');
+          copyIfMissing('birthCertificateNo');
+          copyIfMissing('fatherNidNo');
+          copyIfMissing('motherNidNo');
+          copyIfMissing('dateOfBirth');
+          copyIfMissing('bloodGroup');
+          copyIfMissing('gender');
+          copyIfMissing('address');
+          copyIfMissing('avatarUrl');
+          copyIfMissing('phoneNumber');
+          copyIfMissing('normalizedPhone');
+          if (Object.keys(mergedPatch).length > 0) {
+            await setDoc(
+              doc(db, 'students', keepStu.id),
+              { ...mergedPatch, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          // Reassign related records pointing to removed student -> kept student
+          for (const res of results.filter((r) => r.studentId === remStu.id)) {
+            await setDoc(
+              doc(db, 'results', res.id),
+              { studentId: keepStu.id, studentName: keepStu.fullName, rollNumber: keepStu.rollNumber, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          for (const att of attendance.filter((a) => a.targetType === 'student' && a.targetId === remStu.id)) {
+            await setDoc(
+              doc(db, 'attendance', att.id),
+              { targetId: keepStu.id, targetName: keepStu.fullName, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          for (const fee of fees.filter((f) => f.studentId === remStu.id)) {
+            await setDoc(
+              doc(db, 'fees', fee.id),
+              { studentId: keepStu.id, studentName: keepStu.fullName, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          for (const cert of certificates.filter((c) => c.studentId === remStu.id)) {
+            await setDoc(
+              doc(db, 'certificates', cert.id),
+              { studentId: keepStu.id, studentName: keepStu.fullName, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          setStudents((prev) =>
+            prev
+              .map((s) => (s.id === keepStu.id ? { ...s, ...mergedPatch, updatedAt: nowIso } : s))
+              .filter((s) => s.id !== remStu.id)
+          );
+        }
+      } else if (mode === 'merge' && keep.kind === 'staff' && remove.kind === 'staff') {
+        const keepSt = staff.find((s) => s.id === keep.id);
+        const remSt = staff.find((s) => s.id === remove.id);
+        if (keepSt && remSt) {
+          const mergedPatch: Partial<StaffMember> = {};
+          const copyIfMissing = <K extends keyof StaffMember>(field: K) => {
+            const cur = keepSt[field];
+            const src = remSt[field];
+            if ((cur === undefined || cur === null || String(cur).trim() === '') && src !== undefined && src !== null && String(src).trim() !== '') {
+              mergedPatch[field] = src;
+            }
+          };
+          copyIfMissing('fullNameBn');
+          copyIfMissing('fatherName');
+          copyIfMissing('motherName');
+          copyIfMissing('designation');
+          copyIfMissing('qualification');
+          copyIfMissing('nidNumber');
+          copyIfMissing('address');
+          copyIfMissing('avatarUrl');
+          copyIfMissing('signatureDataUrl');
+          copyIfMissing('email');
+          copyIfMissing('joiningDate');
+          if (Object.keys(mergedPatch).length > 0) {
+            await setDoc(
+              doc(db, 'staff', keepSt.id),
+              { ...mergedPatch, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          setStaff((prev) =>
+            prev
+              .map((s) => (s.id === keepSt.id ? { ...s, ...mergedPatch, updatedAt: nowIso } : s))
+              .filter((s) => s.id !== remSt.id)
+          );
+        }
+      }
+
+      // Delete ONLY the explicitly selected duplicate account
+      const deletedIds: string[] = [remove.id];
+      if (remove.kind === 'student') {
+        await deleteDoc(doc(db, 'students', remove.id));
+        const mirrorUid = `usr_stu_${remove.id}`;
+        await deleteDoc(doc(db, 'users', mirrorUid)).catch(() => {});
+        deletedIds.push(mirrorUid);
+        setStudents((prev) => prev.filter((s) => s.id !== remove.id));
+        setUsers((prev) => prev.filter((u) => u.uid !== mirrorUid && u.id !== mirrorUid && u.linkedStudentId !== remove.id));
+      } else if (remove.kind === 'staff') {
+        await deleteDoc(doc(db, 'staff', remove.id));
+        const mirrorUid = `usr_stf_${remove.id}`;
+        await deleteDoc(doc(db, 'users', mirrorUid)).catch(() => {});
+        deletedIds.push(mirrorUid);
+        setStaff((prev) => prev.filter((s) => s.id !== remove.id));
+        setUsers((prev) => prev.filter((u) => u.uid !== mirrorUid && u.id !== mirrorUid));
+      } else if (remove.kind === 'admission') {
+        await deleteDoc(doc(db, 'admissions', remove.id));
+        setAdmissions((prev) => prev.filter((a) => a.id !== remove.id));
+      } else if (remove.kind === 'user') {
+        await deleteDoc(doc(db, 'users', remove.id));
+        setUsers((prev) => prev.filter((u) => u.uid !== remove.id && u.id !== remove.id));
+      }
+
+      await recordExplicitDeletionLocally(deletedIds);
+      setActiveAccountMatchPairKey(null);
+      pushToast(
+        'success',
+        mode === 'merge'
+          ? 'Accounts manually merged and duplicate removed by Headteacher.'
+          : 'Duplicate account manually removed by Headteacher.'
+      );
+    },
+    [
+      actualRole,
+      attendance,
+      authUser,
+      certificates,
+      effectiveRole,
+      fees,
+      isMobileMode,
+      pushToast,
+      refreshServerState,
+      results,
+      staff,
+      students,
+    ]
+  );
 
   const saveMarkSystem = useCallback(
     async (config: MarkSystemConfig, options?: { toastMessage?: string }) => {
@@ -3837,7 +4093,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           )
         : undefined;
 
-      // Immediately persist profile photo, digital signature & uploaded documents to localStorage + IndexedDB
+      // Immediately update in-memory cache + persist to localStorage with IndexedDB fallback
+      const mediaUpdatedAt = new Date().toISOString();
+      profileMediaCacheRef.current = {
+        ...profileMediaCacheRef.current,
+        [authUser.uid]: {
+          ...(profileMediaCacheRef.current[authUser.uid] || {}),
+          avatarUrl: nextAvatarUrl,
+          ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
+          updatedAt: mediaUpdatedAt,
+        },
+      };
       await persistProfileMediaLocally(authUser.uid, {
         avatarUrl: nextAvatarUrl,
         ...(!isStudentRole ? { signatureDataUrl: nextSignatureUrl } : {}),
@@ -3855,14 +4121,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // Mirror avatar media cache onto linked Student / Staff IDs so Marksheets, Admit Cards & ID Cards sync instantly
       if (patch.avatarUrl !== undefined) {
+        const extraMediaIds: string[] = [];
         if (linkedStaffRecord?.id) {
+          extraMediaIds.push(linkedStaffRecord.id);
           await persistProfileMediaLocally(linkedStaffRecord.id, {
             avatarUrl: nextAvatarUrl,
             ...(patch.signatureDataUrl !== undefined ? { signatureDataUrl: nextSignatureUrl } : {}),
           });
         }
         for (const stu of linkedStudentsList) {
+          extraMediaIds.push(stu.id);
           await persistProfileMediaLocally(stu.id, { avatarUrl: nextAvatarUrl });
+        }
+        for (const extraId of extraMediaIds) {
+          profileMediaCacheRef.current = {
+            ...profileMediaCacheRef.current,
+            [extraId]: {
+              ...(profileMediaCacheRef.current[extraId] || {}),
+              avatarUrl: nextAvatarUrl,
+              updatedAt: mediaUpdatedAt,
+            },
+          };
         }
       }
 
@@ -4124,7 +4403,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           'success',
           isPhotoOnlyPatch
             ? nextAvatarUrl
-              ? 'Profile photo saved permanently!'
+              ? 'Profile photo updated'
               : 'Profile photo removed.'
             : patch.newPassword
               ? 'Profile and login password updated successfully!'
@@ -4165,7 +4444,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           applyImmediateUiSync();
           pushToast(
             'success',
-            nextAvatarUrl ? 'Profile photo saved permanently!' : 'Profile photo removed.'
+            nextAvatarUrl ? 'Profile photo updated' : 'Profile photo removed.'
           );
           return;
         } catch (err) {
@@ -4461,6 +4740,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const mediaPayload: { avatarUrl?: string; signatureDataUrl?: string } = {};
         if ('avatarUrl' in patch) mediaPayload.avatarUrl = patch.avatarUrl || '';
         if ('signatureDataUrl' in patch) mediaPayload.signatureDataUrl = patch.signatureDataUrl || '';
+        const nowMediaIso = new Date().toISOString();
+        profileMediaCacheRef.current = {
+          ...profileMediaCacheRef.current,
+          [targetUid]: {
+            ...(profileMediaCacheRef.current[targetUid] || {}),
+            ...mediaPayload,
+            updatedAt: nowMediaIso,
+          },
+        };
         await persistProfileMediaLocally(targetUid, mediaPayload);
 
         const matchPhones = [
@@ -4471,14 +4759,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ].filter(Boolean) as string[];
 
         if ((patch.role ?? targetUser?.role) === 'student') {
-          const linkedStu = students.find(
-            (s) =>
-              (s.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(s.normalizedPhone, mp))) ||
-              (targetUser?.fullName &&
+          const linkedStu =
+            students.find(
+              (s) =>
+                (targetUser?.linkedStudentId && s.id === targetUser.linkedStudentId) ||
+                targetUid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+            ) ||
+            students.find(
+              (s) =>
+                targetUser?.fullName &&
                 s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
-                (!targetUser.studentClass || s.className === targetUser.studentClass))
-          );
+                (!targetUser.studentClass || s.className === targetUser.studentClass)
+            );
           if (linkedStu && 'avatarUrl' in patch) {
+            profileMediaCacheRef.current = {
+              ...profileMediaCacheRef.current,
+              [linkedStu.id]: {
+                ...(profileMediaCacheRef.current[linkedStu.id] || {}),
+                avatarUrl: patch.avatarUrl || '',
+                updatedAt: nowMediaIso,
+              },
+            };
             await persistProfileMediaLocally(linkedStu.id, { avatarUrl: patch.avatarUrl || '' });
           }
         } else {
@@ -4490,6 +4791,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 m.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase())
           );
           if (linkedStf) {
+            profileMediaCacheRef.current = {
+              ...profileMediaCacheRef.current,
+              [linkedStf.id]: {
+                ...(profileMediaCacheRef.current[linkedStf.id] || {}),
+                ...mediaPayload,
+                updatedAt: nowMediaIso,
+              },
+            };
             await persistProfileMediaLocally(linkedStf.id, mediaPayload);
           }
         }
@@ -4502,7 +4811,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
         const nowIso = new Date().toISOString();
         const updatedUser: UserProfile | null = apiRes?.user
-          ? apiRes.user
+          ? {
+              ...apiRes.user,
+              ...('avatarUrl' in patch ? { avatarUrl: patch.avatarUrl || '' } : {}),
+            }
           : targetUser
             ? {
                 ...targetUser,
@@ -4518,14 +4830,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setCurrentProfile((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
             setMobileUser((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
           }
-          // Immediately reflect photo/name/class/roll changes in local students/staff state
+          // Immediately reflect photo/name/class/roll changes onto ONLY this student's exact linked record (never overwrite siblings)
           const targetRole = updatedUser.role;
           if (targetRole === 'student') {
+            const directLinkedId =
+              updatedUser.linkedStudentId || targetUser?.linkedStudentId || '';
             setStudents((prev) =>
               prev.map((s) => {
+                const expectedUid = `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
                 const match =
-                  (targetUser?.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, targetUser.normalizedPhone)) ||
-                  (updatedUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, updatedUser.normalizedPhone));
+                  (directLinkedId && s.id === directLinkedId) ||
+                  targetUid === expectedUid ||
+                  (!directLinkedId &&
+                    targetUser?.fullName &&
+                    s.fullName.trim().toLowerCase() === targetUser.fullName.trim().toLowerCase() &&
+                    ((targetUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, targetUser.normalizedPhone)) ||
+                      (updatedUser.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, updatedUser.normalizedPhone))));
                 if (!match) return s;
                 return {
                   ...s,
@@ -5210,14 +5530,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
       };
 
+      const isPhotoOnlyStudentPatch =
+        Object.keys(patch).length > 0 && Object.keys(patch).every((k) => k === 'avatarUrl');
+
       if ('avatarUrl' in patch) {
-        await persistProfileMediaLocally(studentId, { avatarUrl: patch.avatarUrl || '' });
+        const nextAvatar = patch.avatarUrl || '';
+        const nowMediaIso = new Date().toISOString();
         const linkedStuUser = existing ? findLinkedUserForStudent(existing, users) : null;
-        if (linkedStuUser) {
-          await persistProfileMediaLocally(linkedStuUser.uid || linkedStuUser.id, {
-            avatarUrl: patch.avatarUrl || '',
-          });
+        const targetMediaIds = [
+          studentId,
+          ...(linkedStuUser ? [linkedStuUser.uid || linkedStuUser.id] : []),
+        ].filter(Boolean);
+        for (const mid of targetMediaIds) {
+          profileMediaCacheRef.current = {
+            ...profileMediaCacheRef.current,
+            [mid]: {
+              ...(profileMediaCacheRef.current[mid] || {}),
+              avatarUrl: nextAvatar,
+              updatedAt: nowMediaIso,
+            },
+          };
         }
+        await saveProfilePhotoLocally(targetMediaIds, nextAvatar);
       }
 
       if (isMobileMode) {
@@ -5249,16 +5583,51 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           );
         }
         setGdrivePendingSync(true);
-        try {
-          await refreshServerState();
-        } catch {
-          // Local state + storage already committed
+        if (!isPhotoOnlyStudentPatch) {
+          try {
+            await refreshServerState();
+          } catch {
+            // Local state + storage already committed
+          }
         }
         notifyDiscountIfChanged();
-        pushToast('success', 'Profile & Photo Saved Successfully!');
+        pushToast(
+          'success',
+          isPhotoOnlyStudentPatch
+            ? patch.avatarUrl
+              ? 'Profile photo updated'
+              : 'Profile photo removed.'
+            : 'Profile & Photo Saved Successfully!'
+        );
         return;
       }
       if (!existing) return;
+      if (isPhotoOnlyStudentPatch) {
+        const nextAvatar = (patch.avatarUrl || '').slice(0, 350000);
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === studentId ? { ...s, avatarUrl: nextAvatar, updatedAt: new Date().toISOString() } : s
+          )
+        );
+        try {
+          await updateDoc(doc(db, 'students', studentId), {
+            avatarUrl: nextAvatar,
+            updatedAt: serverTimestamp(),
+          });
+          const linkedStuUser = findLinkedUserForStudent(existing, users);
+          if (linkedStuUser) {
+            await updateDoc(doc(db, 'users', linkedStuUser.uid || linkedStuUser.id), {
+              avatarUrl: nextAvatar,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+          pushToast('success', nextAvatar ? 'Profile photo updated' : 'Profile photo removed.');
+          return;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+          return;
+        }
+      }
       const code = patch.phoneCode ?? existing.phoneCode ?? '+880';
       const num = patch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
@@ -5391,13 +5760,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       try {
         await updateDoc(doc(db, 'students', studentId), updatePayload);
-        // Mirror student profile/photo updates onto linked student user account (non-fatal)
-        const linkedStuUser = users.find(
-          (u) =>
-            u.role === 'student' &&
-            ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
-              (norm && isSamePhoneNumber(u.normalizedPhone, norm)))
-        );
+        // Mirror student profile/photo updates strictly onto THIS student's linked account (never overwrite siblings)
+        const linkedStuUser = findLinkedUserForStudent(existing, users);
         if (linkedStuUser) {
           try {
             await updateDoc(doc(db, 'users', linkedStuUser.uid || linkedStuUser.id), {
@@ -5533,6 +5897,269 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [actualRole, isMobileMode, pushToast, refreshServerState, releasePhoneLock, students, users]
+  );
+
+  const restoreHiddenClassStudents = useCallback(
+    async (className: string, targetSession?: string) => {
+      const targetClassKey = normalizeClassNameKey(className);
+      const activeSession =
+        extractEducationYear(targetSession || settings.academicSession || '2026') || '2026';
+      const nowIso = new Date().toISOString();
+
+      const idbSnap = await getIndexedDbSchoolSnapshot().catch(() => null);
+      const lsSnap = getLocalSchoolSnapshotSync();
+      const cachedMedia = await getMergedProfileMediaAsync();
+      profileMediaCacheRef.current = cachedMedia;
+
+      const byId = new Map<string, StudentRecord>();
+      for (const s of students) {
+        if (s?.id) byId.set(s.id, s);
+      }
+
+      const restoredRecords: StudentRecord[] = [];
+      const unblacklistIds: string[] = [];
+
+      // 1. Check IndexedDB & localStorage snapshots for any missing student records of this class (never delete existing)
+      const snapshotStudents = [
+        ...(Array.isArray(idbSnap?.students) ? idbSnap.students : []),
+        ...(Array.isArray(lsSnap?.students) ? lsSnap.students : []),
+      ];
+      for (const snapStu of snapshotStudents) {
+        const sid = String(snapStu?.id || '').trim();
+        if (!sid || sid.includes('_seed_') || byId.has(sid)) continue;
+        if (targetClassKey && normalizeClassNameKey(snapStu.className) !== targetClassKey) continue;
+        if (snapStu.status === 'left' || snapStu.status === 'alumni') continue;
+        const restored: StudentRecord = {
+          ...snapStu,
+          className: className || snapStu.className,
+          session:
+            String(snapStu.session || '').trim() &&
+            !/^(null|undefined|none|n\/a|-)$/i.test(String(snapStu.session).trim())
+              ? snapStu.session
+              : activeSession,
+          status: 'active',
+          avatarUrl: snapStu.avatarUrl || cachedMedia[sid]?.avatarUrl || '',
+          updatedAt: nowIso,
+        };
+        byId.set(sid, restored);
+        restoredRecords.push(restored);
+        unblacklistIds.push(sid);
+      }
+
+      // 2. Check approved Admissions for this class that lack an active StudentRecord
+      for (const adm of admissions) {
+        if (adm.status !== 'approved') continue;
+        if (targetClassKey && normalizeClassNameKey(adm.appliedClass) !== targetClassKey) continue;
+        const admNameKey = String(adm.applicantName || '').trim().toLowerCase();
+        const admPhone = adm.normalizedPhone || normalizePhone(adm.phoneCode || '+880', adm.phoneNumber || '');
+        const alreadyExists = Array.from(byId.values()).some((s) => {
+          if (s.id === `stu_adm_${adm.id}`) return true;
+          const sameClass = normalizeClassNameKey(s.className) === targetClassKey;
+          const sameName = String(s.fullName || '').trim().toLowerCase() === admNameKey;
+          const samePhone = admPhone && s.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, admPhone);
+          return sameClass && sameName && Boolean(samePhone || !admPhone);
+        });
+        if (alreadyExists) continue;
+        const recoveredId = `stu_adm_${adm.id}`;
+        const restored: StudentRecord = {
+          id: recoveredId,
+          fullName: adm.applicantName,
+          fullNameBn: adm.applicantNameBn,
+          fatherName: adm.fatherName,
+          fatherNameBn: adm.fatherNameBn,
+          motherName: adm.motherName,
+          motherNameBn: adm.motherNameBn,
+          className: className || adm.appliedClass,
+          section: 'A',
+          rollNumber: '',
+          session: extractEducationYear(adm.admissionYear || '') || activeSession,
+          admissionType: adm.admissionType || 'new_admission',
+          admissionYear: extractEducationYear(adm.admissionYear || '') || activeSession,
+          includeAdmissionFee: true,
+          guardianName: adm.guardianName || adm.fatherName || adm.applicantName,
+          guardianNameBn: adm.guardianNameBn,
+          guardianType: adm.guardianType,
+          guardianRelation: adm.guardianRelation,
+          phoneCode: adm.phoneCode || '+880',
+          phoneNumber: adm.phoneNumber || '',
+          normalizedPhone: admPhone,
+          address: adm.address || '',
+          presentAddress: adm.presentAddress,
+          permanentAddress: adm.permanentAddress,
+          sameAsPresentAddress: adm.sameAsPresentAddress,
+          avatarUrl: adm.studentPhotoUrl || cachedMedia[recoveredId]?.avatarUrl || '',
+          dateOfBirth: adm.dateOfBirth,
+          gender: adm.gender || 'Male',
+          status: 'active',
+          qrCodeValue: `CCS|STUDENT|${recoveredId}|${adm.applicantName}|${className || adm.appliedClass}|`.slice(0, 120),
+          schoolId: SCHOOL_ID,
+          ownerId: adm.submittedBy || authUser?.uid || 'system',
+          createdAt: adm.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        byId.set(recoveredId, restored);
+        restoredRecords.push(restored);
+        unblacklistIds.push(recoveredId);
+      }
+
+      // 3. Check student UserProfile accounts whose studentClass matches this class and lack a StudentRecord
+      for (const u of users) {
+        if (u.role !== 'student' || String(u.status || '').toLowerCase() === 'rejected') continue;
+        if (targetClassKey && normalizeClassNameKey(u.studentClass || '') !== targetClassKey) continue;
+        const linkedId =
+          u.linkedStudentId ||
+          (u.uid.startsWith('usr_stu_') ? u.uid.slice('usr_stu_'.length) : '') ||
+          `stu_usr_${u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`;
+        const uNameKey = String(u.fullName || '').trim().toLowerCase();
+        const alreadyExists = Array.from(byId.values()).some((s) => {
+          if (s.id === linkedId || (u.linkedStudentId && s.id === u.linkedStudentId)) return true;
+          const sameClass = normalizeClassNameKey(s.className) === targetClassKey;
+          const sameName = String(s.fullName || '').trim().toLowerCase() === uNameKey;
+          const samePhone =
+            u.normalizedPhone && s.normalizedPhone && isSamePhoneNumber(s.normalizedPhone, u.normalizedPhone);
+          return sameClass && sameName && Boolean(samePhone || !u.normalizedPhone);
+        });
+        if (alreadyExists) continue;
+        const restored: StudentRecord = {
+          id: linkedId,
+          fullName: u.fullName,
+          fullNameBn: u.fullNameBn,
+          fatherName: u.fatherName,
+          fatherNameBn: u.fatherNameBn,
+          motherName: u.motherName,
+          motherNameBn: u.motherNameBn,
+          className: className || u.studentClass || 'Play',
+          section: 'A',
+          rollNumber: u.studentRoll || '',
+          session: activeSession,
+          admissionType: 'regular',
+          admissionYear: activeSession,
+          includeAdmissionFee: true,
+          guardianName: u.guardianName || u.fatherName || u.fullName,
+          guardianNameBn: u.guardianNameBn,
+          guardianType: u.guardianType,
+          guardianRelation: u.guardianRelation,
+          phoneCode: u.phoneCode || '+880',
+          phoneNumber: u.phoneNumber || '',
+          normalizedPhone: u.normalizedPhone || '',
+          address: u.address || '',
+          presentAddress: u.presentAddress,
+          permanentAddress: u.permanentAddress,
+          sameAsPresentAddress: u.sameAsPresentAddress,
+          avatarUrl: u.avatarUrl || cachedMedia[linkedId]?.avatarUrl || cachedMedia[u.uid]?.avatarUrl || '',
+          bloodGroup: u.bloodGroup,
+          dateOfBirth: u.dateOfBirth,
+          gender: u.gender || 'Male',
+          status: 'active',
+          qrCodeValue: `CCS|STUDENT|${linkedId}|${u.fullName}|${className || u.studentClass || 'Play'}|${u.studentRoll || ''}`.slice(0, 120),
+          schoolId: SCHOOL_ID,
+          ownerId: u.uid,
+          createdAt: u.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        byId.set(linkedId, restored);
+        restoredRecords.push(restored);
+        unblacklistIds.push(linkedId);
+      }
+
+      // 4. Normalize missing/empty session or hidden/pending status on existing records of this class
+      let normalizedSessionCount = 0;
+      let reactivatedCount = 0;
+      const patchedExisting: StudentRecord[] = [];
+      for (const [sid, stu] of byId.entries()) {
+        if (targetClassKey && normalizeClassNameKey(stu.className) !== targetClassKey) continue;
+        if (stu.status === 'left' || stu.status === 'alumni') continue;
+        const rawSession = String(stu.session || '').trim();
+        const missingSession = !rawSession || /^(null|undefined|none|n\/a|-)$/i.test(rawSession);
+        const rawStatus = String(stu.status || '').trim().toLowerCase();
+        const isHiddenStatus = rawStatus !== 'active' && rawStatus !== 'promoted';
+        if (missingSession || isHiddenStatus) {
+          const updatedStu: StudentRecord = {
+            ...stu,
+            ...(missingSession ? { session: activeSession } : {}),
+            ...(isHiddenStatus ? { status: 'active' } : {}),
+            updatedAt: nowIso,
+          };
+          byId.set(sid, updatedStu);
+          if (!restoredRecords.some((r) => r.id === sid)) {
+            patchedExisting.push(updatedStu);
+          }
+          if (missingSession) normalizedSessionCount += 1;
+          if (isHiddenStatus) reactivatedCount += 1;
+        }
+      }
+
+      const nextStudentsList = Array.from(byId.values());
+
+      if (unblacklistIds.length > 0) {
+        await removeExplicitDeletionIdsLocally(unblacklistIds);
+      }
+
+      if (restoredRecords.length > 0 || patchedExisting.length > 0) {
+        setStudents(nextStudentsList);
+        const snapBase = idbSnap || lsSnap;
+        if (snapBase) {
+          void persistSchoolSnapshotLocally({
+            ...snapBase,
+            students: nextStudentsList,
+          });
+        }
+        if (isMobileMode) {
+          if (restoredRecords.length > 0) {
+            await runSchoolActionApi('restoreMissingRecords', {
+              forceRestoreIds: unblacklistIds,
+              students: restoredRecords,
+            }).catch(() => {});
+          }
+          for (const patched of patchedExisting) {
+            await runSchoolActionApi('updateStudent', {
+              studentId: patched.id,
+              patch: { session: patched.session, status: patched.status },
+            }).catch(() => {});
+          }
+          setGdrivePendingSync(true);
+        } else if (actualRole === 'headteacher' || actualRole === 'admin') {
+          for (const rec of [...restoredRecords, ...patchedExisting]) {
+            await setDoc(
+              doc(db, 'students', rec.id),
+              {
+                ...rec,
+                schoolId: SCHOOL_ID,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            ).catch(() => {});
+          }
+        }
+      }
+
+      const classAll = nextStudentsList.filter(
+        (s) => !targetClassKey || normalizeClassNameKey(s.className) === targetClassKey
+      );
+      const activeClass = classAll.filter((s) => s.status !== 'left' && s.status !== 'alumni');
+      const totalVisibleInSession = activeClass.filter((s) => {
+        const stuYr = getStudentSessionYear(s, settings.academicSession);
+        return stuYr === activeSession;
+      }).length;
+      const otherSessionCount = activeClass.length - totalVisibleInSession;
+      const archivedCount = classAll.length - activeClass.length;
+      const pendingAdmissionsCount = admissions.filter(
+        (a) =>
+          a.status === 'pending' &&
+          (!targetClassKey || normalizeClassNameKey(a.appliedClass) === targetClassKey)
+      ).length;
+
+      return {
+        restoredCount: restoredRecords.length,
+        normalizedSessionCount,
+        reactivatedCount,
+        totalVisibleInSession,
+        otherSessionCount,
+        pendingAdmissionsCount,
+        archivedCount,
+      };
+    },
+    [actualRole, admissions, authUser?.uid, isMobileMode, settings.academicSession, students, users]
   );
 
   const promoteStudents = useCallback(
@@ -11505,7 +12132,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               const snap = await getDocs(
                 query(collection(db, colName), where('schoolId', '==', SCHOOL_ID))
               );
-              return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as T);
+              return snap.docs.map((d) => ({ ...(d.data() as Record<string, unknown>), id: d.id }) as T);
             } catch {
               return null;
             }
@@ -11597,10 +12224,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setAdmissions((prev) => reconcileListIncremental(prev, admissionsRes, { deletedIds: deletedSet }));
           }
           if (usersRes) {
-            const cachedMedia = getLocalProfileMediaSync();
-            const cleanUsers = usersRes.filter(
-              (u) => !isBlockedTabassumName(u.fullName) && !isBlockedTabassumName(u.fullNameBn)
-            );
+            const cachedMedia = await getMergedProfileMediaAsync();
+            profileMediaCacheRef.current = cachedMedia;
+            const cleanUsers = usersRes
+              .filter((u) => !isBlockedTabassumName(u.fullName) && !isBlockedTabassumName(u.fullNameBn))
+              .map((u) => {
+                const saved = cachedMedia[u.uid] || cachedMedia[u.id];
+                return !u.avatarUrl && saved?.avatarUrl ? { ...u, avatarUrl: saved.avatarUrl } : u;
+              });
             setUsers((prev) => reconcileListIncremental(prev, cleanUsers, { deletedIds: deletedSet }));
             if (currentProfile) {
               const matched = cleanUsers.find(
@@ -11616,12 +12247,25 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
           if (studentsRes) {
-            setStudents((prev) => reconcileListIncremental(prev, studentsRes, { deletedIds: deletedSet }));
+            const cachedMedia = profileMediaCacheRef.current;
+            const hydratedSyncStudents = studentsRes.map((s) => {
+              if (s.avatarUrl) return s;
+              const saved = cachedMedia[s.id] || (s.ownerId ? cachedMedia[s.ownerId] : undefined);
+              return saved?.avatarUrl ? { ...s, avatarUrl: saved.avatarUrl } : s;
+            });
+            setStudents((prev) =>
+              reconcileListIncremental(prev, hydratedSyncStudents, { deletedIds: deletedSet })
+            );
           }
           if (staffRes) {
-            const cleanStaff = staffRes.filter(
-              (m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn)
-            );
+            const cachedMedia = profileMediaCacheRef.current;
+            const cleanStaff = staffRes
+              .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
+              .map((m) => {
+                if (m.avatarUrl) return m;
+                const saved = cachedMedia[m.id] || (m.ownerId ? cachedMedia[m.ownerId] : undefined);
+                return saved?.avatarUrl ? { ...m, avatarUrl: saved.avatarUrl } : m;
+              });
             setStaff((prev) => reconcileListIncremental(prev, cleanStaff, { deletedIds: deletedSet }));
           }
           if (leavesRes) {
@@ -12087,10 +12731,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             getDocs(query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID))),
           ]);
           const fetchedAtomic = marksSnap.docs.map(
-            (d) => ({ id: d.id, ...(d.data() as Omit<SubjectMarkCloudDoc, 'id'>) }) as SubjectMarkCloudDoc
+            (d) => ({ ...(d.data() as Omit<SubjectMarkCloudDoc, 'id'>), id: d.id }) as SubjectMarkCloudDoc
           );
           const fetchedResults = resultsSnap.docs.map(
-            (d) => ({ id: d.id, ...(d.data() as Omit<ExamResultRecord, 'id'>) }) as ExamResultRecord
+            (d) => ({ ...(d.data() as Omit<ExamResultRecord, 'id'>), id: d.id }) as ExamResultRecord
           );
           const deletedSet = new Set(getExplicitDeletedIdsSync());
           const filteredResults = fetchedResults.filter((r) => !deletedSet.has(r.id));
@@ -12216,6 +12860,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     addStudent,
     updateStudent,
     deleteStudent,
+    restoreHiddenClassStudents,
     promoteStudents,
     applyPromotionDemotion,
     addStaff,
@@ -12294,6 +12939,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activeEntityProfile,
     openEntityProfile,
     closeEntityProfile,
+    accountMatchPairs,
+    activeAccountMatchPairKey,
+    openAccountMatchReview,
+    closeAccountMatchReview,
+    keepBothMatchedAccounts,
+    manualMergeOrRemoveDuplicateAccount,
   };
 
   return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>;

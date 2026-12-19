@@ -1319,7 +1319,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
                     return (
                       <tr
-                        key={row.id || `${row.studentId}-${row.rollNumber}`}
+                        key={`${row.id || 'row'}-${row.studentId || row.rollNumber || 'stu'}-${rowIdx}`}
                         style={{
                           height: paginateForPrint ? '24px' : undefined,
                           pageBreakInside: 'avoid',

@@ -156,11 +156,16 @@ export const EntityProfileModal: React.FC = () => {
         'student',
         [student.id, linkedUser?.uid || ''].filter(Boolean)
       );
+      const seenResultIds = new Set<string>();
       const studentResults = results
         .filter((r) => {
           if (r.studentId !== student.id) return false;
           if (effectiveRole === 'student') {
-            return isExamResultPublishedForStudent(r, settings);
+            if (!isExamResultPublishedForStudent(r, settings)) return false;
+          }
+          if (r.id) {
+            if (seenResultIds.has(r.id)) return false;
+            seenResultIds.add(r.id);
           }
           return true;
         })
@@ -2219,8 +2224,8 @@ export const EntityProfileModal: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4E6EB]">
-                    {resolved.studentResults.map((r) => (
-                      <tr key={r.id}>
+                    {resolved.studentResults.map((r, idx) => (
+                      <tr key={`${r.id || 'res'}-${idx}`}>
                         <td className="px-3 py-2 font-bold text-[#050505]">
                           {r.examName}
                         </td>

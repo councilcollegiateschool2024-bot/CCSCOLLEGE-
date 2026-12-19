@@ -123,17 +123,9 @@ export function optimizeLogoImageFile(file: File): Promise<string> {
 }
 
 export const PROFILE_PHOTO_TARGET_PX = 300;
-export const PROFILE_PHOTO_MAX_BYTES = 80 * 1024; // 80 KB strict limit for lightweight storage
-export const PROFILE_PHOTO_HELPER_NOTE_EN = 'Auto-compressed: 300×300 px, Max 80 KB (JPG/PNG/WEBP)';
-export const PROFILE_PHOTO_HELPER_NOTE_BN = 'স্বয়ংক্রিয় কম্প্রেশন: ৩০০×৩০০ পিক্সেল, সর্বোচ্চ ৮০ KB (JPG/PNG/WEBP)';
-
-const ALLOWED_PROFILE_PHOTO_MIME_SET = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/pjpeg',
-  'image/png',
-  'image/webp',
-]);
+export const PROFILE_PHOTO_MAX_BYTES = 60 * 1024; // 60 KB strict limit so localStorage & IndexedDB stay fast
+export const PROFILE_PHOTO_HELPER_NOTE_EN = 'Auto-compressed: 300×300 px JPEG, under 60 KB';
+export const PROFILE_PHOTO_HELPER_NOTE_BN = 'স্বয়ংক্রিয় কম্প্রেশন: ৩০০×৩০০ পিক্সেল JPEG, ৬০ KB-এর নিচে';
 
 export function getBase64DataUrlByteSize(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
@@ -146,15 +138,18 @@ export function getBase64DataUrlByteSize(dataUrl: string): number {
 export function isImageFileCandidate(file: File): boolean {
   if (!file) return false;
   const mime = String(file.type || '').toLowerCase().trim();
-  if (mime) {
-    return ALLOWED_PROFILE_PHOTO_MIME_SET.has(mime);
+  if (mime.startsWith('image/')) {
+    return true;
   }
-  // Android WebView / MediaStore gallery pickers sometimes omit file.type
   const name = String(file.name || '').trim();
-  if (name) {
-    return /\.(jpe?g|png|webp)$/i.test(name);
+  if (name && /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(name)) {
+    return true;
   }
-  return file.size > 0;
+  // Android WebView / MediaStore gallery pickers sometimes return empty or octet-stream MIME for camera/gallery photos
+  if (!mime || mime === 'application/octet-stream') {
+    return file.size > 0;
+  }
+  return false;
 }
 
 export function optimizeProfilePhotoFile(file: File): Promise<string> {
@@ -162,7 +157,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (!file || file.size <= 0) {
       reject(
         new Error(
-          'Photo rejected: Selected file is empty or unreadable. Only JPG, PNG, or WEBP images (300x300 px, max 80 KB) are allowed.'
+          'Photo rejected: Selected file is empty or unreadable. Please choose a valid image from your gallery or camera.'
         )
       );
       return;
@@ -171,7 +166,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (!isImageFileCandidate(file)) {
       reject(
         new Error(
-          'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 80 KB) are allowed.'
+          'Photo rejected: Unsupported file format. Please choose an image file (JPG, PNG, WEBP, or camera photo).'
         )
       );
       return;
@@ -181,7 +176,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
     if (file.size > 25 * 1024 * 1024) {
       reject(
         new Error(
-          'Photo rejected: File size is too large to process. Please choose a smaller image.'
+          'Photo rejected: File size is too large to process (over 25 MB). Please choose a smaller image.'
         )
       );
       return;
@@ -192,18 +187,18 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       naturalW: number,
       naturalH: number,
       cleanup?: () => void
-    ) => {
-      const renderSquare300 = (quality: number): string => {
-        if (!naturalW || !naturalH || naturalW < 10 || naturalH < 10) {
+    ): string => {
+      const renderSquareJpeg = (maxDim: number, quality: number): string => {
+        if (!naturalW || !naturalH || naturalW < 8 || naturalH < 8) {
           throw new Error(
-            'Photo rejected: Image file is corrupted or has invalid dimensions. Please choose a valid JPG, PNG, or WEBP photo.'
+            'Photo rejected: Image has invalid dimensions or could not be decoded. Please choose another photo.'
           );
         }
-        // Center-crop to square and scale cleanly to max 300x300 px
+        // Center-crop to square and scale cleanly to 300x300 px (or smaller fallback if still > 60 KB)
         const cropSize = Math.min(naturalW, naturalH);
         const sx = Math.max(0, Math.floor((naturalW - cropSize) / 2));
         const sy = Math.max(0, Math.floor((naturalH - cropSize) / 2));
-        const targetDim = Math.min(PROFILE_PHOTO_TARGET_PX, cropSize);
+        const targetDim = Math.max(64, Math.min(maxDim, cropSize));
 
         const canvas = document.createElement('canvas');
         canvas.width = targetDim;
@@ -235,46 +230,54 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       };
 
       try {
-        // Compress at quality 0.75 first, stepping down cleanly until strictly under 80 KB (targeting <= 55 KB)
-        const qualities = [0.75, 0.68, 0.6, 0.52, 0.44, 0.36, 0.28];
+        // Compress to 300x300 JPEG starting at quality 0.72, stepping down until strictly under 60 KB
+        const attempts: Array<{ dim: number; quality: number }> = [
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.72 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.64 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.56 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.48 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.4 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.32 },
+          { dim: PROFILE_PHOTO_TARGET_PX, quality: 0.25 },
+          { dim: 240, quality: 0.45 },
+          { dim: 200, quality: 0.4 },
+        ];
+
         let bestDataUrl = '';
         let bestBytes = Number.POSITIVE_INFINITY;
 
-        for (const quality of qualities) {
-          const candidate = renderSquare300(quality);
+        for (const attempt of attempts) {
+          const candidate = renderSquareJpeg(attempt.dim, attempt.quality);
           if (!candidate.startsWith('data:image/jpeg;base64,')) continue;
           const bytes = getBase64DataUrlByteSize(candidate);
           if (bytes < bestBytes) {
             bestBytes = bytes;
             bestDataUrl = candidate;
           }
-          // Stop early once crisp and compact (<= 55 KB) or well within 80 KB limit
-          if (bytes <= 55 * 1024) {
+          if (bytes <= PROFILE_PHOTO_MAX_BYTES) {
             break;
           }
         }
 
         if (!bestDataUrl || !bestDataUrl.startsWith('data:image/jpeg;base64,')) {
           throw new Error(
-            'Photo rejected: Image file is corrupted or unreadable. Please choose a valid JPG, PNG, or WEBP photo.'
+            'Photo rejected: Image file is corrupted or unreadable. Please choose another photo.'
           );
         }
 
         if (bestBytes > PROFILE_PHOTO_MAX_BYTES) {
           throw new Error(
-            'Photo rejected: File size exceeds 80 KB limit. Please choose a smaller image.'
+            'Photo rejected: Could not compress image under 60 KB. Please choose a smaller photo.'
           );
         }
 
         cleanup?.();
-        resolve(bestDataUrl);
+        return bestDataUrl;
       } catch (err) {
         cleanup?.();
-        reject(
-          err instanceof Error
-            ? err
-            : new Error('Photo rejected: Unable to process image. Please choose a valid JPG, PNG, or WEBP photo.')
-        );
+        throw err instanceof Error
+          ? err
+          : new Error('Photo rejected: Unable to process image. Please choose a valid photo.');
       }
     };
 
@@ -283,7 +286,7 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       reader.onerror = () =>
         reject(
           new Error(
-            'Photo rejected: Unable to read the selected image file. Please try another JPG, PNG, or WEBP photo.'
+            'Photo rejected: Unable to read the selected image file. Please try another photo.'
           )
         );
       reader.onload = () => {
@@ -300,11 +303,21 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
         img.onerror = () =>
           reject(
             new Error(
-              'Photo rejected: Corrupted or unsupported image file. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.'
+              'Photo rejected: Unsupported or unreadable image file. Please choose a JPG, PNG, or WEBP photo.'
             )
           );
-        img.onload = () =>
-          compressDrawable(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        img.onload = () => {
+          try {
+            const compressed = compressDrawable(
+              img,
+              img.naturalWidth || img.width,
+              img.naturalHeight || img.height
+            );
+            resolve(compressed);
+          } catch (err) {
+            reject(err);
+          }
+        };
         img.src = resultStr;
       };
       reader.readAsDataURL(file);
@@ -317,14 +330,19 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
           objectUrl = URL.createObjectURL(file);
           const img = new Image();
           img.onload = () => {
-            compressDrawable(
-              img,
-              img.naturalWidth || img.width,
-              img.naturalHeight || img.height,
-              () => {
-                URL.revokeObjectURL(objectUrl);
-              }
-            );
+            try {
+              const compressed = compressDrawable(
+                img,
+                img.naturalWidth || img.width,
+                img.naturalHeight || img.height,
+                () => {
+                  URL.revokeObjectURL(objectUrl);
+                }
+              );
+              resolve(compressed);
+            } catch {
+              loadViaFileReader();
+            }
           };
           img.onerror = () => {
             URL.revokeObjectURL(objectUrl);
@@ -339,17 +357,22 @@ export function optimizeProfilePhotoFile(file: File): Promise<string> {
       loadViaFileReader();
     };
 
-    // Prefer createImageBitmap first: decodes off-thread, respects EXIF orientation on Android cameras, and avoids OOM spikes
+    // Prefer createImageBitmap first (handles EXIF rotation on Android cameras), falling back safely on WebView decode errors
     if (typeof createImageBitmap === 'function') {
       createImageBitmap(file)
         .then((bitmap) => {
-          compressDrawable(bitmap, bitmap.width, bitmap.height, () => {
-            try {
-              bitmap.close();
-            } catch {
-              // ignore
-            }
-          });
+          try {
+            const compressed = compressDrawable(bitmap, bitmap.width, bitmap.height, () => {
+              try {
+                bitmap.close();
+              } catch {
+                // ignore
+              }
+            });
+            resolve(compressed);
+          } catch {
+            loadViaObjectUrl();
+          }
         })
         .catch(() => {
           loadViaObjectUrl();
@@ -2081,17 +2104,13 @@ export interface StudentDeduplicationResult {
 }
 
 /**
- * Deduplicates student profiles so there is strictly ONE active student profile per
- * `(Class + Section + Roll + Session)` and per `id`.
- * - Preserves `left` and `alumni` records separately (deduped by exact `id` only).
- * - When duplicate active profiles share the same `(Class + Section + Roll + Session)`,
- *   keeps the newest/most-complete profile as the canonical winner, merges any missing
- *   fields from older duplicates without overwriting edited fields (like `fullName`),
- *   and returns `idRemap` so all marks/results merge seamlessly onto the single active profile.
+ * Deduplicates student profiles strictly by unique `studentId` (`id`) ONLY.
+ * NEVER merges or deletes two distinct students just because they share a guardian
+ * phone number (siblings!) or temporarily share a Roll number.
  */
 export function deduplicateStudentProfiles(
   studentsList: StudentRecord[],
-  resultsList?: ExamResultRecord[]
+  _resultsList?: ExamResultRecord[]
 ): StudentDeduplicationResult {
   const idRemap = new Map<string, string>();
   const removedStudentIds: string[] = [];
@@ -2100,14 +2119,15 @@ export function deduplicateStudentProfiles(
     return { students: [], idRemap, removedStudentIds, mergedProfiles, changed: false };
   }
 
-  // Step 1: Deduplicate exact duplicate `id`s first
+  // Strictly deduplicate exact duplicate `id`s ONLY — never collapse different studentIds
   const byId = new Map<string, StudentRecord>();
   let exactIdDuplicates = false;
   for (const stu of studentsList) {
-    if (!stu?.id) continue;
-    const prev = byId.get(stu.id);
+    const sid = String(stu?.id || '').trim();
+    if (!sid) continue;
+    const prev = byId.get(sid);
     if (!prev) {
-      byId.set(stu.id, stu);
+      byId.set(sid, stu);
     } else {
       exactIdDuplicates = true;
       const prevTs = toEpochMs(prev.updatedAt || prev.createdAt);
@@ -2116,83 +2136,17 @@ export function deduplicateStudentProfiles(
         nextTs >= prevTs
           ? mergeStudentProfileFields(stu, prev)
           : mergeStudentProfileFields(prev, stu);
-      byId.set(stu.id, merged);
+      byId.set(sid, merged);
+      mergedProfiles.push(merged);
     }
-  }
-
-  // Count attempted marks per studentId so ties favor profiles that already hold marks
-  const marksCountByStudentId = new Map<string, number>();
-  if (Array.isArray(resultsList)) {
-    for (const r of resultsList) {
-      if (!r?.studentId || !Array.isArray(r.subjects)) continue;
-      const attempted = r.subjects.filter((s) => isAttemptedSubjectMark(s)).length;
-      if (attempted > 0) {
-        marksCountByStudentId.set(
-          r.studentId,
-          (marksCountByStudentId.get(r.studentId) || 0) + attempted
-        );
-      }
-    }
-  }
-
-  // Step 2: Group active enrolled students by (Class + Section + Roll + SessionYear)
-  const slotGroups = new Map<string, StudentRecord[]>();
-  const inactiveStudents: StudentRecord[] = [];
-  const orderedSlotKeys: string[] = [];
-
-  for (const stu of byId.values()) {
-    const isInactive = stu.status === 'left' || stu.status === 'alumni';
-    if (isInactive) {
-      inactiveStudents.push(stu);
-      continue;
-    }
-    const slotKey = getStudentRosterSlotKey(stu) || `id:${stu.id}`;
-    const existingGroup = slotGroups.get(slotKey);
-    if (existingGroup) {
-      existingGroup.push(stu);
-    } else {
-      slotGroups.set(slotKey, [stu]);
-      orderedSlotKeys.push(slotKey);
-    }
-  }
-
-  const dedupedActive: StudentRecord[] = [];
-  for (const slotKey of orderedSlotKeys) {
-    const group = slotGroups.get(slotKey) || [];
-    if (group.length === 1) {
-      dedupedActive.push(group[0]);
-      continue;
-    }
-
-    // Sort descending: newest updatedAt wins (so newly edited name wins),
-    // then more entered marks, then richer profile data, then stable ID.
-    const ranked = [...group].sort((a, b) => {
-      const tsDiff = toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt);
-      if (tsDiff !== 0) return tsDiff;
-      const markDiff = (marksCountByStudentId.get(b.id) || 0) - (marksCountByStudentId.get(a.id) || 0);
-      if (markDiff !== 0) return markDiff;
-      const richDiff = scoreStudentProfileRichness(b) - scoreStudentProfileRichness(a);
-      if (richDiff !== 0) return richDiff;
-      return String(a.id).localeCompare(String(b.id));
-    });
-
-    let winner = ranked[0];
-    for (let i = 1; i < ranked.length; i += 1) {
-      const loser = ranked[i];
-      winner = mergeStudentProfileFields(winner, loser);
-      idRemap.set(loser.id, winner.id);
-      removedStudentIds.push(loser.id);
-    }
-    dedupedActive.push(winner);
-    mergedProfiles.push(winner);
   }
 
   return {
-    students: [...dedupedActive, ...inactiveStudents],
+    students: Array.from(byId.values()),
     idRemap,
     removedStudentIds,
     mergedProfiles,
-    changed: exactIdDuplicates || removedStudentIds.length > 0,
+    changed: exactIdDuplicates,
   };
 }
 
@@ -2505,6 +2459,7 @@ export function mergeAndRecalculateTabulationResults(
   }
 
   const merged: ExamResultRecord[] = [];
+  const usedIds = new Set<string>();
   for (const { recs, canonicalStudent } of buckets.values()) {
     // Oldest first so newer subject marks override older ones in mergeSubjectMarksList
     const sortedAsc = [...recs].sort(
@@ -2525,10 +2480,23 @@ export function mergeAndRecalculateTabulationResults(
     const primaryRec =
       [...sortedAsc].reverse().find((r) => r.studentId === canonicalStudentId) || latest;
 
+    const baseId = String(primaryRec.id || latest.id || `res_${canonicalStudentId || merged.length}`);
+    let uniqueId = baseId;
+    if (usedIds.has(uniqueId)) {
+      const suffix = canonicalStudentId || String(merged.length + 1);
+      uniqueId = `${baseId}__${suffix}`;
+      let counter = 2;
+      while (usedIds.has(uniqueId)) {
+        uniqueId = `${baseId}__${suffix}_${counter}`;
+        counter += 1;
+      }
+    }
+    usedIds.add(uniqueId);
+
     merged.push({
       ...primaryRec,
       ...latest,
-      id: primaryRec.id,
+      id: uniqueId,
       studentId: canonicalStudentId,
       studentName: canonicalStudent?.fullName || latest.studentName,
       rollNumber: canonicalStudent?.rollNumber || latest.rollNumber,
@@ -2616,7 +2584,25 @@ export function mergeExamResultLists(
   };
   addList(secondary);
   addList(primary);
-  return Array.from(byBucket.values());
+
+  // Guarantee strictly unique record IDs across all buckets (if two distinct buckets
+  // somehow shared the same legacy document ID, keep the newer record's ID intact and
+  // disambiguate only if needed or drop duplicate stale bucket for the same ID).
+  const byUniqueId = new Map<string, ExamResultRecord>();
+  for (const rec of byBucket.values()) {
+    const existing = byUniqueId.get(rec.id);
+    if (!existing) {
+      byUniqueId.set(rec.id, rec);
+      continue;
+    }
+    // Same ID appeared in two different buckets (e.g. stale cache vs updated record with edited class/session/studentId)
+    const existingTs = toEpochMs(existing.updatedAt || existing.createdAt);
+    const incomingTs = toEpochMs(rec.updatedAt || rec.createdAt);
+    if (incomingTs >= existingTs) {
+      byUniqueId.set(rec.id, rec);
+    }
+  }
+  return Array.from(byUniqueId.values());
 }
 
 /**
@@ -3419,7 +3405,17 @@ export function getStudentSessionYear(
   student: Pick<StudentRecord, 'session' | 'admissionYear'>,
   fallbackSession?: string
 ): string {
-  return extractEducationYear(student.session || student.admissionYear || fallbackSession || '2026');
+  const rawSession = String(student.session || '').trim();
+  if (rawSession && !/^(null|undefined|none|n\/a|-)$/i.test(rawSession)) {
+    const extracted = extractEducationYear(rawSession);
+    if (extracted) return extracted;
+  }
+  const rawAdmYear = String(student.admissionYear || '').trim();
+  if (rawAdmYear && !/^(null|undefined|none|n\/a|-)$/i.test(rawAdmYear)) {
+    const extracted = extractEducationYear(rawAdmYear);
+    if (extracted) return extracted;
+  }
+  return extractEducationYear(fallbackSession || '2026') || '2026';
 }
 
 export function isStudentEnrolledInYear(
@@ -3429,6 +3425,12 @@ export function isStudentEnrolledInYear(
 ): boolean {
   const target = extractEducationYear(selectedEducationYear);
   if (!target) return true;
+  const rawSession = String(student.session || '').trim();
+  const hasExplicitSession = Boolean(rawSession && !/^(null|undefined|none|n\/a|-)$/i.test(rawSession));
+  // If session is missing/empty, default it to "2026" (or active session) so active students are never hidden when viewing 2026
+  if (!hasExplicitSession && target === (extractEducationYear(fallbackSession || '2026') || '2026')) {
+    return true;
+  }
   const stuYear = getStudentSessionYear(student, fallbackSession);
   return stuYear === target;
 }

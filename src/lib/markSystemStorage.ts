@@ -350,6 +350,43 @@ export async function getIndexedDbProfileMedia(): Promise<PermanentProfileMediaM
   return val && typeof val === 'object' ? val : {};
 }
 
+export async function getMergedProfileMediaAsync(): Promise<PermanentProfileMediaMap> {
+  const lsMap = getLocalProfileMediaSync();
+  const idbMap = (await getIndexedDbProfileMedia().catch(() => null)) || {};
+  const merged: PermanentProfileMediaMap = { ...lsMap };
+  for (const [uid, idbEntry] of Object.entries(idbMap)) {
+    if (!idbEntry) continue;
+    const lsEntry = merged[uid];
+    if (!lsEntry) {
+      merged[uid] = idbEntry;
+      continue;
+    }
+    const idbTs = idbEntry.updatedAt ? Date.parse(idbEntry.updatedAt) || 0 : 0;
+    const lsTs = lsEntry.updatedAt ? Date.parse(lsEntry.updatedAt) || 0 : 0;
+    merged[uid] =
+      idbTs >= lsTs
+        ? {
+            ...lsEntry,
+            ...idbEntry,
+            avatarUrl: idbEntry.avatarUrl !== undefined ? idbEntry.avatarUrl : lsEntry.avatarUrl,
+            signatureDataUrl:
+              idbEntry.signatureDataUrl !== undefined
+                ? idbEntry.signatureDataUrl
+                : lsEntry.signatureDataUrl,
+          }
+        : {
+            ...idbEntry,
+            ...lsEntry,
+            avatarUrl: lsEntry.avatarUrl !== undefined ? lsEntry.avatarUrl : idbEntry.avatarUrl,
+            signatureDataUrl:
+              lsEntry.signatureDataUrl !== undefined
+                ? lsEntry.signatureDataUrl
+                : idbEntry.signatureDataUrl,
+          };
+  }
+  return merged;
+}
+
 export async function persistProfileMediaLocally(
   uid: string,
   media: {
@@ -362,9 +399,9 @@ export async function persistProfileMediaLocally(
     academicCertificates?: UploadedDocumentFile[];
     trainingCertificates?: UploadedDocumentFile[];
   }
-): Promise<void> {
-  if (!uid) return;
-  const existing = (await getIndexedDbProfileMedia()) || getLocalProfileMediaSync();
+): Promise<{ savedToLocalStorage: boolean; savedToIndexedDb: boolean }> {
+  if (!uid) return { savedToLocalStorage: false, savedToIndexedDb: false };
+  const existing = await getMergedProfileMediaAsync();
   const prev = existing[uid] || { updatedAt: '' };
   const nextMap: PermanentProfileMediaMap = {
     ...existing,
@@ -387,14 +424,69 @@ export async function persistProfileMediaLocally(
       updatedAt: new Date().toISOString(),
     },
   };
-  await idbSet(IDB_PROFILE_MEDIA_KEY, nextMap);
+
+  let savedToLocalStorage = false;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(PROFILE_MEDIA_LS_KEY, JSON.stringify(nextMap));
+      savedToLocalStorage = true;
     } catch {
-      // IndexedDB preserves full-size photos, signatures & uploaded documents reliably
+      // localStorage quota exceeded — try storing compact avatars-only mirror while IndexedDB stores full media
+      try {
+        const avatarsOnly: PermanentProfileMediaMap = {};
+        for (const [k, entry] of Object.entries(nextMap)) {
+          avatarsOnly[k] = {
+            avatarUrl: entry.avatarUrl,
+            signatureDataUrl: entry.signatureDataUrl,
+            updatedAt: entry.updatedAt,
+          };
+        }
+        window.localStorage.setItem(PROFILE_MEDIA_LS_KEY, JSON.stringify(avatarsOnly));
+        savedToLocalStorage = true;
+      } catch {
+        // Fall back to IndexedDB cleanly
+        savedToLocalStorage = false;
+      }
     }
   }
+
+  let savedToIndexedDb = false;
+  try {
+    await idbSet(IDB_PROFILE_MEDIA_KEY, nextMap);
+    savedToIndexedDb = true;
+  } catch {
+    savedToIndexedDb = false;
+  }
+
+  return { savedToLocalStorage, savedToIndexedDb };
+}
+
+export async function saveProfilePhotoLocally(
+  entityIds: string | string[],
+  avatarUrl: string
+): Promise<{ ok: boolean; savedToLocalStorage: boolean; savedToIndexedDb: boolean }> {
+  const ids = Array.from(
+    new Set(
+      (Array.isArray(entityIds) ? entityIds : [entityIds])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (ids.length === 0) {
+    return { ok: false, savedToLocalStorage: false, savedToIndexedDb: false };
+  }
+  let anyLs = false;
+  let anyIdb = false;
+  for (const id of ids) {
+    const res = await persistProfileMediaLocally(id, { avatarUrl });
+    if (res.savedToLocalStorage) anyLs = true;
+    if (res.savedToIndexedDb) anyIdb = true;
+  }
+  return {
+    ok: anyLs || anyIdb,
+    savedToLocalStorage: anyLs,
+    savedToIndexedDb: anyIdb,
+  };
 }
 
 export function getExplicitDeletedIdsSync(): string[] {
@@ -427,6 +519,25 @@ export async function recordExplicitDeletionLocally(entityIds: string | string[]
       window.localStorage.setItem(DELETED_IDS_LS_KEY, JSON.stringify(merged));
     } catch {
       // IndexedDB preserves the deletion ledger reliably
+    }
+  }
+}
+
+export async function removeExplicitDeletionIdsLocally(entityIds: string | string[]): Promise<void> {
+  const list = Array.isArray(entityIds) ? entityIds : [entityIds];
+  const removeSet = new Set(list.map((id) => String(id || '').trim()).filter(Boolean));
+  if (removeSet.size === 0) return;
+  const existingIdb = await getIndexedDbExplicitDeletedIds();
+  const existingLs = getExplicitDeletedIdsSync();
+  const remaining = Array.from(new Set([...existingIdb, ...existingLs])).filter(
+    (id) => !removeSet.has(id)
+  );
+  await idbSet(IDB_DELETED_IDS_KEY, remaining);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DELETED_IDS_LS_KEY, JSON.stringify(remaining));
+    } catch {
+      // IndexedDB preserves the cleaned deletion ledger reliably
     }
   }
 }

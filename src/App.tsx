@@ -60,6 +60,9 @@ const GlobalSearchModal = lazy(() =>
 const EntityProfileModal = lazy(() =>
   import('./components/EntityProfileModal').then((m) => ({ default: m.EntityProfileModal }))
 );
+const AccountMatchReviewModal = lazy(() =>
+  import('./components/AccountMatchReviewModal').then((m) => ({ default: m.AccountMatchReviewModal }))
+);
 const MarksheetVerifyView = lazy(() =>
   import('./components/MarksheetVerifyView').then((m) => ({ default: m.MarksheetVerifyView }))
 );
@@ -126,6 +129,7 @@ import {
   isNotificationSeenByUser,
   isNotificationVisibleToUser,
 } from './lib/notificationEngine';
+import { extractMatchPairKeyFromRef } from './lib/accountMatchDetector';
 import { fmtDigits, tx } from './lib/i18n';
 import {
   COUNTRY_CODES,
@@ -205,6 +209,8 @@ const PortalShell: React.FC = () => {
     toasts,
     dismissToast,
     activeEntityProfile,
+    accountMatchPairs,
+    activeAccountMatchPairKey,
     siblingAccounts,
     loginWithMobile,
     switchSiblingAccount,
@@ -655,9 +661,16 @@ const PortalShell: React.FC = () => {
     effectiveRole === 'admin' ||
     effectiveRole === 'assistant_headteacher';
 
+  const activeMatchPairKeys = useMemo(
+    () => new Set(accountMatchPairs.map((p) => p.pairKey)),
+    [accountMatchPairs]
+  );
+
   const unreadCount = useMemo(() => {
     if (!authUser?.uid || !currentProfile) return 0;
     return notifications.filter((n) => {
+      const pk = extractMatchPairKeyFromRef(n.referenceId || n.relatedEntityId);
+      if (pk && !activeMatchPairKeys.has(pk)) return false;
       if (isNotificationSeenByUser(n, authUser.uid)) return false;
       return isNotificationVisibleToUser(n, {
         userId: authUser.uid,
@@ -671,6 +684,7 @@ const PortalShell: React.FC = () => {
       });
     }).length;
   }, [
+    activeMatchPairKeys,
     authUser?.uid,
     canSeeFees,
     currentProfile,
@@ -2698,6 +2712,12 @@ const PortalShell: React.FC = () => {
       {activeEntityProfile && (
         <Suspense fallback={null}>
           <EntityProfileModal />
+        </Suspense>
+      )}
+      {/* Global Headteacher Duplicate / Match Review Modal — Manual Decision Only */}
+      {activeAccountMatchPairKey && (
+        <Suspense fallback={null}>
+          <AccountMatchReviewModal />
         </Suspense>
       )}
     </div>

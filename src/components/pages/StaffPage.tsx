@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   BookOpen,
   Calendar,
@@ -74,6 +75,7 @@ import { ConfirmModal } from '../ConfirmModal';
 import { DocumentPreviewModal, DocumentUploadSection } from '../DocumentUploadSection';
 import { detectHasOtherGuardian, OtherGuardianFields } from '../OtherGuardianFields';
 import { SignaturePad } from '../SignaturePad';
+import { getMatchesForEntity } from '../../lib/accountMatchDetector';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
 
 export const StaffPage: React.FC = () => {
@@ -93,6 +95,8 @@ export const StaffPage: React.FC = () => {
     submitAdminApprovalRequest,
     pushToast,
     openEntityProfile,
+    accountMatchPairs,
+    openAccountMatchReview,
   } = useSchool();
 
   const pendingDeleteStaffIds = useMemo(
@@ -1083,6 +1087,8 @@ export const StaffPage: React.FC = () => {
             const totalDocs = nidDocs.length + academicDocs.length;
             const primaryName = m.fullNameBn || m.fullName || '';
             const secondaryName = m.fullNameBn && m.fullName ? m.fullName : '';
+            const staffMatches = getMatchesForEntity(accountMatchPairs, 'staff', m.id);
+            const canReviewMatch = effectiveRole === 'headteacher' || effectiveRole === 'admin';
             const telHref = displayMobile ? `tel:${displayMobile.replace(/[^\d+]/g, '')}` : '';
 
             return (
@@ -1096,9 +1102,11 @@ export const StaffPage: React.FC = () => {
                   })
                 }
                 className={`rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-4 space-y-3 cursor-pointer hover:shadow-md transition-shadow ${
-                  isHeadteacherCard
-                    ? 'bg-white border-2 border-[#1877F2]/30'
-                    : 'bg-white border border-transparent hover:border-[#CED0D4]'
+                  staffMatches.length > 0
+                    ? 'bg-white border-2 border-amber-300'
+                    : isHeadteacherCard
+                      ? 'bg-white border-2 border-[#1877F2]/30'
+                      : 'bg-white border border-transparent hover:border-[#CED0D4]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -1135,6 +1143,28 @@ export const StaffPage: React.FC = () => {
                         <span className="text-base font-extrabold text-[#050505] hover:text-[#1877F2] leading-snug">
                           {primaryName}
                         </span>
+                        {staffMatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (canReviewMatch) {
+                                openAccountMatchReview(staffMatches[0].pairKey);
+                              }
+                            }}
+                            title={tx(
+                              language,
+                              'Possible Match Detected — tap to review',
+                              'সম্ভাব্য মিল পাওয়া গেছে — পর্যালোচনা করতে ট্যাপ করুন'
+                            )}
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1 ${
+                              canReviewMatch ? 'hover:bg-amber-200 cursor-pointer' : 'cursor-default'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3 h-3 text-amber-700" />
+                            {tx(language, 'Possible Match Detected', 'সম্ভাব্য মিল পাওয়া গেছে')}
+                          </button>
+                        )}
                         {perf && (
                           <span
                             className={`inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-md ${getPerformanceTierBadgeClass(perf.tier)}`}

@@ -353,18 +353,22 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
 
   const isStudentMode = role === 'student' || (!user && Boolean(resolvedLinkedStudent));
 
+  const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
+
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
     if (!isImageFileCandidate(file)) {
       const msg = tx(
         language,
-        'Photo rejected: Unsupported file format. Only JPG, PNG, or WEBP images (300x300 px, max 100 KB) are allowed.',
-        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। শুধুমাত্র JPG, PNG বা WEBP ছবি (৩০০×৩০০ পিক্সেল, সর্বোচ্চ ১০০ KB) গ্রহণযোগ্য।'
+        'Photo rejected: Unsupported file format. Please choose an image from your gallery or camera.',
+        'ছবি গৃহীত হয়নি: ফরম্যাট সমর্থিত নয়। অনুগ্রহ করে গ্যালারি বা ক্যামেরা থেকে সঠিক ছবি নির্বাচন করুন।'
       );
       setPhotoFeedback({ type: 'error', text: msg });
       pushToast('error', msg);
+      inputEl.value = '';
       return;
     }
     setPhotoFeedback(null);
@@ -373,13 +377,26 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setProcessingPhoto(true);
     try {
       const optimized = await optimizeProfilePhotoFile(file);
+      // Immediate preview
       setAvatarUrl(optimized);
+      const isDirectEditor = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+      if (isDirectEditor && isStudentMode && resolvedLinkedStudent?.id) {
+        await updateStudent(resolvedLinkedStudent.id, { avatarUrl: optimized });
+      } else if (isDirectEditor && user?.uid) {
+        await updateUserAccount(user.uid || user.id, { avatarUrl: optimized });
+        pushToast('success', tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে'));
+      } else {
+        pushToast(
+          'success',
+          tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে')
+        );
+      }
       setPhotoFeedback({
         type: 'success',
         text: tx(
           language,
-          'Photo compressed (300×300 px, under 100 KB) & ready. Click "Save Changes" to apply permanently.',
-          'ছবি প্রস্তুত হয়েছে (৩০০×৩০০ পিক্সেল, ১০০ KB-এর নিচে)। স্থায়ীভাবে সংরক্ষণ করতে "Save Changes" ক্লিক করুন।'
+          'Profile photo updated (300×300 px JPEG, under 60 KB).',
+          'প্রোফাইল ছবি আপডেট হয়েছে (৩০০×৩০০ পিক্সেল JPEG, ৬০ KB-এর নিচে)।'
         ),
       });
     } catch (err) {
@@ -388,13 +405,14 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           ? err.message
           : tx(
               language,
-              'Photo rejected: File size exceeds 100 KB limit or image is unreadable. Please choose a smaller JPG/PNG photo.',
-              'ছবি গৃহীত হয়নি: ছবির সাইজ ১০০ KB-এর বেশি অথবা ছবিটি পড়া যায়নি। অনুগ্রহ করে ছোট JPG/PNG ছবি দিন।'
+              'Unable to process or save photo. Please choose another image.',
+              'ছবি প্রক্রিয়াকরণ বা সংরক্ষণ করা যায়নি। অনুগ্রহ করে অন্য ছবি নির্বাচন করুন।'
             );
       setPhotoFeedback({ type: 'error', text: msg });
       pushToast('error', msg);
     } finally {
       setProcessingPhoto(false);
+      inputEl.value = '';
     }
   };
 
@@ -804,7 +822,29 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
               )}
 
               <div className="flex items-center gap-2 flex-wrap">
-                <label className="relative min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                <input
+                  ref={photoGalleryInputRef}
+                  type="file"
+                  accept="image/*"
+                  disabled={processingPhoto}
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+                <input
+                  ref={photoCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  disabled={processingPhoto}
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={processingPhoto}
+                  onClick={() => photoGalleryInputRef.current?.click()}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#E7F3FF] hover:bg-[#D8EAFF] text-xs font-bold text-[#1877F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                >
                   {processingPhoto ? (
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   ) : (
@@ -817,36 +857,34 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                         ? tx(language, 'Change Photo', 'ছবি পরিবর্তন')
                         : tx(language, 'Upload Photo', 'ছবি আপলোড')}
                   </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={processingPhoto}
-                    onChange={handlePhotoUpload}
-                    className="sr-only"
-                  />
-                </label>
+                </button>
 
-                <label className="relative min-h-[38px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                <button
+                  type="button"
+                  disabled={processingPhoto}
+                  onClick={() => photoCameraInputRef.current?.click()}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                >
                   <Camera className="w-4 h-4 text-[#65676B] shrink-0" />
                   <span>{tx(language, 'Camera', 'ক্যামেরা')}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="user"
-                    disabled={processingPhoto}
-                    onChange={handlePhotoUpload}
-                    className="sr-only"
-                  />
-                </label>
+                </button>
 
                 {avatarUrl && (
                   <button
                     type="button"
-                    onClick={() => {
+                    disabled={processingPhoto}
+                    onClick={async () => {
                       setAvatarUrl('');
                       setPhotoFeedback(null);
+                      const isDirectEditor =
+                        effectiveRole === 'headteacher' || effectiveRole === 'admin';
+                      if (isDirectEditor && isStudentMode && resolvedLinkedStudent?.id) {
+                        await updateStudent(resolvedLinkedStudent.id, { avatarUrl: '' }).catch(() => {});
+                      } else if (isDirectEditor && user?.uid) {
+                        await updateUserAccount(user.uid || user.id, { avatarUrl: '' }).catch(() => {});
+                      }
                     }}
-                    className="min-h-[38px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1 transition-colors"
+                    className="min-h-[38px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-bold text-[#E41E3F] inline-flex items-center gap-1 transition-colors disabled:opacity-60"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
                     {tx(language, 'Remove', 'মুছুন')}

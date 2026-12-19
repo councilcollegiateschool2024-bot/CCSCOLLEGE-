@@ -1229,7 +1229,7 @@ service cloud.firestore {
               'avatarUrl', 'updatedAt'
             ]))
         );
-      allow delete: if isVerified() && isValidId(studentId) && isStrictAdmin();
+      allow delete: if isVerified() && isValidId(studentId) && isAdmin();
     }
 
     // 4. Teachers, Staff & Accountants Directory (Red Delete Button -> Permanent Delete)
@@ -1294,7 +1294,7 @@ service cloud.firestore {
               'phoneCode', 'phoneNumber', 'normalizedPhone', 'email', 'updatedAt'
             ]))
         );
-      allow delete: if isVerified() && isValidId(staffId) && isStrictAdmin();
+      allow delete: if isVerified() && isValidId(staffId) && isAdmin();
     }
 
     // 5. Attendance (Student Daily & GPS-Verified Teacher/Staff In-Time, Out-Time, Overtime)

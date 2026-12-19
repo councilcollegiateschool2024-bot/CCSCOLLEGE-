@@ -3028,80 +3028,12 @@ function isEntityActiveInDb(entityId: string): boolean {
 }
 
 function isDuplicatePhoneInDb(
-  normalized: string,
-  excludeEntityIds?: string | string[] | Set<string>,
-  options?: { allowStudentSiblingShare?: boolean }
+  _normalized: string,
+  _excludeEntityIds?: string | string[] | Set<string>,
+  _options?: { allowStudentSiblingShare?: boolean }
 ): string | null {
-  const targetKey = canonicalPhoneKeyServer(normalized);
-  if (!targetKey || targetKey.length < 6) return null;
-  const excludeSet = buildExcludeIdSet(excludeEntityIds);
-  const allowSiblingShare = Boolean(options?.allowStudentSiblingShare);
-
-  // Students are allowed to share a mobile number with siblings OR with a Teacher/Staff parent
-  // without mixing data. Duplicate-number blocking applies strictly to Teacher/Staff accounts.
-  if (allowSiblingShare) {
-    return null;
-  }
-
-  // Check active non-student user accounts (block duplicate Teacher/Staff phone numbers)
-  const userMatch = dbState.users.find(
-    (u) =>
-      u.role !== 'student' &&
-      !excludeSet.has(u.uid) &&
-      !excludeSet.has(u.id) &&
-      isSamePhoneServer(
-        u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-        normalized
-      )
-  );
-  if (userMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already registered to a ${userMatch.role} account (${userMatch.fullName}).`;
-  }
-
-  // Check active staff records (block duplicate Teacher/Staff phone numbers)
-  const staffMatch = dbState.staff.find(
-    (s) =>
-      String(s.status || 'active') === 'active' &&
-      !excludeSet.has(String(s.id || '')) &&
-      isSamePhoneServer(
-        s.normalizedPhone ||
-          normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
-        normalized
-      )
-  );
-  if (staffMatch) {
-    return `Duplicate mobile number blocked: ${normalized} is already used by ${String(staffMatch.fullName)}.`;
-  }
-
-  // Auto-prune any orphaned phoneRegistry entries left behind by deleted records
-  const regId = phoneToRegistryId(normalized);
-  const matchingLocks = dbState.phoneRegistry.filter(
-    (r) => r.id === regId || isSamePhoneServer(r.normalizedPhone, normalized)
-  );
-  if (matchingLocks.length > 0) {
-    const staleLockIds = new Set<string>();
-    for (const lock of matchingLocks) {
-      const lockEntityId = String(lock.entityId || '');
-      if (excludeSet.has(lockEntityId)) continue;
-      if (!isEntityActiveInDb(lockEntityId)) {
-        staleLockIds.add(String(lock.id || ''));
-        continue;
-      }
-      const lockType = String(lock.entityType || '');
-      if (lockType === 'student' || lockType === 'admission') continue;
-      if (lockType === 'user') {
-        const lockUser = dbState.users.find((u) => u.uid === lockEntityId || u.id === lockEntityId);
-        if (!lockUser || lockUser.role === 'student') continue;
-      }
-      return `Duplicate mobile number blocked: ${normalized} is already registered to another ${lockType} record.`;
-    }
-    if (staleLockIds.size > 0) {
-      dbState.phoneRegistry = dbState.phoneRegistry.filter(
-        (r) => !staleLockIds.has(String(r.id || ''))
-      );
-    }
-  }
-
+  // NEVER block, auto-delete, or auto-merge accounts when phone numbers match.
+  // Matching information triggers a non-blocking Headteacher Alert / Review workflow instead.
   return null;
 }
 
@@ -4160,31 +4092,14 @@ function buildApiRouter(): express.Router {
         )
     );
 
-    // Check active accounts & directories:
-    // - For Teacher registration: block ONLY if this mobile number is ALREADY registered to another Teacher/Staff/Admin/Headteacher account
-    //   (a Teacher CAN still register on a phone already used by Student accounts).
-    // - For Student registration: ZERO duplicate-phone blocking — allow unlimited sibling Students (and a Teacher's children)
-    //   to register using the exact same normalized 11-digit mobile number.
+    // NEVER block, delete, or overwrite accounts when a phone number matches an existing account.
+    // All newly registered accounts remain intact and trigger a Headteacher Match Alert for manual review.
     const samePhoneAccounts = dbState.users.filter((u) =>
       isSamePhoneServer(
         u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
         normalizedPhone
       )
     );
-    const existingTeacherOrStaffAccount = samePhoneAccounts.find((u) => u.role !== 'student');
-
-    if (assignedRole !== 'student') {
-      if (inStaffDirectory || existingTeacherOrStaffAccount) {
-        if (ensureDirectoryLoginAccounts(dbState)) {
-          saveDb();
-        }
-        res.status(409).json({
-          error:
-            'This mobile number is already registered to a Teacher/Staff account. Please switch to "Log In" and sign in with your mobile number and password (default: 123456).',
-        });
-        return;
-      }
-    }
 
     // Only clear orphaned phoneRegistry locks when no other active account holds the number
     if (samePhoneAccounts.length === 0 && !inStudentDirectory && !inStaffDirectory) {
@@ -5124,23 +5039,7 @@ function buildApiRouter(): express.Router {
     const newPassword = String(body.newPassword || '');
 
     const normalizedPhone = phoneNumber ? normalizePhoneServer(phoneCode, phoneNumber) : '';
-    if (normalizedPhone) {
-      const conflict = dbState.users.find(
-        (u) =>
-          u.uid !== verifiedUid &&
-          u.id !== verifiedUid &&
-          isSamePhoneServer(
-            u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
-            normalizedPhone
-          )
-      );
-      if (conflict) {
-        res.status(409).json({
-          error: `Duplicate mobile number blocked: ${normalizedPhone} is already registered to another account.`,
-        });
-        return;
-      }
-    }
+    // NEVER block profile saves on matching phone numbers — Headteacher receives a match alert for manual review.
 
     const nowIso = new Date().toISOString();
     let user = dbState.users.find((u) => u.uid === verifiedUid);
@@ -8023,212 +7922,210 @@ function buildApiRouter(): express.Router {
         }
 
         case 'cleanupDuplicateRecords': {
-          if (!isTeacherOrAbove(user)) {
-            res.status(403).json({ error: 'Authorized staff required to run deduplication cleanup.' });
-            return;
-          }
-          const normCls = (v: unknown) =>
-            String(v || '')
-              .trim()
-              .toLowerCase()
-              .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
-              .replace(/\s+/g, ' ');
-          const normSec = (v: unknown) => String(v || 'A').trim().toLowerCase() || 'a';
-          const normRoll = (v: unknown) => {
-            const raw = String(v ?? '')
-              .trim()
-              .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
-              .trim();
-            if (!raw) return '';
-            return /^\d+$/.test(raw) ? String(parseInt(raw, 10)) : raw.toLowerCase();
-          };
-          const normYr = (v: unknown, fallback = '2026') => {
-            const m = String(v || '').match(/\b(20\d{2})\b/);
-            return m ? m[1] : String(fallback || '2026').match(/\b(20\d{2})\b/)?.[1] || '2026';
-          };
-          const normEx = (v: unknown) => {
-            const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
-            if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
-            if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
-            if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
-            if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
-            if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
-            return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
-          };
-          const normDt = (v: unknown) => {
-            const m = String(v || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
-            return m ? m[1] : '';
-          };
-          const tsMs = (v: unknown) => {
-            if (!v) return 0;
-            const d = Date.parse(String(v));
-            return Number.isNaN(d) ? 0 : d;
-          };
-
-          // 1. Deduplicate active students sharing (Class + Section + Roll + Year)
-          const idRemap = new Map<string, string>();
-          const removedStudentIds: string[] = [];
-          const activeSlots = new Map<string, Array<Record<string, unknown>>>();
-          const inactiveList: Array<Record<string, unknown>> = [];
-          for (const s of dbState.students) {
-            const sid = String(s.id || '');
-            if (!sid) continue;
-            if (s.status === 'left' || s.status === 'alumni') {
-              inactiveList.push(s);
-              continue;
-            }
-            const c = normCls(s.className);
-            const r = normRoll(s.rollNumber);
-            const key = c && r ? `${c}|${normSec(s.section)}|${r}|${normYr(s.session, String(dbState.settings.academicSession || '2026'))}` : `id:${sid}`;
-            const arr = activeSlots.get(key);
-            if (arr) arr.push(s);
-            else activeSlots.set(key, [s]);
-          }
-          const dedupedActive: Array<Record<string, unknown>> = [];
-          for (const group of activeSlots.values()) {
-            if (group.length === 1) {
-              dedupedActive.push(group[0]);
-              continue;
-            }
-            group.sort((a, b) => tsMs(b.updatedAt || b.createdAt) - tsMs(a.updatedAt || a.createdAt));
-            const winner = { ...group[0] };
-            for (let i = 1; i < group.length; i += 1) {
-              const loser = group[i];
-              for (const field of ['avatarUrl', 'fatherName', 'motherName', 'phoneNumber', 'normalizedPhone', 'address', 'dateOfBirth', 'guardianName']) {
-                if (!winner[field] && loser[field]) winner[field] = loser[field];
-              }
-              const lid = String(loser.id || '');
-              const wid = String(winner.id || '');
-              if (lid && wid && lid !== wid) {
-                idRemap.set(lid, wid);
-                removedStudentIds.push(lid);
-              }
-            }
-            dedupedActive.push(winner);
-          }
-          dbState.students = [...dedupedActive, ...inactiveList];
-
-          // Build lookup maps for canonical active students
-          const studentById = new Map<string, Record<string, unknown>>();
-          const activeByClassRoll = new Map<string, Record<string, unknown>>();
-          for (const s of dbState.students) {
-            const sid = String(s.id || '');
-            if (sid) studentById.set(sid, s);
-            if (s.status !== 'left' && s.status !== 'alumni') {
-              const c = normCls(s.className);
-              const r = normRoll(s.rollNumber);
-              if (c && r && !activeByClassRoll.has(`${c}|${r}`)) {
-                activeByClassRoll.set(`${c}|${r}`, s);
-              }
-            }
-          }
-
-          // 2. Deduplicate & canonicalize results
-          const resBuckets = new Map<string, Array<Record<string, unknown>>>();
-          for (const rec of dbState.results) {
-            const rawSid = String(rec.studentId || '').trim();
-            const remappedSid = (rawSid && idRemap.get(rawSid)) || rawSid;
-            const matchedStu =
-              (remappedSid ? studentById.get(remappedSid) : undefined) ||
-              activeByClassRoll.get(`${normCls(rec.className)}|${normRoll(rec.rollNumber)}`);
-            const canonicalSid = String(matchedStu?.id || remappedSid || '');
-            const c = normCls(rec.className || matchedStu?.className);
-            const ex = normEx(rec.examName);
-            const yr = normYr(rec.examName, String(rec.session || dbState.settings.academicSession || '2026'));
-            const dt = ex === 'tutorial' ? normDt(rec.examName) : '';
-            const bKey = `${canonicalSid ? `id:${canonicalSid}` : `slot:${c}:${normRoll(rec.rollNumber)}`}|${c}|${ex}|${yr}|${dt}`;
-            const arr = resBuckets.get(bKey);
-            if (arr) arr.push(rec);
-            else resBuckets.set(bKey, [rec]);
-          }
-
-          const dedupedResults: Array<Record<string, unknown>> = [];
-          const removedResultIds: string[] = [];
-          for (const group of resBuckets.values()) {
-            group.sort((a, b) => tsMs(a.updatedAt || a.createdAt) - tsMs(b.updatedAt || b.createdAt));
-            const latest = group[group.length - 1];
-            const rawSid = String(latest.studentId || '').trim();
-            const remappedSid = (rawSid && idRemap.get(rawSid)) || rawSid;
-            const matchedStu =
-              (remappedSid ? studentById.get(remappedSid) : undefined) ||
-              activeByClassRoll.get(`${normCls(latest.className)}|${normRoll(latest.rollNumber)}`);
-            const canonicalSid = String(matchedStu?.id || remappedSid || '');
-
-            const subMap = new Map<string, Record<string, unknown>>();
-            for (const r of group) {
-              const subs = Array.isArray(r.subjects) ? (r.subjects as Array<Record<string, unknown>>) : [];
-              for (const s of subs) {
-                const sCode = String(s.subjectCode || '').trim().toLowerCase();
-                const sName = String(s.subject || '').trim().toLowerCase();
-                if (!sCode && !sName) continue;
-                const key = sCode ? `code:${sCode}` : sName;
-                subMap.set(key, s);
-              }
-            }
-            const mergedSubs = Array.from(subMap.values());
-            if (mergedSubs.length === 0) {
-              for (const r of group) {
-                if (r.id) removedResultIds.push(String(r.id));
-              }
-              continue;
-            }
-            const primary =
-              [...group].reverse().find((r) => String(r.studentId || '') === canonicalSid) || latest;
-            for (const r of group) {
-              if (String(r.id || '') !== String(primary.id || '') && r.id) {
-                removedResultIds.push(String(r.id));
-              }
-            }
-            const totalMarks = mergedSubs.reduce((acc, s) => acc + (Number(s.fullMarks) || 0), 0);
-            const obtainedTotal = mergedSubs.reduce((acc, s) => acc + (Number(s.obtainedMarks) || 0), 0);
-            const anyFail = mergedSubs.some(
-              (s) => String(s.grade || '') === 'F' || Number(s.obtainedMarks || 0) < Number(s.passMarks || 0)
-            );
-            const avgGpa =
-              anyFail || mergedSubs.length === 0
-                ? 0
-                : Math.round((mergedSubs.reduce((acc, s) => acc + (Number(s.gpa) || 0), 0) / mergedSubs.length) * 100) / 100;
-            const letterGrade =
-              anyFail || avgGpa <= 0
-                ? 'F'
-                : avgGpa >= 5
-                  ? 'A+'
-                  : avgGpa >= 4
-                    ? 'A'
-                    : avgGpa >= 3.5
-                      ? 'A-'
-                      : avgGpa >= 3
-                        ? 'B'
-                        : avgGpa >= 2
-                          ? 'C'
-                          : 'D';
-
-            dedupedResults.push({
-              ...primary,
-              ...latest,
-              id: primary.id,
-              studentId: canonicalSid,
-              studentName: String(matchedStu?.fullName || latest.studentName || '').slice(0, 120),
-              rollNumber: String(matchedStu?.rollNumber || latest.rollNumber || '').slice(0, 30),
-              subjects: mergedSubs.slice(0, 15),
-              totalMarks,
-              obtainedTotal,
-              gpa: avgGpa,
-              letterGrade,
-            });
-          }
-
-          dbState.results = dedupedResults;
-          const allDel = [...removedStudentIds, ...removedResultIds];
-          if (allDel.length > 0) {
-            dbState.deletedIds = Array.from(new Set([...(dbState.deletedIds || []), ...allDel]));
-          }
-          saveDb();
+          // Strict Safety Rule: NEVER auto-delete or auto-merge any student, teacher, guardian, or staff accounts.
+          // Matching records are surfaced to Headteacher Md Sohel Rana for manual review only.
           res.json({
             ok: true,
-            removedStudentIds,
-            removedResultIds,
+            removedStudentIds: [],
+            removedResultIds: [],
           });
+          return;
+        }
+
+        case 'manualMergeOrRemoveDuplicateAccount': {
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({
+              error: 'Only Headteacher or Admin can manually remove or merge duplicate accounts.',
+            });
+            return;
+          }
+          if (payload.confirmedByHeadteacher !== true) {
+            res.status(400).json({
+              error: 'Explicit Headteacher confirmation is required before removing or merging an account.',
+            });
+            return;
+          }
+          const mode = payload.mode === 'merge' ? 'merge' : 'remove';
+          const removeObj = (payload.remove && typeof payload.remove === 'object' ? payload.remove : {}) as Record<string, unknown>;
+          const keepObj = (payload.keep && typeof payload.keep === 'object' ? payload.keep : {}) as Record<string, unknown>;
+          const removeKind = String(removeObj.kind || payload.removeKind || '').trim();
+          const removeId = String(removeObj.id || payload.removeId || '').trim();
+          const keepKind = String(keepObj.kind || payload.keepKind || '').trim();
+          const keepId = String(keepObj.id || payload.keepId || '').trim();
+          if (!removeKind || !removeId) {
+            res.status(400).json({ error: 'Target account to remove is required.' });
+            return;
+          }
+          if (keepKind === removeKind && keepId === removeId) {
+            res.status(400).json({ error: 'Cannot remove and keep the exact same account.' });
+            return;
+          }
+
+          const removedIds: string[] = [];
+
+          if (removeKind === 'student') {
+            const removeStu = dbState.students.find((s) => String(s.id) === removeId);
+            const keepStu = keepKind === 'student' && keepId
+              ? dbState.students.find((s) => String(s.id) === keepId)
+              : undefined;
+
+            if (removeStu) {
+              if (mode === 'merge' && keepStu) {
+                const mergeFields = [
+                  'fullNameBn',
+                  'fatherName',
+                  'fatherNameBn',
+                  'motherName',
+                  'motherNameBn',
+                  'birthCertificateNo',
+                  'fatherNidNo',
+                  'motherNidNo',
+                  'guardianName',
+                  'guardianNameBn',
+                  'phoneCode',
+                  'phoneNumber',
+                  'normalizedPhone',
+                  'address',
+                  'dateOfBirth',
+                  'bloodGroup',
+                  'avatarUrl',
+                ];
+                for (const f of mergeFields) {
+                  if (!keepStu[f] && removeStu[f]) {
+                    keepStu[f] = removeStu[f];
+                  }
+                }
+                keepStu.updatedAt = nowIso;
+
+                // Reassign results, attendance, fees & certificates from removed duplicate to kept student
+                for (const r of dbState.results) {
+                  if (String(r.studentId || '') === removeId) {
+                    r.studentId = keepId;
+                    r.studentName = String(keepStu.fullName || r.studentName || '');
+                    r.rollNumber = String(keepStu.rollNumber || r.rollNumber || '');
+                    r.updatedAt = nowIso;
+                  }
+                }
+                for (const a of dbState.attendance) {
+                  if (String(a.targetType || '') === 'student' && String(a.targetId || '') === removeId) {
+                    a.targetId = keepId;
+                    a.targetName = String(keepStu.fullName || a.targetName || '');
+                    a.updatedAt = nowIso;
+                  }
+                }
+                for (const fRec of dbState.fees) {
+                  if (String(fRec.studentId || '') === removeId) {
+                    fRec.studentId = keepId;
+                    fRec.studentName = String(keepStu.fullName || fRec.studentName || '');
+                    fRec.updatedAt = nowIso;
+                  }
+                }
+                for (const cRec of dbState.certificates) {
+                  if (String(cRec.studentId || '') === removeId) {
+                    cRec.studentId = keepId;
+                    cRec.studentName = String(keepStu.fullName || cRec.studentName || '');
+                    cRec.updatedAt = nowIso;
+                  }
+                }
+              }
+
+              dbState.students = dbState.students.filter((s) => String(s.id) !== removeId);
+              removedIds.push(removeId);
+
+              const expectedUid = `usr_stu_${removeId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+              const ownedUsers = dbState.users.filter(
+                (u) =>
+                  u.role === 'student' &&
+                  !isProtectedAdminAccount(u) &&
+                  (u.linkedStudentId === removeId || u.uid === expectedUid || u.id === expectedUid)
+              );
+              for (const ou of ownedUsers) {
+                removedIds.push(ou.uid);
+                dbState.users = dbState.users.filter((u) => u.uid !== ou.uid);
+                dbState.sessions = dbState.sessions.filter((s) => s.uid !== ou.uid);
+              }
+            }
+          } else if (removeKind === 'staff') {
+            const removeStaff = dbState.staff.find((s) => String(s.id) === removeId);
+            const keepStaff = keepKind === 'staff' && keepId
+              ? dbState.staff.find((s) => String(s.id) === keepId)
+              : undefined;
+            if (removeStaff) {
+              if (String(removeStaff.roleType || '') === 'headteacher') {
+                res.status(403).json({ error: 'The protected Headteacher account cannot be removed.' });
+                return;
+              }
+              if (mode === 'merge' && keepStaff) {
+                const mergeFields = [
+                  'fullNameBn',
+                  'fatherName',
+                  'motherName',
+                  'designation',
+                  'qualification',
+                  'nidNumber',
+                  'email',
+                  'address',
+                  'bloodGroup',
+                  'avatarUrl',
+                  'signatureDataUrl',
+                  'joiningDate',
+                ];
+                for (const f of mergeFields) {
+                  if (!keepStaff[f] && removeStaff[f]) {
+                    keepStaff[f] = removeStaff[f];
+                  }
+                }
+                keepStaff.updatedAt = nowIso;
+                for (const a of dbState.attendance) {
+                  if (String(a.targetType || '') === 'staff' && String(a.targetId || '') === removeId) {
+                    a.targetId = keepId;
+                    a.targetName = String(keepStaff.fullName || a.targetName || '');
+                    a.updatedAt = nowIso;
+                  }
+                }
+              }
+              dbState.staff = dbState.staff.filter((s) => String(s.id) !== removeId);
+              removedIds.push(removeId);
+              const expectedUid = `usr_stf_${removeId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+              const ownedUsers = dbState.users.filter(
+                (u) =>
+                  !isProtectedAdminAccount(u) &&
+                  u.role !== 'headteacher' &&
+                  (u.uid === expectedUid || u.id === expectedUid)
+              );
+              for (const ou of ownedUsers) {
+                removedIds.push(ou.uid);
+                dbState.users = dbState.users.filter((u) => u.uid !== ou.uid);
+                dbState.sessions = dbState.sessions.filter((s) => s.uid !== ou.uid);
+              }
+            }
+          } else if (removeKind === 'user') {
+            const removeUsr = dbState.users.find((u) => u.uid === removeId || u.id === removeId);
+            if (removeUsr) {
+              if (isProtectedAdminAccount(removeUsr) || removeUsr.role === 'headteacher' || removeUsr.uid === user.uid) {
+                res.status(403).json({ error: 'Protected or active account cannot be removed.' });
+                return;
+              }
+              dbState.users = dbState.users.filter((u) => u.uid !== removeUsr.uid && u.id !== removeId);
+              dbState.sessions = dbState.sessions.filter((s) => s.uid !== removeUsr.uid);
+              removedIds.push(removeUsr.uid);
+            }
+          } else if (removeKind === 'admission') {
+            const exists = dbState.admissions.some((a) => String(a.id) === removeId);
+            if (exists) {
+              dbState.admissions = dbState.admissions.filter((a) => String(a.id) !== removeId);
+              removedIds.push(removeId);
+            }
+          }
+
+          if (removedIds.length > 0) {
+            releasePhoneInDb('', removedIds);
+            for (const rid of removedIds) {
+              recordServerDeletion(rid);
+            }
+            saveDb();
+          }
+          res.json({ ok: true, removedIds });
           return;
         }
 
@@ -11876,11 +11773,21 @@ function buildApiRouter(): express.Router {
             res.status(403).json({ error: 'Admin or Headteacher required to sync permanent records.' });
             return;
           }
+          const forceRestoreIds = new Set<string>(
+            Array.isArray(payload.forceRestoreIds)
+              ? payload.forceRestoreIds.map((x) => String(x || '').trim()).filter(Boolean)
+              : []
+          );
+          if (forceRestoreIds.size > 0 && Array.isArray(dbState.deletedIds)) {
+            dbState.deletedIds = dbState.deletedIds.filter((id) => !forceRestoreIds.has(String(id)));
+          }
           const deletedSet = new Set<string>(Array.isArray(dbState.deletedIds) ? dbState.deletedIds : []);
           const clientDeleted = Array.isArray(payload.deletedIds)
             ? payload.deletedIds.map((x) => String(x || '').trim()).filter(Boolean)
             : [];
-          for (const dId of clientDeleted) deletedSet.add(dId);
+          for (const dId of clientDeleted) {
+            if (!forceRestoreIds.has(dId)) deletedSet.add(dId);
+          }
 
           let restoredCount = 0;
 
@@ -11895,7 +11802,12 @@ function buildApiRouter(): express.Router {
               if (!rawItem || typeof rawItem !== 'object') continue;
               const rec = rawItem as Record<string, unknown>;
               const recId = String(rec[idKey] || '').trim();
-              if (!recId || recId.includes('_seed_') || deletedSet.has(recId) || existingIds.has(recId)) {
+              if (
+                !recId ||
+                recId.includes('_seed_') ||
+                (!forceRestoreIds.has(recId) && deletedSet.has(recId)) ||
+                existingIds.has(recId)
+              ) {
                 continue;
               }
               target.push({
@@ -11928,7 +11840,7 @@ function buildApiRouter(): express.Router {
             mergeMissing(dbState.schoolExpenses, payload.schoolExpenses);
           }
 
-          if (restoredCount > 0) {
+          if (restoredCount > 0 || forceRestoreIds.size > 0) {
             ensureDirectoryLoginAccounts(dbState);
             syncPersonnelDirectoryFromUsers(dbState);
             saveDb();
