@@ -935,10 +935,11 @@ interface SchoolDbState {
   phoneRegistry: Array<Record<string, unknown>>;
   adminApprovalRequests?: Array<Record<string, unknown>>;
   deletedIds?: string[];
+  deletedAccountIds?: string[];
   marksWipeVersion?: string;
 }
 
-function recordServerDeletion(entityId: string): void {
+function recordServerDeletion(entityId: string, isAccount = false): void {
   const clean = String(entityId || '').trim();
   if (!clean) return;
   if (!Array.isArray(dbState.deletedIds)) {
@@ -950,6 +951,82 @@ function recordServerDeletion(entityId: string): void {
       dbState.deletedIds = dbState.deletedIds.slice(-2000);
     }
   }
+  if (isAccount) {
+    if (!Array.isArray(dbState.deletedAccountIds)) {
+      dbState.deletedAccountIds = [];
+    }
+    if (!dbState.deletedAccountIds.includes(clean)) {
+      dbState.deletedAccountIds.push(clean);
+      if (dbState.deletedAccountIds.length > 2000) {
+        dbState.deletedAccountIds = dbState.deletedAccountIds.slice(-2000);
+      }
+    }
+  }
+}
+
+function normalizeRollKeyServer(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
+    .replace(/^0+(?=\d)/, '')
+    .toLowerCase();
+}
+
+function normalizeClassKeyServer(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+    .replace(/\s+/g, ' ');
+}
+
+function extractSessionYearServer(raw: unknown, fallback = '2026'): string {
+  const txt = String(raw || '').trim();
+  const m = txt.match(/\b(20\d{2})\b/);
+  if (m) return m[1];
+  const fb = String(fallback || '2026').trim();
+  const fbM = fb.match(/\b(20\d{2})\b/);
+  return txt || (fbM ? fbM[1] : '2026');
+}
+
+function findDuplicateClassSessionRollServer(
+  students: Array<Record<string, unknown>>,
+  input: {
+    className?: unknown;
+    session?: unknown;
+    rollNumber?: unknown;
+    excludeStudentId?: string;
+    defaultSession?: string;
+  }
+): Record<string, unknown> | null {
+  const targetCls = normalizeClassKeyServer(input.className);
+  const targetRoll = normalizeRollKeyServer(input.rollNumber);
+  if (!targetCls || !targetRoll) return null;
+  const fallbackYear = extractSessionYearServer(input.defaultSession || '2026', '2026');
+  const targetYear = extractSessionYearServer(input.session || fallbackYear, fallbackYear);
+  const excludeId = String(input.excludeStudentId || '').trim();
+
+  for (const s of students || []) {
+    if (!s) continue;
+    const sId = String(s.id || '').trim();
+    if (excludeId && sId === excludeId) continue;
+    if (s.status === 'left' || s.status === 'alumni') continue;
+    const sCls = normalizeClassKeyServer(s.className);
+    const sRoll = normalizeRollKeyServer(s.rollNumber);
+    if (!sCls || !sRoll) continue;
+    const sYear = extractSessionYearServer(s.session || s.admissionYear || fallbackYear, fallbackYear);
+    if (sCls === targetCls && sYear === targetYear && sRoll === targetRoll) {
+      return s;
+    }
+  }
+  return null;
+}
+
+function formatDuplicateRollErrorServer(rollNumber: unknown, className: unknown, session: unknown): string {
+  const cleanRoll = String(rollNumber || '').trim();
+  const cleanClass = String(className || '').trim();
+  const cleanSession = extractSessionYearServer(session || '2026', '2026');
+  return `Roll ${cleanRoll} already exists in Class ${cleanClass} (Session ${cleanSession}). Please assign a different Roll number.`;
 }
 
 function generateId(prefix: string): string {
@@ -1416,6 +1493,7 @@ function createInitialSeedState(): SchoolDbState {
     phoneRegistry: [],
     adminApprovalRequests: [],
     deletedIds: [],
+    deletedAccountIds: [],
   };
 }
 
@@ -2797,6 +2875,9 @@ function loadDb(): SchoolDbState {
       deletedIds: Array.isArray(parsed.deletedIds)
         ? parsed.deletedIds.filter((x): x is string => typeof x === 'string')
         : [],
+      deletedAccountIds: Array.isArray(parsed.deletedAccountIds)
+        ? parsed.deletedAccountIds.filter((x): x is string => typeof x === 'string')
+        : [],
       marksWipeVersion: MARKS_WIPE_VERSION,
     };
     const classesChanged = migrateLegacyClasses(loaded);
@@ -3542,6 +3623,23 @@ function buildApiRouter(): express.Router {
     notices: number;
     certificates: number;
   } {
+    const incomingDeletedIds = Array.isArray(parsed.deletedIds)
+      ? parsed.deletedIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const incomingDeletedAccountIds = Array.isArray(parsed.deletedAccountIds)
+      ? parsed.deletedAccountIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    dbState.deletedAccountIds = Array.from(
+      new Set([...(dbState.deletedAccountIds || []), ...incomingDeletedAccountIds])
+    ).slice(-2000);
+    dbState.deletedIds = Array.from(
+      new Set([...(dbState.deletedIds || []), ...incomingDeletedIds, ...dbState.deletedAccountIds])
+    ).slice(-2000);
+    const activeDeletedSet = new Set<string>([
+      ...(dbState.deletedIds || []),
+      ...(dbState.deletedAccountIds || []),
+    ]);
+
     const cleanArray = (
       arr: unknown,
       prefix: string,
@@ -3554,7 +3652,7 @@ function buildApiRouter(): express.Router {
         if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
         const rec = { ...(rawItem as Record<string, unknown>) };
         const recId = String(rec.id || '').trim() || generateId(prefix);
-        if (seen.has(recId)) continue;
+        if (seen.has(recId) || activeDeletedSet.has(recId)) continue;
         seen.add(recId);
         rec.id = recId;
         rec.schoolId = SCHOOL_ID;
@@ -3653,7 +3751,7 @@ function buildApiRouter(): express.Router {
         if (!rawU || typeof rawU !== 'object' || Array.isArray(rawU)) continue;
         const u = rawU as Record<string, unknown>;
         const uid = String(u.uid || u.id || '').trim();
-        if (!uid || addedUids.has(uid)) continue;
+        if (!uid || addedUids.has(uid) || activeDeletedSet.has(uid)) continue;
         const phoneKey = canonicalPhoneKeyServer(
           String(u.normalizedPhone || '').trim() ||
             normalizePhoneServer(String(u.phoneCode || '+880'), String(u.phoneNumber || ''))
@@ -4029,6 +4127,10 @@ function buildApiRouter(): express.Router {
     const guardianName = String(body.guardianName || '').trim().slice(0, 120);
     const studentClass = String(body.studentClass || '').trim().slice(0, 40);
     const studentRoll = String(body.studentRoll || '').trim().slice(0, 30);
+    const studentSession = extractSessionYearServer(
+      body.session || body.studentSession || dbState.settings.academicSession || '2026',
+      String(dbState.settings.academicSession || '2026')
+    ).slice(0, 32);
 
     // Strictly restrict account self-registration to Student and Teacher roles ONLY
     // (Admin and Headteacher accounts cannot be self-registered)
@@ -4073,6 +4175,41 @@ function buildApiRouter(): express.Router {
       return;
     }
     const usingDefaultPassword = effectivePassword === defaultStdPwd;
+
+    // Enforce unique (Class + Session + Roll Number) when registering a student account
+    if (assignedRole === 'student' && studentClass && studentRoll) {
+      const duplicateRollStu = findDuplicateClassSessionRollServer(dbState.students, {
+        className: studentClass,
+        session: studentSession,
+        rollNumber: studentRoll,
+        defaultSession: String(dbState.settings.academicSession || '2026'),
+      });
+      if (duplicateRollStu) {
+        res.status(409).json({
+          error: formatDuplicateRollErrorServer(studentRoll, studentClass, studentSession),
+        });
+        return;
+      }
+      // Also check pending student accounts holding the exact same (Class + Session + Roll)
+      const normIncomingCls = normalizeClassKeyServer(studentClass);
+      const normIncomingRoll = normalizeRollKeyServer(studentRoll);
+      const dupPendingUser = dbState.users.find(
+        (u) =>
+          u.role === 'student' &&
+          normalizeClassKeyServer(u.studentClass) === normIncomingCls &&
+          normalizeRollKeyServer(u.studentRoll) === normIncomingRoll &&
+          extractSessionYearServer(
+            (u as unknown as Record<string, unknown>).session || dbState.settings.academicSession || '2026',
+            String(dbState.settings.academicSession || '2026')
+          ) === studentSession
+      );
+      if (dupPendingUser) {
+        res.status(409).json({
+          error: formatDuplicateRollErrorServer(studentRoll, studentClass, studentSession),
+        });
+        return;
+      }
+    }
 
     // Check if the mobile number already exists in the active Students Directory or Teachers & Staff Directory
     const inStudentDirectory = dbState.students.some(
@@ -5287,6 +5424,7 @@ function buildApiRouter(): express.Router {
         phoneRegistry: [],
         adminApprovalRequests: [],
         deletedIds: dbState.deletedIds || [],
+        deletedAccountIds: dbState.deletedAccountIds || [],
       });
       return;
     }
@@ -5400,6 +5538,7 @@ function buildApiRouter(): express.Router {
             (r) => String(r.requestedByUid || '') === user.uid
           ),
       deletedIds: dbState.deletedIds || [],
+      deletedAccountIds: dbState.deletedAccountIds || [],
     });
   });
 
@@ -7012,6 +7151,36 @@ function buildApiRouter(): express.Router {
               : sanitizeAddressServer(payload.permanentAddress);
           }
           if (typeof payload.bio === 'string') target.bio = payload.bio.trim().slice(0, 500);
+          if (typeof payload.studentClass === 'string' || typeof payload.studentRoll === 'string') {
+            const candidateCls =
+              typeof payload.studentClass === 'string'
+                ? payload.studentClass.trim().slice(0, 40)
+                : String(target.studentClass || '');
+            const candidateRoll =
+              typeof payload.studentRoll === 'string'
+                ? payload.studentRoll.trim().slice(0, 30)
+                : String(target.studentRoll || '');
+            if (nextRole === 'student' && candidateCls && candidateRoll) {
+              const ownedStu = findOwnedStudentForUserServer(target, dbState.students, prevNorm);
+              const candidateSession = extractSessionYearServer(
+                payload.session || ownedStu?.session || dbState.settings.academicSession || '2026',
+                String(dbState.settings.academicSession || '2026')
+              );
+              const dupStu = findDuplicateClassSessionRollServer(dbState.students, {
+                className: candidateCls,
+                session: candidateSession,
+                rollNumber: candidateRoll,
+                excludeStudentId: ownedStu ? String(ownedStu.id || '') : undefined,
+                defaultSession: String(dbState.settings.academicSession || '2026'),
+              });
+              if (dupStu) {
+                res.status(409).json({
+                  error: formatDuplicateRollErrorServer(candidateRoll, candidateCls, candidateSession),
+                });
+                return;
+              }
+            }
+          }
           if (typeof payload.studentClass === 'string') target.studentClass = payload.studentClass.trim().slice(0, 40);
           if (typeof payload.studentRoll === 'string') target.studentRoll = payload.studentRoll.trim().slice(0, 30);
           if (typeof payload.avatarUrl === 'string') target.avatarUrl = payload.avatarUrl.slice(0, 250000);
@@ -7399,24 +7568,14 @@ function buildApiRouter(): express.Router {
               target.normalizedPhone || normalizePhoneServer(target.phoneCode, target.phoneNumber);
             const removedIds: string[] = [target.uid, target.id];
 
-            // Permanently remove any linked staff or student directory records so no orphan remains
+            // Permanently remove ONLY the student or staff directory record specifically linked to THIS user
+            // (NEVER delete siblings who happen to share the same guardian mobile number!)
             if (target.role === 'student') {
-              const linkedStudents = dbState.students.filter(
-                (s) =>
-                  (targetNorm &&
-                    isSamePhoneServer(
-                      s.normalizedPhone ||
-                        normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
-                      targetNorm
-                    )) ||
-                  target.uid === `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
-              );
-              for (const stu of linkedStudents) {
-                removedIds.push(String(stu.id || ''));
-              }
-              if (linkedStudents.length > 0) {
-                const stuIdSet = new Set(linkedStudents.map((s) => String(s.id || '')));
-                dbState.students = dbState.students.filter((s) => !stuIdSet.has(String(s.id || '')));
+              const ownedStu = findOwnedStudentForUserServer(target, dbState.students, targetNorm);
+              if (ownedStu && String(ownedStu.id || '')) {
+                const ownedId = String(ownedStu.id || '');
+                removedIds.push(ownedId);
+                dbState.students = dbState.students.filter((s) => String(s.id || '') !== ownedId);
               }
             } else {
               const linkedStaff = dbState.staff.filter(
@@ -7440,12 +7599,27 @@ function buildApiRouter(): express.Router {
               }
             }
 
-            // Hard delete user account, sessions, and release all phone locks immediately
+            // Hard delete user account, sessions, and release phone locks only if no sibling still uses the number
             dbState.users = dbState.users.filter((u) => u.uid !== target.uid && u.id !== target.id);
             dbState.sessions = dbState.sessions.filter((s) => s.uid !== target.uid);
-            releasePhoneInDb(targetNorm, removedIds);
+            const otherUsesPhone =
+              Boolean(targetNorm) &&
+              (dbState.users.some((u) =>
+                isSamePhoneServer(
+                  u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
+                  targetNorm
+                )
+              ) ||
+                dbState.students.some((s) =>
+                  isSamePhoneServer(
+                    s.normalizedPhone ||
+                      normalizePhoneServer(String(s.phoneCode || '+880'), String(s.phoneNumber || '')),
+                    targetNorm
+                  )
+                ));
+            releasePhoneInDb(otherUsesPhone ? '' : targetNorm, removedIds);
             for (const rid of removedIds) {
-              recordServerDeletion(rid);
+              recordServerDeletion(rid, true);
             }
             saveDb();
           }
@@ -7470,36 +7644,17 @@ function buildApiRouter(): express.Router {
             return;
           }
           const studentSessionStr = String(payload.session || dbState.settings.academicSession || '2026').slice(0, 32);
-          const incomingSection = String(payload.section || 'A').trim().toLowerCase() || 'a';
-          const incomingRollNorm = String(payload.rollNumber || '')
-            .trim()
-            .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
-            .replace(/^0+(?=\d)/, '')
-            .toLowerCase();
-          const incomingYearMatch = studentSessionStr.match(/\b(20\d{2})\b/);
-          const incomingYear = incomingYearMatch ? incomingYearMatch[1] : studentSessionStr.trim();
-          const incomingClsNorm = requestedClass.trim().toLowerCase().replace(/^(class|cls)\s*[-:.]?\s*/i, '');
-          if (incomingClsNorm && incomingRollNorm) {
-            const dupActive = dbState.students.find((s) => {
-              if (s.status === 'left' || s.status === 'alumni') return false;
-              const sCls = String(s.className || '').trim().toLowerCase().replace(/^(class|cls)\s*[-:.]?\s*/i, '');
-              const sSec = String(s.section || 'A').trim().toLowerCase() || 'a';
-              const sRoll = String(s.rollNumber || '')
-                .trim()
-                .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
-                .replace(/^0+(?=\d)/, '')
-                .toLowerCase();
-              const sSess = String(s.session || dbState.settings.academicSession || '2026');
-              const sYrM = sSess.match(/\b(20\d{2})\b/);
-              const sYr = sYrM ? sYrM[1] : sSess.trim();
-              return sCls === incomingClsNorm && sSec === incomingSection && sRoll === incomingRollNorm && sYr === incomingYear;
+          const dupActive = findDuplicateClassSessionRollServer(dbState.students, {
+            className: requestedClass,
+            session: studentSessionStr,
+            rollNumber: payload.rollNumber,
+            defaultSession: String(dbState.settings.academicSession || '2026'),
+          });
+          if (dupActive) {
+            res.status(409).json({
+              error: formatDuplicateRollErrorServer(payload.rollNumber, requestedClass, studentSessionStr),
             });
-            if (dupActive) {
-              res.status(409).json({
-                error: `Roll ${String(payload.rollNumber || '').trim()} already exists in Class ${requestedClass} (${String(dupActive.fullName || '')}). Please edit the existing student profile instead of creating a duplicate.`,
-              });
-              return;
-            }
+            return;
           }
           const id = generateUniqueStudentIdServer(dbState.students, studentSessionStr);
           const stuPresent = sanitizeAddressServer(payload.presentAddress);
@@ -7620,6 +7775,31 @@ function buildApiRouter(): express.Router {
               return;
             }
             patch.className = nextCls;
+          }
+
+          // Block duplicate (Class + Session + Roll Number) across active students (ignoring this student's own id)
+          const effectiveStatus = String(patch.status ?? existing.status ?? 'active');
+          if (effectiveStatus !== 'left' && effectiveStatus !== 'alumni') {
+            const nextClass = String(patch.className ?? existing.className ?? '').trim();
+            const nextSession = String(
+              patch.session ?? existing.session ?? dbState.settings.academicSession ?? '2026'
+            ).trim();
+            const nextRoll = String(patch.rollNumber ?? existing.rollNumber ?? '').trim();
+            if (nextClass && nextRoll) {
+              const dupRoll = findDuplicateClassSessionRollServer(dbState.students, {
+                className: nextClass,
+                session: nextSession,
+                rollNumber: nextRoll,
+                excludeStudentId: studentId,
+                defaultSession: String(dbState.settings.academicSession || '2026'),
+              });
+              if (dupRoll) {
+                res.status(409).json({
+                  error: formatDuplicateRollErrorServer(nextRoll, nextClass, nextSession),
+                });
+                return;
+              }
+            }
           }
           const existingNorm =
             String(existing.normalizedPhone || '') ||
@@ -8143,25 +8323,39 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteStudent': {
-          if (!isStrictAdmin(user)) {
-            res.status(403).json({ error: 'Only Admin can permanently delete students after approval.' });
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Only Headteacher or Admin can permanently delete student accounts.' });
             return;
           }
           const studentId = String(payload.studentId || '');
           const existing = dbState.students.find((s) => s.id === studentId);
+          const removedIds: string[] = [studentId];
           if (existing) {
             const existingNorm =
               String(existing.normalizedPhone || '') ||
               normalizePhoneServer(String(existing.phoneCode || '+880'), String(existing.phoneNumber || ''));
             dbState.students = dbState.students.filter((s) => s.id !== studentId);
-            const removedIds: string[] = [studentId];
 
             // Remove strictly THIS student's own login account (leaving siblings sharing the same guardian phone intact)
+            const expectedUid = safeStudentUidForId(studentId);
             const ownedUser = findOwnedUserForStudentServer(existing, dbState.users, existingNorm);
+            const targetUserIds = new Set<string>();
             if (ownedUser && !isProtectedAdminAccount(ownedUser)) {
-              removedIds.push(ownedUser.uid);
-              dbState.users = dbState.users.filter((u) => u.uid !== ownedUser.uid);
-              dbState.sessions = dbState.sessions.filter((s) => s.uid !== ownedUser.uid);
+              targetUserIds.add(ownedUser.uid);
+            }
+            for (const u of dbState.users) {
+              if (
+                u.role === 'student' &&
+                !isProtectedAdminAccount(u) &&
+                (u.uid === expectedUid || u.linkedStudentId === studentId)
+              ) {
+                targetUserIds.add(u.uid);
+              }
+            }
+            if (targetUserIds.size > 0) {
+              for (const uid of targetUserIds) removedIds.push(uid);
+              dbState.users = dbState.users.filter((u) => !targetUserIds.has(u.uid));
+              dbState.sessions = dbState.sessions.filter((s) => !targetUserIds.has(s.uid));
             }
 
             const siblingStillUsesPhone =
@@ -8185,13 +8379,12 @@ function buildApiRouter(): express.Router {
             } else {
               releasePhoneInDb('', removedIds);
             }
-
-            for (const rid of removedIds) {
-              recordServerDeletion(rid);
-            }
-            saveDb();
           }
-          res.json({ ok: true });
+          for (const rid of removedIds) {
+            recordServerDeletion(rid, true);
+          }
+          saveDb();
+          res.json({ ok: true, removedIds });
           return;
         }
 
@@ -8654,9 +8847,7 @@ function buildApiRouter(): express.Router {
             delete cleanPatch.monthlySalary;
             delete cleanPatch.salaryStartMonth;
           }
-          const canEditResignationFields =
-            user.role === 'headteacher' ||
-            (isStrictAdmin(user) && String(existing.roleType || '') === 'headteacher');
+          const canEditResignationFields = isAdminOrAbove(user);
           if (!canEditResignationFields) {
             delete cleanPatch.resignationDate;
             delete cleanPatch.resignationReason;
@@ -8786,12 +8977,13 @@ function buildApiRouter(): express.Router {
         }
 
         case 'deleteStaff': {
-          if (!isStrictAdmin(user)) {
-            res.status(403).json({ error: 'Only Admin can permanently delete teacher/staff accounts after approval.' });
+          if (!isAdminOrAbove(user)) {
+            res.status(403).json({ error: 'Only Headteacher or Admin can permanently delete teacher/staff accounts.' });
             return;
           }
           const staffId = String(payload.staffId || '');
           const existing = dbState.staff.find((s) => s.id === staffId);
+          const removedIds: string[] = [staffId];
           if (existing) {
             const existingNorm =
               String(existing.normalizedPhone || '') ||
@@ -8837,7 +9029,6 @@ function buildApiRouter(): express.Router {
 
             // Hard delete staff record + linked login accounts + sessions + phone locks
             dbState.staff = dbState.staff.filter((s) => s.id !== staffId);
-            const removedIds: string[] = [staffId];
             const linkedUids = new Set<string>();
             for (const lu of linkedUsers) {
               if (lu.uid !== user.uid && !isProtectedAdminAccount(lu)) {
@@ -8851,12 +9042,12 @@ function buildApiRouter(): express.Router {
               dbState.sessions = dbState.sessions.filter((s) => !linkedUids.has(s.uid));
             }
             releasePhoneInDb(existingNorm, removedIds);
-            for (const rid of removedIds) {
-              recordServerDeletion(rid);
-            }
-            saveDb();
           }
-          res.json({ ok: true });
+          for (const rid of removedIds) {
+            recordServerDeletion(rid, true);
+          }
+          saveDb();
+          res.json({ ok: true, removedIds });
           return;
         }
 
@@ -9817,18 +10008,15 @@ function buildApiRouter(): express.Router {
           const assignedRoll =
             String(payload.rollNumber || '').trim().slice(0, 30) || String(classCount + 1);
 
-          const duplicateRoll = dbState.students.find(
-            (s) =>
-              s.status !== 'alumni' &&
-              s.status !== 'left' &&
-              s.className === adm.appliedClass &&
-              String(s.section || 'A').trim().toLowerCase() === assignedSection.toLowerCase() &&
-              extractYearServer(s.session || s.admissionYear, defaultSessYear) === assignedSession &&
-              String(s.rollNumber || '').trim().toLowerCase() === assignedRoll.toLowerCase()
-          );
+          const duplicateRoll = findDuplicateClassSessionRollServer(dbState.students, {
+            className: adm.appliedClass,
+            session: assignedSession,
+            rollNumber: assignedRoll,
+            defaultSession: defaultSessYear,
+          });
           if (duplicateRoll) {
             res.status(400).json({
-              error: `Roll ${assignedRoll} is already assigned to ${duplicateRoll.fullName} in Class ${adm.appliedClass} (Section ${assignedSection}, Session ${assignedSession}).`,
+              error: formatDuplicateRollErrorServer(assignedRoll, adm.appliedClass, assignedSession),
             });
             return;
           }
@@ -11794,10 +11982,21 @@ function buildApiRouter(): express.Router {
           if (forceRestoreIds.size > 0 && Array.isArray(dbState.deletedIds)) {
             dbState.deletedIds = dbState.deletedIds.filter((id) => !forceRestoreIds.has(String(id)));
           }
-          const deletedSet = new Set<string>(Array.isArray(dbState.deletedIds) ? dbState.deletedIds : []);
-          const clientDeleted = Array.isArray(payload.deletedIds)
-            ? payload.deletedIds.map((x) => String(x || '').trim()).filter(Boolean)
-            : [];
+          if (forceRestoreIds.size > 0 && Array.isArray(dbState.deletedAccountIds)) {
+            dbState.deletedAccountIds = dbState.deletedAccountIds.filter(
+              (id) => !forceRestoreIds.has(String(id))
+            );
+          }
+          const deletedSet = new Set<string>([
+            ...(Array.isArray(dbState.deletedIds) ? dbState.deletedIds : []),
+            ...(Array.isArray(dbState.deletedAccountIds) ? dbState.deletedAccountIds : []),
+          ]);
+          const clientDeleted = [
+            ...(Array.isArray(payload.deletedIds) ? payload.deletedIds : []),
+            ...(Array.isArray(payload.deletedAccountIds) ? payload.deletedAccountIds : []),
+          ]
+            .map((x) => String(x || '').trim())
+            .filter(Boolean);
           for (const dId of clientDeleted) {
             if (!forceRestoreIds.has(dId)) deletedSet.add(dId);
           }
@@ -12354,12 +12553,38 @@ async function startServer(): Promise<void> {
   app.use('/api', buildApiRouter());
 
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    let viteMiddleware: express.RequestHandler | null = null;
+    let viteInitError: unknown = null;
+    const viteReady = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: { middlewareMode: true },
+          appType: 'spa',
+        })
+      )
+      .then((vite) => {
+        viteMiddleware = vite.middlewares as unknown as express.RequestHandler;
+        return viteMiddleware;
+      })
+      .catch((err) => {
+        viteInitError = err;
+        console.error('Failed to initialize Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use((req, res, next) => {
+      if (viteMiddleware) {
+        viteMiddleware(req, res, next);
+        return;
+      }
+      if (viteInitError) {
+        next(viteInitError);
+        return;
+      }
+      viteReady
+        .then((mw) => mw(req, res, next))
+        .catch(next);
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(

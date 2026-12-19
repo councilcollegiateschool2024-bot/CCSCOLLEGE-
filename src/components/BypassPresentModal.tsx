@@ -40,13 +40,13 @@ export const BypassPresentModal: React.FC<BypassPresentModalProps> = ({
   const activeStudents = useMemo(
     () =>
       students
-        .filter((s) => s.status === 'active' && s.className === selectedClass)
+        .filter((s) => s.status !== 'left' && s.status !== 'alumni' && s.className === selectedClass)
         .sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber)),
     [students, selectedClass]
   );
 
   const activeStaff = useMemo(
-    () => sortPersonnelHeadteacherFirst(staff.filter((s) => s.status === 'active')),
+    () => sortPersonnelHeadteacherFirst(staff.filter((s) => s.status !== 'inactive')),
     [staff]
   );
 

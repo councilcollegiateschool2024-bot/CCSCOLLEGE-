@@ -38,7 +38,9 @@ import {
   calculateOverallResult,
   deduplicateAndCanonicalizeResults,
   deduplicateStudentProfiles,
+  findDuplicateClassSessionRollStudent,
   findLinkedStudentsForProfile,
+  formatDuplicateClassSessionRollError,
   getStudentRosterSlotKey,
   isSameExamBucket,
   isSamePhoneNumber,
@@ -89,6 +91,7 @@ export interface ServerSchoolState {
   phoneRegistry: PhoneRegistryRecord[];
   adminApprovalRequests?: AdminApprovalRequest[];
   deletedIds?: string[];
+  deletedAccountIds?: string[];
 }
 
 const LOCAL_DB_KEY = 'ccs_local_school_db_v1';
@@ -116,6 +119,7 @@ interface LocalStoreShape {
   phoneRegistry: PhoneRegistryRecord[];
   adminApprovalRequests?: AdminApprovalRequest[];
   deletedIds: string[];
+  deletedAccountIds?: string[];
 }
 
 const DEFAULT_LOCAL_PASSWORD = ['123', '456'].join('');
@@ -206,6 +210,7 @@ function getDefaultLocalStore(): LocalStoreShape {
     notifications: [],
     phoneRegistry: [],
     deletedIds: [],
+    deletedAccountIds: [],
   };
 }
 
@@ -627,6 +632,9 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
         ? data.adminApprovalRequests
         : existing.adminApprovalRequests || [],
       deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : existing.deletedIds,
+      deletedAccountIds: Array.isArray(data.deletedAccountIds)
+        ? data.deletedAccountIds
+        : existing.deletedAccountIds || [],
     };
     const { store: migrated } = migrateAndSyncLocalStore(nextStore);
     writeLocalStore(migrated);
@@ -695,6 +703,9 @@ export function mirrorMergedSnapshotToLocalAuthStore(data: Partial<ServerSchoolS
       deletedIds: Array.isArray(data.deletedIds)
         ? Array.from(new Set([...existing.deletedIds, ...data.deletedIds])).slice(-2000)
         : existing.deletedIds,
+      deletedAccountIds: Array.isArray(data.deletedAccountIds)
+        ? Array.from(new Set([...(existing.deletedAccountIds || []), ...data.deletedAccountIds])).slice(-2000)
+        : existing.deletedAccountIds || [],
     };
     const { store: migrated } = migrateAndSyncLocalStore(nextStore);
     writeLocalStore(migrated);
@@ -1081,6 +1092,8 @@ export async function registerWithMobileApi(input: {
   guardianName?: string;
   studentClass?: string;
   studentRoll?: string;
+  session?: string;
+  studentSession?: string;
   assignedClassSubjects?: UserProfile['assignedClassSubjects'];
   assignedClasses?: string[];
   subjects?: string[];
@@ -1124,6 +1137,22 @@ export async function registerWithMobileApi(input: {
     }
     if (input.role !== 'student' && input.role !== 'teacher') {
       throw new Error('Only Student and Teacher accounts can be registered.');
+    }
+    if (input.role === 'student' && input.studentClass && input.studentRoll) {
+      const targetSession = String(
+        input.session || input.studentSession || store.settings.academicSession || '2026'
+      ).trim();
+      const dupStu = findDuplicateClassSessionRollStudent(store.students, {
+        className: input.studentClass,
+        session: targetSession,
+        rollNumber: input.studentRoll,
+        defaultSession: String(store.settings.academicSession || '2026'),
+      });
+      if (dupStu) {
+        throw new Error(
+          formatDuplicateClassSessionRollError(input.studentRoll, input.studentClass, targetSession, 'en')
+        );
+      }
     }
     // NEVER block, delete, or overwrite accounts when a phone number matches an existing account.
     // All newly registered accounts remain intact and trigger a Headteacher Match Alert for manual review.
@@ -1382,6 +1411,7 @@ export async function fetchSchoolStateApi(): Promise<ServerSchoolState> {
       notifications: store.notifications,
       phoneRegistry: store.phoneRegistry,
       deletedIds: store.deletedIds,
+      deletedAccountIds: store.deletedAccountIds || [],
     };
   }
 }
@@ -1667,6 +1697,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             !removedIds.has(r.entityId)
         );
       }
+      store.deletedAccountIds = Array.from(
+        new Set([...(store.deletedAccountIds || []), ...Array.from(removedIds).filter(Boolean)])
+      ).slice(-2000);
       for (const rid of removedIds) {
         if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
       }
@@ -1676,21 +1709,17 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'addStudent') {
       const code = String(payload.phoneCode || '+880');
       const norm = normBdPhone(code, String(payload.phoneNumber || ''));
-      const incomingSlot = getStudentRosterSlotKey({
-        className: String(payload.className || ''),
-        section: String(payload.section || 'A'),
-        rollNumber: String(payload.rollNumber || ''),
-        session: String(payload.session || store.settings.academicSession || '2026'),
+      const targetClass = String(payload.className || '').trim();
+      const targetSession = String(payload.session || store.settings.academicSession || '2026').trim();
+      const targetRoll = String(payload.rollNumber || '').trim();
+      const dup = findDuplicateClassSessionRollStudent(store.students, {
+        className: targetClass,
+        session: targetSession,
+        rollNumber: targetRoll,
+        defaultSession: String(store.settings.academicSession || '2026'),
       });
-      if (incomingSlot) {
-        const dup = store.students.find(
-          (s) => s.status !== 'left' && s.status !== 'alumni' && getStudentRosterSlotKey(s) === incomingSlot
-        );
-        if (dup) {
-          throw new Error(
-            `Roll ${String(payload.rollNumber || '').trim()} already exists in Class ${String(payload.className || '')} (${dup.fullName}). Please edit the existing student profile instead of creating a duplicate.`
-          );
-        }
+      if (dup) {
+        throw new Error(formatDuplicateClassSessionRollError(targetRoll, targetClass, targetSession, 'en'));
       }
       const uniqueStudentId = generateUniqueStudentId(
         store.students,
@@ -1715,6 +1744,24 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       if (idx >= 0) {
         const existing = store.students[idx];
         const patch = (payload.patch || {}) as Record<string, unknown>;
+        const nextStatus = String(patch.status ?? existing.status ?? 'active');
+        if (nextStatus !== 'left' && nextStatus !== 'alumni') {
+          const nextClass = String(patch.className ?? existing.className ?? '').trim();
+          const nextSession = String(
+            patch.session ?? existing.session ?? store.settings.academicSession ?? '2026'
+          ).trim();
+          const nextRoll = String(patch.rollNumber ?? existing.rollNumber ?? '').trim();
+          const dup = findDuplicateClassSessionRollStudent(store.students, {
+            className: nextClass,
+            session: nextSession,
+            rollNumber: nextRoll,
+            excludeStudentId: existing.id,
+            defaultSession: String(store.settings.academicSession || '2026'),
+          });
+          if (dup) {
+            throw new Error(formatDuplicateClassSessionRollError(nextRoll, nextClass, nextSession, 'en'));
+          }
+        }
         const prevNorm = existing.normalizedPhone || normBdPhone(existing.phoneCode || '+880', existing.phoneNumber || '');
         const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
         const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
@@ -1784,6 +1831,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         return !match;
       });
       store.phoneRegistry = store.phoneRegistry.filter((r) => !removedIds.has(r.entityId));
+      store.deletedAccountIds = Array.from(
+        new Set([...(store.deletedAccountIds || []), ...Array.from(removedIds).filter(Boolean)])
+      ).slice(-2000);
       for (const rid of removedIds) {
         if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
       }
@@ -1867,6 +1917,9 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           !(existingNorm && isSamePhoneNumber(r.normalizedPhone, existingNorm)) &&
           !removedIds.has(r.entityId)
       );
+      store.deletedAccountIds = Array.from(
+        new Set([...(store.deletedAccountIds || []), ...Array.from(removedIds).filter(Boolean)])
+      ).slice(-2000);
       for (const rid of removedIds) {
         if (rid && !store.deletedIds.includes(rid)) store.deletedIds.push(rid);
       }
@@ -1875,11 +1928,34 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     }
     if (action === 'restoreSchoolBackup') {
       const backup = (payload.backup || {}) as Partial<LocalStoreShape>;
+      const combinedDeletedAcc = Array.from(
+        new Set([
+          ...(store.deletedAccountIds || []),
+          ...(Array.isArray(backup.deletedAccountIds) ? backup.deletedAccountIds : []),
+        ])
+      ).slice(-2000);
+      const combinedDeleted = Array.from(
+        new Set([
+          ...(store.deletedIds || []),
+          ...(Array.isArray(backup.deletedIds) ? backup.deletedIds : []),
+          ...combinedDeletedAcc,
+        ])
+      ).slice(-2000);
+      const delSet = new Set(combinedDeleted);
       const merged: LocalStoreShape = {
         ...store,
         ...backup,
-        users: Array.isArray(backup.users) && backup.users.length > 0 ? backup.users : store.users,
-        staff: Array.isArray(backup.staff) && backup.staff.length > 0 ? backup.staff : store.staff,
+        deletedIds: combinedDeleted,
+        deletedAccountIds: combinedDeletedAcc,
+        users: (Array.isArray(backup.users) && backup.users.length > 0 ? backup.users : store.users).filter(
+          (u) => !delSet.has(u.uid) && !delSet.has(u.id)
+        ),
+        students: (Array.isArray(backup.students) ? backup.students : store.students).filter(
+          (s) => !delSet.has(s.id)
+        ),
+        staff: (Array.isArray(backup.staff) && backup.staff.length > 0 ? backup.staff : store.staff).filter(
+          (s) => !delSet.has(s.id)
+        ),
       };
       const { store: migrated } = migrateAndSyncLocalStore(merged);
       writeLocalStore(migrated);
@@ -2347,6 +2423,17 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           payload.session || adm.admissionYear || store.settings.academicSession || '2026'
         ).trim();
         const assignedRoll = String(payload.rollNumber || store.students.length + 1).trim();
+        const dupAdmRoll = findDuplicateClassSessionRollStudent(store.students, {
+          className: adm.appliedClass,
+          session: assignedSession,
+          rollNumber: assignedRoll,
+          defaultSession: String(store.settings.academicSession || '2026'),
+        });
+        if (dupAdmRoll) {
+          throw new Error(
+            formatDuplicateClassSessionRollError(assignedRoll, adm.appliedClass, assignedSession, 'en')
+          );
+        }
 
         store.admissions[idx] = {
           ...adm,

@@ -27,6 +27,7 @@ const SCHOOL_SETTINGS_LS_KEY = 'ccs_school_settings_permanent_v1';
 const FULL_SNAPSHOT_LS_KEY = 'ccs_school_permanent_snapshot_v1';
 const PROFILE_MEDIA_LS_KEY = 'ccs_profile_media_permanent_v1';
 const DELETED_IDS_LS_KEY = 'ccs_explicit_deleted_ids_v1';
+const DELETED_ACCOUNT_IDS_LS_KEY = 'ccs_deleted_account_ids_v1';
 const MARKS_WIPE_LS_KEY = 'ccs_marks_wipe_version_v1';
 export const MARKS_WIPE_VERSION = 'marks_wipe_2026_v1';
 const IDB_NAME = 'ccs_school_permanent_db';
@@ -38,6 +39,7 @@ const IDB_SETTINGS_KEY = 'schoolSettingsPermanent';
 const IDB_SNAPSHOT_KEY = 'fullSchoolSnapshotPermanent';
 const IDB_PROFILE_MEDIA_KEY = 'profileMediaPermanent';
 const IDB_DELETED_IDS_KEY = 'explicitDeletedIdsPermanent';
+const IDB_DELETED_ACCOUNT_IDS_KEY = 'deletedAccountIdsPermanent';
 const IDB_MARKS_WIPE_KEY = 'marksWipeVersionPermanent';
 
 export interface PermanentSchoolSnapshot {
@@ -489,21 +491,71 @@ export async function saveProfilePhotoLocally(
   };
 }
 
-export function getExplicitDeletedIdsSync(): string[] {
+export function getDeletedAccountIdsSync(): string[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(DELETED_IDS_LS_KEY);
+    const raw = window.localStorage.getItem(DELETED_ACCOUNT_IDS_LS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    return Array.isArray(parsed)
+      ? parsed.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
   } catch {
     return [];
   }
 }
 
+export async function getIndexedDbDeletedAccountIds(): Promise<string[]> {
+  const val = await idbGet<string[]>(IDB_DELETED_ACCOUNT_IDS_KEY);
+  return Array.isArray(val)
+    ? val.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+}
+
+export async function recordDeletedAccountIdsLocally(
+  accountIds: string | string[]
+): Promise<string[]> {
+  const list = Array.isArray(accountIds) ? accountIds : [accountIds];
+  const clean = list.map((id) => String(id || '').trim()).filter(Boolean);
+  const existingIdb = await getIndexedDbDeletedAccountIds();
+  const existingLs = getDeletedAccountIdsSync();
+  const merged = Array.from(new Set([...existingIdb, ...existingLs, ...clean])).slice(-2000);
+  if (clean.length > 0) {
+    await idbSet(IDB_DELETED_ACCOUNT_IDS_KEY, merged);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(DELETED_ACCOUNT_IDS_LS_KEY, JSON.stringify(merged));
+      } catch {
+        // IndexedDB preserves the account deletion tombstone ledger reliably
+      }
+    }
+    await recordExplicitDeletionLocally(clean);
+  }
+  return merged;
+}
+
+export function getExplicitDeletedIdsSync(): string[] {
+  if (typeof window === 'undefined') return [];
+  const accountDeleted = getDeletedAccountIdsSync();
+  try {
+    const raw = window.localStorage.getItem(DELETED_IDS_LS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const generalDeleted = Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : [];
+    return Array.from(new Set([...generalDeleted, ...accountDeleted])).slice(-2000);
+  } catch {
+    return accountDeleted;
+  }
+}
+
 export async function getIndexedDbExplicitDeletedIds(): Promise<string[]> {
-  const val = await idbGet<string[]>(IDB_DELETED_IDS_KEY);
-  return Array.isArray(val) ? val.filter((x): x is string => typeof x === 'string') : [];
+  const [val, accountVal] = await Promise.all([
+    idbGet<string[]>(IDB_DELETED_IDS_KEY),
+    getIndexedDbDeletedAccountIds(),
+  ]);
+  const general = Array.isArray(val) ? val.filter((x): x is string => typeof x === 'string') : [];
+  return Array.from(new Set([...general, ...accountVal])).slice(-2000);
 }
 
 export async function recordExplicitDeletionLocally(entityIds: string | string[]): Promise<void> {
@@ -512,7 +564,7 @@ export async function recordExplicitDeletionLocally(entityIds: string | string[]
   if (clean.length === 0) return;
   const existingIdb = await getIndexedDbExplicitDeletedIds();
   const existingLs = getExplicitDeletedIdsSync();
-  const merged = Array.from(new Set([...existingIdb, ...existingLs, ...clean])).slice(-1000);
+  const merged = Array.from(new Set([...existingIdb, ...existingLs, ...clean])).slice(-2000);
   await idbSet(IDB_DELETED_IDS_KEY, merged);
   if (typeof window !== 'undefined') {
     try {
@@ -538,6 +590,19 @@ export async function removeExplicitDeletionIdsLocally(entityIds: string | strin
       window.localStorage.setItem(DELETED_IDS_LS_KEY, JSON.stringify(remaining));
     } catch {
       // IndexedDB preserves the cleaned deletion ledger reliably
+    }
+  }
+  const existingAccIdb = await getIndexedDbDeletedAccountIds();
+  const existingAccLs = getDeletedAccountIdsSync();
+  const remainingAcc = Array.from(new Set([...existingAccIdb, ...existingAccLs])).filter(
+    (id) => !removeSet.has(id)
+  );
+  await idbSet(IDB_DELETED_ACCOUNT_IDS_KEY, remainingAcc);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DELETED_ACCOUNT_IDS_LS_KEY, JSON.stringify(remainingAcc));
+    } catch {
+      // Ignore storage error
     }
   }
 }

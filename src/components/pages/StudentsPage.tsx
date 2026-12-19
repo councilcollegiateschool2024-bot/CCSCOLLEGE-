@@ -14,7 +14,6 @@ import {
   MapPin,
   Pencil,
   Phone,
-  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
@@ -40,9 +39,12 @@ import { buildStudentQrDownloadEntity, downloadEntityQrPng } from '../../lib/qrD
 import {
   compareRollAsc,
   extractEducationYear,
+  findDuplicateClassSessionRollStudent,
+  formatDuplicateClassSessionRollError,
   formatTitleCaseName,
   getEducationYearOptions,
   isImageFileCandidate,
+  isStudentActiveEnrolled,
   isStudentEnrolledInYear,
   matchesPhoneSearchQuery,
   normalizeClassNameKey,
@@ -90,7 +92,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     leaves,
     adminApprovalRequests,
     updateStudent,
-    restoreHiddenClassStudents,
+    archiveStudentToStore,
     addStudentExtraDue,
     submitAdminApprovalRequest,
     approveAdminApprovalRequest,
@@ -166,9 +168,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
-  const [statusViewMode, setStatusViewMode] = useState<'active' | 'pending_hidden' | 'all'>('active');
-  const [checkingHidden, setCheckingHidden] = useState(false);
-  const [restoreSummary, setRestoreSummary] = useState<string>('');
   const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -279,36 +278,6 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const classStatusStats = useMemo(() => {
-    const targetClsKey = classFilter === 'All' ? '' : normalizeClassNameKey(classFilter);
-    const inClass = students.filter((s) =>
-      !targetClsKey ? true : normalizeClassNameKey(s.className) === targetClsKey
-    );
-    const activeAllYears = inClass.filter((s) => s.status !== 'left' && s.status !== 'alumni');
-    const pendingOrHidden = inClass.filter((s) => {
-      const st = String(s.status || 'active').trim().toLowerCase();
-      return st !== 'active' && st !== 'promoted' && st !== 'left' && st !== 'alumni';
-    });
-    const archivedOrLeft = inClass.filter((s) => s.status === 'left' || s.status === 'alumni');
-    const inSelectedYear = activeAllYears.filter((s) =>
-      yearFilter === 'All' ? true : isStudentEnrolledInYear(s, yearFilter, settings.academicSession)
-    );
-    const otherSessionCount = activeAllYears.length - inSelectedYear.length;
-    const pendingAdmissionsForClass = admissions.filter(
-      (a) =>
-        a.status === 'pending' &&
-        (!targetClsKey || normalizeClassNameKey(a.appliedClass) === targetClsKey)
-    );
-    return {
-      totalInClass: inClass.length,
-      activeInSelectedYear: inSelectedYear.length,
-      pendingOrHiddenCount: pendingOrHidden.length,
-      otherSessionCount,
-      archivedOrLeftCount: archivedOrLeft.length,
-      pendingAdmissionsCount: pendingAdmissionsForClass.length,
-    };
-  }, [admissions, classFilter, settings.academicSession, students, yearFilter]);
-
   const filteredStudents = useMemo(() => {
     const q = debouncedSearchText.trim().toLowerCase();
     const targetClsKey = classFilter === 'All' ? '' : normalizeClassNameKey(classFilter);
@@ -319,20 +288,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       return idx >= 0 ? idx : CLASS_LIST.length + 1;
     };
     return students
+      .filter((s) => isStudentActiveEnrolled(s))
       .filter((s) => {
-        if (statusViewMode === 'all') return true;
-        if (statusViewMode === 'pending_hidden') {
-          const st = String(s.status || 'active').trim().toLowerCase();
-          const isPendingHidden = st !== 'active' && st !== 'promoted';
-          const isOtherYear =
-            yearFilter !== 'All' &&
-            !isStudentEnrolledInYear(s, yearFilter, settings.academicSession);
-          return isPendingHidden || isOtherYear;
-        }
-        return s.status !== 'left' && s.status !== 'alumni';
-      })
-      .filter((s) => {
-        if (statusViewMode !== 'active' || yearFilter === 'All') return true;
+        if (yearFilter === 'All') return true;
         return isStudentEnrolledInYear(s, yearFilter, settings.academicSession);
       })
       .filter((s) =>
@@ -371,96 +329,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           classOrder(a.className) - classOrder(b.className) ||
           compareRollAsc(a.rollNumber, b.rollNumber)
       );
-  }, [classFilter, debouncedSearchText, settings.academicSession, statusViewMode, students, yearFilter]);
-
-  const handleRestoreHiddenStudents = async () => {
-    setCheckingHidden(true);
-    setRestoreSummary('');
-    try {
-      const targetSession = yearFilter === 'All' ? defaultYear : yearFilter;
-      const res = await restoreHiddenClassStudents(classFilter, targetSession);
-      const parts: string[] = [];
-      if (res.restoredCount > 0) {
-        parts.push(
-          tx(
-            language,
-            `Restored ${res.restoredCount} missing account(s)`,
-            `${fmtDigits(res.restoredCount, language)}টি লুকানো/হারানো শিক্ষার্থী পুনরুদ্ধার হয়েছে`
-          )
-        );
-      }
-      if (res.normalizedSessionCount > 0) {
-        parts.push(
-          tx(
-            language,
-            `fixed session on ${res.normalizedSessionCount} record(s)`,
-            `${fmtDigits(res.normalizedSessionCount, language)}টির সেশন ঠিক করা হয়েছে`
-          )
-        );
-      }
-      if (res.reactivatedCount > 0) {
-        parts.push(
-          tx(
-            language,
-            `unhid ${res.reactivatedCount} hidden/pending profile(s)`,
-            `${fmtDigits(res.reactivatedCount, language)}টি পেন্ডিং/লুকানো প্রোফাইল সক্রিয় হয়েছে`
-          )
-        );
-      }
-      const extras: string[] = [];
-      if (res.otherSessionCount > 0) {
-        extras.push(
-          tx(
-            language,
-            `${res.otherSessionCount} in other session(s)`,
-            `${fmtDigits(res.otherSessionCount, language)} জন অন্য সেশনে`
-          )
-        );
-      }
-      if (res.pendingAdmissionsCount > 0) {
-        extras.push(
-          tx(
-            language,
-            `${res.pendingAdmissionsCount} pending admission(s)`,
-            `${fmtDigits(res.pendingAdmissionsCount, language)}টি ভর্তি অনুমোদন অপেক্ষমাণ`
-          )
-        );
-      }
-      if (res.archivedCount > 0) {
-        extras.push(
-          tx(
-            language,
-            `${res.archivedCount} left/archived`,
-            `${fmtDigits(res.archivedCount, language)} জন বিদায়ী/আর্কাইভ`
-          )
-        );
-      }
-      const baseSummary =
-        parts.length > 0
-          ? `${parts.join(', ')}. ${localizeClassName(classFilter, language)} (${fmtDigits(targetSession, language)}): ${fmtDigits(res.totalVisibleInSession, language)} ${tx(language, 'active students visible.', 'জন সক্রিয় শিক্ষার্থী দৃশ্যমান।')}`
-          : tx(
-              language,
-              `Checked all ${classFilter} records: ${res.totalVisibleInSession} active student(s) visible in Session ${targetSession}.${extras.length ? ` (${extras.join(' · ')})` : ''}`,
-              `${localizeClassName(classFilter, language)} শ্রেণির সব রেকর্ড যাচাই সম্পন্ন: সেশন ${fmtDigits(targetSession, language)}-এ ${fmtDigits(res.totalVisibleInSession, language)} জন সক্রিয় শিক্ষার্থী দৃশ্যমান।${extras.length ? ` (${extras.join(' · ')})` : ''}`
-            );
-      setRestoreSummary(baseSummary);
-      setStatusViewMode('active');
-      pushToast('success', baseSummary);
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : tx(language, 'Unable to check hidden student records', 'শিক্ষার্থীর রেকর্ড যাচাই করা যায়নি');
-      pushToast('error', msg);
-    } finally {
-      setCheckingHidden(false);
-    }
-  };
+  }, [classFilter, debouncedSearchText, settings.academicSession, students, yearFilter]);
 
   React.useEffect(() => {
     setVisibleCount(24);
-    setRestoreSummary('');
-  }, [classFilter, yearFilter, debouncedSearchText, statusViewMode]);
+  }, [classFilter, yearFilter, debouncedSearchText]);
 
   const visibleStudents = useMemo(
     () => filteredStudents.slice(0, visibleCount),
@@ -595,6 +468,18 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     }
   };
 
+  const duplicateRollStudent = useMemo(
+    () =>
+      findDuplicateClassSessionRollStudent(students, {
+        className: form.className,
+        session: form.session || settings.academicSession,
+        rollNumber: form.rollNumber,
+        excludeStudentId: editingId || undefined,
+        defaultSession: settings.academicSession,
+      }),
+    [editingId, form.className, form.rollNumber, form.session, settings.academicSession, students]
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setGuardianError('');
@@ -608,6 +493,19 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       const msg = "Please enter the Other Guardian's name";
       setGuardianError(msg);
       pushToast('error', msg);
+      return;
+    }
+    if (duplicateRollStudent) {
+      const targetSessionLabel = extractEducationYear(form.session || settings.academicSession);
+      pushToast(
+        'error',
+        formatDuplicateClassSessionRollError(
+          form.rollNumber.trim(),
+          form.className,
+          targetSessionLabel,
+          language
+        )
+      );
       return;
     }
 
@@ -981,74 +879,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 · {tx(language, 'Sorted by Roll Number', 'রোল ক্রমানুসারে সাজানো')} (
                 {fmtDigits(filteredStudents.length, language)})
               </span>
-              <div className="flex items-center gap-2 flex-wrap">
-                {(classStatusStats.pendingOrHiddenCount > 0 ||
-                  classStatusStats.otherSessionCount > 0 ||
-                  classStatusStats.archivedOrLeftCount > 0 ||
-                  classStatusStats.pendingAdmissionsCount > 0) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStatusViewMode((prev) =>
-                        prev === 'active'
-                          ? 'all'
-                          : prev === 'all'
-                            ? 'pending_hidden'
-                            : 'active'
-                      )
-                    }
-                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 ${
-                      statusViewMode !== 'active'
-                        ? 'bg-amber-100 border-amber-400 text-amber-950'
-                        : 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5 text-amber-700" />
-                    {statusViewMode === 'active'
-                      ? tx(
-                          language,
-                          `Hidden / Other (${classStatusStats.pendingOrHiddenCount + classStatusStats.otherSessionCount + classStatusStats.archivedOrLeftCount}${classStatusStats.pendingAdmissionsCount > 0 ? ` · ${classStatusStats.pendingAdmissionsCount} Pending Adm` : ''})`,
-                          `লুকানো / অন্যান্য (${fmtDigits(classStatusStats.pendingOrHiddenCount + classStatusStats.otherSessionCount + classStatusStats.archivedOrLeftCount, language)}${classStatusStats.pendingAdmissionsCount > 0 ? ` · ${fmtDigits(classStatusStats.pendingAdmissionsCount, language)} পেন্ডিং ভর্তি` : ''})`
-                        )
-                      : statusViewMode === 'all'
-                        ? tx(language, 'Showing All Statuses (Tap for Hidden Only)', 'সব স্ট্যাটাস দৃশ্যমান (লুকানো দেখতে ট্যাপ করুন)')
-                        : tx(language, 'Showing Hidden/Other (Tap for Active)', 'লুকানো/অন্যান্য দৃশ্যমান (সক্রিয় দেখতে ট্যাপ করুন)')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={checkingHidden}
-                  onClick={handleRestoreHiddenStudents}
-                  className="min-h-[32px] px-3 rounded-lg bg-[#E7F3FF] hover:bg-[#D8EAFF] border border-[#1877F2]/30 text-[#1877F2] text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
-                >
-                  {checkingHidden ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  )}
-                  {tx(
-                    language,
-                    `Restore Hidden / Check All ${classFilter} Students`,
-                    `লুকানো পুনরুদ্ধার / সব ${localizeClassName(classFilter, language)} শিক্ষার্থী যাচাই`
-                  )}
-                </button>
-              </div>
             </div>
-            {restoreSummary && (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  {restoreSummary}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRestoreSummary('')}
-                  className="text-[11px] font-bold text-emerald-700 hover:underline shrink-0"
-                >
-                  {tx(language, 'Dismiss', 'বন্ধ')}
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Edit Student Form (Direct student creation disabled) */}
@@ -1316,8 +1147,28 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                     required
                     value={form.rollNumber}
                     onChange={(e) => setForm((p) => ({ ...p, rollNumber: e.target.value }))}
-                    className="w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num"
+                    className={`w-full h-10 px-3 rounded-xl text-sm font-mono-num ${
+                      duplicateRollStudent
+                        ? 'bg-rose-50 border-2 border-rose-500 text-rose-900 font-bold'
+                        : 'bg-[#F0F2F5]'
+                    }`}
                   />
+                  {duplicateRollStudent && (
+                    <div
+                      role="alert"
+                      className="mt-1.5 rounded-xl bg-rose-50 border border-rose-300 px-2.5 py-2 text-[11px] font-bold text-rose-700 flex items-start gap-1.5"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+                      <span>
+                        {formatDuplicateClassSessionRollError(
+                          form.rollNumber.trim(),
+                          form.className,
+                          extractEducationYear(form.session || settings.academicSession),
+                          language
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#65676B] mb-1">
@@ -1653,8 +1504,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold"
+                disabled={busy || Boolean(duplicateRollStudent)}
+                className="w-full min-h-[42px] rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold"
               >
                 {busy
                   ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
@@ -1949,69 +1800,89 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
       {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
-      {deleteTarget && (
-      <ConfirmModal
-        open={Boolean(deleteTarget)}
-        title={tx(
+      {deleteTarget && (() => {
+        const canDirectArchiveDelete = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+        const targetLabel = `${
+          language === 'bn'
+            ? deleteTarget.fullNameBn || deleteTarget.fullName
+            : deleteTarget.fullName
+        } · ${localizeClassName(deleteTarget.className, language)} · ${tx(
           language,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleEn,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleBn
-        )}
-        message={
-          deleteTarget
-            ? `${getAdminApprovalAlertMessage('DELETE_STUDENT', language)} (${
-                language === 'bn'
-                  ? deleteTarget.fullNameBn || deleteTarget.fullName
-                  : deleteTarget.fullName
-              } · ${localizeClassName(deleteTarget.className, language)} · ${tx(
-                language,
-                `Roll ${deleteTarget.rollNumber}`,
-                `রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')}`
-              )})`
-            : ''
-        }
-        confirmLabel={tx(
-          language,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmEn,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmBn
-        )}
-        destructive
-        busy={busy}
-        onCancel={() => !busy && setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return;
-          setBusy(true);
-          try {
-            const details =
-              language === 'bn'
-                ? `শিক্ষার্থী: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${localizeClassName(deleteTarget.className, 'bn')} · রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')} (ID: ${deleteTarget.id})`
-                : `Student: ${deleteTarget.fullName} · ${deleteTarget.className} · Roll ${deleteTarget.rollNumber} (ID: ${deleteTarget.id})`;
-            await submitAdminApprovalRequest({
-              actionType: 'DELETE_STUDENT',
-              targetId: deleteTarget.id,
-              details,
-              payload: {
-                kind: 'DELETE_STUDENT',
-                studentId: deleteTarget.id,
-                fullName: deleteTarget.fullName,
-                className: deleteTarget.className,
-                rollNumber: deleteTarget.rollNumber,
-              },
-            });
-            setDeleteTarget(null);
-          } catch (err) {
-            pushToast(
-              'error',
-              err instanceof Error
-                ? err.message
-                : tx(language, 'Unable to send delete request', 'ডিলিট অনুরোধ পাঠানো যায়নি')
-            );
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-      )}
+          `Roll ${deleteTarget.rollNumber}`,
+          `রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')}`
+        )}`;
+        return (
+          <ConfirmModal
+            open={Boolean(deleteTarget)}
+            title={
+              canDirectArchiveDelete
+                ? tx(language, 'Move Student to Store Account?', 'শিক্ষার্থীকে স্টোর অ্যাকাউন্টে সরাবেন?')
+                : tx(
+                    language,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleEn,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.titleBn
+                  )
+            }
+            message={
+              canDirectArchiveDelete
+                ? tx(
+                    language,
+                    `Move ${targetLabel} to Menu → Settings → Store Account (status: Deleted)? They will be removed from the active Students list, attendance sheets, mark entry, and Total Students count. You can Restore or Permanently Delete them later inside Store Account.`,
+                    `${targetLabel}-কে মেনু → সেটিংস → স্টোর অ্যাকাউন্ট (স্ট্যাটাস: ডিলিটেড)-এ সরিয়ে নেবেন? এতে শিক্ষার্থীটি সক্রিয় তালিকা, হাজিরা, নম্বর এন্ট্রি ও মোট শিক্ষার্থীর হিসাব থেকে বাদ যাবে। পরে স্টোর অ্যাকাউন্ট থেকে পুনরুদ্ধার বা স্থায়ীভাবে মুছে ফেলা যাবে।`
+                  )
+                : `${getAdminApprovalAlertMessage('DELETE_STUDENT', language)} (${targetLabel})`
+            }
+            confirmLabel={
+              canDirectArchiveDelete
+                ? tx(language, 'Move to Store Account', 'স্টোর অ্যাকাউন্টে সরান')
+                : tx(
+                    language,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmEn,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_STUDENT.confirmBn
+                  )
+            }
+            destructive
+            busy={busy}
+            onCancel={() => !busy && setDeleteTarget(null)}
+            onConfirm={async () => {
+              if (!deleteTarget) return;
+              setBusy(true);
+              try {
+                if (canDirectArchiveDelete) {
+                  await archiveStudentToStore(deleteTarget);
+                } else {
+                  const details =
+                    language === 'bn'
+                      ? `শিক্ষার্থী: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${localizeClassName(deleteTarget.className, 'bn')} · রোল ${fmtDigits(deleteTarget.rollNumber, 'bn')} (ID: ${deleteTarget.id})`
+                      : `Student: ${deleteTarget.fullName} · ${deleteTarget.className} · Roll ${deleteTarget.rollNumber} (ID: ${deleteTarget.id})`;
+                  await submitAdminApprovalRequest({
+                    actionType: 'DELETE_STUDENT',
+                    targetId: deleteTarget.id,
+                    details,
+                    payload: {
+                      kind: 'DELETE_STUDENT',
+                      studentId: deleteTarget.id,
+                      fullName: deleteTarget.fullName,
+                      className: deleteTarget.className,
+                      rollNumber: deleteTarget.rollNumber,
+                    },
+                  });
+                }
+                setDeleteTarget(null);
+              } catch (err) {
+                pushToast(
+                  'error',
+                  err instanceof Error
+                    ? err.message
+                    : tx(language, 'Unable to archive student account', 'শিক্ষার্থীর অ্যাকাউন্ট সংরক্ষণ করা যায়নি')
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

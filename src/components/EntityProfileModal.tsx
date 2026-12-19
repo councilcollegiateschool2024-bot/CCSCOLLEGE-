@@ -59,6 +59,8 @@ import {
   getTodayISO,
   isNewAdmissionForEducationYear,
   isSamePhoneNumber,
+  isStudentDeletedArchive,
+  stripDeletedArchiveMarker,
 } from '../lib/utils';
 import type { TeacherSalaryTransaction, UploadedDocumentFile } from '../types';
 import { canClassTeacherEditClass } from '../lib/adminApproval';
@@ -789,9 +791,9 @@ export const EntityProfileModal: React.FC = () => {
                             'চূড়ান্ত বেতন নিষ্পত্তি (পদত্যাগের পর বেতন যুক্ত হওয়া বন্ধ)'
                           )}
                         </p>
-                        {m.resignationReason && (
+                        {stripDeletedArchiveMarker(m.resignationReason) && (
                           <span className="text-[11px] text-rose-700 font-medium">
-                            {m.resignationReason}
+                            {stripDeletedArchiveMarker(m.resignationReason)}
                           </span>
                         )}
                       </div>
@@ -1961,10 +1963,14 @@ export const EntityProfileModal: React.FC = () => {
                 <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <p className="text-sm font-extrabold text-rose-900">
-                    {tx(language, 'Left School / Due Archive Student', 'স্কুল ত্যাগ / বকেয়া আর্কাইভ শিক্ষার্থী')}
+                    {isStudentDeletedArchive(s)
+                      ? tx(language, 'Deleted Account (Store Account)', 'মুছে ফেলা অ্যাকাউন্ট (স্টোর অ্যাকাউন্ট)')
+                      : tx(language, 'Left School / Due Archive Student', 'স্কুল ত্যাগ / বকেয়া আর্কাইভ শিক্ষার্থী')}
                   </p>
                   <p className="text-xs text-rose-800">
-                    {tx(language, 'Leaving Date:', 'স্কুল ত্যাগের তারিখ:')}{' '}
+                    {isStudentDeletedArchive(s)
+                      ? tx(language, 'Archived Date:', 'আর্কাইভের তারিখ:')
+                      : tx(language, 'Leaving Date:', 'স্কুল ত্যাগের তারিখ:')}{' '}
                     <span className="font-bold font-mono-num">
                       {s.leftDate ? formatDateDMY(s.leftDate, language) : tx(language, 'Recorded', 'নথিভুক্ত')}
                     </span>
@@ -1975,9 +1981,9 @@ export const EntityProfileModal: React.FC = () => {
                       'স্কুল ত্যাগের মাস থেকে স্বয়ংক্রিয় মাসিক বেতন স্থগিত রয়েছে।'
                     )}
                   </p>
-                  {s.leftReason && (
+                  {stripDeletedArchiveMarker(s.leftReason) && (
                     <p className="text-xs text-rose-700">
-                      {tx(language, 'Note:', 'মন্তব্য:')} {s.leftReason}
+                      {tx(language, 'Note:', 'মন্তব্য:')} {stripDeletedArchiveMarker(s.leftReason)}
                     </p>
                   )}
                   {canSeeStudentFees && (

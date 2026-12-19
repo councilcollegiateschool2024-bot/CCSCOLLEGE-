@@ -25,6 +25,8 @@ import {
   getRoleLabel,
   getTodayISO,
   getUiText,
+  isStaffActiveMember,
+  isStudentActiveEnrolled,
 } from '../../lib/utils';
 import { HomeExamScheduleSection } from '../HomeExamScheduleSection';
 import { PublishedExamRoutinePostCard } from '../HomeExamRoutineSection';
@@ -726,7 +728,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
   // HEADTEACHER / ADMIN / TEACHER / STAFF / ACCOUNTANT DASHBOARD (Memoized KPIs)
   // ============================================================================
   const adminKpiMetrics = useMemo(() => {
-    const teacherCount = staff.filter(
+    const activeStudentCount = students.filter((s) => isStudentActiveEnrolled(s)).length;
+    const activeStaffList = staff.filter((m) => isStaffActiveMember(m));
+    const activeStaffCount = activeStaffList.length;
+    const teacherCount = activeStaffList.filter(
       (s) => s.roleType === 'teacher' || s.roleType === 'headteacher'
     ).length;
     const presentTodayCount = attendance.filter(
@@ -746,6 +751,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
     const totalPending =
       pendingAdmissions + pendingLeaves + pendingExamSchedules + pendingExamRoutines;
     return {
+      activeStudentCount,
+      activeStaffCount,
       teacherCount,
       presentTodayCount,
       pendingAdmissions,
@@ -754,9 +761,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
       pendingExamRoutines,
       totalPending,
     };
-  }, [admissions, attendance, effectiveRole, examRoutineSheets, examSchedules, leaves, staff, today]);
+  }, [admissions, attendance, effectiveRole, examRoutineSheets, examSchedules, leaves, staff, students, today]);
 
   const {
+    activeStudentCount,
+    activeStaffCount,
     teacherCount,
     presentTodayCount,
     pendingAdmissions,
@@ -795,7 +804,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
             </span>
           </div>
           <p className="text-2xl sm:text-3xl font-extrabold text-[#050505] font-mono-num mt-3">
-            {fmtDigits(students.length, language)}
+            {fmtDigits(activeStudentCount, language)}
           </p>
           <p className="text-xs sm:text-sm font-semibold text-[#65676B] mt-0.5 truncate">
             {t.totalStudents}
@@ -815,7 +824,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({ onNavigateTab, onOpenSubPage }
               <Users className="w-5 h-5" />
             </span>
             <span className="text-[11px] sm:text-xs text-[#65676B] truncate">
-              {fmtDigits(staff.length, language)} {tx(language, 'total staff', 'মোট সদস্য')}
+              {fmtDigits(activeStaffCount, language)} {tx(language, 'total staff', 'মোট সদস্য')}
             </span>
           </div>
           <p className="text-2xl sm:text-3xl font-extrabold text-[#050505] font-mono-num mt-3">

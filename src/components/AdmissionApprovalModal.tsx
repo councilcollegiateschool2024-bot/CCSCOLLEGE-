@@ -16,6 +16,8 @@ import {
 import { fmtDigits, localizeClassName, tx, type AppLang } from '../lib/i18n';
 import {
   extractEducationYear,
+  findDuplicateClassSessionRollStudent,
+  formatDuplicateClassSessionRollError,
   getEducationYearOptions,
   getStudentSessionYear,
 } from '../lib/utils';
@@ -185,23 +187,16 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
     ]
   );
 
-  const duplicateStudent = useMemo(() => {
-    const cleanRoll = rollNumber.trim().toLowerCase();
-    const cleanSec = section.trim().toLowerCase() || 'a';
-    const cleanSess = extractEducationYear(session || defaultSession);
-    if (!cleanRoll) return null;
-    return (
-      students.find(
-        (s) =>
-          s.status !== 'alumni' &&
-          s.status !== 'left' &&
-          s.className === admission.appliedClass &&
-          (s.section || 'A').trim().toLowerCase() === cleanSec &&
-          getStudentSessionYear(s, defaultSession) === cleanSess &&
-          String(s.rollNumber || '').trim().toLowerCase() === cleanRoll
-      ) || null
-    );
-  }, [admission.appliedClass, defaultSession, rollNumber, section, session, students]);
+  const duplicateStudent = useMemo(
+    () =>
+      findDuplicateClassSessionRollStudent(students, {
+        className: admission.appliedClass,
+        session: session || defaultSession,
+        rollNumber,
+        defaultSession,
+      }),
+    [admission.appliedClass, defaultSession, rollNumber, session, students]
+  );
 
   const classSectionCount = useMemo(() => {
     const cleanSec = section.trim().toLowerCase() || 'a';
@@ -293,10 +288,11 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
     }
     if (duplicateStudent) {
       setError(
-        tx(
-          language,
-          `Roll ${cleanRoll} is already assigned to ${duplicateStudent.fullName} in Class ${admission.appliedClass} (Section ${cleanSection}, Session ${cleanSession}). Please choose another roll number.`,
-          `রোল ${fmtDigits(cleanRoll, 'bn')} ইতিমধ্যে ${duplicateStudent.fullNameBn || duplicateStudent.fullName}-এর জন্য শ্রেণি ${localizeClassName(admission.appliedClass, 'bn')} (শাখা ${cleanSection}, সেশন ${fmtDigits(cleanSession, 'bn')})-এ বরাদ্দ আছে। অনুগ্রহ করে অন্য রোল নম্বর দিন।`
+        formatDuplicateClassSessionRollError(
+          cleanRoll,
+          admission.appliedClass,
+          cleanSession,
+          language
         )
       );
       return;
@@ -612,12 +608,14 @@ export const AdmissionApprovalModal: React.FC<AdmissionApprovalModalProps> = ({
                 }`}
               />
               {duplicateStudent && (
-                <p className="text-[11px] font-bold text-rose-600 mt-1">
-                  {tx(
-                    language,
-                    `Already used by ${duplicateStudent.fullName} in Class ${admission.appliedClass} (${section || 'A'}).`,
-                    `ইতিমধ্যে ${duplicateStudent.fullNameBn || duplicateStudent.fullName}-এর নামে বরাদ্দ আছে।`
-                  )}
+                <p role="alert" className="text-[11px] font-bold text-rose-600 mt-1.5 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5">
+                  {formatDuplicateClassSessionRollError(
+                    rollNumber.trim(),
+                    admission.appliedClass,
+                    extractEducationYear(session || defaultSession),
+                    language
+                  )}{' '}
+                  ({language === 'bn' ? duplicateStudent.fullNameBn || duplicateStudent.fullName : duplicateStudent.fullName})
                 </p>
               )}
             </div>

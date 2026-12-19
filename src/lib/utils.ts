@@ -5,6 +5,7 @@ import {
   COUNTRY_CODES,
   DEFAULT_GRADE_SCALE,
   EXAM_FEE_OPTIONS,
+  GRADUATED_CLASS_LABEL,
   OFFICIAL_EXAMINATIONS,
   OFFICIAL_SUBJECTS,
   createDefaultMarkSystem,
@@ -19,6 +20,7 @@ import {
   type MarkSystemConfig,
   type OfficialSubjectDef,
   type SchoolSettings,
+  type StaffMember,
   type StudentRecord,
   type SubjectMark,
   type TabulationSubjectColumn,
@@ -4797,3 +4799,131 @@ export function isValidBangladeshMobile(phoneCode: string, phoneNumber: string):
   const digits = norm.replace(/\D/g, '');
   return digits.length >= 10 && digits.length <= 15;
 }
+
+/**
+ * Checks whether any OTHER active student already holds the exact same
+ * (Class + Session + Roll Number), ignoring the student's own `id` when editing.
+ * Handles Bangla/English digits, leading zeros ("01" === "1"), and class/session normalization.
+ */
+export function findDuplicateClassSessionRollStudent(
+  students: StudentRecord[],
+  input: {
+    className?: string;
+    session?: string;
+    rollNumber?: string;
+    excludeStudentId?: string;
+    defaultSession?: string;
+  }
+): StudentRecord | null {
+  const targetCls = normalizeClassNameKey(input.className || '');
+  const targetRoll = normalizeRollKey(input.rollNumber || '');
+  if (!targetCls || !targetRoll) return null;
+
+  const fallbackYear = extractEducationYear(input.defaultSession || '2026') || '2026';
+  const targetSession = extractEducationYear(input.session || fallbackYear) || fallbackYear;
+  const excludeId = String(input.excludeStudentId || '').trim();
+
+  for (const s of students || []) {
+    if (!s || !s.id) continue;
+    if (excludeId && s.id === excludeId) continue;
+    if (s.status === 'left' || s.status === 'alumni') continue;
+    const sCls = normalizeClassNameKey(s.className || '');
+    const sRoll = normalizeRollKey(s.rollNumber || '');
+    if (!sCls || !sRoll) continue;
+    const sSession = extractEducationYear(s.session || s.admissionYear || fallbackYear) || fallbackYear;
+    if (sCls === targetCls && sSession === targetSession && sRoll === targetRoll) {
+      return s;
+    }
+  }
+  return null;
+}
+
+export function formatDuplicateClassSessionRollError(
+  rollNumber: string,
+  className: string,
+  session: string,
+  lang: 'en' | 'bn' = 'en'
+): string {
+  const cleanRoll = String(rollNumber || '').trim();
+  const cleanClass = String(className || '').trim();
+  const cleanSession = extractEducationYear(session || '2026') || String(session || '2026').trim();
+  if (lang === 'bn') {
+    return `রোল ${cleanRoll} ইতিমধ্যেই শ্রেণি ${cleanClass} (সেশন ${cleanSession})-এ বিদ্যমান। অনুগ্রহ করে ভিন্ন রোল নম্বর দিন।`;
+  }
+  return `Roll ${cleanRoll} already exists in Class ${cleanClass} (Session ${cleanSession}). Please assign a different Roll number.`;
+}
+
+export const DELETED_ARCHIVE_MARKER = '[DELETED]';
+
+export function isStudentGraduated(student?: Pick<StudentRecord, 'status' | 'className'> | null): boolean {
+  if (!student) return false;
+  return student.status === 'alumni' || student.className === GRADUATED_CLASS_LABEL;
+}
+
+export function isStudentArchivedToStore(student?: Pick<StudentRecord, 'status'> | null): boolean {
+  if (!student) return false;
+  return student.status === 'left';
+}
+
+export function isStudentDeletedArchive(
+  student?: { status?: StudentRecord['status']; leftReason?: string } | null
+): boolean {
+  if (!student || student.status !== 'left') return false;
+  return String(student.leftReason || '').trim().startsWith(DELETED_ARCHIVE_MARKER);
+}
+
+export function isStudentActiveEnrolled(
+  student?: Pick<StudentRecord, 'status' | 'className'> | null
+): boolean {
+  if (!student) return false;
+  return !isStudentArchivedToStore(student) && !isStudentGraduated(student);
+}
+
+export function isStaffArchivedToStore(member?: { status?: StaffMember['status'] } | null): boolean {
+  if (!member) return false;
+  return member.status === 'inactive';
+}
+
+export function isStaffDeletedArchive(
+  member?: { status?: StaffMember['status']; resignationReason?: string } | null
+): boolean {
+  if (!member || member.status !== 'inactive') return false;
+  return String(member.resignationReason || '').trim().startsWith(DELETED_ARCHIVE_MARKER);
+}
+
+export function isStaffActiveMember(member?: { status?: StaffMember['status'] } | null): boolean {
+  if (!member) return false;
+  return !isStaffArchivedToStore(member);
+}
+
+export function stripDeletedArchiveMarker(reason?: string | null): string {
+  const raw = String(reason || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith(DELETED_ARCHIVE_MARKER)) {
+    return raw.slice(DELETED_ARCHIVE_MARKER.length).replace(/^[\s:–-]+/, '').trim();
+  }
+  return raw;
+}
+
+export function resolveArchiveDateISO(primaryDate?: string, updatedAt?: unknown): string {
+  const cleanPrimary = String(primaryDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(cleanPrimary)) {
+    return cleanPrimary.slice(0, 10);
+  }
+  if (typeof updatedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(updatedAt.trim())) {
+    return updatedAt.trim().slice(0, 10);
+  }
+  if (updatedAt && typeof updatedAt === 'object' && 'toDate' in (updatedAt as Record<string, unknown>)) {
+    try {
+      const d = (updatedAt as { toDate: () => Date }).toDate();
+      if (d instanceof Date && !Number.isNaN(d.getTime())) {
+        return d.toISOString().slice(0, 10);
+      }
+    } catch {
+      // fallback
+    }
+  }
+  return getTodayISO();
+}
+
+

@@ -111,6 +111,10 @@ import {
 import { persistPasswordChangeLocally } from './lib/credentialPersistence';
 import {
   canAccessShortcut,
+  extractEducationYear,
+  findDuplicateClassSessionRollStudent,
+  formatDuplicateClassSessionRollError,
+  getEducationYearOptions,
   getLocalizedSchoolName,
   getOfficialPrintableMeta,
   getRoleLabel,
@@ -130,8 +134,9 @@ import {
   isNotificationVisibleToUser,
 } from './lib/notificationEngine';
 import { extractMatchPairKeyFromRef } from './lib/accountMatchDetector';
-import { fmtDigits, tx } from './lib/i18n';
+import { fmtDigits, localizeClassName, tx } from './lib/i18n';
 import {
+  CLASS_LIST,
   COUNTRY_CODES,
   type SiblingAccountSummary,
   type SubPageId,
@@ -202,6 +207,7 @@ const PortalShell: React.FC = () => {
     settings,
     markSystem,
     schoolLogoUrl,
+    students,
     staff,
     notifications,
     admissions,
@@ -253,12 +259,41 @@ const PortalShell: React.FC = () => {
   const [fullNameBn, setFullNameBn] = useState('');
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const [registerAccountType, setRegisterAccountType] = useState<'student' | 'teacher'>('student');
+  const [registerStudentClass, setRegisterStudentClass] = useState<string>(CLASS_LIST[0]);
+  const [registerStudentSession, setRegisterStudentSession] = useState<string>(
+    () => extractEducationYear(settings.academicSession) || '2026'
+  );
+  const [registerStudentRoll, setRegisterStudentRoll] = useState('');
   const [registerClassSubjects, setRegisterClassSubjects] = useState<
     TeacherClassSubjectAssignment[]
   >([{ className: '', subjectName: '' }]);
   const [registerAvatarUrl, setRegisterAvatarUrl] = useState('');
   const [registerPhotoProcessing, setRegisterPhotoProcessing] = useState(false);
   const [registerPhotoError, setRegisterPhotoError] = useState('');
+
+  const registerSessionOptions = useMemo(
+    () => getEducationYearOptions(settings.academicSession),
+    [settings.academicSession]
+  );
+
+  const registerDuplicateRollStudent = useMemo(() => {
+    if (authMode !== 'register' || registerAccountType !== 'student') return null;
+    if (!registerStudentRoll.trim()) return null;
+    return findDuplicateClassSessionRollStudent(students, {
+      className: registerStudentClass,
+      session: registerStudentSession || settings.academicSession,
+      rollNumber: registerStudentRoll,
+      defaultSession: settings.academicSession,
+    });
+  }, [
+    authMode,
+    registerAccountType,
+    registerStudentClass,
+    registerStudentRoll,
+    registerStudentSession,
+    settings.academicSession,
+    students,
+  ]);
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
@@ -607,6 +642,17 @@ const PortalShell: React.FC = () => {
       setAuthError(tx(language, 'Passwords do not match.', 'পাসওয়ার্ড মেলেনি।'));
       return;
     }
+    if (registerAccountType === 'student' && registerDuplicateRollStudent) {
+      setAuthError(
+        formatDuplicateClassSessionRollError(
+          registerStudentRoll.trim(),
+          registerStudentClass,
+          extractEducationYear(registerStudentSession || settings.academicSession),
+          language
+        )
+      );
+      return;
+    }
     try {
       const isTeachingRegisterRole = registerAccountType === 'teacher';
       const cleanedClassSubjects = isTeachingRegisterRole
@@ -614,6 +660,8 @@ const PortalShell: React.FC = () => {
         : [];
       const derivedTeaching = deriveClassesAndSubjects(cleanedClassSubjects);
       const cleanFullNameBn = fullNameBn.trim();
+      const cleanRegRoll = registerStudentRoll.trim();
+      const cleanRegSession = extractEducationYear(registerStudentSession || settings.academicSession);
       const result = await registerWithMobile({
         fullName: toTitleCase(fullName),
         ...(cleanFullNameBn ? { fullNameBn: cleanFullNameBn } : {}),
@@ -621,6 +669,13 @@ const PortalShell: React.FC = () => {
         phoneNumber,
         password: effectivePwd,
         role: registerAccountType,
+        ...(registerAccountType === 'student'
+          ? {
+              studentClass: registerStudentClass,
+              session: cleanRegSession,
+              ...(cleanRegRoll ? { studentRoll: cleanRegRoll } : {}),
+            }
+          : {}),
         ...(registerAvatarUrl ? { avatarUrl: registerAvatarUrl } : {}),
         ...(isTeachingRegisterRole && cleanedClassSubjects.length > 0
           ? {
@@ -634,6 +689,7 @@ const PortalShell: React.FC = () => {
       setConfirmPassword('');
       setFullName('');
       setFullNameBn('');
+      setRegisterStudentRoll('');
       setRegisterAvatarUrl('');
       setRegisterPhotoError('');
       setRegisterClassSubjects([{ className: '', subjectName: '' }]);
@@ -998,8 +1054,8 @@ const PortalShell: React.FC = () => {
                     <p className="text-xs font-extrabold text-[#0B3B8C]">
                       {tx(
                         language,
-                        'Select Account / Sibling Profile',
-                        'অ্যাকাউন্ট / ভাই-বোনের প্রোফাইল নির্বাচন করুন'
+                        'Select Profile — Choose Sibling / Account',
+                        'প্রোফাইল নির্বাচন করুন (ভাই-বোন / অ্যাকাউন্ট)'
                       )}
                     </p>
                     <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
@@ -1378,6 +1434,94 @@ const PortalShell: React.FC = () => {
                         className="mt-1 w-full h-11 px-3.5 rounded-xl bg-[#F0F2F5] text-sm font-medium text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
                       />
                     </div>
+
+                    {registerAccountType === 'student' && (
+                      <div className="rounded-xl bg-[#F8FAFC] border border-[#E4E6EB] p-3 space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[11px] font-semibold text-[#65676B]">
+                              {tx(language, 'Class', 'শ্রেণি')}
+                            </label>
+                            <select
+                              value={registerStudentClass}
+                              onChange={(e) => {
+                                setRegisterStudentClass(e.target.value);
+                                if (authError) setAuthError('');
+                              }}
+                              className="mt-1 w-full h-10 px-2 rounded-xl bg-white border border-[#E4E6EB] text-xs font-semibold text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                            >
+                              {CLASS_LIST.map((c) => (
+                                <option key={c} value={c}>
+                                  {localizeClassName(c, language)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-semibold text-[#65676B]">
+                              {tx(language, 'Session', 'সেশন')}
+                            </label>
+                            <select
+                              value={registerStudentSession}
+                              onChange={(e) => {
+                                setRegisterStudentSession(e.target.value);
+                                if (authError) setAuthError('');
+                              }}
+                              className="mt-1 w-full h-10 px-2 rounded-xl bg-white border border-[#E4E6EB] text-xs font-semibold font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                            >
+                              {registerSessionOptions.map((yr) => (
+                                <option key={yr} value={yr}>
+                                  {fmtDigits(yr, language)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-semibold text-[#65676B]">
+                              {tx(language, 'Roll No.', 'রোল নম্বর')}
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={20}
+                              value={registerStudentRoll}
+                              onChange={(e) => {
+                                setRegisterStudentRoll(e.target.value);
+                                if (authError) setAuthError('');
+                              }}
+                              placeholder={tx(language, 'e.g. 01', 'যেমন ০১')}
+                              className={`mt-1 w-full h-10 px-2.5 rounded-xl text-xs font-mono-num focus:outline-none focus:ring-2 ${
+                                registerDuplicateRollStudent
+                                  ? 'bg-rose-50 border-2 border-rose-500 text-rose-900 font-bold focus:ring-rose-500'
+                                  : 'bg-white border border-[#E4E6EB] text-[#050505] focus:ring-[#1877F2]'
+                              }`}
+                            />
+                          </div>
+                        </div>
+                        {registerDuplicateRollStudent && (
+                          <div
+                            role="alert"
+                            className="rounded-lg bg-rose-50 border border-rose-300 px-2.5 py-2 text-[11px] font-bold text-rose-700 flex items-start gap-1.5"
+                          >
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+                            <span>
+                              {formatDuplicateClassSessionRollError(
+                                registerStudentRoll.trim(),
+                                registerStudentClass,
+                                extractEducationYear(registerStudentSession || settings.academicSession),
+                                language
+                              )}
+                            </span>
+                          </div>
+                        )}
+                        <p className="text-[11px] text-[#65676B]">
+                          {tx(
+                            language,
+                            'Siblings can share the same guardian mobile number—each student gets a separate profile.',
+                            'ভাই-বোন একই অভিভাবকের মোবাইল নম্বর ব্যবহার করতে পারবে—প্রত্যেকের আলাদা প্রোফাইল তৈরি হবে।'
+                          )}
+                        </p>
+                      </div>
+                    )}
 
                     {registerAccountType === 'teacher' && (
                       <AssignedClassSubjectsEditor

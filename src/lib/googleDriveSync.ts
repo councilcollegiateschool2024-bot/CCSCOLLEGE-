@@ -44,6 +44,7 @@ export interface ParsedSchoolBackup {
   phoneRegistry?: Array<Record<string, unknown>>;
   adminApprovalRequests?: Array<Record<string, unknown>>;
   deletedIds?: string[];
+  deletedAccountIds?: string[];
 }
 
 export const GOOGLE_APPS_SCRIPT_TEMPLATE = `// Paste into script.google.com -> Deploy -> New deployment -> Web app (Execute as: Me, Access: Anyone)

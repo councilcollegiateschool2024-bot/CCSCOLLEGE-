@@ -35,7 +35,9 @@ import { buildStudentProfileEditDiff, canClassTeacherEditClass } from '../lib/ad
 import { findLinkedStaffForUser } from '../lib/performance';
 import {
   extractEducationYear,
+  findDuplicateClassSessionRollStudent,
   findLinkedStudentsForProfile,
+  formatDuplicateClassSessionRollError,
   formatTitleCaseName,
   hasNonEnglishNameChars,
   isImageFileCandidate,
@@ -189,6 +191,32 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState('');
   const hydratedTargetKeyRef = useRef<string>('');
+
+  const studentTargetSession = extractEducationYear(
+    resolvedLinkedStudent?.session || settings.academicSession
+  );
+
+  const duplicateStudentRoll = useMemo(() => {
+    const activeStudentMode =
+      role === 'student' || (!user && Boolean(resolvedLinkedStudent));
+    if (!activeStudentMode) return null;
+    return findDuplicateClassSessionRollStudent(students, {
+      className: studentClass,
+      session: studentTargetSession,
+      rollNumber: studentRoll,
+      excludeStudentId: resolvedLinkedStudent?.id,
+      defaultSession: settings.academicSession,
+    });
+  }, [
+    resolvedLinkedStudent,
+    role,
+    settings.academicSession,
+    studentClass,
+    studentRoll,
+    studentTargetSession,
+    students,
+    user,
+  ]);
 
   useEffect(() => {
     const targetKey = `${user?.uid || user?.id || ''}::${resolvedLinkedStudent?.id || ''}::${resolvedLinkedStaff?.id || ''}`;
@@ -544,6 +572,18 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           guardianNameBn: '',
           guardianRelation: '',
         };
+
+    if (isStudentMode && duplicateStudentRoll) {
+      setSaveError(
+        formatDuplicateClassSessionRollError(
+          studentRoll.trim(),
+          studentClass.trim(),
+          studentTargetSession,
+          language
+        )
+      );
+      return;
+    }
 
     setSaving(true);
     try {
@@ -1204,11 +1244,34 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                     type="text"
                     maxLength={30}
                     value={studentRoll}
-                    onChange={(e) => setStudentRoll(e.target.value)}
-                    className="mt-1 w-full h-10 px-3 rounded-xl bg-[#F0F2F5] text-sm font-mono-num text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                    onChange={(e) => {
+                      setStudentRoll(e.target.value);
+                      if (saveError) setSaveError('');
+                    }}
+                    className={`mt-1 w-full h-10 px-3 rounded-xl text-sm font-mono-num focus:outline-none focus:ring-2 ${
+                      duplicateStudentRoll
+                        ? 'bg-rose-50 border-2 border-rose-500 text-rose-900 font-bold focus:ring-rose-500'
+                        : 'bg-[#F0F2F5] text-[#050505] focus:ring-[#1877F2]'
+                    }`}
                   />
                 </div>
               </div>
+              {duplicateStudentRoll && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-700 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>
+                    {formatDuplicateClassSessionRollError(
+                      studentRoll.trim(),
+                      studentClass.trim(),
+                      studentTargetSession,
+                      language
+                    )}
+                  </span>
+                </div>
+              )}
 
               {/* Previous / Custom Due Fee (৳) Input for Authorized Roles */}
               {canManageDueFee && !isTeacherStudentApprovalMode && resolvedLinkedStudent && (

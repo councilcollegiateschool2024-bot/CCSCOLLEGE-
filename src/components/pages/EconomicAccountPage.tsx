@@ -518,7 +518,9 @@ export const EconomicAccountPage: React.FC = () => {
   const leftArchiveRows = useMemo(() => {
     void calendarMonthKey;
     return students
-      .filter((s) => s.status === 'left')
+      .filter(
+        (s) => s.status === 'left' && !String(s.leftReason || '').trim().startsWith('[DELETED]')
+      )
       .map((s) => {
         const eduYear = extractEducationYear(s.session || settings.academicSession);
         const summary = calculateStudentFeeSummary(s, fees, settings, eduYear);

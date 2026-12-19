@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   Banknote,
   Bell,
@@ -76,6 +77,9 @@ import {
   getRoleLabel,
   getTodayISO,
   isSamePhoneNumber,
+  isStaffArchivedToStore,
+  isStudentArchivedToStore,
+  isStudentGraduated,
   normalizeBdPhone,
   normalizeLocalDateISO,
   normalizeTimeTo24h,
@@ -98,6 +102,8 @@ import { MarkSystemEditor } from '../MarkSystemEditor';
 import { PersonalInfoSettingsSection } from '../PersonalInfoSettingsSection';
 import { SignaturePad } from '../SignaturePad';
 import { TeacherSalarySettingsSection } from '../TeacherSalarySettingsSection';
+import { GraduatedFiveSection } from './GraduatedFiveSection';
+import { StoreAccountSection } from './StoreAccountSection';
 
 export type SettingsPageKey =
   | 'personal_info'
@@ -110,6 +116,8 @@ export type SettingsPageKey =
   | 'student_fee_structure'
   | 'language'
   | 'notifications_alerts'
+  | 'store_account'
+  | 'graduated_five'
   | 'roles_accounts'
   | 'backup_sync';
 
@@ -202,6 +210,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     setLanguage,
     settings,
     users,
+    students,
     staff,
     saveSettings,
     updateUserAccount,
@@ -600,12 +609,30 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       visible: true,
     },
     {
+      id: 'archives_graduated',
+      titleEn: 'Archives & Graduated Records',
+      titleBn: 'আর্কাইভ ও উত্তীর্ণ শিক্ষার্থী',
+      visible: canEditSettings || effectiveRole === 'assistant_headteacher' || effectiveRole === 'teacher',
+    },
+    {
       id: 'admin_system',
       titleEn: 'Administration & Backup',
       titleBn: 'প্রশাসন ও ব্যাকআপ',
       visible: canEditSettings,
     },
   ];
+
+  const storeAccountCount = useMemo(
+    () =>
+      students.filter((s) => isStudentArchivedToStore(s)).length +
+      staff.filter((m) => isStaffArchivedToStore(m)).length,
+    [staff, students]
+  );
+
+  const graduatedFiveCount = useMemo(
+    () => students.filter((s) => isStudentGraduated(s)).length,
+    [students]
+  );
 
   const backupSubtitleEn =
     cloudSyncStatus === 'synced'
@@ -782,6 +809,44 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       visible: true,
     },
 
+    // 4.5 Archives & Graduated Records
+    {
+      key: 'store_account',
+      categoryId: 'archives_graduated',
+      titleEn: 'Store Account',
+      titleBn: 'স্টোর অ্যাকাউন্ট',
+      subtitleEn: 'Deleted & Left School student and teacher accounts — Restore or Permanently Delete',
+      subtitleBn: 'ডিলিটেড ও স্কুল ত্যাগকারী শিক্ষার্থী ও শিক্ষকদের অ্যাকাউন্ট — পুনরুদ্ধার বা স্থায়ীভাবে মুছুন',
+      keywords: 'store account deleted left school transferred archive restore permanent delete trash bin',
+      iconBg: 'bg-rose-50',
+      iconColor: 'text-rose-600',
+      icon: <Archive className="w-5 h-5" />,
+      visible: canEditSettings,
+      metaNote:
+        storeAccountCount > 0
+          ? `${fmtDigits(storeAccountCount, language)} ${tx(language, 'stored', 'সংরক্ষিত')}`
+          : undefined,
+      metaNoteTone: 'rose',
+    },
+    {
+      key: 'graduated_five',
+      categoryId: 'archives_graduated',
+      titleEn: 'Graduated - 5',
+      titleBn: 'উত্তীর্ণ - পঞ্চম শ্রেণি (Graduated - 5)',
+      subtitleEn: 'Passed Class Five (5) graduates with passing year, roll, GPA, marksheets & certificates',
+      subtitleBn: 'পঞ্চম শ্রেণি উত্তীর্ণ শিক্ষার্থীদের পাসের বছর, রোল, জিপিএ, মার্কশিট ও সনদপত্র',
+      keywords: 'graduated 5 five class five alumni passed out marksheet certificate gpa passing year',
+      iconBg: 'bg-amber-50',
+      iconColor: 'text-amber-600',
+      icon: <GraduationCap className="w-5 h-5" />,
+      visible: canEditSettings || effectiveRole === 'assistant_headteacher' || effectiveRole === 'teacher',
+      metaNote:
+        graduatedFiveCount > 0
+          ? `${fmtDigits(graduatedFiveCount, language)} ${tx(language, 'alumni', 'উত্তীর্ণ')}`
+          : undefined,
+      metaNoteTone: 'emerald',
+    },
+
     // 5. Administration & Backup (Admin & Headteacher)
     {
       key: 'roles_accounts',
@@ -860,6 +925,8 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     normalizedQuery,
     language,
     pendingUsersCount,
+    storeAccountCount,
+    graduatedFiveCount,
     cloudSyncStatus,
     cloudLastSyncAt,
     currentProfile?.usingDefaultPassword,
@@ -3400,6 +3467,12 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
             </div>
           </div>
         );
+
+      case 'store_account':
+        return <StoreAccountSection />;
+
+      case 'graduated_five':
+        return <GraduatedFiveSection onOpenSubPage={onOpenSubPage} />;
 
       default:
         return null;

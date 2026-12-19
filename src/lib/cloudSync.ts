@@ -450,6 +450,7 @@ export interface CloudSnapshotCollections {
   phoneRegistry?: Array<Record<string, unknown>>;
   adminApprovalRequests?: Array<Record<string, unknown>>;
   deletedIds?: string[];
+  deletedAccountIds?: string[];
 }
 
 function normalizePhoneKey(record: Record<string, unknown>): string {
@@ -728,10 +729,15 @@ export function mergeCloudSnapshots(
   gradeScale?: MarkSystemConfig['gradeScale'],
   preferLocalOnTie = true
 ): CloudSnapshotCollections {
+  const deletedAccountSet = new Set<string>([
+    ...(Array.isArray(localSnap.deletedAccountIds) ? localSnap.deletedAccountIds : []),
+    ...(Array.isArray(remoteSnap.deletedAccountIds) ? remoteSnap.deletedAccountIds : []),
+  ]);
   const deletedSet = new Set<string>([
     ...(extraDeletedIds || []),
     ...(Array.isArray(localSnap.deletedIds) ? localSnap.deletedIds : []),
     ...(Array.isArray(remoteSnap.deletedIds) ? remoteSnap.deletedIds : []),
+    ...Array.from(deletedAccountSet),
   ]);
 
   const asList = (val: unknown): Array<Record<string, unknown>> =>
@@ -907,6 +913,7 @@ export function mergeCloudSnapshots(
       preferLocalOnTie
     ),
     deletedIds: Array.from(deletedSet).slice(-2000),
+    deletedAccountIds: Array.from(deletedAccountSet).slice(-2000),
   };
 }
 
@@ -1017,7 +1024,9 @@ export function diffAndMergeDriveSnapshots(
     new Set<string>([
       ...(extraDeletedIds || []),
       ...(Array.isArray(localSnap.deletedIds) ? localSnap.deletedIds : []),
+      ...(Array.isArray(localSnap.deletedAccountIds) ? localSnap.deletedAccountIds : []),
       ...(Array.isArray(remoteSnap?.deletedIds) ? remoteSnap.deletedIds : []),
+      ...(Array.isArray(remoteSnap?.deletedAccountIds) ? remoteSnap.deletedAccountIds : []),
     ])
   );
 
@@ -1092,11 +1101,20 @@ export function diffAndMergeDriveSnapshots(
     localChangesCount += 1;
   }
 
-  // Also detect if local has newly added explicit deletions not yet recorded in remote
-  const remoteDeletedSet = new Set(Array.isArray(remoteSnap.deletedIds) ? remoteSnap.deletedIds : []);
+  // Also detect if local has newly added explicit deletions or deleted account tombstones not yet recorded in remote
+  const remoteDeletedSet = new Set([
+    ...(Array.isArray(remoteSnap.deletedIds) ? remoteSnap.deletedIds : []),
+    ...(Array.isArray(remoteSnap.deletedAccountIds) ? remoteSnap.deletedAccountIds : []),
+  ]);
+  const remoteDeletedAccountSet = new Set(
+    Array.isArray(remoteSnap.deletedAccountIds) ? remoteSnap.deletedAccountIds : []
+  );
   const newLocalDeletions = (merged.deletedIds || []).filter((id) => !remoteDeletedSet.has(id)).length;
-  if (newLocalDeletions > 0) {
-    localChangesCount += newLocalDeletions;
+  const newLocalAccountDeletions = (merged.deletedAccountIds || []).filter(
+    (id) => !remoteDeletedAccountSet.has(id)
+  ).length;
+  if (newLocalDeletions + newLocalAccountDeletions > 0) {
+    localChangesCount += newLocalDeletions + newLocalAccountDeletions;
   }
 
   return {

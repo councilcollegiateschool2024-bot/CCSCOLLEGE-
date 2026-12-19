@@ -42,8 +42,10 @@ import {
   calculateWorkAndOvertime,
   evaluateAttendanceCutoffState,
   extractEducationYear,
+  findDuplicateClassSessionRollStudent,
   findLinkedStudentsForProfile,
   formatDateDMY,
+  formatDuplicateClassSessionRollError,
   formatTime12h,
   generateSafeId,
   getApplicableAdmissionFee,
@@ -295,7 +297,9 @@ function reconcileListIncremental<T extends RecordWithId>(
 import {
   ensureInitialMarksWipedAsync,
   ensureInitialMarksWipedSync,
+  getDeletedAccountIdsSync,
   getExplicitDeletedIdsSync,
+  getIndexedDbDeletedAccountIds,
   getIndexedDbExplicitDeletedIds,
   getIndexedDbMarkSystem,
   getIndexedDbProfileMedia,
@@ -315,6 +319,7 @@ import {
   persistSchoolSettingsLocally,
   persistSchoolSnapshotLocally,
   pickNewestMarkSystem,
+  recordDeletedAccountIdsLocally,
   recordExplicitDeletionLocally,
   removeExplicitDeletionIdsLocally,
   saveProfilePhotoLocally,
@@ -547,6 +552,8 @@ interface SchoolContextValue {
     guardianName?: string;
     studentClass?: string;
     studentRoll?: string;
+    session?: string;
+    studentSession?: string;
     assignedClassSubjects?: UserProfile['assignedClassSubjects'];
     assignedClasses?: string[];
     subjects?: string[];
@@ -595,6 +602,8 @@ interface SchoolContextValue {
   rejectAndDeleteUser: (user: UserProfile) => Promise<void>;
   addStudent: (input: Omit<StudentRecord, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
   updateStudent: (studentId: string, patch: Partial<StudentRecord>) => Promise<void>;
+  archiveStudentToStore: (student: StudentRecord, reason?: string) => Promise<void>;
+  restoreStudentFromStore: (student: StudentRecord) => Promise<void>;
   deleteStudent: (student: StudentRecord) => Promise<void>;
   restoreHiddenClassStudents: (
     className: string,
@@ -616,6 +625,8 @@ interface SchoolContextValue {
   }) => Promise<void>;
   addStaff: (input: Omit<StaffMember, 'id' | 'schoolId' | 'ownerId' | 'createdAt' | 'updatedAt' | 'normalizedPhone' | 'qrCodeValue'>) => Promise<void>;
   updateStaff: (staffId: string, patch: Partial<StaffMember>) => Promise<void>;
+  archiveStaffToStore: (member: StaffMember, reason?: string) => Promise<void>;
+  restoreStaffFromStore: (member: StaffMember) => Promise<void>;
   deleteStaff: (member: StaffMember) => Promise<void>;
   markStudentAttendance: (
     student: StudentRecord,
@@ -1587,9 +1598,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const idbSnap = await getIndexedDbSchoolSnapshot().catch(() => null);
     const cachedSnap = idbSnap || localSnap;
     const localDeleted = getExplicitDeletedIdsSync();
+    const localDeletedAccounts = getDeletedAccountIdsSync();
     const idbDeleted = await getIndexedDbExplicitDeletedIds().catch(() => []);
+    const idbDeletedAccounts = await getIndexedDbDeletedAccountIds().catch(() => []);
     const serverDeleted = Array.isArray(data.deletedIds) ? data.deletedIds : [];
-    const deletedSet = new Set<string>([...localDeleted, ...idbDeleted, ...serverDeleted]);
+    const serverDeletedAccounts = Array.isArray(data.deletedAccountIds) ? data.deletedAccountIds : [];
+    const deletedSet = new Set<string>([
+      ...localDeleted,
+      ...localDeletedAccounts,
+      ...idbDeleted,
+      ...idbDeletedAccounts,
+      ...serverDeleted,
+      ...serverDeletedAccounts,
+    ]);
+    if (serverDeletedAccounts.length > 0) {
+      void recordDeletedAccountIdsLocally(serverDeletedAccounts);
+    }
     if (serverDeleted.length > 0) {
       void recordExplicitDeletionLocally(serverDeleted);
     }
@@ -1714,6 +1738,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (hasMissingToSync) {
       void runSchoolActionApi('restoreMissingRecords', {
         deletedIds: Array.from(deletedSet),
+        deletedAccountIds: Array.from(
+          new Set([...localDeletedAccounts, ...idbDeletedAccounts, ...serverDeletedAccounts])
+        ),
         staff: rawStaffMerge.missing,
         students: studentsMerge.missing,
         attendance: attendanceMerge.missing,
@@ -2802,6 +2829,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       adminApprovalRequests,
       phoneRegistry,
       deletedIds: getExplicitDeletedIdsSync(),
+      deletedAccountIds: getDeletedAccountIdsSync(),
     };
     const fingerprint = JSON.stringify(coreSnapshotObj);
     const fullSnapshotJson = JSON.stringify({
@@ -3758,7 +3786,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const deletedIds = [remove.id];
         if (remove.kind === 'student') deletedIds.push(`usr_stu_${remove.id}`);
         if (remove.kind === 'staff') deletedIds.push(`usr_stf_${remove.id}`);
-        await recordExplicitDeletionLocally(deletedIds);
+        await recordDeletedAccountIdsLocally(deletedIds);
+        setGdrivePendingSync(true);
         await refreshServerState();
         setActiveAccountMatchPairKey(null);
         pushToast(
@@ -3906,7 +3935,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setUsers((prev) => prev.filter((u) => u.uid !== remove.id && u.id !== remove.id));
       }
 
-      await recordExplicitDeletionLocally(deletedIds);
+      await recordDeletedAccountIdsLocally(deletedIds);
+      setGdrivePendingSync(true);
       setActiveAccountMatchPairKey(null);
       pushToast(
         'success',
@@ -5369,8 +5399,128 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [actualRole, isMobileMode, pushToast, refreshServerState, saveSettings, staff, uiLanguage, users]
   );
 
+  const pushAccountDeletionImmediately = useCallback(
+    async (overrides: {
+      nextUsers?: UserProfile[];
+      nextStudents?: StudentRecord[];
+      nextStaff?: StaffMember[];
+      nextPhoneRegistry?: PhoneRegistryRecord[];
+      deletedIds: string[];
+    }) => {
+      const mergedDeletedAccounts = await recordDeletedAccountIdsLocally(overrides.deletedIds);
+      const mergedDeletedAll = Array.from(
+        new Set([...getExplicitDeletedIdsSync(), ...mergedDeletedAccounts, ...overrides.deletedIds])
+      );
+      const delSet = new Set(mergedDeletedAll);
+      const nextUsers = (overrides.nextUsers ?? users).filter(
+        (u) => !delSet.has(u.uid) && !delSet.has(u.id)
+      );
+      const nextStudents = (overrides.nextStudents ?? students).filter((s) => !delSet.has(s.id));
+      const nextStaff = (overrides.nextStaff ?? staff).filter((s) => !delSet.has(s.id));
+      const nextPhoneRegistry = overrides.nextPhoneRegistry ?? phoneRegistry;
+
+      setGdrivePendingSync(true);
+      mirrorMergedSnapshotToLocalAuthStore({
+        settings,
+        users: nextUsers,
+        students: nextStudents,
+        staff: nextStaff,
+        phoneRegistry: nextPhoneRegistry,
+        deletedIds: mergedDeletedAll,
+        deletedAccountIds: mergedDeletedAccounts,
+      });
+
+      await persistSchoolSnapshotLocally({
+        settings,
+        users: nextUsers,
+        students: nextStudents,
+        staff: nextStaff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        teacherSalaries,
+        schoolExpenses,
+        leaves,
+        certificates,
+        notifications,
+      }).catch(() => {});
+
+      const snapshotPayload = {
+        version: 2,
+        fileName: MASTER_DRIVE_BACKUP_FILE_NAME,
+        folderName: MASTER_DRIVE_SYNC_FOLDER_NAME,
+        syncMode: 'patch_in_place',
+        exportedAt: new Date().toISOString(),
+        marksWipeVersion: MARKS_WIPE_VERSION,
+        schoolId: SCHOOL_ID,
+        settings,
+        users: nextUsers,
+        students: nextStudents,
+        staff: nextStaff,
+        attendance,
+        notices,
+        admissions,
+        examRoutines,
+        examRoutineSheets,
+        examSchedules,
+        results,
+        fees,
+        teacherSalaries,
+        schoolExpenses,
+        leaves,
+        certificates,
+        notifications,
+        adminApprovalRequests,
+        phoneRegistry: nextPhoneRegistry,
+        deletedIds: mergedDeletedAll,
+        deletedAccountIds: mergedDeletedAccounts,
+      };
+      const serialized = JSON.stringify(snapshotPayload);
+      saveLocalDbSnapshot(serialized);
+      latestSnapshotRef.current = serialized;
+      latestFingerprintRef.current = serialized;
+
+      const activeUrl = resolveEffectiveGdriveUrl(settings.googleDriveBackupUrl);
+      if (activeUrl && isValidGoogleDriveWebhookUrl(activeUrl)) {
+        void executeGoogleDrivePush(activeUrl, serialized, serialized, { silent: true }).catch(() => {
+          setGdrivePendingSync(true);
+        });
+      }
+    },
+    [
+      adminApprovalRequests,
+      admissions,
+      attendance,
+      certificates,
+      examRoutineSheets,
+      examRoutines,
+      examSchedules,
+      executeGoogleDrivePush,
+      fees,
+      leaves,
+      notices,
+      notifications,
+      phoneRegistry,
+      results,
+      schoolExpenses,
+      settings,
+      staff,
+      students,
+      teacherSalaries,
+      users,
+    ]
+  );
+
   const rejectAndDeleteUser = useCallback(
     async (user: UserProfile) => {
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher Md. Sohel Rana or Admin can permanently delete accounts.');
+      }
       const targetUid = user.uid || user.id;
       const targetNorm =
         user.normalizedPhone || normalizePhone(user.phoneCode || '+880', user.phoneNumber || '');
@@ -5385,38 +5535,55 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               )
               .map((s) => s.id)
           : [];
+      // Strictly match ONLY the student specifically linked to THIS user (NEVER delete siblings sharing the guardian phone!)
       const linkedStudentIds =
         user.role === 'student'
           ? students
               .filter(
                 (s) =>
-                  (targetNorm && isSamePhoneNumber(s.normalizedPhone, targetNorm)) ||
-                  targetUid === `usr_stu_${s.id}`
+                  (user.linkedStudentId && s.id === user.linkedStudentId) ||
+                  targetUid === `usr_stu_${s.id}` ||
+                  user.id === `usr_stu_${s.id}`
               )
               .map((s) => s.id)
           : [];
-      const allRemovedIds = [targetUid, user.id, ...linkedStaffIds, ...linkedStudentIds].filter(Boolean);
+      const allRemovedIds = Array.from(
+        new Set([targetUid, user.id, ...linkedStaffIds, ...linkedStudentIds].filter(Boolean))
+      );
+
+      await recordDeletedAccountIdsLocally(allRemovedIds);
+      const nextUsers = users.filter((u) => u.uid !== targetUid && u.id !== user.id);
+      const stfSet = new Set(linkedStaffIds);
+      const stuSet = new Set(linkedStudentIds);
+      const nextStaff = linkedStaffIds.length > 0 ? staff.filter((s) => !stfSet.has(s.id)) : staff;
+      const nextStudents =
+        linkedStudentIds.length > 0 ? students.filter((s) => !stuSet.has(s.id)) : students;
+      const siblingStillUsesPhone =
+        Boolean(targetNorm) &&
+        (nextUsers.some((u) => isSamePhoneNumber(u.normalizedPhone, targetNorm)) ||
+          nextStudents.some((s) => isSamePhoneNumber(s.normalizedPhone, targetNorm)));
+      const nextPhoneRegistry = phoneRegistry.filter(
+        (r) =>
+          !(!siblingStillUsesPhone && targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
+          !allRemovedIds.includes(r.entityId)
+      );
 
       if (isMobileMode) {
         await runSchoolActionApi('rejectAndDeleteUser', { userId: targetUid });
-        await recordExplicitDeletionLocally(allRemovedIds);
-        await clearPasswordChangeLocally(targetNorm, targetUid);
-        setUsers((prev) => prev.filter((u) => u.uid !== targetUid && u.id !== user.id));
-        if (linkedStaffIds.length > 0) {
-          const stfSet = new Set(linkedStaffIds);
-          setStaff((prev) => prev.filter((s) => !stfSet.has(s.id)));
+        if (!siblingStillUsesPhone) {
+          await clearPasswordChangeLocally(targetNorm, targetUid);
         }
-        if (linkedStudentIds.length > 0) {
-          const stuSet = new Set(linkedStudentIds);
-          setStudents((prev) => prev.filter((s) => !stuSet.has(s.id)));
-        }
-        setPhoneRegistry((prev) =>
-          prev.filter(
-            (r) =>
-              !(targetNorm && isSamePhoneNumber(r.normalizedPhone, targetNorm)) &&
-              !allRemovedIds.includes(r.entityId)
-          )
-        );
+        setUsers(nextUsers);
+        if (linkedStaffIds.length > 0) setStaff(nextStaff);
+        if (linkedStudentIds.length > 0) setStudents(nextStudents);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStudents,
+          nextStaff,
+          nextPhoneRegistry,
+          deletedIds: allRemovedIds,
+        });
         await refreshServerState();
         pushToast('info', `Account "${user.fullName}" permanently deleted`);
         return;
@@ -5437,15 +5604,38 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             // Non-fatal linked student cleanup
           }
         }
-        await releasePhoneLock(targetNorm, allRemovedIds);
-        await recordExplicitDeletionLocally(allRemovedIds);
-        await clearPasswordChangeLocally(targetNorm, targetUid);
+        await releasePhoneLock(siblingStillUsesPhone ? '' : targetNorm, allRemovedIds);
+        if (!siblingStillUsesPhone) {
+          await clearPasswordChangeLocally(targetNorm, targetUid);
+        }
+        setUsers(nextUsers);
+        if (linkedStaffIds.length > 0) setStaff(nextStaff);
+        if (linkedStudentIds.length > 0) setStudents(nextStudents);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStudents,
+          nextStaff,
+          nextPhoneRegistry,
+          deletedIds: allRemovedIds,
+        });
         pushToast('info', `Account "${user.fullName}" permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `users/${user.id}`);
       }
     },
-    [isMobileMode, pushToast, refreshServerState, releasePhoneLock, staff, students]
+    [
+      actualRole,
+      isMobileMode,
+      phoneRegistry,
+      pushAccountDeletionImmediately,
+      pushToast,
+      refreshServerState,
+      releasePhoneLock,
+      staff,
+      students,
+      users,
+    ]
   );
 
   const addStudent: SchoolContextValue['addStudent'] = useCallback(
@@ -5455,28 +5645,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!norm || norm.length < 6) {
         throw new Error('Please enter a valid guardian mobile number.');
       }
+      const targetSession = String(input.session || settings.academicSession || '2026').trim();
+      const dupSlotStudent = findDuplicateClassSessionRollStudent(canonicalStudents, {
+        className: input.className,
+        session: targetSession,
+        rollNumber: input.rollNumber,
+        defaultSession: settings.academicSession,
+      });
+      if (dupSlotStudent) {
+        throw new Error(
+          formatDuplicateClassSessionRollError(
+            input.rollNumber,
+            input.className,
+            targetSession,
+            uiLanguageRef.current
+          )
+        );
+      }
       if (isMobileMode) {
         await runSchoolActionApi('addStudent', { ...input });
         await refreshServerState();
         pushToast('success', `Student "${input.fullName.trim()}" added`);
         return;
-      }
-      // Prevent duplicate active student profiles sharing the exact same (Class + Section + Roll + Session)
-      const incomingSlot = getStudentRosterSlotKey({
-        className: input.className,
-        section: input.section || 'A',
-        rollNumber: input.rollNumber,
-        session: input.session || settings.academicSession,
-      });
-      if (incomingSlot) {
-        const dupSlotStudent = canonicalStudents.find(
-          (s) => s.status !== 'left' && s.status !== 'alumni' && getStudentRosterSlotKey(s) === incomingSlot
-        );
-        if (dupSlotStudent) {
-          throw new Error(
-            `Roll ${input.rollNumber.trim()} already exists in Class ${input.className} (${dupSlotStudent.fullName}). Please edit the existing student profile instead of creating a duplicate.`
-          );
-        }
       }
       await checkDuplicatePhone(norm, undefined, { allowStudentSiblingShare: true });
       const id = generateUniqueStudentId(canonicalStudents, input.session || settings.academicSession);
@@ -5546,6 +5736,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateStudent = useCallback(
     async (studentId: string, patch: Partial<StudentRecord>) => {
       const existing = students.find((s) => s.id === studentId);
+      if (existing) {
+        const nextStatus = patch.status ?? existing.status ?? 'active';
+        if (nextStatus !== 'left' && nextStatus !== 'alumni') {
+          const nextClass = String(patch.className ?? existing.className ?? '').trim();
+          const nextSession = String(
+            patch.session ?? existing.session ?? settings.academicSession ?? '2026'
+          ).trim();
+          const nextRoll = String(patch.rollNumber ?? existing.rollNumber ?? '').trim();
+          if (nextClass && nextRoll) {
+            const dupRoll = findDuplicateClassSessionRollStudent(students, {
+              className: nextClass,
+              session: nextSession,
+              rollNumber: nextRoll,
+              excludeStudentId: studentId,
+              defaultSession: settings.academicSession,
+            });
+            if (dupRoll) {
+              throw new Error(
+                formatDuplicateClassSessionRollError(
+                  nextRoll,
+                  nextClass,
+                  nextSession,
+                  uiLanguageRef.current
+                )
+              );
+            }
+          }
+        }
+      }
       const notifyDiscountIfChanged = () => {
         if (!existing) return;
         const discountTouched =
@@ -5883,67 +6102,161 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteStudent = useCallback(
     async (student: StudentRecord) => {
-      if (actualRole !== 'admin') {
-        throw new Error('Only Admin is authorized to permanently delete students after approval.');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error(
+          'Only Headteacher Md. Sohel Rana or Admin is authorized to permanently delete student accounts.'
+        );
       }
       const stuNorm =
         student.normalizedPhone || normalizePhone(student.phoneCode || '+880', student.phoneNumber || '');
       const siblingUsesPhone =
         Boolean(stuNorm) &&
         students.some((s) => s.id !== student.id && isSamePhoneNumber(s.normalizedPhone, stuNorm));
-      const linkedUsers = !siblingUsesPhone
-        ? users.filter(
-            (u) =>
-              u.role === 'student' &&
-              !u.isProtected &&
-              u.uid !== 'core_admin_main' &&
-              ((stuNorm && isSamePhoneNumber(u.normalizedPhone, stuNorm)) ||
-                u.uid === `usr_stu_${student.id}`)
-          )
-        : [];
-      const removedIds = [student.id, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean);
+      const expectedUid = `usr_stu_${student.id}`;
+      // Always remove THIS student's own login account (leaving siblings sharing the same guardian phone intact)
+      const linkedUsers = users.filter(
+        (u) =>
+          u.role === 'student' &&
+          !u.isProtected &&
+          u.uid !== 'core_admin_main' &&
+          (u.linkedStudentId === student.id ||
+            u.uid === expectedUid ||
+            u.id === expectedUid ||
+            (!siblingUsesPhone && Boolean(stuNorm) && isSamePhoneNumber(u.normalizedPhone, stuNorm)))
+      );
+      const removedIds = Array.from(
+        new Set([student.id, expectedUid, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean))
+      );
 
-      await recordExplicitDeletionLocally(removedIds);
+      await recordDeletedAccountIdsLocally(removedIds);
+      const nextStudents = students.filter((s) => s.id !== student.id);
+      const uidSet = new Set(linkedUsers.map((u) => u.uid));
+      const nextUsers =
+        linkedUsers.length > 0
+          ? users.filter((u) => !uidSet.has(u.uid) && !uidSet.has(u.id))
+          : users;
+      const nextPhoneRegistry = !siblingUsesPhone && stuNorm
+        ? phoneRegistry.filter(
+            (r) => !isSamePhoneNumber(r.normalizedPhone, stuNorm) && !removedIds.includes(r.entityId)
+          )
+        : phoneRegistry.filter((r) => !removedIds.includes(r.entityId));
+
       if (isMobileMode) {
         await runSchoolActionApi('deleteStudent', { studentId: student.id });
         if (!siblingUsesPhone) {
           await clearPasswordChangeLocally(stuNorm, linkedUsers[0]?.uid);
         }
-        setStudents((prev) => prev.filter((s) => s.id !== student.id));
-        if (linkedUsers.length > 0) {
-          const uidSet = new Set(linkedUsers.map((u) => u.uid));
-          setUsers((prev) => prev.filter((u) => !uidSet.has(u.uid)));
-        }
-        if (!siblingUsesPhone && stuNorm) {
-          setPhoneRegistry((prev) =>
-            prev.filter(
-              (r) => !isSamePhoneNumber(r.normalizedPhone, stuNorm) && !removedIds.includes(r.entityId)
-            )
-          );
-        }
+        setStudents(nextStudents);
+        if (linkedUsers.length > 0) setUsers(nextUsers);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStudents,
+          nextPhoneRegistry,
+          deletedIds: removedIds,
+        });
         await refreshServerState();
         pushToast('info', `Student "${student.fullName}" permanently deleted`);
         return;
       }
       try {
         await deleteDoc(doc(db, 'students', student.id));
-        if (!siblingUsesPhone) {
-          for (const lu of linkedUsers) {
-            try {
-              await deleteDoc(doc(db, 'users', lu.id));
-            } catch {
-              // Non-fatal linked student login cleanup
-            }
+        for (const lu of linkedUsers) {
+          try {
+            await deleteDoc(doc(db, 'users', lu.id));
+          } catch {
+            // Non-fatal linked student login cleanup
           }
+        }
+        if (!siblingUsesPhone) {
           await releasePhoneLock(stuNorm, removedIds);
           await clearPasswordChangeLocally(stuNorm, linkedUsers[0]?.uid);
+        } else {
+          await releasePhoneLock('', removedIds);
         }
+        setStudents(nextStudents);
+        if (linkedUsers.length > 0) setUsers(nextUsers);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStudents,
+          nextPhoneRegistry,
+          deletedIds: removedIds,
+        });
         pushToast('info', `Student "${student.fullName}" permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `students/${student.id}`);
       }
     },
-    [actualRole, isMobileMode, pushToast, refreshServerState, releasePhoneLock, students, users]
+    [
+      actualRole,
+      isMobileMode,
+      phoneRegistry,
+      pushAccountDeletionImmediately,
+      pushToast,
+      refreshServerState,
+      releasePhoneLock,
+      students,
+      users,
+    ]
+  );
+
+  const archiveStudentToStore = useCallback(
+    async (student: StudentRecord, reason = '') => {
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher or Admin can delete student accounts.');
+      }
+      const cleanNote = reason.trim();
+      const leftReason = cleanNote ? `[DELETED] ${cleanNote}` : '[DELETED]';
+      await updateStudent(student.id, {
+        status: 'left',
+        leftDate: getTodayISO(),
+        leftReason,
+      });
+      pushToast(
+        'info',
+        `"${student.fullName}" moved to Settings → Store Account.`
+      );
+    },
+    [actualRole, pushToast, updateStudent]
+  );
+
+  const restoreStudentFromStore = useCallback(
+    async (student: StudentRecord) => {
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher or Admin can restore archived student accounts.');
+      }
+      const targetSession = extractEducationYear(
+        student.session || student.admissionYear || settings.academicSession
+      );
+      const dupRoll = findDuplicateClassSessionRollStudent(students, {
+        className: student.className,
+        session: targetSession,
+        rollNumber: student.rollNumber,
+        excludeStudentId: student.id,
+        defaultSession: settings.academicSession,
+      });
+      if (dupRoll) {
+        throw new Error(
+          formatDuplicateClassSessionRollError(
+            student.rollNumber,
+            student.className,
+            targetSession,
+            uiLanguage
+          )
+        );
+      }
+      await updateStudent(student.id, {
+        status: 'active',
+        leftDate: '',
+        leftReason: '',
+      });
+      pushToast(
+        'success',
+        `"${student.fullName}" restored to active Students list.`
+      );
+    },
+    [actualRole, pushToast, settings.academicSession, students, uiLanguage, updateStudent]
   );
 
   const restoreHiddenClassStudents = useCallback(
@@ -6468,13 +6781,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const isHtEditor = actualRole === 'headteacher';
+      const isArchiveEditor = actualRole === 'headteacher' || actualRole === 'admin';
       const safePatch: Partial<StaffMember> = { ...patch };
       if (!isHtEditor) {
         delete safePatch.monthlySalary;
         delete safePatch.salaryStartMonth;
+      }
+      if (!isArchiveEditor) {
         delete safePatch.resignationDate;
         delete safePatch.resignationReason;
-      } else if ('monthlySalary' in safePatch) {
+      }
+      if (isHtEditor && 'monthlySalary' in safePatch) {
         const cleanNextSalary = Math.max(
           0,
           Math.min(10000000, Math.round(Number(safePatch.monthlySalary ?? 0) || 0))
@@ -6547,6 +6864,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? safePatch.salaryStartMonth!.trim()
             : '';
         }
+      }
+      if (isArchiveEditor) {
         if ('resignationDate' in safePatch) {
           htSalaryFields.resignationDate = isValidISODate(safePatch.resignationDate)
             ? safePatch.resignationDate!.trim()
@@ -6659,8 +6978,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteStaff = useCallback(
     async (member: StaffMember) => {
-      if (actualRole !== 'admin') {
-        throw new Error('Only Admin is authorized to permanently delete teacher/staff accounts after approval.');
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error(
+          'Only Headteacher Md. Sohel Rana or Admin is authorized to permanently delete teacher/staff accounts.'
+        );
       }
       const memberNorm =
         member.normalizedPhone || normalizePhone(member.phoneCode || '+880', member.phoneNumber || '');
@@ -6674,24 +6995,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             u.uid === `usr_stf_${member.id}` ||
             member.id === `stf_usr_${u.uid}`)
       );
-      const removedIds = [member.id, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean);
+      const removedIds = Array.from(
+        new Set([member.id, `usr_stf_${member.id}`, ...linkedUsers.map((u) => u.uid || u.id)].filter(Boolean))
+      );
 
-      await recordExplicitDeletionLocally(removedIds);
+      await recordDeletedAccountIdsLocally(removedIds);
+      const nextStaff = staff.filter((s) => s.id !== member.id);
+      const uidSet = new Set(linkedUsers.map((u) => u.uid));
+      const nextUsers =
+        linkedUsers.length > 0
+          ? users.filter((u) => !uidSet.has(u.uid) && !uidSet.has(u.id))
+          : users;
+      const nextPhoneRegistry = phoneRegistry.filter(
+        (r) =>
+          !(memberNorm && isSamePhoneNumber(r.normalizedPhone, memberNorm)) &&
+          !removedIds.includes(r.entityId)
+      );
+
       if (isMobileMode) {
         await runSchoolActionApi('deleteStaff', { staffId: member.id });
         await clearPasswordChangeLocally(memberNorm, linkedUsers[0]?.uid);
-        setStaff((prev) => prev.filter((s) => s.id !== member.id));
-        if (linkedUsers.length > 0) {
-          const uidSet = new Set(linkedUsers.map((u) => u.uid));
-          setUsers((prev) => prev.filter((u) => !uidSet.has(u.uid)));
-        }
-        setPhoneRegistry((prev) =>
-          prev.filter(
-            (r) =>
-              !(memberNorm && isSamePhoneNumber(r.normalizedPhone, memberNorm)) &&
-              !removedIds.includes(r.entityId)
-          )
-        );
+        setStaff(nextStaff);
+        if (linkedUsers.length > 0) setUsers(nextUsers);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStaff,
+          nextPhoneRegistry,
+          deletedIds: removedIds,
+        });
         await refreshServerState();
         pushToast('info', `${member.fullName} permanently deleted`);
         return;
@@ -6729,12 +7061,83 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         await releasePhoneLock(memberNorm, removedIds);
         await clearPasswordChangeLocally(memberNorm, linkedUsers[0]?.uid);
+        setStaff(nextStaff);
+        if (linkedUsers.length > 0) setUsers(nextUsers);
+        setPhoneRegistry(nextPhoneRegistry);
+        await pushAccountDeletionImmediately({
+          nextUsers,
+          nextStaff,
+          nextPhoneRegistry,
+          deletedIds: removedIds,
+        });
         pushToast('info', `${member.fullName} permanently deleted`);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `staff/${member.id}`);
       }
     },
-    [actualRole, authUser?.uid, isMobileMode, pushToast, refreshServerState, releasePhoneLock, users]
+    [
+      actualRole,
+      authUser?.uid,
+      isMobileMode,
+      phoneRegistry,
+      pushAccountDeletionImmediately,
+      pushToast,
+      refreshServerState,
+      releasePhoneLock,
+      staff,
+      users,
+    ]
+  );
+
+  const archiveStaffToStore = useCallback(
+    async (member: StaffMember, reason = '') => {
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher or Admin can delete teacher or staff accounts.');
+      }
+      const memberNorm = member.normalizedPhone || normalizePhone(member.phoneCode || '+880', member.phoneNumber || '');
+      const matchingUsers = users.filter(
+        (u) =>
+          u.role !== 'student' &&
+          ((memberNorm && isSamePhoneNumber(u.normalizedPhone, memberNorm)) ||
+            u.uid === `usr_stf_${member.id}` ||
+            member.id === `stf_usr_${u.uid}`)
+      );
+      if (matchingUsers.some((u) => u.isProtected || u.uid === 'core_admin_main')) {
+        throw new Error('Core Admin account cannot be archived or deleted.');
+      }
+      const activeHeadteachersCount = staff.filter(
+        (m) => m.roleType === 'headteacher' && m.status !== 'inactive'
+      ).length;
+      if (member.roleType === 'headteacher' && activeHeadteachersCount <= 1) {
+        throw new Error(
+          'Cannot archive the active Headteacher profile. Transfer the Headteacher role first.'
+        );
+      }
+      const cleanNote = reason.trim();
+      const resignationReason = cleanNote ? `[DELETED] ${cleanNote}` : '[DELETED]';
+      await updateStaff(member.id, {
+        status: 'inactive',
+        resignationDate: getTodayISO(),
+        resignationReason,
+      });
+      pushToast('info', `"${member.fullName}" moved to Settings → Store Account.`);
+    },
+    [actualRole, pushToast, staff, updateStaff, users]
+  );
+
+  const restoreStaffFromStore = useCallback(
+    async (member: StaffMember) => {
+      if (actualRole !== 'headteacher' && actualRole !== 'admin') {
+        throw new Error('Only Headteacher or Admin can restore archived teacher or staff accounts.');
+      }
+      await updateStaff(member.id, {
+        status: 'active',
+        resignationDate: '',
+        resignationReason: '',
+      });
+      pushToast('success', `"${member.fullName}" restored to active Teachers & Staff list.`);
+    },
+    [actualRole, pushToast, updateStaff]
   );
 
   const triggerThreeDayLateAlarmFirestore = useCallback(
@@ -7918,6 +8321,22 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       const assignedRoll =
         (options?.rollNumber || '').trim().slice(0, 30) || String(classStudents.length + 1);
+      const duplicateAdmissionRoll = findDuplicateClassSessionRollStudent(students, {
+        className: admission.appliedClass,
+        session: assignedSession,
+        rollNumber: assignedRoll,
+        defaultSession: settings.academicSession,
+      });
+      if (duplicateAdmissionRoll) {
+        throw new Error(
+          formatDuplicateClassSessionRollError(
+            assignedRoll,
+            admission.appliedClass,
+            assignedSession,
+            uiLanguageRef.current
+          )
+        );
+      }
 
       const finalFeeAmount =
         options?.admissionFeeAmount !== undefined && Number.isFinite(Number(options.admissionFeeAmount))
@@ -11430,12 +11849,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else if (targetReq.type === 'DELETE_STUDENT') {
           const targetStu = students.find((s) => s.id === targetReq.targetId);
           if (targetStu) {
-            await deleteStudent(targetStu);
+            await archiveStudentToStore(targetStu);
           }
         } else if (targetReq.type === 'DELETE_TEACHER') {
           const targetStaff = staff.find((m) => m.id === targetReq.targetId);
           if (targetStaff) {
-            await deleteStaff(targetStaff);
+            await archiveStaffToStore(targetStaff);
           }
         }
 
@@ -11752,6 +12171,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         certificates,
         notifications,
         phoneRegistry,
+        deletedIds: getExplicitDeletedIdsSync(),
+        deletedAccountIds: getDeletedAccountIdsSync(),
       },
       null,
       2
@@ -11972,6 +12393,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         certificates,
         notifications,
         phoneRegistry,
+        deletedIds: getExplicitDeletedIdsSync(),
+        deletedAccountIds: getDeletedAccountIdsSync(),
       });
 
       const fingerprint = JSON.stringify({
@@ -11995,6 +12418,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         certificates,
         notifications,
         phoneRegistry,
+        deletedIds: getExplicitDeletedIdsSync(),
+        deletedAccountIds: getDeletedAccountIdsSync(),
       });
 
       saveLocalDbSnapshot(snapshotJson);
@@ -12357,6 +12782,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ]);
 
             const explicitDeleted = getExplicitDeletedIdsSync();
+            const explicitDeletedAccounts = getDeletedAccountIdsSync();
             const localCollections: CloudSnapshotCollections = {
               settings,
               users: users as unknown as Array<Record<string, unknown>>,
@@ -12378,6 +12804,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               phoneRegistry: phoneRegistry as unknown as Array<Record<string, unknown>>,
               adminApprovalRequests: adminApprovalRequests as unknown as Array<Record<string, unknown>>,
               deletedIds: explicitDeleted,
+              deletedAccountIds: explicitDeletedAccounts,
             };
 
             const remoteCollections: CloudSnapshotCollections | null =
@@ -12413,13 +12840,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       ? driveResult.parsed.adminApprovalRequests
                       : undefined,
                     deletedIds: Array.isArray(driveResult.parsed.deletedIds) ? driveResult.parsed.deletedIds : undefined,
+                    deletedAccountIds: Array.isArray(driveResult.parsed.deletedAccountIds)
+                      ? driveResult.parsed.deletedAccountIds
+                      : undefined,
                   }
                 : null;
 
             const diff = diffAndMergeDriveSnapshots(
               localCollections,
               remoteCollections,
-              explicitDeleted,
+              Array.from(new Set([...explicitDeleted, ...explicitDeletedAccounts])),
               markSystem.gradeScale
             );
             const { merged, hasRemoteChanges, hasLocalChanges, localChangesCount } = diff;
@@ -12458,8 +12888,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             if (hasRemoteChanges) {
               suppressAutoSyncUntilRef.current = Date.now() + 4500;
 
-              if (Array.isArray(merged.deletedIds) && merged.deletedIds.length > 0) {
-                void recordExplicitDeletionLocally(merged.deletedIds);
+              const mergedDeletedAccountIds = Array.from(
+                new Set([...explicitDeletedAccounts, ...(merged.deletedAccountIds || [])])
+              );
+              const mergedDeletedIds = Array.from(
+                new Set([...explicitDeleted, ...(merged.deletedIds || []), ...mergedDeletedAccountIds])
+              );
+              const mergedDeletedSet = new Set<string>(mergedDeletedIds);
+              if (mergedDeletedAccountIds.length > 0) {
+                void recordDeletedAccountIdsLocally(mergedDeletedAccountIds);
+              }
+              if (mergedDeletedIds.length > 0) {
+                void recordExplicitDeletionLocally(mergedDeletedIds);
               }
 
               // Refresh current user profile strictly by exact uid/id while preserving active photo & role
@@ -12486,21 +12926,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (nextSettings.schoolLogoUrl) {
                 setCachedSchoolLogo(resolveSchoolLogoUrl(nextSettings.schoolLogoUrl));
               }
-              setUsers((prev) => reconcileListIncremental(prev, nextUsers));
-              setStudents((prev) => reconcileListIncremental(prev, nextStudents));
-              setStaff((prev) => reconcileListIncremental(prev, nextStaff));
-              setAttendance((prev) => reconcileListIncremental(prev, nextAttendance));
-              setNotices((prev) => reconcileListIncremental(prev, nextNotices));
-              setAdmissions((prev) => reconcileListIncremental(prev, nextAdmissions));
-              setExamRoutines((prev) => reconcileListIncremental(prev, nextExamRoutines));
-              setExamRoutineSheets((prev) => reconcileListIncremental(prev, nextExamRoutineSheets));
-              setExamSchedules((prev) => reconcileListIncremental(prev, nextExamSchedules));
-              setResults((prev) => reconcileListIncremental(prev, nextResults));
-              setFees((prev) => reconcileListIncremental(prev, nextFees));
-              setTeacherSalaries((prev) => reconcileListIncremental(prev, nextTeacherSalaries));
-              setSchoolExpenses((prev) => reconcileListIncremental(prev, nextSchoolExpenses));
-              setLeaves((prev) => reconcileListIncremental(prev, nextLeaves));
-              setCertificates((prev) => reconcileListIncremental(prev, nextCertificates));
+              setUsers((prev) => reconcileListIncremental(prev, nextUsers, { deletedIds: mergedDeletedSet }));
+              setStudents((prev) => reconcileListIncremental(prev, nextStudents, { deletedIds: mergedDeletedSet }));
+              setStaff((prev) => reconcileListIncremental(prev, nextStaff, { deletedIds: mergedDeletedSet }));
+              setAttendance((prev) => reconcileListIncremental(prev, nextAttendance, { deletedIds: mergedDeletedSet }));
+              setNotices((prev) => reconcileListIncremental(prev, nextNotices, { deletedIds: mergedDeletedSet }));
+              setAdmissions((prev) => reconcileListIncremental(prev, nextAdmissions, { deletedIds: mergedDeletedSet }));
+              setExamRoutines((prev) => reconcileListIncremental(prev, nextExamRoutines, { deletedIds: mergedDeletedSet }));
+              setExamRoutineSheets((prev) => reconcileListIncremental(prev, nextExamRoutineSheets, { deletedIds: mergedDeletedSet }));
+              setExamSchedules((prev) => reconcileListIncremental(prev, nextExamSchedules, { deletedIds: mergedDeletedSet }));
+              setResults((prev) => reconcileListIncremental(prev, nextResults, { deletedIds: mergedDeletedSet }));
+              setFees((prev) => reconcileListIncremental(prev, nextFees, { deletedIds: mergedDeletedSet }));
+              setTeacherSalaries((prev) => reconcileListIncremental(prev, nextTeacherSalaries, { deletedIds: mergedDeletedSet }));
+              setSchoolExpenses((prev) => reconcileListIncremental(prev, nextSchoolExpenses, { deletedIds: mergedDeletedSet }));
+              setLeaves((prev) => reconcileListIncremental(prev, nextLeaves, { deletedIds: mergedDeletedSet }));
+              setCertificates((prev) => reconcileListIncremental(prev, nextCertificates, { deletedIds: mergedDeletedSet }));
               setNotificationsIfChanged(mergedNotifications);
               setAdminApprovalRequests((prev) => {
                 const next = reconcileListIncremental(prev, nextApprovals);
@@ -12528,6 +12968,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 certificates: nextCertificates,
                 notifications: mergedNotifications,
                 phoneRegistry: nextPhoneRegistry,
+                deletedIds: mergedDeletedIds,
+                deletedAccountIds: mergedDeletedAccountIds,
               });
 
               void persistSchoolSettingsLocally(nextSettings);
@@ -12581,6 +13023,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               phoneRegistry: nextPhoneRegistry,
               adminApprovalRequests: nextApprovals,
               deletedIds: merged.deletedIds || explicitDeleted,
+              deletedAccountIds: merged.deletedAccountIds || explicitDeletedAccounts,
             };
             const serializedMasterJson = JSON.stringify(masterSnapshotPayload);
             saveLocalDbSnapshot(serializedMasterJson);
@@ -12906,12 +13349,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     rejectAndDeleteUser,
     addStudent,
     updateStudent,
+    archiveStudentToStore,
+    restoreStudentFromStore,
     deleteStudent,
     restoreHiddenClassStudents,
     promoteStudents,
     applyPromotionDemotion,
     addStaff,
     updateStaff,
+    archiveStaffToStore,
+    restoreStaffFromStore,
     deleteStaff,
     markStudentAttendance,
     markStaffCheckIn,

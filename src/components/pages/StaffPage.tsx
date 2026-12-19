@@ -48,6 +48,7 @@ import {
   getTodayISO,
   isImageFileCandidate,
   isSamePhoneNumber,
+  isStaffActiveMember,
   matchesPhoneSearchQuery,
   normalizeBdPhone,
   optimizeProfilePhotoFile,
@@ -92,6 +93,7 @@ export const StaffPage: React.FC = () => {
     notices,
     adminApprovalRequests,
     updateStaff,
+    archiveStaffToStore,
     submitAdminApprovalRequest,
     pushToast,
     openEntityProfile,
@@ -169,7 +171,7 @@ export const StaffPage: React.FC = () => {
         .filter(([k]) => Boolean(k))
     );
 
-    const merged: StaffMember[] = staff.map((m) => {
+    const merged: StaffMember[] = staff.filter((m) => isStaffActiveMember(m)).map((m) => {
       const mKey = normalizeBdPhone(m.normalizedPhone || m.phoneNumber);
       const linked = mKey ? userByPhone.get(mKey) : undefined;
       const syncedRole: StaffMember['roleType'] =
@@ -1428,65 +1430,85 @@ export const StaffPage: React.FC = () => {
       {/* Document Preview Modal */}
       {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
-      {/* Admin Approval Delete Confirmation Modal */}
-      {deleteTarget && (
-      <ConfirmModal
-        open={Boolean(deleteTarget)}
-        title={tx(
-          language,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleEn,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleBn
-        )}
-        message={
-          deleteTarget
-            ? `${getAdminApprovalAlertMessage('DELETE_TEACHER', language)} (${
-                language === 'bn'
-                  ? deleteTarget.fullNameBn || deleteTarget.fullName
-                  : deleteTarget.fullName
-              } · ${localizeRole(deleteTarget.roleType, language)})`
-            : ''
-        }
-        confirmLabel={tx(
-          language,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmEn,
-          ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmBn
-        )}
-        destructive
-        busy={busy}
-        onCancel={() => !busy && setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return;
-          setBusy(true);
-          try {
-            const roleLabel = localizeRole(deleteTarget.roleType, language);
-            const details =
-              language === 'bn'
-                ? `টিচার/স্টাফ: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`
-                : `Teacher/Staff: ${deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`;
-            await submitAdminApprovalRequest({
-              actionType: 'DELETE_TEACHER',
-              targetId: deleteTarget.id,
-              details,
-              payload: {
-                kind: 'DELETE_TEACHER',
-                staffId: deleteTarget.id,
-                fullName: deleteTarget.fullName,
-              },
-            });
-            setDeleteTarget(null);
-          } catch (err) {
-            pushToast(
-              'error',
-              err instanceof Error
-                ? err.message
-                : tx(language, 'Unable to send delete request', 'ডিলিট অনুরোধ পাঠানো যায়নি')
-            );
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-      )}
+      {/* Move to Store Account / Admin Approval Confirmation Modal */}
+      {deleteTarget && (() => {
+        const canDirectArchiveDelete = effectiveRole === 'headteacher' || effectiveRole === 'admin';
+        const targetLabel = `${
+          language === 'bn'
+            ? deleteTarget.fullNameBn || deleteTarget.fullName
+            : deleteTarget.fullName
+        } · ${localizeRole(deleteTarget.roleType, language)}`;
+        return (
+          <ConfirmModal
+            open={Boolean(deleteTarget)}
+            title={
+              canDirectArchiveDelete
+                ? tx(language, 'Move Teacher/Staff to Store Account?', 'শিক্ষক/স্টাফকে স্টোর অ্যাকাউন্টে সরাবেন?')
+                : tx(
+                    language,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleEn,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.titleBn
+                  )
+            }
+            message={
+              canDirectArchiveDelete
+                ? tx(
+                    language,
+                    `Move ${targetLabel} to Menu → Settings → Store Account (status: Deleted)? They will be removed from the active Teachers & Staff list and attendance sheets. You can Restore or Permanently Delete them later inside Store Account.`,
+                    `${targetLabel}-কে মেনু → সেটিংস → স্টোর অ্যাকাউন্ট (স্ট্যাটাস: ডিলিটেড)-এ সরিয়ে নেবেন? এতে অ্যাকাউন্টটি সক্রিয় তালিকা ও হাজিরা থেকে বাদ যাবে। পরে স্টোর অ্যাকাউন্ট থেকে পুনরুদ্ধার বা স্থায়ীভাবে মুছে ফেলা যাবে।`
+                  )
+                : `${getAdminApprovalAlertMessage('DELETE_TEACHER', language)} (${targetLabel})`
+            }
+            confirmLabel={
+              canDirectArchiveDelete
+                ? tx(language, 'Move to Store Account', 'স্টোর অ্যাকাউন্টে সরান')
+                : tx(
+                    language,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmEn,
+                    ADMIN_APPROVAL_ALERT_MESSAGES.DELETE_TEACHER.confirmBn
+                  )
+            }
+            destructive
+            busy={busy}
+            onCancel={() => !busy && setDeleteTarget(null)}
+            onConfirm={async () => {
+              if (!deleteTarget) return;
+              setBusy(true);
+              try {
+                if (canDirectArchiveDelete) {
+                  await archiveStaffToStore(deleteTarget);
+                } else {
+                  const roleLabel = localizeRole(deleteTarget.roleType, language);
+                  const details =
+                    language === 'bn'
+                      ? `টিচার/স্টাফ: ${deleteTarget.fullNameBn || deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`
+                      : `Teacher/Staff: ${deleteTarget.fullName} · ${roleLabel} (ID: ${deleteTarget.id})`;
+                  await submitAdminApprovalRequest({
+                    actionType: 'DELETE_TEACHER',
+                    targetId: deleteTarget.id,
+                    details,
+                    payload: {
+                      kind: 'DELETE_TEACHER',
+                      staffId: deleteTarget.id,
+                      fullName: deleteTarget.fullName,
+                    },
+                  });
+                }
+                setDeleteTarget(null);
+              } catch (err) {
+                pushToast(
+                  'error',
+                  err instanceof Error
+                    ? err.message
+                    : tx(language, 'Unable to archive staff account', 'স্টাফ অ্যাকাউন্ট সংরক্ষণ করা যায়নি')
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };
