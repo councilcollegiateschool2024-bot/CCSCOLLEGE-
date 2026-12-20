@@ -17,7 +17,7 @@ import {
   resolveOfficialSubject,
   scoreToGrade,
 } from '../lib/utils';
-import type { SubjectMark, TabulationSubjectColumn } from '../types';
+import type { GradeBandRule, SubjectMark, TabulationSubjectColumn } from '../types';
 
 /**
  * A4 Landscape (`297mm × 210mm`) printable pixel geometry at `1120px` capture width
@@ -256,6 +256,9 @@ function mergeReligionColumns(
     | (TabulationSubjectColumn & { sourceKeys: string[]; displayName: string })
     | null = null;
 
+  const stripSubjectCodePrefix = (raw?: string | null): string =>
+    normalizeSubjectText(String(raw || '').replace(/^\d{2,4}\s*[-–—:]\s*/, ''));
+
   const collectSourceKeys = (col: TabulationSubjectColumn): string[] => {
     const official = resolveOfficialSubject(col.name, col.code);
     const keys = [
@@ -263,6 +266,7 @@ function mergeReligionColumns(
       col.key,
       normalizeSubjectText(official.name),
       normalizeSubjectText(col.name),
+      stripSubjectCodePrefix(col.name),
     ].filter(Boolean);
     return Array.from(new Set(keys));
   };
@@ -442,18 +446,21 @@ export function compareTabulationRollAsc(a: TabulationRowData, b: TabulationRowD
 }
 
 export function sortTabulationRowsDescending<T extends TabulationRowData>(
-  rows: T[]
+  rows: T[],
+  gradeScale?: GradeBandRule[]
 ): Array<RankedTabulationRow<T>> {
   const enriched = rows.map((row) => {
     const hasSubjectList = Array.isArray(row.subjects) && row.subjects.length > 0;
     const attemptedSubjects = hasSubjectList
       ? (row.subjects || [])
           .filter(isAttemptedSubjectMark)
-          .map((sub) => normalizeSubjectMarkEntry(sub))
+          .map((sub) => normalizeSubjectMarkEntry(sub, gradeScale))
       : [];
 
     // Recompute totals/GPA/grade strictly from attempted subjects whenever subject data is present
-    const recalculated = hasSubjectList ? calculateOverallResult(attemptedSubjects) : null;
+    const recalculated = hasSubjectList
+      ? calculateOverallResult(attemptedSubjects, gradeScale)
+      : null;
     const obtainedTotal = recalculated ? recalculated.obtainedTotal : Number(row.obtainedTotal) || 0;
     const totalMarks = recalculated ? recalculated.totalMarks : Number(row.totalMarks) || 0;
     const gpa = recalculated ? recalculated.gpa : Number(row.gpa) || 0;
@@ -531,6 +538,7 @@ export interface PrintableTabulationSheetProps {
   classTeacherSignature?: string;
   headteacherSignature?: string;
   sortMode?: 'roll' | 'merit';
+  gradeScale?: GradeBandRule[];
   paginateForPrint?: boolean;
   rowsPerPage?: number;
   onOpenStudentProfile?: (studentId: string) => void;
@@ -553,12 +561,16 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   classTeacherSignature = '',
   headteacherSignature = '',
   sortMode = 'merit',
+  gradeScale,
   paginateForPrint = false,
   rowsPerPage,
   onOpenStudentProfile,
   onViewMarksheet,
 }) => {
-  const meritRankedRows = useMemo(() => sortTabulationRowsDescending(rows), [rows]);
+  const meritRankedRows = useMemo(
+    () => sortTabulationRowsDescending(rows, gradeScale),
+    [gradeScale, rows]
+  );
   const rankedRows = useMemo(
     () => (sortMode === 'roll' ? [...meritRankedRows].sort(compareTabulationRollAsc) : meritRankedRows),
     [meritRankedRows, sortMode]
@@ -1315,6 +1327,12 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       if (rawNorm && !markByColKey.has(rawNorm)) {
                         markByColKey.set(rawNorm, sub);
                       }
+                      const strippedNorm = normalizeSubjectText(
+                        String(sub.subject || '').replace(/^\d{2,4}\s*[-–—:]\s*/, '')
+                      );
+                      if (strippedNorm && !markByColKey.has(strippedNorm)) {
+                        markByColKey.set(strippedNorm, sub);
+                      }
                       if (
                         !religionMarkFallback &&
                         isReligionSubjectColumn({
@@ -1429,15 +1447,23 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             const cellText = attempted
                               ? resolveTabulationCellText(sub, col, 'total')
                               : '';
-                            const subGrade =
+                            const resolvedCellFull = Math.max(
+                              1,
+                              parseSafeMarkNumber(sub?.fullMarks) ??
+                                parseSafeMarkNumber(col.fullMarks) ??
+                                100
+                            );
+                            const resolvedCellPass = parseSafeMarkNumber(sub?.passMarks) ?? undefined;
+                            const scaledGradeInfo =
                               cellText !== ''
-                                ? String(sub?.grade || '').trim() ||
-                                  scoreToGrade(
+                                ? scoreToGrade(
                                     Number(cellText),
-                                    Number(sub?.fullMarks || col.fullMarks || 100),
-                                    sub?.passMarks
-                                  ).grade
-                                : '';
+                                    resolvedCellFull,
+                                    resolvedCellPass,
+                                    gradeScale
+                                  )
+                                : null;
+                            const subGrade = scaledGradeInfo ? scaledGradeInfo.grade : '';
                             const isGradeFail = failedSub || subGrade.toUpperCase() === 'F';
 
                             return (

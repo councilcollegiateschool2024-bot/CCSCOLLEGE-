@@ -1226,12 +1226,52 @@ export function normalizeSubjectText(name?: string | null): string {
     .replace(/\s+/g, ' ');
 }
 
+export function buildCanonicalMarkCompositeKey(input: {
+  studentId: string;
+  session?: string;
+  examName: string;
+  subject: string;
+  subjectCode?: string;
+  subjectId?: string;
+}): string {
+  const cleanStudentId = String(input.studentId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  const year = String(extractEducationYear(input.session || input.examName || '2026') || '2026')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  const normExam = normalizeExamKey(input.examName);
+  const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
+  const normalizedExamId = String(tutDate ? `${normExam}_${tutDate}` : normExam)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  const normalizedSubjectId = String(
+    normalizeSubjectKey(input.subject, input.subjectCode, input.subjectId) || 'subject'
+  )
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${cleanStudentId}_${year}_${normalizedExamId}_${normalizedSubjectId}`;
+}
+
+const LEGACY_SUBJECT_CODE_ALIASES: Record<string, string> = {
+  '151': '155', // General Knowledge
+  '152': '139', // Arabic
+  '153': '148', // Drawing
+};
+
+function findOfficialSubjectByCode(code: string): OfficialSubjectDef | null {
+  const cleanCode = toEnglishDigits(code).trim();
+  if (!cleanCode) return null;
+  const canonicalCode = LEGACY_SUBJECT_CODE_ALIASES[cleanCode] || cleanCode;
+  return OFFICIAL_SUBJECTS.find((s) => s.code === canonicalCode) || null;
+}
+
 function matchOfficialSubjectExactOrAlias(
   rawName: string,
   codeTrim: string
 ): OfficialSubjectDef | null {
   if (codeTrim) {
-    const byExplicitCode = OFFICIAL_SUBJECTS.find((s) => s.code === codeTrim);
+    const byExplicitCode = findOfficialSubjectByCode(codeTrim);
     if (byExplicitCode) return byExplicitCode;
   }
   if (!rawName) return null;
@@ -1239,13 +1279,13 @@ function matchOfficialSubjectExactOrAlias(
   const clean = rawName.trim();
   const codeOnlyPrefix = clean.match(/^code\s*:\s*(\d{2,4})$/i);
   if (codeOnlyPrefix) {
-    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codeOnlyPrefix[1]);
+    const byCode = findOfficialSubjectByCode(codeOnlyPrefix[1]);
     if (byCode) return byCode;
   }
 
   const codePrefixMatch = clean.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
   if (codePrefixMatch) {
-    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefixMatch[1]);
+    const byCode = findOfficialSubjectByCode(codePrefixMatch[1]);
     if (byCode) return byCode;
     const nested = matchOfficialSubjectExactOrAlias(codePrefixMatch[2], '');
     if (nested) return nested;
@@ -2089,6 +2129,7 @@ export function resolveActiveMarksheetSubjects(params: {
   );
 
   // Combine multiple alternate religion rules (e.g. Islam + Hindu) into a single Religion slot
+  const activeGradeScale = params.markSystem?.gradeScale;
   const rows: ResolvedMarksheetSubjectRow[] = [];
   let religionHandled = false;
   const matchedKeys = new Set<string>();
@@ -2108,14 +2149,23 @@ export function resolveActiveMarksheetSubjects(params: {
           studentReligionSub.subjectId
         );
         if (relKey) matchedKeys.add(relKey);
-        const relObtained = parseSafeMarkNumber(studentReligionSub.obtainedMarks) ?? 0;
+        const relFull = Math.max(
+          1,
+          parseSafeMarkNumber(studentReligionSub.fullMarks) ??
+            parseSafeMarkNumber(col.fullMarks) ??
+            100
+        );
+        const normalizedRel = normalizeSubjectMarkEntry(
+          { ...studentReligionSub, fullMarks: relFull },
+          activeGradeScale
+        );
         rows.push({
           subjectCode: String(studentReligionSub.subjectCode || official.code || col.code || '').trim(),
           subject: official.name || col.name || 'Religion',
-          fullMarks: Math.max(1, Number(studentReligionSub.fullMarks || col.fullMarks || 100)),
-          obtainedMarks: relObtained,
-          grade: String(studentReligionSub.grade || 'F'),
-          gpa: Number(studentReligionSub.gpa ?? 0),
+          fullMarks: normalizedRel.fullMarks,
+          obtainedMarks: normalizedRel.obtainedMarks,
+          grade: normalizedRel.grade,
+          gpa: normalizedRel.gpa,
           isAttempted: true,
         });
       } else {
@@ -2154,14 +2204,21 @@ export function resolveActiveMarksheetSubjects(params: {
       if (mKey) matchedKeys.add(mKey);
       matchedKeys.add(colCanonicalKey);
       matchedKeys.add(col.key);
-      const mObtained = parseSafeMarkNumber(matched.obtainedMarks) ?? 0;
+      const mFull = Math.max(
+        1,
+        parseSafeMarkNumber(matched.fullMarks) ?? parseSafeMarkNumber(col.fullMarks) ?? 100
+      );
+      const normalizedMatched = normalizeSubjectMarkEntry(
+        { ...matched, fullMarks: mFull },
+        activeGradeScale
+      );
       rows.push({
         subjectCode: String(matched.subjectCode || mOfficial.code || col.code || '').trim(),
         subject: mOfficial.name || col.name,
-        fullMarks: Math.max(1, Number(matched.fullMarks || col.fullMarks || 100)),
-        obtainedMarks: mObtained,
-        grade: String(matched.grade || 'F'),
-        gpa: Number(matched.gpa ?? 0),
+        fullMarks: normalizedMatched.fullMarks,
+        obtainedMarks: normalizedMatched.obtainedMarks,
+        grade: normalizedMatched.grade,
+        gpa: normalizedMatched.gpa,
         isAttempted: true,
       });
     } else {
@@ -2197,14 +2254,14 @@ export function resolveActiveMarksheetSubjects(params: {
     ) {
       continue;
     }
-    const subObtained = parseSafeMarkNumber(sub.obtainedMarks) ?? 0;
+    const normalizedSub = normalizeSubjectMarkEntry(sub, activeGradeScale);
     rows.push({
       subjectCode: String(sub.subjectCode || official.code || '').trim(),
       subject: official.name || sub.subject,
-      fullMarks: Math.max(1, Number(sub.fullMarks || 100)),
-      obtainedMarks: subObtained,
-      grade: String(sub.grade || 'F'),
-      gpa: Number(sub.gpa ?? 0),
+      fullMarks: normalizedSub.fullMarks,
+      obtainedMarks: normalizedSub.obtainedMarks,
+      grade: normalizedSub.grade,
+      gpa: normalizedSub.gpa,
       isAttempted: true,
     });
   }

@@ -1938,6 +1938,7 @@ export const ResultsPage: React.FC = () => {
           classTeacherSignature={tabulationClassTeacher?.signatureDataUrl || ''}
           headteacherSignature={settings.headteacherSignature || ''}
           sortMode={tabulationMode}
+          gradeScale={markSystem.gradeScale}
           paginateForPrint
         />
       );
@@ -3580,6 +3581,7 @@ export const ResultsPage: React.FC = () => {
                 classTeacherSignature={tabulationClassTeacher?.signatureDataUrl || ''}
                 headteacherSignature={settings.headteacherSignature || ''}
                 sortMode={tabulationMode}
+                gradeScale={markSystem.gradeScale}
                 onOpenStudentProfile={(studentId) =>
                   openEntityProfile({ kind: 'student', studentId })
                 }

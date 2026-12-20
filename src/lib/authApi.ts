@@ -2453,15 +2453,22 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         }
       }
 
-      if (deletedIds.length > 0) {
-        store.deletedIds = Array.from(new Set([...(store.deletedIds || []), ...deletedIds]));
-      }
+      const savedIdSet = new Set(
+        updatedRecords.map((r) => String(r?.id || '')).filter(Boolean)
+      );
+      const effectiveDeletedIds = Array.from(
+        new Set(deletedIds.filter((id) => id && !savedIdSet.has(id)))
+      );
+      const existingDeletedIds = Array.isArray(store.deletedIds)
+        ? store.deletedIds.filter((id) => !savedIdSet.has(id))
+        : [];
+      store.deletedIds = Array.from(new Set([...existingDeletedIds, ...effectiveDeletedIds]));
       writeLocalStore(store);
       return {
         ok: true,
         updatedCount: updatedRecords.length,
         clearedCount,
-        deletedIds,
+        deletedIds: effectiveDeletedIds,
         records: updatedRecords,
       } as unknown as T;
     }

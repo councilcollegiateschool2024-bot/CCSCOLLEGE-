@@ -1067,6 +1067,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const lastSyncedFingerprintRef = useRef<string>('');
   const suppressAutoSyncUntilRef = useRef<number>(0);
   const syncInFlightRef = useRef(false);
+  const marksBatchWriteInFlightRef = useRef(false);
   const latestSnapshotRef = useRef<string>('');
   const latestFingerprintRef = useRef<string>('');
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -2535,7 +2536,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bindSchoolCollection<ExamRoutineRecord>('examRoutines', setExamRoutines);
     bindSchoolCollection<MasterExamRoutineRecord>('examRoutineSheets', setExamRoutineSheets);
     bindSchoolCollection<ExamScheduleRecord>('examSchedules', setExamSchedules);
-    // Live results listener (never wipes historical marks)
+    // Live results listener (never wipes historical marks or in-flight atomic batch writes)
     unsubs.push(
       onSnapshot(
         query(collection(db, 'results'), where('schoolId', '==', SCHOOL_ID)),
@@ -2544,8 +2545,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ...(d.data() as Record<string, unknown>),
             id: d.id,
           })) as ExamResultRecord[];
-          setResults(rawList);
-          void persistResultsLocally(rawList);
+          if (!marksBatchWriteInFlightRef.current) {
+            setResults(rawList);
+            void persistResultsLocally(rawList);
+          }
           resultsHydrated = true;
           finishMarksHydrationCheck();
         },
@@ -2557,7 +2560,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       )
     );
 
-    // Live atomic per-subject /marks listener (deterministic IDs so concurrent subject entries never clobber)
+    // Live atomic per-subject /marks listener (deterministic composite IDs so concurrent entries never clobber)
     unsubs.push(
       onSnapshot(
         query(collection(db, 'marks'), where('schoolId', '==', SCHOOL_ID)),
@@ -2566,7 +2569,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ...(d.data() as Record<string, unknown>),
             id: d.id,
           })) as SubjectMarkCloudDoc[];
-          setAtomicMarks(liveMarks);
+          if (!marksBatchWriteInFlightRef.current) {
+            setAtomicMarks(liveMarks);
+          }
           marksHydrated = true;
           finishMarksHydrationCheck();
         },
@@ -9963,6 +9968,18 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const optimisticList = Array.from(updatedMap.values());
+      const savedResultIds = recordsToPersist
+        .map((p) => String(p.record.id || '').trim())
+        .filter(Boolean);
+      const savedResultIdSet = new Set(savedResultIds);
+      const effectiveDeletedRecordIds = Array.from(
+        new Set(deletedRecordIds.filter((id) => id && !savedResultIdSet.has(id)))
+      );
+
+      // Immediately un-blacklist any saved deterministic result IDs so merge/sync NEVER drops them
+      if (savedResultIds.length > 0) {
+        await removeExplicitDeletionIdsLocally(savedResultIds);
+      }
 
       const notifyBatchMarksSaved = (savedCount: number, clearedCount: number) => {
         const actorName = (currentProfile?.fullName || authUser.displayName || 'Teacher').slice(0, 100);
@@ -9983,9 +10000,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
 
       if (isMobileMode) {
-        // Immediately reflect saved/cleared marks in shared React state + unified localStorage/IndexedDB cache
-        if (deletedRecordIds.length > 0) {
-          void recordExplicitDeletionLocally(deletedRecordIds);
+        // Atomic single-write commit to shared React state + unified localStorage/IndexedDB cache
+        if (effectiveDeletedRecordIds.length > 0) {
+          void recordExplicitDeletionLocally(effectiveDeletedRecordIds);
         }
         setResults(optimisticList);
         await persistResultsLocally(optimisticList);
@@ -10011,24 +10028,40 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(clearIds.length > 0 ? { clearStudentIds: clearIds } : {}),
         });
 
+        const serverRecords = Array.isArray(res.records)
+          ? res.records.filter((r): r is ExamResultRecord => Boolean(r?.id))
+          : [];
+        const allSavedIds = Array.from(
+          new Set([
+            ...savedResultIds,
+            ...serverRecords.map((r) => String(r.id || '').trim()).filter(Boolean),
+          ])
+        );
+        const allSavedIdSet = new Set(allSavedIds);
+        if (allSavedIds.length > 0) {
+          await removeExplicitDeletionIdsLocally(allSavedIds);
+        }
+
         const serverDeletedIds = Array.isArray(res.deletedIds) ? res.deletedIds : [];
-        const allDeletedIds = Array.from(new Set([...deletedRecordIds, ...serverDeletedIds]));
+        const allDeletedIds = Array.from(
+          new Set(
+            [...effectiveDeletedRecordIds, ...serverDeletedIds].filter(
+              (id) => id && !allSavedIdSet.has(id)
+            )
+          )
+        );
         if (allDeletedIds.length > 0) {
           void recordExplicitDeletionLocally(allDeletedIds);
         }
 
-        const postServerMap = new Map<string, ExamResultRecord>();
-        optimisticList.forEach((r) => {
-          if (!allDeletedIds.includes(r.id)) postServerMap.set(r.id, r);
-        });
-        if (Array.isArray(res.records)) {
-          res.records.forEach((r) => {
-            if (r?.id && !allDeletedIds.includes(r.id)) {
-              postServerMap.set(r.id, r);
-            }
-          });
-        }
-        const mergedAfterServer = Array.from(postServerMap.values());
+        const deletedForMerge = new Set(allDeletedIds);
+        // Non-destructively merge server response onto our complete optimistic batch so NO student row can ever be dropped
+        const mergedAfterServer = mergeExamResultLists(
+          serverRecords,
+          optimisticList,
+          markSystem.gradeScale,
+          deletedForMerge
+        );
         setResults(mergedAfterServer);
         await persistResultsLocally(mergedAfterServer);
         mirrorMergedSnapshotToLocalAuthStore({ results: mergedAfterServer });
@@ -10036,7 +10069,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const existingSnap = getLocalSchoolSnapshotSync();
         if (existingSnap) {
           const { savedAt: _savedAt, ...snapRest } = existingSnap;
-          void persistSchoolSnapshotLocally({
+          await persistSchoolSnapshotLocally({
             ...snapRest,
             results: mergedAfterServer,
           });
@@ -10045,8 +10078,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setGdrivePendingSync(true);
         try {
           await refreshServerState();
+          // Guarantee freshly committed batch records remain intact in React state even if a stale refresh raced
+          setResults((prev) =>
+            mergeExamResultLists(mergedAfterServer, prev, markSystem.gradeScale, deletedForMerge)
+          );
         } catch {
-          // Local state + storage already committed
+          // Local state + storage already committed atomically
         }
         const savedCount = allowedEntries.length;
         const clearedCount = res.clearedCount ?? optimisticClearedCount;
@@ -10061,8 +10098,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return savedCount + clearedCount;
       }
 
-      // Firestore mode: update local state + cache immediately, then atomically persist `/marks/{markId}`
-      // AND merge-persist `/results/{resultId}` so concurrent multi-teacher subject entries never clobber each other
+      // Firestore mode: prepare ALL atomic `/marks/{markId}` and `/results/{resultId}` payloads first,
+      // then commit them in atomic Firestore `writeBatch` chunks while guarding live onSnapshot listeners
+      // so partial mid-write snapshots can NEVER overwrite or drop other students' rows.
       const examBucketKey = normalizeExamKey(cleanExam).slice(0, 64) || 'exam';
       const existingAtomicById = new Map<string, SubjectMarkCloudDoc>();
       atomicMarks.forEach((m) => existingAtomicById.set(m.id, m));
@@ -10070,12 +10108,35 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const nextAtomicMap = new Map<string, SubjectMarkCloudDoc>(existingAtomicById);
       const atomicCreatesOrUpdates: Array<{
         markId: string;
-        existedLocally: boolean;
         createPayload: Record<string, unknown>;
         updatePayload: Record<string, unknown>;
       }> = [];
 
       for (const entry of allowedEntries) {
+        const activeStudentProfile = canonicalStudents.find((s) => s.id === entry.studentId);
+        const canonicalName = (activeStudentProfile?.fullName || entry.studentName || 'Student').slice(0, 120);
+        const canonicalRoll = (activeStudentProfile?.rollNumber || entry.rollNumber || '').slice(0, 30);
+        const safeFull = Math.max(1, parseSafeMarkNumber(input.fullMarks) ?? 100);
+        const parsedPass = parseSafeMarkNumber(input.passMarks);
+        const safePass =
+          parsedPass !== null ? Math.min(safeFull, parsedPass) : Math.round((safeFull * 33) / 100);
+        const wNum = parseSafeMarkNumber(entry.writtenMarks);
+        const oNum = parseSafeMarkNumber(entry.oralMarks);
+        const pNum = parseSafeMarkNumber(entry.practicalMarks);
+        const rawObt = parseSafeMarkNumber(entry.obtainedMarks);
+        const hasComp = wNum !== null || oNum !== null || pNum !== null;
+        const compSum = (wNum ?? 0) + (oNum ?? 0) + (pNum ?? 0);
+        const safeObtained = hasComp
+          ? compSum > 0
+            ? Math.max(0, Math.min(safeFull, compSum))
+            : rawObt !== null && rawObt > 0
+              ? Math.max(0, Math.min(safeFull, rawObt))
+              : 0
+          : rawObt !== null
+            ? Math.max(0, Math.min(safeFull, rawObt))
+            : 0;
+        const computedGrade = scoreToGrade(safeObtained, safeFull, safePass, markSystem.gradeScale);
+
         const markId = buildDeterministicMarkDocId({
           session,
           examName: cleanExam,
@@ -10095,28 +10156,28 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (typeof input.practicalFull === 'number' && Number.isFinite(input.practicalFull)) {
           optionalNumbers.practicalFull = input.practicalFull;
         }
-        if (typeof entry.writtenMarks === 'number' && Number.isFinite(entry.writtenMarks)) {
-          optionalNumbers.writtenMarks = entry.writtenMarks;
+        if (wNum !== null) {
+          optionalNumbers.writtenMarks = wNum;
         }
-        if (typeof entry.oralMarks === 'number' && Number.isFinite(entry.oralMarks)) {
-          optionalNumbers.oralMarks = entry.oralMarks;
+        if (oNum !== null) {
+          optionalNumbers.oralMarks = oNum;
         }
-        if (typeof entry.practicalMarks === 'number' && Number.isFinite(entry.practicalMarks)) {
-          optionalNumbers.practicalMarks = entry.practicalMarks;
+        if (pNum !== null) {
+          optionalNumbers.practicalMarks = pNum;
         }
 
         const updatePayload: Record<string, unknown> = {
           examName: cleanExam,
-          studentName: entry.studentName.slice(0, 120),
-          rollNumber: entry.rollNumber.slice(0, 30),
+          studentName: canonicalName,
+          rollNumber: canonicalRoll,
           subjectCode,
           subject: official.name.slice(0, 100),
-          fullMarks: Number(input.fullMarks),
-          passMarks: Number(input.passMarks),
+          fullMarks: safeFull,
+          passMarks: safePass,
           ...optionalNumbers,
-          obtainedMarks: Number(entry.obtainedMarks),
-          grade: String(entry.grade || 'F').slice(0, 10),
-          gpa: Number(entry.gpa),
+          obtainedMarks: safeObtained,
+          grade: String(computedGrade.grade || 'F').slice(0, 10),
+          gpa: Number(computedGrade.gpa),
           enteredBy: authUser.uid,
           updatedAt: serverTimestamp(),
         };
@@ -10139,17 +10200,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           examName: cleanExam,
           className: input.className,
           studentId: entry.studentId,
-          studentName: entry.studentName.slice(0, 120),
-          rollNumber: entry.rollNumber.slice(0, 30),
+          studentName: canonicalName,
+          rollNumber: canonicalRoll,
           subjectKey: targetSubjectKey.slice(0, 80),
           subjectCode,
           subject: official.name.slice(0, 100),
-          fullMarks: Number(input.fullMarks),
-          passMarks: Number(input.passMarks),
+          fullMarks: safeFull,
+          passMarks: safePass,
           ...optionalNumbers,
-          obtainedMarks: Number(entry.obtainedMarks),
-          grade: String(entry.grade || 'F').slice(0, 10),
-          gpa: Number(entry.gpa),
+          obtainedMarks: safeObtained,
+          grade: String(computedGrade.grade || 'F').slice(0, 10),
+          gpa: Number(computedGrade.gpa),
           enteredBy: authUser.uid,
           schoolId: SCHOOL_ID,
           updatedAt: nowIso,
@@ -10157,7 +10218,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         atomicCreatesOrUpdates.push({
           markId,
-          existedLocally: existingAtomicById.has(markId),
           createPayload,
           updatePayload,
         });
@@ -10173,156 +10233,193 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentId: stuId,
           subject: official.name,
           subjectCode,
+          subjectId: targetSubjectKey,
         });
         atomicMarkIdsToDelete.push(markId);
         nextAtomicMap.delete(markId);
       }
 
-      if (deletedRecordIds.length > 0) {
-        void recordExplicitDeletionLocally(deletedRecordIds);
+      const savedMarkIds = atomicCreatesOrUpdates.map((item) => item.markId);
+      if (savedMarkIds.length > 0) {
+        await removeExplicitDeletionIdsLocally(savedMarkIds);
       }
-      setAtomicMarks(Array.from(nextAtomicMap.values()));
+      if (effectiveDeletedRecordIds.length > 0) {
+        void recordExplicitDeletionLocally(effectiveDeletedRecordIds);
+      }
+
+      // Single atomic optimistic commit to React state + local persistence BEFORE cloud write
+      const nextAtomicList = Array.from(nextAtomicMap.values());
+      setAtomicMarks(nextAtomicList);
       setResults(optimisticList);
       await persistResultsLocally(optimisticList);
 
-      // Persist atomic per-subject marks (`/marks/{markId}`) with deterministic IDs & merge writes
-      for (const item of atomicCreatesOrUpdates) {
-        const markRef = doc(db, 'marks', item.markId);
-        try {
-          if (item.existedLocally) {
-            try {
-              await setDoc(markRef, item.updatePayload, { merge: true });
-            } catch {
-              await setDoc(markRef, item.createPayload);
-            }
-          } else {
-            try {
-              await setDoc(markRef, item.createPayload);
-            } catch {
-              await setDoc(markRef, item.updatePayload, { merge: true });
-            }
+      marksBatchWriteInFlightRef.current = true;
+      try {
+        // Pre-fetch remote doc existence in parallel so every batch write uses the exact
+        // rule-compliant create vs update payload and merges any concurrent remote subjects.
+        const [remoteMarkSnaps, remoteResultSnaps] = await Promise.all([
+          Promise.all(
+            atomicCreatesOrUpdates.map((item) =>
+              getDoc(doc(db, 'marks', item.markId)).catch(() => null)
+            )
+          ),
+          Promise.all(
+            recordsToPersist.map(({ record }) =>
+              getDoc(doc(db, 'results', record.id)).catch(() => null)
+            )
+          ),
+        ]);
+
+        const applyBatchOps = async (ops: Array<(batch: ReturnType<typeof writeBatch>) => void>) => {
+          const CHUNK_SIZE = 380;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const chunk = ops.slice(i, i + CHUNK_SIZE);
+            const batch = writeBatch(db);
+            for (const op of chunk) op(batch);
+            await batch.commit();
           }
-        } catch (err) {
+        };
+
+        const batchOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+        atomicCreatesOrUpdates.forEach((item, idx) => {
+          const markRef = doc(db, 'marks', item.markId);
+          const remoteSnap = remoteMarkSnaps[idx];
+          if (remoteSnap && remoteSnap.exists()) {
+            batchOps.push((batch) => batch.set(markRef, item.updatePayload, { merge: true }));
+          } else {
+            batchOps.push((batch) => batch.set(markRef, item.createPayload));
+          }
+        });
+
+        for (const delMarkId of atomicMarkIdsToDelete) {
+          const delRef = doc(db, 'marks', delMarkId);
+          batchOps.push((batch) => batch.delete(delRef));
+        }
+
+        for (const delId of effectiveDeletedRecordIds) {
+          const delResRef = doc(db, 'results', delId);
+          batchOps.push((batch) => batch.delete(delResRef));
+        }
+
+        recordsToPersist.forEach(({ record }, idx) => {
+          const resultRef = doc(db, 'results', record.id);
+          const remoteSnap = remoteResultSnaps[idx];
+          if (remoteSnap && remoteSnap.exists()) {
+            const remoteData = remoteSnap.data() as Partial<ExamResultRecord>;
+            const remoteSubjects = Array.isArray(remoteData.subjects) ? remoteData.subjects : [];
+            const clearedSet = new Set(
+              (record.clearedSubjectKeys || [])
+                .map((k) => normalizeClearedSubjectKey(k))
+                .filter(Boolean)
+            );
+            const mergedSubjects = mergeSubjectMarksList(
+              [remoteSubjects, record.subjects],
+              markSystem.gradeScale
+            ).filter(
+              (s) => !clearedSet.has(normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId))
+            );
+            const mergedSummary = calculateOverallResult(mergedSubjects, markSystem.gradeScale);
+            const mergedCleared = Array.from(
+              new Set([
+                ...(Array.isArray(remoteData.clearedSubjectKeys)
+                  ? remoteData.clearedSubjectKeys.map((k) => normalizeClearedSubjectKey(k))
+                  : []),
+                ...Array.from(clearedSet),
+              ])
+            ).filter(
+              (k) =>
+                Boolean(k) &&
+                !mergedSubjects.some(
+                  (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === k
+                )
+            );
+            const finalMergedRecord: ExamResultRecord = {
+              ...record,
+              subjects: mergedSubjects.slice(0, 15),
+              ...(mergedCleared.length > 0
+                ? { clearedSubjectKeys: mergedCleared }
+                : { clearedSubjectKeys: undefined }),
+              totalMarks: mergedSummary.totalMarks,
+              obtainedTotal: mergedSummary.obtainedTotal,
+              gpa: mergedSummary.gpa,
+              letterGrade: mergedSummary.letterGrade,
+              published: Boolean(remoteData.published ?? record.published ?? false),
+              updatedAt: nowIso,
+            };
+            updatedMap.set(record.id, finalMergedRecord);
+            batchOps.push((batch) =>
+              batch.set(
+                resultRef,
+                {
+                  subjects: finalMergedRecord.subjects,
+                  clearedSubjectKeys: mergedCleared,
+                  totalMarks: finalMergedRecord.totalMarks,
+                  obtainedTotal: finalMergedRecord.obtainedTotal,
+                  gpa: finalMergedRecord.gpa,
+                  letterGrade: finalMergedRecord.letterGrade,
+                  published: finalMergedRecord.published,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              )
+            );
+          } else {
+            batchOps.push((batch) =>
+              batch.set(resultRef, {
+                examName: record.examName,
+                session: record.session,
+                className: record.className,
+                studentId: record.studentId,
+                studentName: record.studentName,
+                rollNumber: record.rollNumber,
+                subjects: record.subjects,
+                clearedSubjectKeys: record.clearedSubjectKeys || [],
+                totalMarks: record.totalMarks,
+                obtainedTotal: record.obtainedTotal,
+                gpa: record.gpa,
+                letterGrade: record.letterGrade,
+                published: Boolean(record.published ?? false),
+                enteredBy: authUser.uid,
+                schoolId: SCHOOL_ID,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        });
+
+        try {
+          await applyBatchOps(batchOps);
+        } catch (batchErr) {
           handleFirestoreError(
-            err,
-            item.existedLocally ? OperationType.UPDATE : OperationType.CREATE,
-            `marks/${item.markId}`
+            batchErr,
+            OperationType.WRITE,
+            `marks+results batch (${recordsToPersist.length} students)`
           );
         }
-      }
 
-      for (const delMarkId of atomicMarkIdsToDelete) {
-        await deleteDoc(doc(db, 'marks', delMarkId)).catch(() => {});
-      }
-
-      for (const delId of deletedRecordIds) {
-        try {
-          await deleteDoc(doc(db, 'results', delId));
-          await deleteDoc(doc(db, 'marksheetSnapshots', delId)).catch(() => {});
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `results/${delId}`);
+        // Non-blocking cleanup of obsolete marksheet snapshots for removed duplicate results
+        for (const delId of effectiveDeletedRecordIds) {
+          void deleteDoc(doc(db, 'marksheetSnapshots', delId)).catch(() => {});
         }
+      } finally {
+        marksBatchWriteInFlightRef.current = false;
       }
 
-      for (const { record, isUpdate } of recordsToPersist) {
-        const resultRef = doc(db, 'results', record.id);
-        const updateFields = {
-          subjects: record.subjects,
-          clearedSubjectKeys: record.clearedSubjectKeys || [],
-          totalMarks: record.totalMarks,
-          obtainedTotal: record.obtainedTotal,
-          gpa: record.gpa,
-          letterGrade: record.letterGrade,
-          published: true,
-          updatedAt: serverTimestamp(),
-        };
-        const createFields = {
-          examName: record.examName,
-          session: record.session,
-          className: record.className,
-          studentId: record.studentId,
-          studentName: record.studentName,
-          rollNumber: record.rollNumber,
-          ...updateFields,
-          enteredBy: authUser.uid,
-          schoolId: SCHOOL_ID,
-          createdAt: serverTimestamp(),
-        };
-        try {
-          if (isUpdate) {
-            try {
-              await setDoc(resultRef, updateFields, { merge: true });
-            } catch {
-              await setDoc(resultRef, createFields);
-            }
-          } else {
-            try {
-              await setDoc(resultRef, createFields);
-            } catch {
-              // Concurrent multi-device create for the same deterministic result ID: merge remote subjects before updating
-              const remoteSnap = await getDoc(resultRef);
-              if (remoteSnap.exists()) {
-                const remoteData = remoteSnap.data() as Partial<ExamResultRecord>;
-                const remoteSubjects = Array.isArray(remoteData.subjects) ? remoteData.subjects : [];
-                const mergedSubjects = mergeSubjectMarksList(
-                  [remoteSubjects, record.subjects],
-                  markSystem.gradeScale
-                ).filter(
-                  (s) =>
-                    !(record.clearedSubjectKeys || []).includes(
-                      normalizeSubjectKey(s.subject, s.subjectCode)
-                    )
-                );
-                const mergedSummary = calculateOverallResult(mergedSubjects, markSystem.gradeScale);
-                const mergedCleared = Array.from(
-                  new Set([
-                    ...(Array.isArray(remoteData.clearedSubjectKeys) ? remoteData.clearedSubjectKeys : []),
-                    ...(record.clearedSubjectKeys || []),
-                  ])
-                ).filter(
-                  (k) =>
-                    !mergedSubjects.some(
-                      (s) => normalizeSubjectKey(s.subject, s.subjectCode) === String(k).toLowerCase()
-                    )
-                );
-                await setDoc(
-                  resultRef,
-                  {
-                    subjects: mergedSubjects.slice(0, 15),
-                    clearedSubjectKeys: mergedCleared,
-                    totalMarks: mergedSummary.totalMarks,
-                    obtainedTotal: mergedSummary.obtainedTotal,
-                    gpa: mergedSummary.gpa,
-                    letterGrade: mergedSummary.letterGrade,
-                    published: true,
-                    updatedAt: serverTimestamp(),
-                  },
-                  { merge: true }
-                );
-              } else {
-                throw new Error('Failed to create result document');
-              }
-            }
-          }
-        } catch (err) {
-          handleFirestoreError(
-            err,
-            isUpdate ? OperationType.UPDATE : OperationType.CREATE,
-            `results/${record.id}`
-          );
-        }
-      }
       const nextList = Array.from(updatedMap.values());
+      setAtomicMarks(nextAtomicList);
       setResults(nextList);
       await persistResultsLocally(nextList);
       const existingSnap = getLocalSchoolSnapshotSync();
       if (existingSnap) {
         const { savedAt: _savedAt, ...snapRest } = existingSnap;
-        void persistSchoolSnapshotLocally({
+        await persistSchoolSnapshotLocally({
           ...snapRest,
           results: nextList,
         });
       }
+      setGdrivePendingSync(true);
       // Sync verifiable marksheet snapshots for the entire class/exam bucket so updated marks & peer Merit Ranks stay in sync
       const bucketRecords = nextList.filter((r) => isSameExamBucket(r, targetBucket, session));
       const mergedPeers = mergeAndRecalculateTabulationResults(

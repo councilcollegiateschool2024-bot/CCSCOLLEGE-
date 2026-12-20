@@ -696,6 +696,19 @@ function extractDateKeyServer(ex: unknown): string {
   return '';
 }
 
+const LEGACY_SUBJECT_CODE_ALIASES_SERVER: Record<string, string> = {
+  '151': '155', // General Knowledge
+  '152': '139', // Arabic
+  '153': '148', // Drawing
+};
+
+function findOfficialSubjectByCodeServer(code: string) {
+  const cleanCode = toEnglishDigitsServer(code).trim();
+  if (!cleanCode) return null;
+  const canonicalCode = LEGACY_SUBJECT_CODE_ALIASES_SERVER[cleanCode] || cleanCode;
+  return OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === canonicalCode) || null;
+}
+
 function resolveOfficialSubjectServer(
   rawSubject?: string,
   rawCode?: string
@@ -703,18 +716,18 @@ function resolveOfficialSubjectServer(
   const codeTrim = toEnglishDigitsServer(rawCode).trim();
   const subTrim = String(rawSubject || '').trim();
   if (codeTrim) {
-    const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === codeTrim);
+    const byCode = findOfficialSubjectByCodeServer(codeTrim);
     if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
   }
   if (subTrim) {
     const codeOnly = subTrim.match(/^code\s*:\s*(\d{2,4})$/i);
     if (codeOnly) {
-      const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === codeOnly[1]);
+      const byCode = findOfficialSubjectByCodeServer(codeOnly[1]);
       if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
     }
     const prefix = subTrim.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
     if (prefix) {
-      const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === prefix[1]);
+      const byCode = findOfficialSubjectByCodeServer(prefix[1]);
       if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
       const nested = resolveOfficialSubjectServer(prefix[2], '');
       if (nested.matched) return nested;
@@ -11326,9 +11339,31 @@ function buildApiRouter(): express.Router {
               )
             )
           );
-          let writtenFull = Math.max(0, Number(rule?.writtenMarks ?? payloadWFull ?? fullMarks));
-          let oralFull = Math.max(0, Number(rule?.oralMarks ?? payloadOFull ?? 0));
-          let practicalFull = Math.max(0, Number(rule?.practicalMarks ?? payloadPFull ?? 0));
+          const hasValidPayloadSplit =
+            (payloadWFull !== null || payloadOFull !== null || payloadPFull !== null) &&
+            (payloadWFull ?? 0) + (payloadOFull ?? 0) + (payloadPFull ?? 0) === fullMarks;
+          let writtenFull = Math.max(
+            0,
+            Number(
+              (hasValidPayloadSplit ? payloadWFull : rule?.writtenMarks) ??
+                payloadWFull ??
+                fullMarks
+            )
+          );
+          let oralFull = Math.max(
+            0,
+            Number(
+              (hasValidPayloadSplit ? payloadOFull : rule?.oralMarks) ?? payloadOFull ?? 0
+            )
+          );
+          let practicalFull = Math.max(
+            0,
+            Number(
+              (hasValidPayloadSplit ? payloadPFull : rule?.practicalMarks) ??
+                payloadPFull ??
+                0
+            )
+          );
           if (examOverride) {
             const hasExplicit =
               examOverride.writtenMarks !== undefined ||
@@ -11342,11 +11377,19 @@ function buildApiRouter(): express.Router {
                 writtenFull = ew;
                 oralFull = eo;
                 practicalFull = ep;
+              } else if (hasValidPayloadSplit) {
+                writtenFull = payloadWFull ?? 0;
+                oralFull = payloadOFull ?? 0;
+                practicalFull = payloadPFull ?? 0;
               } else {
                 writtenFull = fullMarks;
                 oralFull = 0;
                 practicalFull = 0;
               }
+            } else if (hasValidPayloadSplit) {
+              writtenFull = payloadWFull ?? 0;
+              oralFull = payloadOFull ?? 0;
+              practicalFull = payloadPFull ?? 0;
             } else if (rule && fullMarks === rule.fullMarks) {
               writtenFull = rule.writtenMarks;
               oralFull = rule.oralMarks;
@@ -11360,10 +11403,7 @@ function buildApiRouter(): express.Router {
               oralFull = 0;
               practicalFull = 0;
             }
-          } else if (
-            (payloadWFull !== null || payloadOFull !== null || payloadPFull !== null) &&
-            (payloadWFull ?? 0) + (payloadOFull ?? 0) + (payloadPFull ?? 0) === fullMarks
-          ) {
+          } else if (hasValidPayloadSplit) {
             writtenFull = payloadWFull ?? 0;
             oralFull = payloadOFull ?? 0;
             practicalFull = payloadPFull ?? 0;
@@ -11434,23 +11474,26 @@ function buildApiRouter(): express.Router {
             const w = wParsed ?? 0;
             const o = oParsed ?? 0;
             const p = pParsed ?? 0;
-            if (wParsed === null || w < 0 || w > writtenFull) {
-              res.status(400).json({
-                error: `${stuName}: Written mark (${String(item.writtenMarks ?? 0)}) must be between 0 and ${writtenFull}.`,
-              });
-              return;
-            }
-            if (oParsed === null || o < 0 || o > oralFull) {
-              res.status(400).json({
-                error: `${stuName}: Oral mark (${String(item.oralMarks ?? 0)}) must be between 0 and ${oralFull}.`,
-              });
-              return;
-            }
-            if (pParsed === null || p < 0 || p > practicalFull) {
-              res.status(400).json({
-                error: `${stuName}: Practical mark (${String(item.practicalMarks ?? 0)}) must be between 0 and ${practicalFull}.`,
-              });
-              return;
+            const isSingleTotalWithinFull = o === 0 && p === 0 && w >= 0 && w <= fullMarks;
+            if (!isSingleTotalWithinFull) {
+              if (wParsed === null || w < 0 || w > writtenFull) {
+                res.status(400).json({
+                  error: `${stuName}: Written mark (${String(item.writtenMarks ?? 0)}) must be between 0 and ${writtenFull}.`,
+                });
+                return;
+              }
+              if (oParsed === null || o < 0 || o > oralFull) {
+                res.status(400).json({
+                  error: `${stuName}: Oral mark (${String(item.oralMarks ?? 0)}) must be between 0 and ${oralFull}.`,
+                });
+                return;
+              }
+              if (pParsed === null || p < 0 || p > practicalFull) {
+                res.status(400).json({
+                  error: `${stuName}: Practical mark (${String(item.practicalMarks ?? 0)}) must be between 0 and ${practicalFull}.`,
+                });
+                return;
+              }
             }
             if (w + o + p > fullMarks) {
               res.status(400).json({
@@ -11473,9 +11516,17 @@ function buildApiRouter(): express.Router {
             const studentName = String(item.studentName || matchedStudent?.fullName || 'Student').slice(0, 120);
             const rollNumber = String(item.rollNumber || matchedStudent?.rollNumber || '').slice(0, 30);
 
-            const w = writtenFull > 0 ? Math.max(0, Math.min(writtenFull, parseSafeMarkNumberServer(item.writtenMarks) ?? 0)) : 0;
-            const o = oralFull > 0 ? Math.max(0, Math.min(oralFull, parseSafeMarkNumberServer(item.oralMarks) ?? 0)) : 0;
-            const p = practicalFull > 0 ? Math.max(0, Math.min(practicalFull, parseSafeMarkNumberServer(item.practicalMarks) ?? 0)) : 0;
+            const rawW = parseSafeMarkNumberServer(item.writtenMarks) ?? 0;
+            const rawO = parseSafeMarkNumberServer(item.oralMarks) ?? 0;
+            const rawP = parseSafeMarkNumberServer(item.practicalMarks) ?? 0;
+            const isSingleTotalEntry = rawO === 0 && rawP === 0 && rawW >= 0 && rawW <= fullMarks;
+            const w = isSingleTotalEntry
+              ? Math.max(0, Math.min(fullMarks, rawW))
+              : writtenFull > 0
+                ? Math.max(0, Math.min(writtenFull, rawW))
+                : 0;
+            const o = oralFull > 0 ? Math.max(0, Math.min(oralFull, rawO)) : 0;
+            const p = practicalFull > 0 ? Math.max(0, Math.min(practicalFull, rawP)) : 0;
             const parsedObtained = parseSafeMarkNumberServer(item.obtainedMarks);
             const compSum = w + o + p;
             // Protect single-total marks against component mismatch while strictly preserving explicit 0
@@ -11680,6 +11731,19 @@ function buildApiRouter(): express.Router {
               }
             }
             if (touchedStudent) clearedCount += 1;
+          }
+
+          // Ensure none of the saved/updated deterministic result IDs remain tombstoned in dbState.deletedIds
+          const savedResultIdSet = new Set(
+            updatedRecords.map((r) => String(r?.id || '')).filter(Boolean)
+          );
+          if (savedResultIdSet.size > 0 && Array.isArray(dbState.deletedIds)) {
+            dbState.deletedIds = dbState.deletedIds.filter((id) => !savedResultIdSet.has(id));
+          }
+          for (let i = deletedRecordIds.length - 1; i >= 0; i -= 1) {
+            if (savedResultIdSet.has(deletedRecordIds[i])) {
+              deletedRecordIds.splice(i, 1);
+            }
           }
 
           saveDb();

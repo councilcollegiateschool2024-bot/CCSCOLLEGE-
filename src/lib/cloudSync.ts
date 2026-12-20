@@ -82,9 +82,9 @@ function stableShortHash(input: string): string {
 
 /**
  * Deterministic Firestore document ID for an atomic per-student, per-subject exam mark:
- * `marks_${year}_${examId}_${className}_${studentId}_${subjectId}`
+ * `${studentId}_${session}_${normalizedExamId}_${normalizedSubjectId}`
  * Guaranteed to match `^[a-zA-Z0-9_-]+$` and stay <= 128 chars so saving one subject
- * NEVER overwrites another subject's marks.
+ * NEVER overwrites another subject's marks or another student's marks.
  */
 export function buildDeterministicMarkDocId(input: {
   session?: string;
@@ -98,22 +98,21 @@ export function buildDeterministicMarkDocId(input: {
   const year = sanitizeDocSegment(extractEducationYear(input.session || '2026'), 12);
   const normExam = normalizeExamKey(input.examName);
   const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
-  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 26);
-  const cls = sanitizeDocSegment(normalizeClassNameKey(input.className) || input.className, 14);
-  const stu = sanitizeDocSegment(input.studentId, 34);
+  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 28);
+  const stu = sanitizeDocSegment(input.studentId, 44);
   const subjKey = normalizeSubjectKey(input.subject, input.subjectCode, input.subjectId);
-  const subj = sanitizeDocSegment(subjKey, 24);
-  const candidate = `marks_${year}_${examId}_${cls}_${stu}_${subj}`;
+  const subj = sanitizeDocSegment(subjKey, 28);
+  const candidate = `${stu}_${year}_${examId}_${subj}`;
   if (candidate.length <= 128) return candidate;
   const suffix = stableShortHash(
-    `${year}|${examId}|${cls}|${input.studentId}|${subjKey}`
+    `${input.studentId}|${year}|${examId}|${subjKey}`
   );
   return `${candidate.slice(0, 118)}_${suffix}`;
 }
 
 /**
  * Deterministic Firestore document ID for a student's combined exam result document:
- * `res_${year}_${examId}_${className}_${studentId}`
+ * `res_${year}_${examId}_${className}_${studentId}` (strictly lowercase-normalized class & year)
  */
 export function buildDeterministicResultDocId(input: {
   session?: string;
@@ -121,12 +120,12 @@ export function buildDeterministicResultDocId(input: {
   className: string;
   studentId: string;
 }): string {
-  const year = sanitizeDocSegment(input.session || '2026', 12);
+  const year = sanitizeDocSegment(extractEducationYear(input.session || '2026'), 12);
   const normExam = normalizeExamKey(input.examName);
   const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
-  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 30);
-  const cls = sanitizeDocSegment(input.className, 14);
-  const stu = sanitizeDocSegment(input.studentId, 52);
+  const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 28);
+  const cls = sanitizeDocSegment(normalizeClassNameKey(input.className) || input.className, 14);
+  const stu = sanitizeDocSegment(input.studentId, 48);
   const candidate = `res_${year}_${examId}_${cls}_${stu}`;
   if (candidate.length <= 128) return candidate;
   const suffix = stableShortHash(`${year}|${examId}|${cls}|${input.studentId}`);
@@ -824,8 +823,15 @@ export function mergeCloudSnapshots(
     gradeScale,
     studentDedup.idRemap
   );
-  // NEVER auto-delete or auto-blacklist student accounts during sync!
-  for (const id of resultDedup.removedResultIds) deletedSet.add(id);
+  // NEVER auto-delete or auto-blacklist student accounts or surviving result records during sync!
+  const survivingResultIds = new Set(
+    resultDedup.results.map((r) => String(r?.id || '')).filter(Boolean)
+  );
+  for (const id of resultDedup.removedResultIds) {
+    if (id && !survivingResultIds.has(id)) {
+      deletedSet.add(id);
+    }
+  }
   const mergedResults = resultDedup.results;
 
   const mergedUsersRaw = mergeCollectionRecordsById(

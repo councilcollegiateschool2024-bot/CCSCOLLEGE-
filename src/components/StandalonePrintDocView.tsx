@@ -8,6 +8,7 @@ import {
   readTabulationPrintCache,
   type ParsedPrintDocRoute,
 } from '../lib/printDocRoute';
+import { getLocalMarkSystemSync } from '../lib/markSystemStorage';
 import {
   renderAdmitCardToPngDataUrl,
   renderFeeReceiptToPngDataUrl,
@@ -1424,6 +1425,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             classTeacherSignature={docState.tabulationData.classTeacherSignature}
             headteacherSignature={docState.tabulationData.headteacherSignature}
             sortMode={docState.tabulationData.sortMode}
+            gradeScale={getLocalMarkSystemSync()?.gradeScale}
             paginateForPrint
           />
         ) : orderedMarksheets.length > 0 ? (
