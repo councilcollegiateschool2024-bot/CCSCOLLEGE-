@@ -52,24 +52,31 @@ export function getAllowedMarkEntryClasses(
 
   const uid = String(currentProfile.uid || currentProfile.id || '');
   const phone = String(currentProfile.normalizedPhone || '');
-  const lowerName = String(currentProfile.fullName || '').trim().toLowerCase();
+  const safeUserSuffix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
   const linkedStaff = staffList.find(
     (st) =>
-      (uid && st.id === uid) ||
-      (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone)) ||
-      (lowerName && st.fullName.trim().toLowerCase() === lowerName)
+      st.id !== 'stf_headteacher_sohel' &&
+      ((uid &&
+        (st.id === uid ||
+          st.id === `stf_usr_${uid}` ||
+          st.id === `stf_usr_${safeUserSuffix}` ||
+          uid === `usr_stf_${String(st.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)) ||
+        (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone)))
   );
 
   const allowed = new Set<string>();
 
-  // 1. Classes where this teacher is explicitly assigned as Class Teacher in Settings
+  // 1. Classes where this teacher is explicitly assigned as Class Teacher
   if (settings.classTeachers) {
     for (const [cls, ct] of Object.entries(settings.classTeachers)) {
       if (!ct) continue;
       const matchesUid = Boolean(uid && ct.userId && ct.userId === uid);
       const matchesStaff = Boolean(linkedStaff && ct.staffId && ct.staffId === linkedStaff.id);
+      const matchesDirectStaffUid = Boolean(
+        uid && ct.staffId && (ct.staffId === uid || ct.staffId === `stf_usr_${uid}`)
+      );
       const matchesPhone = Boolean(phone && ct.phone && isSamePhoneNumber(ct.phone, phone));
-      if (matchesUid || matchesStaff || matchesPhone) {
+      if (matchesUid || matchesStaff || matchesDirectStaffUid || matchesPhone) {
         const canonical = CLASS_LIST.find((c) => c.toLowerCase() === cls.trim().toLowerCase());
         if (canonical) allowed.add(canonical);
       }
@@ -102,27 +109,41 @@ export function canClassTeacherEditClass(
   if (!currentProfile || currentProfile.role !== 'teacher') return false;
   const targetClass = String(className || '').trim();
   if (!targetClass) return false;
+  const targetLower = targetClass.toLowerCase();
   const uid = String(currentProfile.uid || currentProfile.id || '');
   const phone = String(currentProfile.normalizedPhone || '');
+  const safeUserSuffix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
   const linkedStaff = staffList.find(
     (st) =>
-      (uid && st.id === uid) ||
-      (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone))
+      st.id !== 'stf_headteacher_sohel' &&
+      ((uid &&
+        (st.id === uid ||
+          st.id === `stf_usr_${uid}` ||
+          st.id === `stf_usr_${safeUserSuffix}` ||
+          uid === `usr_stf_${String(st.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)) ||
+        (phone && st.normalizedPhone && isSamePhoneNumber(st.normalizedPhone, phone)))
   );
-  const ct = settings.classTeachers?.[targetClass];
+  const ct =
+    settings.classTeachers?.[targetClass] ||
+    (settings.classTeachers
+      ? Object.entries(settings.classTeachers).find(
+          ([cls]) => cls.trim().toLowerCase() === targetLower
+        )?.[1]
+      : undefined);
   if (ct && (ct.userId || ct.staffId || ct.phone)) {
     if (uid && ct.userId && ct.userId === uid) return true;
     if (linkedStaff && ct.staffId && ct.staffId === linkedStaff.id) return true;
+    if (uid && ct.staffId && (ct.staffId === uid || ct.staffId === `stf_usr_${uid}`)) return true;
     if (phone && ct.phone && isSamePhoneNumber(ct.phone, phone)) return true;
     return false;
   }
   const assigned = new Set<string>([
-    ...(currentProfile.assignedClasses || []),
-    ...(currentProfile.assignedClassSubjects || []).map((a) => a.className),
-    ...(linkedStaff?.assignedClasses || []),
-    ...(linkedStaff?.assignedClassSubjects || []).map((a) => a.className),
+    ...(currentProfile.assignedClasses || []).map((c) => String(c || '').trim().toLowerCase()),
+    ...(currentProfile.assignedClassSubjects || []).map((a) => String(a.className || '').trim().toLowerCase()),
+    ...(linkedStaff?.assignedClasses || []).map((c) => String(c || '').trim().toLowerCase()),
+    ...(linkedStaff?.assignedClassSubjects || []).map((a) => String(a.className || '').trim().toLowerCase()),
   ]);
-  return assigned.has(targetClass);
+  return assigned.has(targetLower);
 }
 
 export type AdminApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';

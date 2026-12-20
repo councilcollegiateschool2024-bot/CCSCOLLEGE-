@@ -15,11 +15,14 @@ import {
   extractTutorialExamDate,
   mergeExamResultLists,
   normalizeClassNameKey,
+  normalizeClearedSubjectKey,
   normalizeExamKey,
   normalizeMarkSystemConfig,
   normalizeRollKey,
   normalizeSubjectKey,
+  parseSafeMarkNumber,
   resolveOfficialSubject,
+  scoreToGrade,
 } from './utils';
 import {
   normalizeBdPhone,
@@ -90,14 +93,15 @@ export function buildDeterministicMarkDocId(input: {
   studentId: string;
   subject: string;
   subjectCode?: string;
+  subjectId?: string;
 }): string {
-  const year = sanitizeDocSegment(input.session || '2026', 12);
+  const year = sanitizeDocSegment(extractEducationYear(input.session || '2026'), 12);
   const normExam = normalizeExamKey(input.examName);
   const tutDate = normExam === 'tutorial' ? extractTutorialExamDate(input.examName) : '';
   const examId = sanitizeDocSegment(tutDate ? `${normExam}_${tutDate}` : normExam, 26);
-  const cls = sanitizeDocSegment(input.className, 14);
+  const cls = sanitizeDocSegment(normalizeClassNameKey(input.className) || input.className, 14);
   const stu = sanitizeDocSegment(input.studentId, 34);
-  const subjKey = normalizeSubjectKey(input.subject, input.subjectCode);
+  const subjKey = normalizeSubjectKey(input.subject, input.subjectCode, input.subjectId);
   const subj = sanitizeDocSegment(subjKey, 24);
   const candidate = `marks_${year}_${examId}_${cls}_${stu}_${subj}`;
   if (candidate.length <= 128) return candidate;
@@ -259,7 +263,7 @@ export function mergeAtomicMarksIntoResults(
     { studentId: string; student?: StudentRecord; subjects: Map<string, SubjectMarkCloudDoc> }
   >();
   for (const m of atomicMarks) {
-    if (!m?.studentId || !m.subject) continue;
+    if (!m?.studentId || (!m.subject && !m.subjectKey && !m.subjectCode)) continue;
     const resolved = resolveStudent(m.studentId, m.className, m.rollNumber, m.session);
     const canonicalStuId = resolved.studentId || m.studentId;
     const bKey = bucketKeyFor(canonicalStuId, m.className, m.examName, m.session);
@@ -272,7 +276,8 @@ export function mergeAtomicMarksIntoResults(
       };
       atomicByBucket.set(bKey, bucketEntry);
     }
-    const sKey = normalizeSubjectKey(m.subject, m.subjectCode);
+    const sKey = normalizeSubjectKey(m.subject, m.subjectCode, m.subjectKey);
+    if (!sKey) continue;
     const prev = bucketEntry.subjects.get(sKey);
     if (!prev || toTimestampMs(m.updatedAt) >= toTimestampMs(prev.updatedAt)) {
       bucketEntry.subjects.set(sKey, m);
@@ -287,34 +292,58 @@ export function mergeAtomicMarksIntoResults(
 
     const subjectList: SubjectMark[] = existingRec ? [...(existingRec.subjects || [])] : [];
     const clearedKeys = new Set(
-      (existingRec?.clearedSubjectKeys || []).map((k) => String(k || '').trim().toLowerCase())
+      (existingRec?.clearedSubjectKeys || [])
+        .map((k) => normalizeClearedSubjectKey(k))
+        .filter(Boolean)
     );
     let latestUpdatedAt: Timestamp | string | undefined = existingRec?.updatedAt || firstMark.updatedAt;
     let latestUpdatedMs = toTimestampMs(latestUpdatedAt);
 
     for (const [sKey, markDoc] of subjMap.entries()) {
-      const official = resolveOfficialSubject(markDoc.subject, markDoc.subjectCode);
+      const official = resolveOfficialSubject(markDoc.subjectKey || markDoc.subject, markDoc.subjectCode);
+      const fullMarks = Math.max(1, parseSafeMarkNumber(markDoc.fullMarks) ?? 100);
+      const parsedPass = parseSafeMarkNumber(markDoc.passMarks);
+      const passMarks =
+        parsedPass !== null ? Math.min(fullMarks, parsedPass) : Math.round((fullMarks * 33) / 100);
+      const wMarks = parseSafeMarkNumber(markDoc.writtenMarks);
+      const oMarks = parseSafeMarkNumber(markDoc.oralMarks);
+      const pMarks = parseSafeMarkNumber(markDoc.practicalMarks);
+      const hasBreakdown = wMarks !== null || oMarks !== null || pMarks !== null;
+      const compSum = (wMarks ?? 0) + (oMarks ?? 0) + (pMarks ?? 0);
+      const parsedObtained = parseSafeMarkNumber(markDoc.obtainedMarks);
+      const obtainedMarks = hasBreakdown
+        ? compSum > 0
+          ? Math.max(0, Math.min(fullMarks, compSum))
+          : parsedObtained !== null && parsedObtained > 0
+            ? Math.max(0, Math.min(fullMarks, parsedObtained))
+            : 0
+        : parsedObtained !== null
+          ? Math.max(0, Math.min(fullMarks, parsedObtained))
+          : 0;
+      const computed = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
+
       const nextSubj: SubjectMark = {
-        subjectCode: markDoc.subjectCode || official.code,
-        subject: official.name,
-        fullMarks: Number(markDoc.fullMarks) || 100,
-        passMarks: Number(markDoc.passMarks) || 33,
+        subjectId: sKey,
+        subjectCode: String(official.code || markDoc.subjectCode || '').trim(),
+        subject: String(official.name || markDoc.subject || '').trim(),
+        fullMarks,
+        passMarks,
         ...(markDoc.writtenFull !== undefined ? { writtenFull: Number(markDoc.writtenFull) } : {}),
         ...(markDoc.oralFull !== undefined ? { oralFull: Number(markDoc.oralFull) } : {}),
         ...(markDoc.practicalFull !== undefined ? { practicalFull: Number(markDoc.practicalFull) } : {}),
-        ...(markDoc.writtenMarks !== undefined ? { writtenMarks: Number(markDoc.writtenMarks) } : {}),
-        ...(markDoc.oralMarks !== undefined ? { oralMarks: Number(markDoc.oralMarks) } : {}),
-        ...(markDoc.practicalMarks !== undefined ? { practicalMarks: Number(markDoc.practicalMarks) } : {}),
-        obtainedMarks: Number(markDoc.obtainedMarks) || 0,
-        grade: markDoc.grade || 'F',
-        gpa: Number(markDoc.gpa) || 0,
+        ...(wMarks !== null ? { writtenMarks: wMarks } : {}),
+        ...(oMarks !== null ? { oralMarks: oMarks } : {}),
+        ...(pMarks !== null ? { practicalMarks: pMarks } : {}),
+        obtainedMarks,
+        grade: computed.grade,
+        gpa: computed.gpa,
       };
 
       // An active atomic `/marks` doc supersedes any stale clearedSubjectKeys marker
       clearedKeys.delete(sKey);
 
       const idx = subjectList.findIndex(
-        (s) => normalizeSubjectKey(s.subject, s.subjectCode) === sKey
+        (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === sKey
       );
       if (idx >= 0) {
         subjectList[idx] = nextSubj;

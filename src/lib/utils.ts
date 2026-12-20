@@ -560,6 +560,7 @@ export interface ResolvedClassTeacherInfo {
   name: string;
   nameBn?: string;
   phone?: string;
+  section?: string;
   signatureDataUrl?: string;
 }
 
@@ -578,6 +579,7 @@ export function resolveAssignedClassTeacher(
   usersList: Array<{
     id?: string;
     uid: string;
+    role?: string;
     fullName: string;
     fullNameBn?: string;
     normalizedPhone?: string;
@@ -585,24 +587,65 @@ export function resolveAssignedClassTeacher(
   }> = []
 ): ResolvedClassTeacherInfo | null {
   if (!className || !settings?.classTeachers) return null;
-  const assigned = settings.classTeachers[className];
+  const targetKey = normalizeClassNameKey(className);
+  const directAssigned = settings.classTeachers[className];
+  const assigned =
+    directAssigned ||
+    Object.entries(settings.classTeachers).find(
+      ([cls]) => normalizeClassNameKey(cls) === targetKey
+    )?.[1];
   if (!assigned || (!assigned.staffId && !assigned.name)) return null;
 
-  const matchedStaff = staffList.find(
-    (m) =>
-      (assigned.staffId && m.id === assigned.staffId) ||
-      (assigned.userId && (m.id === assigned.userId || m.ownerId === assigned.userId)) ||
-      (assigned.phone && m.normalizedPhone && isSamePhone(m.normalizedPhone, assigned.phone))
-  );
+  // 1. Strictly resolve staff record by unique staffId first (NEVER by ownerId!)
+  const matchedStaff =
+    (assigned.staffId ? staffList.find((m) => m.id === assigned.staffId) : undefined) ||
+    (assigned.userId
+      ? staffList.find(
+          (m) =>
+            m.id === assigned.userId ||
+            m.id === `stf_usr_${assigned.userId}` ||
+            (assigned.userId === 'core_headteacher_sohel' && m.id === 'stf_headteacher_sohel')
+        )
+      : undefined) ||
+    (assigned.phone
+      ? staffList.find((m) => m.normalizedPhone && isSamePhone(m.normalizedPhone, assigned.phone))
+      : undefined);
 
-  const matchedUser = usersList.find(
-    (u) =>
-      (assigned.userId && (u.uid === assigned.userId || u.id === assigned.userId)) ||
-      (matchedStaff?.normalizedPhone &&
-        u.normalizedPhone &&
-        isSamePhone(u.normalizedPhone, matchedStaff.normalizedPhone)) ||
-      (assigned.phone && u.normalizedPhone && isSamePhone(u.normalizedPhone, assigned.phone))
-  );
+  // 2. Resolve linked user strictly by userId or canonical 1:1 ID (never ownerId)
+  const matchedStaffId = matchedStaff?.id || assigned.staffId || '';
+  const safeStaffSuffix = matchedStaffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const matchedUser =
+    (assigned.userId
+      ? usersList.find((u) => u.uid === assigned.userId || u.id === assigned.userId)
+      : undefined) ||
+    (matchedStaffId === 'stf_headteacher_sohel'
+      ? usersList.find((u) => u.uid === 'core_headteacher_sohel')
+      : undefined) ||
+    (safeStaffSuffix
+      ? usersList.find(
+          (u) =>
+            u.role !== 'student' &&
+            (u.uid === `usr_stf_${safeStaffSuffix}` || matchedStaffId === `stf_usr_${u.uid}`)
+        )
+      : undefined) ||
+    (matchedStaff?.normalizedPhone
+      ? usersList.find(
+          (u) =>
+            u.role !== 'student' &&
+            u.uid !== 'core_headteacher_sohel' &&
+            u.normalizedPhone &&
+            isSamePhone(u.normalizedPhone, matchedStaff.normalizedPhone)
+        )
+      : undefined) ||
+    (assigned.phone
+      ? usersList.find(
+          (u) =>
+            u.role !== 'student' &&
+            u.uid !== 'core_headteacher_sohel' &&
+            u.normalizedPhone &&
+            isSamePhone(u.normalizedPhone, assigned.phone)
+        )
+      : undefined);
 
   return {
     staffId: matchedStaff?.id || assigned.staffId,
@@ -610,6 +653,7 @@ export function resolveAssignedClassTeacher(
     name: matchedStaff?.fullName || matchedUser?.fullName || assigned.name,
     nameBn: matchedStaff?.fullNameBn || matchedUser?.fullNameBn || assigned.nameBn,
     phone: matchedStaff?.normalizedPhone || matchedUser?.normalizedPhone || assigned.phone,
+    section: assigned.section || '',
     signatureDataUrl: matchedStaff?.signatureDataUrl || matchedUser?.signatureDataUrl || '',
   };
 }
@@ -626,24 +670,36 @@ export function isUserAssignedClassTeacherForClass(
   }> = []
 ): boolean {
   if (!className || !settings?.classTeachers) return false;
-  const assigned = settings.classTeachers[className];
+  const targetKey = normalizeClassNameKey(className);
+  const assigned =
+    settings.classTeachers[className] ||
+    Object.entries(settings.classTeachers).find(
+      ([cls]) => normalizeClassNameKey(cls) === targetKey
+    )?.[1];
   if (!assigned) return false;
 
   const myIds = new Set<string>();
   if (authUserUid) myIds.add(authUserUid);
   if (currentProfile?.uid) myIds.add(currentProfile.uid);
   if (currentProfile?.id) myIds.add(currentProfile.id);
+  if (authUserUid === 'core_headteacher_sohel') myIds.add('stf_headteacher_sohel');
+  if (authUserUid) myIds.add(`stf_usr_${authUserUid}`);
 
   const myPhone = (currentProfile?.normalizedPhone || '').trim();
-  if (myPhone) {
-    for (const s of staffList) {
-      if (s.normalizedPhone && isSamePhone(s.normalizedPhone, myPhone)) {
-        myIds.add(s.id);
-      }
-    }
-  }
   for (const s of staffList) {
-    if (authUserUid && (s.ownerId === authUserUid || s.id === authUserUid)) {
+    const safeSuffix = String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const idLinked =
+      (authUserUid &&
+        (s.id === authUserUid ||
+          s.id === `stf_usr_${authUserUid}` ||
+          authUserUid === `usr_stf_${safeSuffix}` ||
+          (authUserUid === 'core_headteacher_sohel' && s.id === 'stf_headteacher_sohel'))) ||
+      (myPhone &&
+        s.id !== 'stf_headteacher_sohel' &&
+        authUserUid !== 'core_headteacher_sohel' &&
+        s.normalizedPhone &&
+        isSamePhone(s.normalizedPhone, myPhone));
+    if (idLinked) {
       myIds.add(s.id);
     }
   }
@@ -1140,42 +1196,216 @@ export function isSchoolHolidayDate(
   };
 }
 
-export function resolveOfficialSubject(
-  subjectNameOrCode?: string,
-  explicitCode?: string
-): OfficialSubjectDef {
-  const codeTrim = String(explicitCode || '').trim();
-  const rawTrim = String(subjectNameOrCode || '').trim();
+export function toEnglishDigits(value: string | number | undefined | null): string {
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  return String(value ?? '').replace(/[০-৯]/g, (ch) => {
+    const idx = bnDigits.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+/**
+ * Safely parses any numeric mark input (number or numeric string, including Bangla digits).
+ * Preserves `0` and `"0"` as valid numeric `0`; returns `null` ONLY for empty/null/undefined/NaN/negative.
+ */
+export function parseSafeMarkNumber(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  const str = toEnglishDigits(String(val)).trim();
+  if (!str) return null;
+  const parsed = parseFloat(str);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function normalizeSubjectText(name?: string | null): string {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function matchOfficialSubjectExactOrAlias(
+  rawName: string,
+  codeTrim: string
+): OfficialSubjectDef | null {
   if (codeTrim) {
     const byExplicitCode = OFFICIAL_SUBJECTS.find((s) => s.code === codeTrim);
     if (byExplicitCode) return byExplicitCode;
   }
-  if (rawTrim) {
-    const codePrefixMatch = rawTrim.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
-    if (codePrefixMatch) {
-      const matchedByCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefixMatch[1]);
-      if (matchedByCode) return matchedByCode;
-    }
-    const lower = rawTrim.toLowerCase();
-    const exact = OFFICIAL_SUBJECTS.find(
-      (s) => s.code === rawTrim || s.name.toLowerCase() === lower
-    );
-    if (exact) return exact;
-    if (lower.includes('bangla') && !lower.includes('global')) return OFFICIAL_SUBJECTS[0];
-    if (lower.includes('english')) return OFFICIAL_SUBJECTS[1];
-    if (lower.includes('math')) return OFFICIAL_SUBJECTS[2];
-    if (lower.includes('science')) return OFFICIAL_SUBJECTS[3];
-    if (lower.includes('global') || lower.includes('bgs')) return OFFICIAL_SUBJECTS[4];
-    if (lower.includes('islam') || lower.includes('moral')) return OFFICIAL_SUBJECTS[5];
-    if (lower.includes('hindu')) return OFFICIAL_SUBJECTS[6];
-    if (lower.includes('general') || lower === 'gk') return OFFICIAL_SUBJECTS[7];
-    if (lower.includes('arabic')) return OFFICIAL_SUBJECTS[8];
-    if (lower.includes('draw') || lower.includes('art')) return OFFICIAL_SUBJECTS[9];
-    if (lower.includes('comp') || lower.includes('ict')) return OFFICIAL_SUBJECTS[10];
+  if (!rawName) return null;
+
+  const clean = rawName.trim();
+  const codeOnlyPrefix = clean.match(/^code\s*:\s*(\d{2,4})$/i);
+  if (codeOnlyPrefix) {
+    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codeOnlyPrefix[1]);
+    if (byCode) return byCode;
   }
+
+  const codePrefixMatch = clean.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
+  if (codePrefixMatch) {
+    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefixMatch[1]);
+    if (byCode) return byCode;
+    const nested = matchOfficialSubjectExactOrAlias(codePrefixMatch[2], '');
+    if (nested) return nested;
+  }
+
+  const lower = normalizeSubjectText(clean);
+  const compactAlpha = lower.replace(/[.()\-–—,&/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const compactNoSpace = lower.replace(/[^a-z0-9\u0980-\u09ff]/g, '');
+
+  const exact = OFFICIAL_SUBJECTS.find(
+    (s) => s.code === clean || s.name.toLowerCase() === lower
+  );
+  if (exact) return exact;
+
+  // 1. Bangladesh and Global Studies (150) — MUST run BEFORE Bangla (101)
+  if (
+    compactNoSpace === 'bgs' ||
+    /\bbgs\b/.test(compactAlpha) ||
+    compactAlpha.includes('bangladesh and global') ||
+    compactAlpha.includes('bangladesh global') ||
+    compactAlpha.includes('bangladesh studies') ||
+    compactAlpha.includes('global studies') ||
+    compactAlpha.includes('social science') ||
+    compactAlpha.includes('social studies') ||
+    lower.includes('বাংলাদেশ ও বিশ্ব') ||
+    lower.includes('বিশ্বপরিচ') ||
+    lower.includes('সমাজ') ||
+    lower.includes('বিজিএস')
+  ) {
+    return OFFICIAL_SUBJECTS[4];
+  }
+
+  // 2. Hindu Religion and Moral Education (112) — MUST run BEFORE Islam / Moral (111)
+  if (
+    compactAlpha.includes('hindu') ||
+    lower.includes('হিন্দু') ||
+    lower.includes('সনাতন')
+  ) {
+    return OFFICIAL_SUBJECTS[6];
+  }
+
+  // 3. Islam and Moral Education (111)
+  if (
+    compactAlpha.includes('islam') ||
+    compactAlpha.includes('islamic') ||
+    compactAlpha.includes('moral education') ||
+    compactAlpha === 'moral' ||
+    compactAlpha === 'religion' ||
+    lower.includes('ইসলাম') ||
+    lower.includes('ধর্ম ও নৈতিক')
+  ) {
+    return OFFICIAL_SUBJECTS[5];
+  }
+
+  // 4. General Knowledge (151) — MUST run BEFORE Science (127)
+  if (
+    compactNoSpace === 'gk' ||
+    /\bgk\b/.test(compactAlpha) ||
+    compactAlpha.includes('general knowledge') ||
+    compactAlpha === 'general' ||
+    lower.includes('সাধারণ জ্ঞান') ||
+    lower.includes('সাধারন জ্ঞান')
+  ) {
+    return OFFICIAL_SUBJECTS[7];
+  }
+
+  // 5. Drawing (153) — MUST run BEFORE Math (so 'অঙ্কন' never collides with 'অঙ্ক')
+  if (
+    compactAlpha.includes('draw') ||
+    /\bart(s)?\b/.test(compactAlpha) ||
+    compactAlpha.includes('fine art') ||
+    lower.includes('অঙ্কন') ||
+    lower.includes('অংকন') ||
+    lower.includes('আঁকা') ||
+    lower.includes('চারু')
+  ) {
+    return OFFICIAL_SUBJECTS[9];
+  }
+
+  // 6. Bangla (101)
+  if (
+    compactAlpha.includes('bangla') ||
+    compactAlpha.includes('bengali') ||
+    lower.includes('বাংলা')
+  ) {
+    return OFFICIAL_SUBJECTS[0];
+  }
+
+  // 7. English (107)
+  if (
+    compactAlpha.includes('english') ||
+    compactAlpha === 'eng' ||
+    /\beng\b/.test(compactAlpha) ||
+    lower.includes('ইংরেজি') ||
+    lower.includes('ইংরেজী')
+  ) {
+    return OFFICIAL_SUBJECTS[1];
+  }
+
+  // 8. Mathematics (109)
+  if (
+    compactAlpha.includes('math') ||
+    compactAlpha.includes('arithmetic') ||
+    lower.includes('গণিত') ||
+    lower.includes('গনিত') ||
+    lower === 'অঙ্ক' ||
+    lower === 'অংক'
+  ) {
+    return OFFICIAL_SUBJECTS[2];
+  }
+
+  // 9. Science (127)
+  if (
+    compactAlpha.includes('science') ||
+    lower.includes('বিজ্ঞান')
+  ) {
+    return OFFICIAL_SUBJECTS[3];
+  }
+
+  // 10. Arabic (152)
+  if (
+    compactAlpha.includes('arabic') ||
+    compactAlpha === 'arbi' ||
+    lower.includes('আরবি') ||
+    lower.includes('আরবী')
+  ) {
+    return OFFICIAL_SUBJECTS[8];
+  }
+
+  // 11. Computer (154)
+  if (
+    compactAlpha.includes('comp') ||
+    compactNoSpace === 'ict' ||
+    /\bict\b/.test(compactAlpha) ||
+    compactAlpha.includes('information and communication') ||
+    lower.includes('কম্পিউটার') ||
+    lower.includes('আইসিটি') ||
+    lower.includes('তথ্য ও যোগাযোগ')
+  ) {
+    return OFFICIAL_SUBJECTS[10];
+  }
+
+  return null;
+}
+
+export function resolveOfficialSubject(
+  subjectNameOrCode?: string,
+  explicitCode?: string
+): OfficialSubjectDef {
+  const codeTrim = toEnglishDigits(String(explicitCode || '')).trim();
+  const rawTrim = String(subjectNameOrCode || '').trim();
+  const matched = matchOfficialSubjectExactOrAlias(rawTrim, codeTrim);
+  if (matched) return matched;
+
+  // Never fall back to OFFICIAL_SUBJECTS[0].code ('101') for custom/unrecognized subjects —
+  // doing so caused custom subjects to collide with Bangla (101) and drop marks.
+  const strippedName = rawTrim.replace(/^\d{2,4}\s*[-–—:]\s*/, '').trim();
   return {
-    code: codeTrim || OFFICIAL_SUBJECTS[0].code,
-    name: rawTrim || OFFICIAL_SUBJECTS[0].name,
+    code: codeTrim,
+    name: strippedName || rawTrim,
   };
 }
 
@@ -1217,11 +1447,13 @@ export function normalizeMarkSystemConfig(input?: Partial<MarkSystemConfig> | nu
       continue;
     }
     classes[cls] = OFFICIAL_SUBJECTS.map((official) => {
+      const officialKey = normalizeSubjectKey(official.name, official.code);
       const found = savedList.find(
         (item) =>
           item &&
-          (String(item.name || '').toLowerCase() === official.name.toLowerCase() ||
-            String(item.code || '') === official.code)
+          (normalizeSubjectKey(item.name, item.code) === officialKey ||
+            String(item.name || '').trim().toLowerCase() === official.name.toLowerCase() ||
+            String(item.code || '').trim() === official.code)
       );
       const def = fallbackRules.find((r) => r.name === official.name) || {
         code: official.code,
@@ -1312,7 +1544,8 @@ export function normalizeMarkSystemConfig(input?: Partial<MarkSystemConfig> | nu
 }
 
 export function extractEducationYear(academicSession?: string): string {
-  const match = String(academicSession || '').match(/\b(20\d{2})\b/);
+  const normalized = toEnglishDigits(String(academicSession || '')).trim();
+  const match = normalized.match(/\b(20\d{2})\b/);
   return match ? match[1] : String(new Date().getFullYear());
 }
 
@@ -1338,7 +1571,7 @@ export function buildMainExaminationOptions(
 
 export function formatTutorialExamName(educationYear: string, examDate: string): string {
   const year = extractEducationYear(educationYear);
-  const cleanDate = String(examDate || '').trim();
+  const cleanDate = toEnglishDigits(String(examDate || '')).trim();
   return cleanDate ? `Tutorial Examination ${year} (${cleanDate})` : `Tutorial Examination ${year}`;
 }
 
@@ -1347,13 +1580,14 @@ export function isTutorialExamName(examName: string): boolean {
 }
 
 export function extractTutorialExamDate(examName: string): string {
-  const isoMatch = String(examName || '').match(/\((\d{4}-\d{2}-\d{2})\)/);
+  const normalized = toEnglishDigits(String(examName || ''));
+  const isoMatch = normalized.match(/\((\d{4}-\d{2}-\d{2})\)/);
   if (isoMatch) return isoMatch[1];
-  const dmyMatch = String(examName || '').match(/\((\d{1,2})[/-](\d{1,2})[/-](\d{4})\)/);
+  const dmyMatch = normalized.match(/\((\d{1,2})[/-](\d{1,2})[/-](\d{4})\)/);
   if (dmyMatch) {
     return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
   }
-  const bareIso = String(examName || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  const bareIso = normalized.match(/\b(\d{4}-\d{2}-\d{2})\b/);
   if (bareIso) return bareIso[1];
   return '';
 }
@@ -1427,17 +1661,23 @@ export function normalizeClassNameKey(raw?: string | null): string {
  * ("First Term", "1st Terminal Exam 2026", "First Terminal Examination 2026") always match.
  */
 export function normalizeExamKey(examName?: string | null): string {
-  const raw = String(examName || '')
+  const raw = toEnglishDigits(String(examName || ''))
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
   if (!raw) return '';
-  if (raw === 'tutorial' || raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) {
+  const spaced = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (
+    raw === 'tutorial' ||
+    spaced.includes('tutorial') ||
+    raw.includes('টিউটোরিয়াল') ||
+    raw.includes('টিউটোরিয়াল')
+  ) {
     return 'tutorial';
   }
   if (
     raw === 'first_terminal' ||
-    /\b(1st|first)\b/.test(raw) ||
+    /\b(1st|first)\b/.test(spaced) ||
     raw.includes('প্রথম সাময়িক') ||
     raw.includes('প্রথম সাময়িক')
   ) {
@@ -1445,7 +1685,7 @@ export function normalizeExamKey(examName?: string | null): string {
   }
   if (
     raw === 'second_terminal' ||
-    /\b(2nd|second)\b/.test(raw) ||
+    /\b(2nd|second)\b/.test(spaced) ||
     raw.includes('দ্বিতীয় সাময়িক') ||
     raw.includes('দ্বিতীয় সাময়িক')
   ) {
@@ -1453,11 +1693,9 @@ export function normalizeExamKey(examName?: string | null): string {
   }
   if (
     raw === 'pre_test' ||
-    raw.includes('pre-test') ||
-    raw.includes('pre test') ||
-    raw.includes('pretest') ||
-    raw.includes('pre-annual') ||
-    raw.includes('pre annual') ||
+    spaced.includes('pre test') ||
+    spaced.includes('pretest') ||
+    spaced.includes('pre annual') ||
     raw.includes('প্রাক-বার্ষিক') ||
     raw.includes('প্রাক বার্ষিক')
   ) {
@@ -1465,8 +1703,8 @@ export function normalizeExamKey(examName?: string | null): string {
   }
   if (
     raw === 'annual' ||
-    raw.includes('annual') ||
-    raw.includes('final') ||
+    spaced.includes('annual') ||
+    spaced.includes('final') ||
     raw.includes('বার্ষিক')
   ) {
     return 'annual';
@@ -1484,57 +1722,61 @@ export function extractResultYear(
   record: { session?: string; examName?: string; updatedAt?: unknown; createdAt?: unknown },
   fallbackYear?: string
 ): string {
-  const fromExam = String(record.examName || '').match(/\b(20\d{2})\b/);
+  const fromExam = toEnglishDigits(String(record.examName || '')).match(/\b(20\d{2})\b/);
   if (fromExam) return fromExam[1];
-  const fromSession = String(record.session || '').match(/\b(20\d{2})\b/);
+  const fromSession = toEnglishDigits(String(record.session || '')).match(/\b(20\d{2})\b/);
   if (fromSession) return fromSession[1];
   return extractEducationYear(fallbackYear);
 }
 
-export function normalizeSubjectKey(subject?: string | null, subjectCode?: string | null): string {
-  const rawCode = String(subjectCode || '').trim();
+/**
+ * Single canonical subject key / ID shared across Mark Entry, MarkSheet, Tabulation-1,
+ * Tabulation-2, localStorage, Firestore `/marks`, and server sync.
+ * Always resolves aliases (e.g. "BGS", "b.g.s.", "150 - BGS", "Islam", "বাংলা") to the
+ * single canonical key `${code}:${officialNameLower}`.
+ */
+export function normalizeSubjectKey(
+  subject?: string | null,
+  subjectCode?: string | null,
+  explicitSubjectId?: string | null
+): string {
+  const rawId = String(explicitSubjectId || '').trim();
+  if (rawId) {
+    const idMatched = matchOfficialSubjectExactOrAlias(rawId, '');
+    if (idMatched) return `${idMatched.code}:${idMatched.name.toLowerCase()}`;
+  }
+
+  const rawCode = toEnglishDigits(String(subjectCode || '')).trim();
   const rawName = String(subject || '').trim();
-  if (rawCode) {
-    const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === rawCode);
-    if (byCode) return `${byCode.code}:${byCode.name.toLowerCase()}`;
+
+  const matched = matchOfficialSubjectExactOrAlias(rawName, rawCode);
+  if (matched) {
+    return `${matched.code}:${matched.name.toLowerCase()}`;
   }
+
   if (rawName) {
-    const lower = rawName.toLowerCase().replace(/\s+/g, ' ');
-    const codePrefix = lower.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
-    if (codePrefix) {
-      const byCode = OFFICIAL_SUBJECTS.find((s) => s.code === codePrefix[1]);
-      if (byCode) return `${byCode.code}:${byCode.name.toLowerCase()}`;
-    }
-    const exact = OFFICIAL_SUBJECTS.find(
-      (s) => s.code === rawName || s.name.toLowerCase() === lower
-    );
-    if (exact) return `${exact.code}:${exact.name.toLowerCase()}`;
-    const resolved = resolveOfficialSubject(rawName, rawCode);
-    // Only use resolved official subject if the raw name genuinely matched one of the official subjects
-    if (
-      resolved &&
-      (lower.includes('bangla') ||
-        lower.includes('english') ||
-        lower.includes('math') ||
-        lower.includes('science') ||
-        lower.includes('global') ||
-        lower.includes('bgs') ||
-        lower.includes('islam') ||
-        lower.includes('moral') ||
-        lower.includes('hindu') ||
-        lower.includes('general') ||
-        lower === 'gk' ||
-        lower.includes('arabic') ||
-        lower.includes('draw') ||
-        lower.includes('art') ||
-        lower.includes('comp') ||
-        lower.includes('ict'))
-    ) {
-      return `${resolved.code}:${resolved.name.toLowerCase()}`;
-    }
-    return rawCode ? `${rawCode}:${lower}` : lower;
+    const lower = normalizeSubjectText(rawName.replace(/^\d{2,4}\s*[-–—:]\s*/, ''));
+    if (lower) return rawCode ? `${rawCode}:${lower}` : lower;
+    const fallbackLower = normalizeSubjectText(rawName);
+    return rawCode ? `${rawCode}:${fallbackLower}` : fallbackLower;
   }
+  if (rawId) return normalizeSubjectText(rawId);
   return rawCode;
+}
+
+/**
+ * Normalizes any legacy `clearedSubjectKeys` entry (such as `code:150`, `bgs`,
+ * `bangladesh and global studies`, or `150:bangladesh and global studies`) into the
+ * single canonical `normalizeSubjectKey` format.
+ */
+export function normalizeClearedSubjectKey(rawKey?: string | null): string {
+  const trimmed = String(rawKey || '').trim();
+  if (!trimmed) return '';
+  const codeOnly = trimmed.match(/^code\s*:\s*(\d{2,4})$/i);
+  if (codeOnly) {
+    return normalizeSubjectKey('', codeOnly[1]);
+  }
+  return normalizeSubjectKey(trimmed, '');
 }
 
 export function matchesExamFilter(
@@ -1626,34 +1868,43 @@ export function isAttemptedSubjectMark(sub?: SubjectMark | null): boolean {
     return false;
   }
   const raw = (sub as unknown as { obtainedMarks?: unknown }).obtainedMarks;
-  if (raw === null || raw === undefined || raw === '') return false;
-  const num = Number(raw);
-  return Number.isFinite(num);
+  if (parseSafeMarkNumber(raw) !== null) return true;
+  // Also recognize valid entered component marks (including explicit 0) if obtainedMarks wasn't set
+  const w = parseSafeMarkNumber((sub as unknown as { writtenMarks?: unknown }).writtenMarks);
+  const o = parseSafeMarkNumber((sub as unknown as { oralMarks?: unknown }).oralMarks);
+  const p = parseSafeMarkNumber((sub as unknown as { practicalMarks?: unknown }).practicalMarks);
+  return w !== null || o !== null || p !== null;
 }
 
 /**
  * Resolves the complete ordered list of English subject columns configured for a
- * given Class (`Play`..`Five`), merging in any additional subjects present on
- * saved student rows so no class subject is ever omitted from the Tabulation Sheet.
+ * given Class (`Play`..`Five`) — applying exam-specific overrides when `examName` is
+ * supplied — and merging in any additional subjects present on saved student rows so
+ * no class subject is ever omitted from the Tabulation Sheet.
  */
 export function getTabulationSubjectColumnsForClass(
   className?: string | null,
   markSystem?: Partial<MarkSystemConfig> | null,
-  rows?: Array<{ subjects?: SubjectMark[] }>
+  rows?: Array<{ subjects?: SubjectMark[] }>,
+  examName?: string | null
 ): TabulationSubjectColumn[] {
   const normalizedMs = normalizeMarkSystemConfig(markSystem);
   const classKey = normalizeClassNameKey(className);
   const canonicalClass =
     CLASS_LIST.find((cls) => normalizeClassNameKey(cls) === classKey) ||
     String(className || '').trim();
+  const cleanExamName = String(examName || '').trim();
 
   const colMap = new Map<string, TabulationSubjectColumn>();
   const orderedKeys: string[] = [];
 
   const configuredRules = canonicalClass ? normalizedMs.classes[canonicalClass] : undefined;
   if (Array.isArray(configuredRules) && configuredRules.length > 0) {
-    for (const rule of configuredRules) {
-      if (!rule || !rule.enabled) continue;
+    for (const baseRule of configuredRules) {
+      if (!baseRule || !baseRule.enabled) continue;
+      const rule = cleanExamName
+        ? resolveExamSubjectRule(normalizedMs, cleanExamName, canonicalClass, baseRule.name)
+        : baseRule;
       const official = resolveOfficialSubject(rule.name, rule.code);
       const key = normalizeSubjectKey(rule.name || official.name, rule.code || official.code);
       if (!key || colMap.has(key)) continue;
@@ -1666,7 +1917,10 @@ export function getTabulationSubjectColumnsForClass(
         code: String(rule.code || official.code || '').trim(),
         name: String(rule.name || official.name || '').trim(),
         fullMarks,
-        passMarks: Number(rule.passMarks) || Math.round((fullMarks * 33) / 100),
+        passMarks:
+          rule.passMarks !== undefined && Number.isFinite(Number(rule.passMarks))
+            ? Number(rule.passMarks)
+            : Math.round((fullMarks * 33) / 100),
         writtenFull:
           writtenFull === 0 && oralFull === 0 && practicalFull === 0 ? fullMarks : writtenFull,
         oralFull,
@@ -1683,27 +1937,31 @@ export function getTabulationSubjectColumnsForClass(
     for (const row of rows) {
       if (!Array.isArray(row?.subjects)) continue;
       for (const sub of row.subjects) {
-        if (!sub || (!sub.subject && !sub.subjectCode)) continue;
+        if (!sub || (!sub.subject && !sub.subjectCode && !sub.subjectId)) continue;
         if (!isAttemptedSubjectMark(sub)) continue;
-        const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-        const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+        const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+        const key = normalizeSubjectKey(
+          sub.subject || official.name,
+          sub.subjectCode || official.code,
+          sub.subjectId
+        );
         if (!key) continue;
         const subWFull = Math.max(0, Number(sub.writtenFull) || 0);
         const subOFull = Math.max(0, Number(sub.oralFull) || 0);
         const subPFull = Math.max(0, Number(sub.practicalFull) || 0);
-        const subWMark = Math.max(0, Number(sub.writtenMarks) || 0);
-        const subOMark = Math.max(0, Number(sub.oralMarks) || 0);
-        const subPMark = Math.max(0, Number(sub.practicalMarks) || 0);
+        const subWMark = parseSafeMarkNumber(sub.writtenMarks);
+        const subOMark = parseSafeMarkNumber(sub.oralMarks);
+        const subPMark = parseSafeMarkNumber(sub.practicalMarks);
         const existing = colMap.get(key);
         if (!existing) {
           const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
-          const inferredW = subWFull > 0 ? subWFull : subWMark > 0 ? fullMarks : 0;
-          const inferredO = subOFull > 0 ? subOFull : subOMark > 0 ? fullMarks : 0;
-          const inferredP = subPFull > 0 ? subPFull : subPMark > 0 ? fullMarks : 0;
+          const inferredW = subWFull > 0 ? subWFull : subWMark !== null ? fullMarks : 0;
+          const inferredO = subOFull > 0 ? subOFull : subOMark !== null ? fullMarks : 0;
+          const inferredP = subPFull > 0 ? subPFull : subPMark !== null ? fullMarks : 0;
           colMap.set(key, {
             key,
             code: String(sub.subjectCode || official.code || '').trim(),
-            name: String(sub.subject || official.name || '').trim(),
+            name: String(official.name || sub.subject || '').trim(),
             fullMarks,
             passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
             writtenFull:
@@ -1725,13 +1983,13 @@ export function getTabulationSubjectColumnsForClass(
             (Number(existing.oralFull) || 0) > 0 ||
             (Number(existing.practicalFull) || 0) > 0;
           if (!existingHasConfiguredSplit) {
-            if (subWFull > 0 || subWMark > 0) {
+            if (subWFull > 0 || subWMark !== null) {
               existing.writtenFull = subWFull > 0 ? subWFull : existing.fullMarks;
             }
-            if (subOFull > 0 || subOMark > 0) {
+            if (subOFull > 0 || subOMark !== null) {
               existing.oralFull = subOFull > 0 ? subOFull : existing.fullMarks;
             }
-            if (subPFull > 0 || subPMark > 0) {
+            if (subPFull > 0 || subPMark !== null) {
               existing.practicalFull = subPFull > 0 ? subPFull : existing.fullMarks;
             }
           }
@@ -1785,6 +2043,7 @@ function isReligionMarksheetColumn(col: {
  */
 export function resolveActiveMarksheetSubjects(params: {
   className?: string | null;
+  examName?: string | null;
   subjects?: SubjectMark[] | null;
   markSystem?: Partial<MarkSystemConfig> | null;
   peerRows?: Array<{ subjects?: SubjectMark[] }>;
@@ -1796,14 +2055,19 @@ export function resolveActiveMarksheetSubjects(params: {
 
   for (const sub of studentSubjects) {
     if (!sub || !isAttemptedSubjectMark(sub)) continue;
-    const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-    const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+    const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+    const key = normalizeSubjectKey(
+      sub.subject || official.name,
+      sub.subjectCode || official.code,
+      sub.subjectId
+    );
     if (key) attemptedMap.set(key, sub);
-    if (official.name) attemptedByOfficialName.set(official.name.toLowerCase(), sub);
+    if (official.name) attemptedByOfficialName.set(normalizeSubjectText(official.name), sub);
+    if (sub.subject) attemptedByOfficialName.set(normalizeSubjectText(sub.subject), sub);
     if (
       !studentReligionSub &&
       isReligionMarksheetColumn({
-        name: sub.subject || official.name,
+        name: official.name || sub.subject,
         code: sub.subjectCode || official.code,
         isReligion: official.isReligion,
       })
@@ -1820,7 +2084,8 @@ export function resolveActiveMarksheetSubjects(params: {
   const baseCols = getTabulationSubjectColumnsForClass(
     params.className,
     params.markSystem,
-    peerSource
+    peerSource,
+    params.examName
   );
 
   // Combine multiple alternate religion rules (e.g. Islam + Hindu) into a single Religion slot
@@ -1834,19 +2099,21 @@ export function resolveActiveMarksheetSubjects(params: {
       religionHandled = true;
       if (studentReligionSub) {
         const official = resolveOfficialSubject(
-          studentReligionSub.subject || col.name,
+          studentReligionSub.subjectId || studentReligionSub.subject || col.name,
           studentReligionSub.subjectCode || col.code
         );
         const relKey = normalizeSubjectKey(
           studentReligionSub.subject || official.name,
-          studentReligionSub.subjectCode || official.code
+          studentReligionSub.subjectCode || official.code,
+          studentReligionSub.subjectId
         );
         if (relKey) matchedKeys.add(relKey);
+        const relObtained = parseSafeMarkNumber(studentReligionSub.obtainedMarks) ?? 0;
         rows.push({
           subjectCode: String(studentReligionSub.subjectCode || official.code || col.code || '').trim(),
           subject: official.name || col.name || 'Religion',
           fullMarks: Math.max(1, Number(studentReligionSub.fullMarks || col.fullMarks || 100)),
-          obtainedMarks: Number(studentReligionSub.obtainedMarks ?? 0),
+          obtainedMarks: relObtained,
           grade: String(studentReligionSub.grade || 'F'),
           gpa: Number(studentReligionSub.gpa ?? 0),
           isAttempted: true,
@@ -1866,27 +2133,33 @@ export function resolveActiveMarksheetSubjects(params: {
     }
 
     const officialCol = resolveOfficialSubject(col.name, col.code);
+    const colCanonicalKey = normalizeSubjectKey(col.name, col.code, col.key);
     const matched =
+      attemptedMap.get(colCanonicalKey) ||
       attemptedMap.get(col.key) ||
-      attemptedByOfficialName.get(officialCol.name.toLowerCase()) ||
+      attemptedByOfficialName.get(normalizeSubjectText(officialCol.name)) ||
+      attemptedByOfficialName.get(normalizeSubjectText(col.name)) ||
       null;
 
     if (matched) {
       const mOfficial = resolveOfficialSubject(
-        matched.subject || officialCol.name,
+        matched.subjectId || matched.subject || officialCol.name,
         matched.subjectCode || officialCol.code
       );
       const mKey = normalizeSubjectKey(
         matched.subject || mOfficial.name,
-        matched.subjectCode || mOfficial.code
+        matched.subjectCode || mOfficial.code,
+        matched.subjectId
       );
       if (mKey) matchedKeys.add(mKey);
+      matchedKeys.add(colCanonicalKey);
       matchedKeys.add(col.key);
+      const mObtained = parseSafeMarkNumber(matched.obtainedMarks) ?? 0;
       rows.push({
         subjectCode: String(matched.subjectCode || mOfficial.code || col.code || '').trim(),
         subject: mOfficial.name || col.name,
         fullMarks: Math.max(1, Number(matched.fullMarks || col.fullMarks || 100)),
-        obtainedMarks: Number(matched.obtainedMarks ?? 0),
+        obtainedMarks: mObtained,
         grade: String(matched.grade || 'F'),
         gpa: Number(matched.gpa ?? 0),
         isAttempted: true,
@@ -1907,24 +2180,29 @@ export function resolveActiveMarksheetSubjects(params: {
   // Fallback: if any attempted student subject wasn't matched by configured columns, preserve it
   for (const sub of studentSubjects) {
     if (!sub || !isAttemptedSubjectMark(sub)) continue;
-    const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
-    const key = normalizeSubjectKey(sub.subject || official.name, sub.subjectCode || official.code);
+    const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+    const key = normalizeSubjectKey(
+      sub.subject || official.name,
+      sub.subjectCode || official.code,
+      sub.subjectId
+    );
     if (key && matchedKeys.has(key)) continue;
     if (
       religionHandled &&
       isReligionMarksheetColumn({
-        name: sub.subject || official.name,
+        name: official.name || sub.subject,
         code: sub.subjectCode || official.code,
         isReligion: official.isReligion,
       })
     ) {
       continue;
     }
+    const subObtained = parseSafeMarkNumber(sub.obtainedMarks) ?? 0;
     rows.push({
       subjectCode: String(sub.subjectCode || official.code || '').trim(),
       subject: official.name || sub.subject,
       fullMarks: Math.max(1, Number(sub.fullMarks || 100)),
-      obtainedMarks: Number(sub.obtainedMarks ?? 0),
+      obtainedMarks: subObtained,
       grade: String(sub.grade || 'F'),
       gpa: Number(sub.gpa ?? 0),
       isAttempted: true,
@@ -1935,35 +2213,52 @@ export function resolveActiveMarksheetSubjects(params: {
   return { rows, totalFullMarks };
 }
 
-function normalizeSubjectMarkEntry(sub: SubjectMark, gradeScale?: GradeBandRule[]): SubjectMark {
-  const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
+export function normalizeSubjectMarkEntry(
+  sub: SubjectMark,
+  gradeScale?: GradeBandRule[]
+): SubjectMark {
+  const fullMarks = Math.max(1, parseSafeMarkNumber(sub.fullMarks) ?? 100);
+  const parsedPass = parseSafeMarkNumber(sub.passMarks);
   const passMarks =
-    sub.passMarks !== undefined && Number.isFinite(Number(sub.passMarks))
-      ? Math.max(0, Number(sub.passMarks))
-      : Math.round((fullMarks * 33) / 100);
-  const w = Math.max(0, Number(sub.writtenMarks ?? 0) || 0);
-  const o = Math.max(0, Number(sub.oralMarks ?? 0) || 0);
-  const p = Math.max(0, Number(sub.practicalMarks ?? 0) || 0);
-  const componentSum = w + o + p;
-  const hasBreakdown =
-    sub.writtenMarks !== undefined ||
-    sub.oralMarks !== undefined ||
-    sub.practicalMarks !== undefined;
-  const rawObtained = Number(sub.obtainedMarks);
-  const obtainedMarks =
-    hasBreakdown && componentSum > 0
+    parsedPass !== null ? Math.min(fullMarks, parsedPass) : Math.round((fullMarks * 33) / 100);
+
+  const wParsed = parseSafeMarkNumber(sub.writtenMarks);
+  const oParsed = parseSafeMarkNumber(sub.oralMarks);
+  const pParsed = parseSafeMarkNumber(sub.practicalMarks);
+  const hasBreakdown = wParsed !== null || oParsed !== null || pParsed !== null;
+  const componentSum = (wParsed ?? 0) + (oParsed ?? 0) + (pParsed ?? 0);
+  const rawObtained = parseSafeMarkNumber(sub.obtainedMarks);
+
+  // Preserve `0` as a valid entered mark while protecting legacy records where components were 0
+  // alongside a non-zero obtainedMarks total.
+  const obtainedMarks = hasBreakdown
+    ? componentSum > 0
       ? Math.max(0, Math.min(fullMarks, componentSum))
-      : Number.isFinite(rawObtained)
+      : rawObtained !== null && rawObtained > 0
         ? Math.max(0, Math.min(fullMarks, rawObtained))
-        : Math.max(0, Math.min(fullMarks, componentSum));
+        : 0
+    : rawObtained !== null
+      ? Math.max(0, Math.min(fullMarks, rawObtained))
+      : 0;
+
   const computed = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
-  const official = resolveOfficialSubject(sub.subject, sub.subjectCode);
+  const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+  const canonicalId = normalizeSubjectKey(
+    sub.subject || official.name,
+    sub.subjectCode || official.code,
+    sub.subjectId
+  );
+
   return {
     ...sub,
-    subjectCode: String(sub.subjectCode || official.code || '').trim(),
-    subject: String(sub.subject || official.name || '').trim(),
+    subjectId: canonicalId,
+    subjectCode: String(official.code || sub.subjectCode || '').trim(),
+    subject: String(official.name || sub.subject || '').trim(),
     fullMarks,
     passMarks,
+    ...(wParsed !== null ? { writtenMarks: wParsed } : {}),
+    ...(oParsed !== null ? { oralMarks: oParsed } : {}),
+    ...(pParsed !== null ? { practicalMarks: pParsed } : {}),
     obtainedMarks,
     grade: computed.grade,
     gpa: computed.gpa,
@@ -1978,9 +2273,9 @@ export function mergeSubjectMarksList(
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const rawSub of list) {
-      if (!rawSub || (!rawSub.subject && !rawSub.subjectCode)) continue;
+      if (!rawSub || (!rawSub.subject && !rawSub.subjectCode && !rawSub.subjectId)) continue;
       if (!isAttemptedSubjectMark(rawSub)) continue;
-      const key = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode);
+      const key = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode, rawSub.subjectId);
       if (!key) continue;
       map.set(key, normalizeSubjectMarkEntry(rawSub, gradeScale));
     }
@@ -2298,7 +2593,7 @@ export function deduplicateAndCanonicalizeResults(
     const mergedSubjectMap = new Map<string, SubjectMark>();
     for (const r of sortedAsc) {
       const cleared = new Set(
-        (r.clearedSubjectKeys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+        (r.clearedSubjectKeys || []).map((k) => normalizeClearedSubjectKey(k)).filter(Boolean)
       );
       if (cleared.size > 0) {
         for (const ck of cleared) {
@@ -2308,7 +2603,7 @@ export function deduplicateAndCanonicalizeResults(
       if (Array.isArray(r.subjects)) {
         for (const rawSub of r.subjects) {
           if (!isAttemptedSubjectMark(rawSub)) continue;
-          const sKey = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode);
+          const sKey = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode, rawSub.subjectId);
           if (!sKey) continue;
           mergedSubjectMap.set(sKey, normalizeSubjectMarkEntry(rawSub, gradeScale));
         }
@@ -2358,11 +2653,13 @@ export function deduplicateAndCanonicalizeResults(
     const remainingClearedKeys = Array.from(
       new Set(
         (latest.clearedSubjectKeys || [])
-          .map((k) => String(k || '').trim().toLowerCase())
+          .map((k) => normalizeClearedSubjectKey(k))
           .filter(
             (k) =>
               k &&
-              !subjects.some((s) => normalizeSubjectKey(s.subject, s.subjectCode) === k)
+              !subjects.some(
+                (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === k
+              )
           )
       )
     );
@@ -2468,10 +2765,33 @@ export function mergeAndRecalculateTabulationResults(
       (a, b) => toEpochMs(a.updatedAt || a.createdAt) - toEpochMs(b.updatedAt || b.createdAt)
     );
     const latest = sortedAsc[sortedAsc.length - 1];
-    const subjects = mergeSubjectMarksList(
-      sortedAsc.map((r) => (Array.isArray(r.subjects) ? r.subjects : [])),
-      gradeScale
-    );
+    const mergedSubjectMap = new Map<string, SubjectMark>();
+    for (const r of sortedAsc) {
+      const cleared = new Set(
+        (r.clearedSubjectKeys || []).map((k) => normalizeClearedSubjectKey(k)).filter(Boolean)
+      );
+      if (cleared.size > 0) {
+        for (const ck of cleared) {
+          mergedSubjectMap.delete(ck);
+        }
+      }
+      if (Array.isArray(r.subjects)) {
+        for (const rawSub of r.subjects) {
+          if (!isAttemptedSubjectMark(rawSub)) continue;
+          const sKey = normalizeSubjectKey(rawSub.subject, rawSub.subjectCode, rawSub.subjectId);
+          if (!sKey) continue;
+          mergedSubjectMap.set(sKey, normalizeSubjectMarkEntry(rawSub, gradeScale));
+        }
+      }
+    }
+    const subjects = Array.from(mergedSubjectMap.values()).sort((a, b) => {
+      const codeA = parseInt(String(a.subjectCode || '9999'), 10);
+      const codeB = parseInt(String(b.subjectCode || '9999'), 10);
+      if (Number.isFinite(codeA) && Number.isFinite(codeB) && codeA !== codeB) {
+        return codeA - codeB;
+      }
+      return String(a.subject || '').localeCompare(String(b.subject || ''));
+    });
     // Discard empty duplicate/orphan rows that have no valid entered marks
     if (subjects.length === 0) continue;
 
@@ -2553,12 +2873,12 @@ export function mergeExamResultLists(
       const older = incomingTs >= existingTs ? existing : item;
       const newer = incomingTs >= existingTs ? item : existing;
       const newerClearedSet = new Set(
-        (newer.clearedSubjectKeys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+        (newer.clearedSubjectKeys || []).map((k) => normalizeClearedSubjectKey(k)).filter(Boolean)
       );
       const olderFilteredSubjects =
         newerClearedSet.size > 0
           ? (older.subjects || []).filter(
-              (s) => !newerClearedSet.has(normalizeSubjectKey(s.subject, s.subjectCode))
+              (s) => !newerClearedSet.has(normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId))
             )
           : older.subjects || [];
       const mergedSubjects = mergeSubjectMarksList(
@@ -2567,7 +2887,10 @@ export function mergeExamResultLists(
       );
       const summary = calculateOverallResult(mergedSubjects, gradeScale);
       const remainingClearedKeys = Array.from(newerClearedSet).filter(
-        (k) => !mergedSubjects.some((s) => normalizeSubjectKey(s.subject, s.subjectCode) === k)
+        (k) =>
+          !mergedSubjects.some(
+            (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === k
+          )
       );
       byBucket.set(key, {
         ...older,
@@ -2718,10 +3041,19 @@ export function resolveExamSubjectRule(
   className: string,
   subjectName: string
 ): ClassSubjectMarkRule & { hasExamOverride: boolean } {
-  const classRules = markSystem.classes[className] || [];
+  const targetClassKey = normalizeClassNameKey(className);
+  const canonicalClass =
+    Object.keys(markSystem.classes || {}).find(
+      (k) => normalizeClassNameKey(k) === targetClassKey
+    ) || className;
+  const classRules = markSystem.classes[canonicalClass] || [];
   const official = resolveOfficialSubject(subjectName);
+  const targetSubKey = normalizeSubjectKey(subjectName, official.code);
   const baseRule: ClassSubjectMarkRule = classRules.find(
-    (r) => r.name.toLowerCase() === official.name.toLowerCase() || r.code === official.code
+    (r) =>
+      normalizeSubjectKey(r.name, r.code) === targetSubKey ||
+      r.name.toLowerCase() === official.name.toLowerCase() ||
+      (official.code && r.code === official.code)
   ) || {
     code: official.code,
     name: official.name,
@@ -2738,8 +3070,29 @@ export function resolveExamSubjectRule(
     return { ...baseRule, hasExamOverride: false };
   }
 
-  const key = makeExamSubjectKey(examName, className, baseRule.name);
-  const override = markSystem.examOverrides?.[key];
+  const key = makeExamSubjectKey(examName, canonicalClass, baseRule.name);
+  let override = markSystem.examOverrides?.[key];
+  if (!override && markSystem.examOverrides) {
+    const targetExamKey = normalizeExamKey(examName);
+    const targetYear = extractEducationYear(examName);
+    const targetTutDate = targetExamKey === 'tutorial' ? extractTutorialExamDate(examName) : '';
+    for (const [ovKey, ovVal] of Object.entries(markSystem.examOverrides)) {
+      const parts = ovKey.split('::');
+      if (parts.length !== 3) continue;
+      const [ovExam, ovCls, ovSub] = parts;
+      if (normalizeClassNameKey(ovCls) !== targetClassKey) continue;
+      if (normalizeSubjectKey(ovSub) !== targetSubKey) continue;
+      if (normalizeExamKey(ovExam) !== targetExamKey) continue;
+      const ovYear = extractEducationYear(ovExam);
+      if (targetYear && ovYear && ovYear !== targetYear) continue;
+      if (targetExamKey === 'tutorial') {
+        const ovTut = extractTutorialExamDate(ovExam);
+        if (targetTutDate && ovTut && ovTut !== targetTutDate) continue;
+      }
+      override = ovVal;
+      break;
+    }
+  }
   if (!override) {
     return { ...baseRule, hasExamOverride: false };
   }

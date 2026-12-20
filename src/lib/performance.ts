@@ -455,41 +455,131 @@ export function collectPersonAcademicCertificates(source: {
 }
 
 /**
- * Finds the linked UserProfile for a StaffMember (by uid/id or normalized phone/email).
+ * Strictly checks whether a StaffMember and UserProfile represent the SAME person
+ * (by canonical 1:1 ID first, then exact normalized phone for non-student accounts).
+ * NEVER matches by `ownerId` (which records the creator/Headteacher who added the row).
+ */
+export function isStaffLinkedToUser(
+  staffMember: Pick<StaffMember, 'id' | 'roleType' | 'normalizedPhone' | 'email'>,
+  user: Pick<UserProfile, 'id' | 'uid' | 'role' | 'normalizedPhone' | 'email'>
+): boolean {
+  if (!staffMember || !user || user.role === 'student') return false;
+  const staffId = String(staffMember.id || '').trim();
+  const userUid = String(user.uid || user.id || '').trim();
+  if (!staffId || !userUid) return false;
+
+  // Canonical core Headteacher 1:1 binding
+  if (staffId === 'stf_headteacher_sohel' || userUid === 'core_headteacher_sohel') {
+    return staffId === 'stf_headteacher_sohel' && userUid === 'core_headteacher_sohel';
+  }
+
+  const safeStaffSuffix = staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const safeUserSuffix = userUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+
+  if (
+    userUid === staffId ||
+    user.id === staffId ||
+    userUid === `usr_stf_${safeStaffSuffix}` ||
+    staffId === `stf_usr_${safeUserSuffix}` ||
+    staffId === `stf_usr_${userUid}`
+  ) {
+    return true;
+  }
+
+  // If either side has a deterministic ID belonging to a DIFFERENT person, do not phone-match across identities
+  if (
+    (staffId.startsWith('stf_usr_') && staffId !== `stf_usr_${safeUserSuffix}` && staffId !== `stf_usr_${userUid}`) ||
+    (userUid.startsWith('usr_stf_') && userUid !== `usr_stf_${safeStaffSuffix}`)
+  ) {
+    return false;
+  }
+
+  if (
+    staffMember.normalizedPhone &&
+    user.normalizedPhone &&
+    isSamePhone(user.normalizedPhone, staffMember.normalizedPhone)
+  ) {
+    return true;
+  }
+
+  if (
+    staffMember.email &&
+    user.email &&
+    !user.email.endsWith('@ccs.school') &&
+    user.email.toLowerCase() === staffMember.email.toLowerCase()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Finds the linked UserProfile for a StaffMember strictly by 1:1 ID first, then phone/email.
+ * NEVER uses `ownerId` so a teacher created by the Headteacher never resolves to the Headteacher.
  */
 export function findLinkedUserForStaff(
   staffMember: StaffMember,
   users: UserProfile[]
 ): UserProfile | null {
-  return (
-    users.find(
-      (u) =>
-        u.uid === staffMember.id ||
-        u.id === staffMember.id ||
-        (staffMember.normalizedPhone &&
-          u.normalizedPhone &&
-          isSamePhone(u.normalizedPhone, staffMember.normalizedPhone)) ||
-        (staffMember.email && u.email && u.email.toLowerCase() === staffMember.email.toLowerCase())
-    ) || null
+  const staffId = String(staffMember?.id || '').trim();
+  if (!staffId) return null;
+
+  if (staffId === 'stf_headteacher_sohel') {
+    return (
+      users.find((u) => u.uid === 'core_headteacher_sohel' || u.id === 'core_headteacher_sohel') ||
+      null
+    );
+  }
+
+  const safeStaffSuffix = staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  // 1. Strict 1:1 ID match first
+  const byId = users.find(
+    (u) =>
+      u.role !== 'student' &&
+      u.uid !== 'core_headteacher_sohel' &&
+      (u.uid === staffId ||
+        u.id === staffId ||
+        u.uid === `usr_stf_${safeStaffSuffix}` ||
+        staffId === `stf_usr_${u.uid}` ||
+        staffId === `stf_usr_${String(u.uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`)
   );
+  if (byId) return byId;
+
+  // 2. Fallback to exact normalized phone / real email ONLY if not bound to another ID
+  return users.find((u) => isStaffLinkedToUser(staffMember, u)) || null;
 }
 
 /**
- * Finds the linked StaffMember for a UserProfile.
+ * Finds the linked StaffMember for a UserProfile strictly by 1:1 ID first, then phone/email.
+ * NEVER matches by `ownerId`.
  */
 export function findLinkedStaffForUser(
   user: UserProfile,
   staff: StaffMember[]
 ): StaffMember | null {
-  return (
-    staff.find(
-      (m) =>
-        m.id === user.uid ||
+  const userUid = String(user?.uid || user?.id || '').trim();
+  if (!userUid || user.role === 'student') return null;
+
+  if (userUid === 'core_headteacher_sohel') {
+    return staff.find((m) => m.id === 'stf_headteacher_sohel') || null;
+  }
+
+  const safeUserSuffix = userUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  // 1. Strict 1:1 ID match first
+  const byId = staff.find(
+    (m) =>
+      m.id !== 'stf_headteacher_sohel' &&
+      (m.id === userUid ||
         m.id === user.id ||
-        (user.normalizedPhone && m.normalizedPhone && isSamePhone(m.normalizedPhone, user.normalizedPhone)) ||
-        (user.email && m.email && m.email.toLowerCase() === user.email.toLowerCase())
-    ) || null
+        m.id === `stf_usr_${userUid}` ||
+        m.id === `stf_usr_${safeUserSuffix}` ||
+        userUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
   );
+  if (byId) return byId;
+
+  // 2. Fallback to exact normalized phone / real email ONLY if not bound to another ID
+  return staff.find((m) => isStaffLinkedToUser(m, user)) || null;
 }
 
 /**

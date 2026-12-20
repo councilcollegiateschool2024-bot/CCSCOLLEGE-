@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   Camera,
+  Check,
   Download,
   Eye,
   FileText,
@@ -18,6 +19,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useSchool } from '../../context/SchoolContext';
 import {
@@ -57,7 +59,9 @@ import {
   sortPersonnelHeadteacherFirst,
 } from '../../lib/utils';
 import {
+  CLASS_LIST,
   COUNTRY_CODES,
+  type ClassTeacherAssignment,
   type IdentityDocType,
   type StaffMember,
   type StructuredAddress,
@@ -93,6 +97,7 @@ export const StaffPage: React.FC = () => {
     notices,
     adminApprovalRequests,
     updateStaff,
+    saveSettings,
     archiveStaffToStore,
     submitAdminApprovalRequest,
     pushToast,
@@ -123,6 +128,10 @@ export const StaffPage: React.FC = () => {
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
+  const [assignCtTarget, setAssignCtTarget] = useState<StaffMember | null>(null);
+  const [assignCtDraft, setAssignCtDraft] = useState<Record<string, string>>({});
+  const [savingCt, setSavingCt] = useState(false);
+  const [editFormCtDraft, setEditFormCtDraft] = useState<Record<string, string>>({});
 
   const [form, setForm] = useState({
     fullName: '',
@@ -162,18 +171,10 @@ export const StaffPage: React.FC = () => {
   const canRequestDelete = effectiveRole === 'headteacher';
   const isHeadteacherOnly = effectiveRole === 'headteacher';
 
-  // Enrich staff directory records with latest synced user profile fields
+  // Enrich staff directory records strictly using 1:1 ID-prioritized user match (NEVER overwriting name/phone with another user)
   const enrichedStaff = useMemo(() => {
-    const userByPhone = new Map(
-      users
-        .filter((u) => u.normalizedPhone || u.phoneNumber)
-        .map((u) => [normalizeBdPhone(u.normalizedPhone || u.phoneNumber), u] as const)
-        .filter(([k]) => Boolean(k))
-    );
-
     const merged: StaffMember[] = staff.filter((m) => isStaffActiveMember(m)).map((m) => {
-      const mKey = normalizeBdPhone(m.normalizedPhone || m.phoneNumber);
-      const linked = mKey ? userByPhone.get(mKey) : undefined;
+      const linked = findLinkedUserForStaff(m, users) || undefined;
       const syncedRole: StaffMember['roleType'] =
         linked &&
         linked.status === 'approved' &&
@@ -334,6 +335,7 @@ export const StaffPage: React.FC = () => {
       {
         linkedUser: ReturnType<typeof findLinkedUserForStaff>;
         classTeacherFor: string[];
+        classTeacherDetails: Array<{ className: string; section?: string }>;
         perf: ReturnType<typeof evaluateTeacherPerformance>;
         attStats: ReturnType<typeof computePersonAttendanceStats>;
         nidDocs: ReturnType<typeof collectPersonNidDocuments>;
@@ -343,19 +345,23 @@ export const StaffPage: React.FC = () => {
     for (const m of visibleStaff) {
       const linkedUser = findLinkedUserForStaff(m, users);
       const classTeacherFor: string[] = [];
+      const classTeacherDetails: Array<{ className: string; section?: string }> = [];
       if (settings.classTeachers) {
         for (const [cls, ct] of Object.entries(settings.classTeachers)) {
-          if (
+          if (!ct) continue;
+          const isMatch =
             (m.id && ct.staffId === m.id) ||
-            (linkedUser?.uid && ct.userId === linkedUser.uid)
-          ) {
+            (linkedUser?.uid && ct.userId === linkedUser.uid);
+          if (isMatch) {
             classTeacherFor.push(cls);
+            classTeacherDetails.push({ className: cls, section: ct.section || '' });
           }
         }
       }
       map.set(m.id, {
         linkedUser,
         classTeacherFor,
+        classTeacherDetails,
         perf: evaluateTeacherPerformance({
           staffMember: m,
           linkedUser,
@@ -412,7 +418,71 @@ export const StaffPage: React.FC = () => {
       academicCertificates: [],
       trainingCertificates: [],
     });
+    setEditFormCtDraft({});
     setGuardianError('');
+  };
+
+  const getInitialClassTeacherDraftForStaff = (member: StaffMember): Record<string, string> => {
+    const linked = findLinkedUserForStaff(member, users);
+    const draft: Record<string, string> = {};
+    if (settings.classTeachers) {
+      for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+        if (!ct) continue;
+        if (
+          (member.id && ct.staffId === member.id) ||
+          (linked?.uid && ct.userId === linked.uid)
+        ) {
+          draft[cls] = ct.section || '';
+        }
+      }
+    }
+    return draft;
+  };
+
+  const openAssignClassTeacherModal = (member: StaffMember) => {
+    if (!canManage) return;
+    setAssignCtTarget({ ...member });
+    setAssignCtDraft(getInitialClassTeacherDraftForStaff(member));
+  };
+
+  const persistClassTeacherAssignments = async (
+    targetMember: StaffMember,
+    selectedMap: Record<string, string>,
+    overrideName?: { fullName?: string; fullNameBn?: string; normalizedPhone?: string }
+  ) => {
+    if (!canManage) return;
+    const linked = findLinkedUserForStaff(targetMember, users);
+    const teacherName = (overrideName?.fullName || targetMember.fullName || '').trim();
+    const teacherNameBn = (overrideName?.fullNameBn ?? targetMember.fullNameBn ?? '').trim();
+    const teacherPhone = (overrideName?.normalizedPhone || targetMember.normalizedPhone || '').trim();
+
+    const nextClassTeachers: Record<string, ClassTeacherAssignment> = {
+      ...(settings.classTeachers || {}),
+    };
+
+    // Remove classes previously assigned to this teacher that were unchecked
+    for (const [cls, ct] of Object.entries(nextClassTeachers)) {
+      if (!ct) continue;
+      const belongsToTarget =
+        ct.staffId === targetMember.id || (linked?.uid && ct.userId === linked.uid);
+      if (belongsToTarget && !(cls in selectedMap)) {
+        delete nextClassTeachers[cls];
+      }
+    }
+
+    // Apply all selected classes for this teacher
+    for (const [cls, sec] of Object.entries(selectedMap)) {
+      nextClassTeachers[cls] = {
+        staffId: targetMember.id,
+        userId: linked?.uid || '',
+        name: teacherName,
+        nameBn: teacherNameBn,
+        phone: teacherPhone,
+        ...(sec.trim() ? { section: sec.trim() } : {}),
+      };
+    }
+
+    await saveSettings({ classTeachers: nextClassTeachers });
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -532,7 +602,23 @@ export const StaffPage: React.FC = () => {
 
     try {
       if (editingId) {
-        await updateStaff(editingId, payloadBase);
+        const targetStaff = enrichedStaff.find((x) => x.id === editingId) || staff.find((x) => x.id === editingId);
+        const selectedCtClasses = Object.keys(editFormCtDraft);
+        const mergedAssignedClasses = Array.from(
+          new Set([...payloadBase.assignedClasses, ...selectedCtClasses])
+        );
+        await updateStaff(editingId, {
+          ...payloadBase,
+          assignedClasses: mergedAssignedClasses,
+        });
+        if (canManage && targetStaff) {
+          const nextNormPhone = normalizeBdPhone(`${payloadBase.phoneCode}${payloadBase.phoneNumber}`);
+          await persistClassTeacherAssignments(targetStaff, editFormCtDraft, {
+            fullName: payloadBase.fullName,
+            fullNameBn: payloadBase.fullNameBn,
+            normalizedPhone: nextNormPhone || targetStaff.normalizedPhone,
+          });
+        }
       } else {
         pushToast(
           'error',
@@ -559,44 +645,52 @@ export const StaffPage: React.FC = () => {
   };
 
   const handleEdit = (m: StaffMember) => {
-    const nextPresent = normalizeStructuredAddress(m.presentAddress);
-    const nextSame = Boolean(m.sameAsPresentAddress);
-    const initHasOther = detectHasOtherGuardian(m);
-    setEditingId(m.id);
+    // Isolate an independent clone of the selected staff member so edits never mutate another card
+    const cloned: StaffMember = { ...m };
+    const nextPresent = { ...normalizeStructuredAddress(cloned.presentAddress) };
+    const nextSame = Boolean(cloned.sameAsPresentAddress);
+    const initHasOther = detectHasOtherGuardian(cloned);
+    setEditingId(cloned.id);
+    setEditFormCtDraft(getInitialClassTeacherDraftForStaff(cloned));
     setGuardianError('');
     setForm({
-      fullName: m.fullName,
-      fullNameBn: m.fullNameBn || '',
-      fatherName: m.fatherName || '',
-      fatherNameBn: m.fatherNameBn || '',
-      motherName: m.motherName || '',
-      motherNameBn: m.motherNameBn || '',
+      fullName: cloned.fullName,
+      fullNameBn: cloned.fullNameBn || '',
+      fatherName: cloned.fatherName || '',
+      fatherNameBn: cloned.fatherNameBn || '',
+      motherName: cloned.motherName || '',
+      motherNameBn: cloned.motherNameBn || '',
       hasOtherGuardian: initHasOther,
-      guardianName: initHasOther ? m.guardianName || '' : '',
-      guardianNameBn: initHasOther ? m.guardianNameBn || '' : '',
-      guardianRelation: initHasOther ? m.guardianRelation || '' : '',
-      roleType: m.roleType,
-      nidNumber: m.nidNumber || '',
-      qualification: m.qualification || '',
-      assignedClassSubjects: hydrateClassSubjectRows(m.assignedClassSubjects),
-      bio: m.bio || '',
-      avatarUrl: m.avatarUrl || '',
-      signatureDataUrl: m.signatureDataUrl || '',
-      phoneCode: m.phoneCode || '+880',
-      phoneNumber: m.phoneNumber || '',
-      email: m.email || '',
-      joiningDate: m.joiningDate || '',
-      monthlySalary: m.monthlySalary && m.monthlySalary > 0 ? String(m.monthlySalary) : '',
+      guardianName: initHasOther ? cloned.guardianName || '' : '',
+      guardianNameBn: initHasOther ? cloned.guardianNameBn || '' : '',
+      guardianRelation: initHasOther ? cloned.guardianRelation || '' : '',
+      roleType: cloned.roleType,
+      nidNumber: cloned.nidNumber || '',
+      qualification: cloned.qualification || '',
+      assignedClassSubjects: hydrateClassSubjectRows(cloned.assignedClassSubjects),
+      bio: cloned.bio || '',
+      avatarUrl: cloned.avatarUrl || '',
+      signatureDataUrl: cloned.signatureDataUrl || '',
+      phoneCode: cloned.phoneCode || '+880',
+      phoneNumber: cloned.phoneNumber || '',
+      email: cloned.email || '',
+      joiningDate: cloned.joiningDate || '',
+      monthlySalary: cloned.monthlySalary && cloned.monthlySalary > 0 ? String(cloned.monthlySalary) : '',
       presentAddress: nextPresent,
-      permanentAddress: nextSame ? nextPresent : normalizeStructuredAddress(m.permanentAddress),
+      permanentAddress: nextSame ? { ...nextPresent } : { ...normalizeStructuredAddress(cloned.permanentAddress) },
       sameAsPresentAddress: nextSame,
-      identityDocType: m.identityDocType || 'nid',
-      identityDoc: m.identityDoc || null,
-      nidDocuments: m.nidDocuments || [],
-      academicCertificates: m.academicCertificates || [],
-      trainingCertificates: m.trainingCertificates || [],
+      identityDocType: cloned.identityDocType || 'nid',
+      identityDoc: cloned.identityDoc ? { ...cloned.identityDoc } : null,
+      nidDocuments: Array.isArray(cloned.nidDocuments) ? cloned.nidDocuments.map((d) => ({ ...d })) : [],
+      academicCertificates: Array.isArray(cloned.academicCertificates)
+        ? cloned.academicCertificates.map((d) => ({ ...d }))
+        : [],
+      trainingCertificates: Array.isArray(cloned.trainingCertificates)
+        ? cloned.trainingCertificates.map((d) => ({ ...d }))
+        : [],
     });
     setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
@@ -919,6 +1013,94 @@ export const StaffPage: React.FC = () => {
                 compact
               />
             </div>
+
+            {/* Assign Class Teacher Multi-Select (Headteacher / Admin Only) */}
+            {canManage && (
+              <div className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                    {tx(
+                      language,
+                      'Assign Class Teacher (One or More Classes)',
+                      'শ্রেণি শিক্ষক নির্ধারণ (এক বা একাধিক শ্রেণি)'
+                    )}
+                  </label>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    {tx(
+                      language,
+                      'Grants mark entry, attendance & student permissions + prints on MarkSheets',
+                      'নম্বর এন্ট্রি, হাজিরা ও শিক্ষার্থী অনুমতি দেয় এবং মার্কশিটে নাম প্রদর্শিত হয়'
+                    )}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {CLASS_LIST.map((clsName) => {
+                    const isSelected = clsName in editFormCtDraft;
+                    const existingAssign = settings.classTeachers?.[clsName];
+                    const heldByOther =
+                      existingAssign &&
+                      existingAssign.staffId &&
+                      existingAssign.staffId !== editingId;
+                    return (
+                      <div
+                        key={clsName}
+                        className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                          isSelected
+                            ? 'bg-white border-emerald-400 shadow-xs'
+                            : 'bg-white/70 border-[#E4E6EB]'
+                        }`}
+                      >
+                        <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setEditFormCtDraft((prev) => {
+                                const next = { ...prev };
+                                if (checked) {
+                                  next[clsName] = prev[clsName] ?? '';
+                                } else {
+                                  delete next[clsName];
+                                }
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 accent-emerald-600 rounded shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-[#050505] block">
+                              {tx(language, `Class ${clsName}`, `${localizeClassName(clsName, 'bn')} শ্রেণি`)}
+                            </span>
+                            {heldByOther && !isSelected && (
+                              <span className="text-[10px] text-[#65676B] truncate block">
+                                {tx(language, 'Current:', 'বর্তমান:')} {existingAssign.name}
+                              </span>
+                            )}
+                          </div>
+                        </label>
+                        {isSelected && (
+                          <select
+                            value={editFormCtDraft[clsName] || ''}
+                            onChange={(e) =>
+                              setEditFormCtDraft((prev) => ({ ...prev, [clsName]: e.target.value }))
+                            }
+                            aria-label={`Section for ${clsName}`}
+                            className="h-7 px-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900"
+                          >
+                            <option value="">{tx(language, 'All Sec', 'সকল শাখা')}</option>
+                            <option value="A">{tx(language, 'Sec A', 'শাখা ক (A)')}</option>
+                            <option value="B">{tx(language, 'Sec B', 'শাখা খ (B)')}</option>
+                            <option value="C">{tx(language, 'Sec C', 'শাখা গ (C)')}</option>
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-[#65676B] mb-1">
                 {tx(language, 'Short Bio', 'সংক্ষিপ্ত পরিচিতি')}
@@ -1078,6 +1260,7 @@ export const StaffPage: React.FC = () => {
             const addrLine = formatStructuredAddress(m.presentAddress) || m.address || '';
             const linkedUser = meta?.linkedUser;
             const classTeacherFor = meta?.classTeacherFor || [];
+            const classTeacherDetails = meta?.classTeacherDetails || [];
             const combinedClasses = Array.from(
               new Set([...(m.assignedClasses || []), ...classTeacherFor])
             );
@@ -1210,7 +1393,7 @@ export const StaffPage: React.FC = () => {
                         >
                           {getRoleLabel(m.roleType, language)}
                         </span>
-                        {classTeacherFor.map((cls) => (
+                        {classTeacherDetails.map(({ className: cls, section: sec }) => (
                           <span
                             key={cls}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
@@ -1218,8 +1401,8 @@ export const StaffPage: React.FC = () => {
                             <ShieldCheck className="w-3 h-3" />
                             {tx(
                               language,
-                              `Class Teacher (${cls})`,
-                              `শ্রেণি শিক্ষক (${localizeClassName(cls, 'bn')})`
+                              `Class Teacher: ${cls}${sec ? ` (${sec})` : ''}`,
+                              `শ্রেণি শিক্ষক: ${localizeClassName(cls, 'bn')}${sec ? ` (${sec})` : ''}`
                             )}
                           </span>
                         ))}
@@ -1298,6 +1481,14 @@ export const StaffPage: React.FC = () => {
                     </button>
                     {canManage && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => openAssignClassTeacherModal(m)}
+                          className="min-h-[36px] px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                          {tx(language, 'Assign Class Teacher', 'শ্রেণি শিক্ষক নির্ধারণ')}
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleEdit(m)}
@@ -1429,6 +1620,208 @@ export const StaffPage: React.FC = () => {
 
       {/* Document Preview Modal */}
       {previewDoc && <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
+
+      {/* Assign Class Teacher Modal (Headteacher / Admin Only) */}
+      {assignCtTarget && canManage && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => !savingCt && setAssignCtTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-lg shadow-2xl border border-[#E4E6EB] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-[#E4E6EB] flex items-center justify-between gap-2 bg-emerald-50/60">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-[#050505] truncate">
+                    {tx(language, 'Assign Class Teacher', 'শ্রেণি শিক্ষক নির্ধারণ')}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#65676B] truncate">
+                    {language === 'bn'
+                      ? assignCtTarget.fullNameBn || assignCtTarget.fullName
+                      : assignCtTarget.fullName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingCt}
+                onClick={() => setAssignCtTarget(null)}
+                className="w-8 h-8 rounded-lg hover:bg-black/5 flex items-center justify-center text-[#65676B]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 max-h-[65dvh] overflow-y-auto">
+              <p className="text-xs text-[#65676B] leading-relaxed">
+                {tx(
+                  language,
+                  'Select one or more classes below to assign this teacher as Class Teacher. They will automatically gain Class Teacher permissions (mark entry, attendance, student view/edit) and their name will appear on MarkSheets & Tabulation Sheets.',
+                  'এই শিক্ষককে শ্রেণি শিক্ষক হিসেবে নির্ধারণ করতে নিচের এক বা একাধিক শ্রেণি নির্বাচন করুন। এতে তিনি স্বয়ংক্রিয়ভাবে শ্রেণি শিক্ষকের অনুমতি (নম্বর এন্ট্রি, হাজিরা ও শিক্ষার্থী ব্যবস্থাপনা) পাবেন এবং মার্কশিট ও ট্যাবুলেশন শিটে তাঁর নাম যুক্ত হবে।'
+                )}
+              </p>
+
+              <div className="space-y-2">
+                {CLASS_LIST.map((clsName) => {
+                  const isSelected = clsName in assignCtDraft;
+                  const currentAssign = settings.classTeachers?.[clsName];
+                  const heldByOther =
+                    currentAssign &&
+                    currentAssign.staffId &&
+                    currentAssign.staffId !== assignCtTarget.id;
+
+                  return (
+                    <div
+                      key={clsName}
+                      className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'bg-emerald-50/70 border-emerald-400'
+                          : 'bg-[#F7F8FA] border-[#E4E6EB] hover:border-[#CED0D4]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssignCtDraft((prev) => {
+                            const next = { ...prev };
+                            if (clsName in next) {
+                              delete next[clsName];
+                            } else {
+                              next[clsName] = '';
+                            }
+                            return next;
+                          });
+                        }}
+                        className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-[#CED0D4]'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5" />}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="text-sm font-bold text-[#050505] block">
+                            {tx(language, `Class ${clsName}`, `${localizeClassName(clsName, 'bn')} শ্রেণি`)}
+                          </span>
+                          {heldByOther && (
+                            <span className="text-[11px] text-amber-700 font-semibold block truncate">
+                              {isSelected
+                                ? tx(
+                                    language,
+                                    `Will replace: ${currentAssign.name}`,
+                                    `পরিবর্তিত হবে: ${currentAssign.nameBn || currentAssign.name}`
+                                  )
+                                : tx(
+                                    language,
+                                    `Currently assigned to: ${currentAssign.name}`,
+                                    `বর্তমান শ্রেণি শিক্ষক: ${currentAssign.nameBn || currentAssign.name}`
+                                  )}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      {isSelected && (
+                        <select
+                          value={assignCtDraft[clsName] || ''}
+                          onChange={(e) =>
+                            setAssignCtDraft((prev) => ({ ...prev, [clsName]: e.target.value }))
+                          }
+                          aria-label={`Section for ${clsName}`}
+                          className="h-8 px-2.5 rounded-lg bg-white border border-emerald-300 text-xs font-bold text-emerald-900 shrink-0"
+                        >
+                          <option value="">{tx(language, 'All Sections', 'সকল শাখা')}</option>
+                          <option value="A">{tx(language, 'Section A', 'শাখা ক (A)')}</option>
+                          <option value="B">{tx(language, 'Section B', 'শাখা খ (B)')}</option>
+                          <option value="C">{tx(language, 'Section C', 'শাখা গ (C)')}</option>
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[#E4E6EB] bg-[#F7F8FA] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingCt}
+                onClick={() => setAssignCtTarget(null)}
+                className="min-h-[38px] px-4 rounded-xl bg-white border border-[#CED0D4] text-xs font-bold text-[#65676B] hover:bg-[#F0F2F5]"
+              >
+                {tx(language, 'Cancel', 'বাতিল')}
+              </button>
+              <button
+                type="button"
+                disabled={savingCt}
+                onClick={async () => {
+                  if (!assignCtTarget) return;
+                  setSavingCt(true);
+                  try {
+                    const selectedClasses = Object.keys(assignCtDraft);
+                    await persistClassTeacherAssignments(assignCtTarget, assignCtDraft);
+                    if (selectedClasses.length > 0) {
+                      const existingClasses = assignCtTarget.assignedClasses || [];
+                      const missing = selectedClasses.filter((c) => !existingClasses.includes(c));
+                      if (missing.length > 0) {
+                        await updateStaff(assignCtTarget.id, {
+                          assignedClasses: Array.from(new Set([...existingClasses, ...missing])),
+                        });
+                      }
+                    }
+                    pushToast(
+                      'success',
+                      selectedClasses.length > 0
+                        ? tx(
+                            language,
+                            `${assignCtTarget.fullName} assigned as Class Teacher (${selectedClasses.join(', ')})`,
+                            `${assignCtTarget.fullNameBn || assignCtTarget.fullName}-কে শ্রেণি শিক্ষক নির্ধারণ করা হয়েছে (${selectedClasses.map((c) => localizeClassName(c, 'bn')).join(', ')})`
+                          )
+                        : tx(
+                            language,
+                            `Class Teacher assignment cleared for ${assignCtTarget.fullName}`,
+                            `${assignCtTarget.fullNameBn || assignCtTarget.fullName}-এর শ্রেণি শিক্ষক দায়িত্ব সরানো হয়েছে`
+                          )
+                    );
+                    setAssignCtTarget(null);
+                  } catch (err) {
+                    pushToast(
+                      'error',
+                      err instanceof Error
+                        ? err.message
+                        : tx(language, 'Failed to save Class Teacher assignment', 'শ্রেণি শিক্ষক নির্ধারণ সংরক্ষণ করা যায়নি')
+                    );
+                  } finally {
+                    setSavingCt(false);
+                  }
+                }}
+                className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                {savingCt ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                {savingCt
+                  ? tx(language, 'Saving...', 'সংরক্ষণ হচ্ছে...')
+                  : tx(language, 'Save Class Teacher', 'সংরক্ষণ করুন')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Move to Store Account / Admin Approval Confirmation Modal */}
       {deleteTarget && (() => {

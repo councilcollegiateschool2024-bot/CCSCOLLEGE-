@@ -73,8 +73,15 @@ export interface MarkEditPanelProps {
 }
 
 function parseOptionalMark(raw: string): number {
-  if (raw.trim() === '') return 0;
-  const n = Number(raw);
+  const bn = '০১২৩৪৫৬৭৮৯';
+  const cleaned = String(raw || '')
+    .replace(/[০-৯]/g, (ch) => {
+      const i = bn.indexOf(ch);
+      return i >= 0 ? String(i) : ch;
+    })
+    .trim();
+  if (cleaned === '') return 0;
+  const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : Number.NaN;
 }
 
@@ -308,7 +315,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     const targetKey = normalizeSubjectKey(activeRule.name, activeRule.code);
     return (
       selectedStudentResult.subjects.find(
-        (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetKey
+        (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetKey
       ) || null
     );
   }, [activeRule, selectedStudentResult]);
@@ -337,7 +344,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
     if (!selectedStudentResult) return '';
     const key = normalizeSubjectKey(rule.name, rule.code);
     const found = selectedStudentResult.subjects.find(
-      (s) => normalizeSubjectKey(s.subject, s.subjectCode) === key
+      (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === key
     );
     if (!found) {
       return ` · ${tx(language, 'Not entered', 'নম্বর নেই')}`;
@@ -527,10 +534,11 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
       let nextSubjects: SubjectMark[];
       if (isClearingSavedMark) {
         nextSubjects = baseSubjects.filter(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) !== targetKey
         );
       } else {
         const updatedSubMark: SubjectMark = {
+          subjectId: targetKey,
           subjectCode: activeRule.code,
           subject: activeRule.name,
           fullMarks: activeRule.fullMarks,
@@ -547,7 +555,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
         };
         nextSubjects = [...baseSubjects];
         const sIdx = nextSubjects.findIndex(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetKey
         );
         if (sIdx >= 0) nextSubjects[sIdx] = updatedSubMark;
         else nextSubjects.push(updatedSubMark);

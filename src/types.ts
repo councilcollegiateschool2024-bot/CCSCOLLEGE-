@@ -338,6 +338,7 @@ export interface ClassTeacherAssignment {
   name: string;
   nameBn?: string;
   phone?: string;
+  section?: string;
 }
 
 export type StudentAdmissionType = 'new_admission' | 'regular';
@@ -739,6 +740,7 @@ export const EXAM_SCHEDULE_DATE_FIELDS: ReadonlyArray<{
 ] as const;
 
 export interface SubjectMark {
+  subjectId?: string;
   subjectCode?: string;
   subject: string;
   fullMarks: number;

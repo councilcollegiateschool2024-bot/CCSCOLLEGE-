@@ -17,13 +17,13 @@ import {
 } from '../lib/geofence';
 import { getSchoolHolidayInfoForDate } from '../lib/governmentHolidays';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../lib/i18n';
+import { findLinkedStaffForUser } from '../lib/performance';
 import {
   evaluateAttendanceCutoffState,
   formatMinutesTo12h,
   formatTime12h,
   getCurrentHHMM,
   getTodayISO,
-  isSamePhoneNumber,
   parseTimeToMinutes,
 } from '../lib/utils';
 
@@ -85,17 +85,11 @@ export const CampusSelfCheckInCard: React.FC = () => {
 
   const matchedStaff = useMemo(() => {
     if (isStudent || !authUser) return null;
-    return (
-      staff.find(
-        (m) =>
-          m.id === authUser.uid ||
-          (m.ownerId && m.ownerId === authUser.uid) ||
-          (currentProfile?.normalizedPhone &&
-            m.normalizedPhone &&
-            isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone))
-      ) || null
-    );
-  }, [authUser, currentProfile?.normalizedPhone, isStudent, staff]);
+    if (currentProfile) {
+      return findLinkedStaffForUser(currentProfile, staff);
+    }
+    return staff.find((m) => m.id === authUser.uid) || null;
+  }, [authUser, currentProfile, isStudent, staff]);
 
   const selfTargetId = isStudent
     ? linkedStudent?.id || ''

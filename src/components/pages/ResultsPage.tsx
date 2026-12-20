@@ -156,8 +156,15 @@ interface StudentSubjectDraft {
 }
 
 function parseMarkInput(raw: string): number {
-  if (raw.trim() === '') return 0;
-  const n = Number(raw);
+  const bn = '০১২৩৪৫৬৭৮৯';
+  const cleaned = String(raw || '')
+    .replace(/[০-৯]/g, (ch) => {
+      const i = bn.indexOf(ch);
+      return i >= 0 ? String(i) : ch;
+    })
+    .trim();
+  if (cleaned === '') return 0;
+  const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : Number.NaN;
 }
 
@@ -759,7 +766,7 @@ export const ResultsPage: React.FC = () => {
       for (const stu of classStudents) {
         const existingResult = byStudentId.get(stu.id);
         const existingSub = existingResult?.subjects.find(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetSubKey
         );
         const hasCloudRecord = Boolean(existingSub);
 
@@ -1350,9 +1357,18 @@ export const ResultsPage: React.FC = () => {
     const rankMap = new Map<string, number>();
     byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
 
-    // Dynamically fetch EVERY enabled subject configured for the selected Class
-    // (plus any extra recorded subjects present on saved student rows)
-    const orderedSubjects = getTabulationSubjectColumnsForClass(tabClass, markSystem, byMerit);
+    // Dynamically fetch EVERY enabled subject configured for the selected Class & Exam
+    // (applying any exam overrides + merging any extra recorded subjects on saved student rows)
+    const effectiveTabExamName =
+      tabExamKey === 'tutorial' && tabTutorialDate.trim()
+        ? formatTutorialExamName(educationYear, tabTutorialDate.trim())
+        : tabExamName;
+    const orderedSubjects = getTabulationSubjectColumnsForClass(
+      tabClass,
+      markSystem,
+      byMerit,
+      effectiveTabExamName
+    );
 
     const passedRows = byMerit.filter(
       (r) =>
@@ -4548,6 +4564,7 @@ export const ResultsPage: React.FC = () => {
                 const { rows: resolvedSubjectRows, totalFullMarks } =
                   resolveActiveMarksheetSubjects({
                     className: activeMarksheet.className,
+                    examName: activeMarksheet.examName,
                     subjects: activeMarksheet.subjects,
                     markSystem,
                     peerRows: msClassResults.length > 0 ? msClassResults : [activeMarksheet],

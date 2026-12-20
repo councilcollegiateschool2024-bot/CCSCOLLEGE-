@@ -22,6 +22,7 @@ import {
 import { downloadPDF } from '../../lib/universalDownload';
 import { useSchool } from '../../context/SchoolContext';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../../lib/i18n';
+import { findLinkedUserForStaff } from '../../lib/performance';
 import {
   buildStaffQrDownloadEntity,
   buildStaffQrPayload,
@@ -771,11 +772,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         const roleLabel = localizeRole(matchedStaff.roleType, language);
         const staffIdLabel = `ID: ${matchedStaff.id}`;
 
-        const linkedStaffUser = users.find(
-          (u) =>
-            (matchedStaff.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, matchedStaff.normalizedPhone)) ||
-            u.uid === matchedStaff.ownerId
-        );
+        const linkedStaffUser = findLinkedUserForStaff(matchedStaff, users);
         if (
           matchedStaff.status === 'inactive' ||
           (linkedStaffUser && linkedStaffUser.status !== 'approved')

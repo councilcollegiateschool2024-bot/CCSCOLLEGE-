@@ -65,12 +65,14 @@ import {
   mergeExamResultLists,
   mergeSubjectMarksList,
   normalizeClassNameKey,
+  normalizeClearedSubjectKey,
   normalizeExamKey,
   normalizeMarkSystemConfig,
   normalizePhone,
   normalizeSubjectKey,
   normalizeTimeTo24h,
   isBlockedTabassumName,
+  parseSafeMarkNumber,
   parseTimeToMinutes,
   phoneToRegistryId,
   resolveAssignedClassTeacher,
@@ -81,6 +83,7 @@ import {
   sanitizeHeadteacherNameBn,
   SCHOOL_ID,
   SCHOOL_LOGO_URL,
+  scoreToGrade,
   setCachedSchoolLogo,
   validateAttendanceScheduleTimes,
 } from '../lib/utils';
@@ -352,7 +355,11 @@ import {
   type CloudSnapshotCollections,
   type SubjectMarkCloudDoc,
 } from '../lib/cloudSync';
-import { findLinkedUserForStudent } from '../lib/performance';
+import {
+  findLinkedStaffForUser,
+  findLinkedUserForStaff,
+  findLinkedUserForStudent,
+} from '../lib/performance';
 import { generateUniqueStudentId } from '../lib/siblings';
 import {
   backupHasMeaningfulRecords,
@@ -1690,15 +1697,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const hydratedStaff = rawStaffMerge.merged
       .filter((m) => !isBlockedTabassumName(m.fullName) && !isBlockedTabassumName(m.fullNameBn))
       .map((m) => {
-        const expectedStaffUid = `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
-        const matchedUser = hydratedUsers.find(
-          (u) =>
-            u.role !== 'student' &&
-            (u.uid === expectedStaffUid ||
-              u.id === expectedStaffUid ||
-              (m.ownerId && u.uid === m.ownerId) ||
-              (u.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)))
-        );
+        // Strictly resolve linked user by 1:1 ID first (NEVER by m.ownerId, which is the Headteacher who created the staff row)
+        const matchedUser = findLinkedUserForStaff(m, hydratedUsers);
         const savedMedia =
           getProfileMediaEntryForId(cachedMediaMap, m.id) ||
           (matchedUser ? getProfileMediaEntryForId(cachedMediaMap, matchedUser.uid) : undefined);
@@ -4187,12 +4187,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const linkedStudentsList = isStudentRole ? findLinkedStudentsForProfile(currentProfile, students) : [];
       const linkedStaffRecord = !isStudentRole
-        ? staff.find(
-            (s) =>
-              s.ownerId === authUser.uid ||
-              (prevNorm && isSamePhoneNumber(s.normalizedPhone, prevNorm)) ||
-              (newNorm && isSamePhoneNumber(s.normalizedPhone, newNorm))
-          )
+        ? findLinkedStaffForUser(currentProfile, staff) || undefined
         : undefined;
 
       // Immediately update in-memory cache + persist to localStorage/IndexedDB under strict avatar_${id} keys
@@ -4893,12 +4888,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             await persistProfileMediaLocally(linkedStu.id, { avatarUrl: patch.avatarUrl || '' });
           }
         } else {
-          const linkedStf = staff.find(
-            (m) =>
-              m.ownerId === targetUid ||
-              targetUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
-              (m.normalizedPhone && matchPhones.some((mp) => isSamePhoneNumber(m.normalizedPhone, mp)))
-          );
+          const linkedStf = targetUser
+            ? findLinkedStaffForUser(targetUser, staff)
+            : staff.find((m) => {
+                if (targetUid === 'core_headteacher_sohel') return m.id === 'stf_headteacher_sohel';
+                if (m.id === 'stf_headteacher_sohel') return false;
+                return (
+                  m.id === targetUid ||
+                  m.id === `stf_usr_${targetUid}` ||
+                  targetUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`
+                );
+              });
           if (linkedStf) {
             const stfMediaKey = getAvatarMediaStorageKey(linkedStf.id);
             if (stfMediaKey) {
@@ -4991,12 +4991,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               })
             );
           } else {
+            const matchedStaffTarget = findLinkedStaffForUser(targetUser || updatedUser, staff);
             setStaff((prev) =>
               prev.map((m) => {
-                const match =
-                  m.ownerId === targetUid ||
-                  (targetUser?.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, targetUser.normalizedPhone)) ||
-                  (updatedUser.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, updatedUser.normalizedPhone));
+                const match = matchedStaffTarget
+                  ? m.id === matchedStaffTarget.id
+                  : targetUid === 'core_headteacher_sohel'
+                    ? m.id === 'stf_headteacher_sohel'
+                    : m.id !== 'stf_headteacher_sohel' &&
+                      (m.id === targetUid ||
+                        m.id === `stf_usr_${targetUid}` ||
+                        targetUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`);
                 if (!match) return m;
                 return {
                   ...m,
@@ -5216,12 +5221,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         } else if (effectiveTargetRole) {
-          const linkedStf = staff.find(
-            (m) =>
-              m.ownerId === targetUid ||
-              (targetUser?.normalizedPhone && isSamePhoneNumber(m.normalizedPhone, targetUser.normalizedPhone)) ||
-              (nextNormalizedPhone && isSamePhoneNumber(m.normalizedPhone, nextNormalizedPhone))
-          );
+          const linkedStf = targetUser
+            ? findLinkedStaffForUser(targetUser, staff)
+            : staff.find((m) =>
+                targetUid === 'core_headteacher_sohel'
+                  ? m.id === 'stf_headteacher_sohel'
+                  : m.id !== 'stf_headteacher_sohel' &&
+                    (m.id === targetUid ||
+                      m.id === `stf_usr_${targetUid}` ||
+                      targetUid === `usr_stf_${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`)
+              );
           if (linkedStf) {
             try {
               const stfSync: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -6800,14 +6809,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if ('avatarUrl' in patch) mediaPayload.avatarUrl = patch.avatarUrl || '';
         if ('signatureDataUrl' in patch) mediaPayload.signatureDataUrl = patch.signatureDataUrl || '';
         await persistProfileMediaLocally(staffId, mediaPayload);
-        const linkedStaffUser = existing
-          ? users.find(
-              (u) =>
-                u.role !== 'student' &&
-                ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
-                  u.uid === existing.ownerId)
-            )
-          : null;
+        const linkedStaffUser = existing ? findLinkedUserForStaff(existing, users) : null;
         if (linkedStaffUser) {
           await persistProfileMediaLocally(linkedStaffUser.uid || linkedStaffUser.id, mediaPayload);
         }
@@ -6846,6 +6848,37 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             m.id === staffId ? { ...m, ...safePatch, updatedAt: new Date().toISOString() } : m
           )
         );
+        // Immediately mirror updated teacher name/phone onto any Class Teacher assignments pointing to this staffId
+        if (
+          settings.classTeachers &&
+          ('fullName' in safePatch || 'fullNameBn' in safePatch || 'phoneNumber' in safePatch || 'phoneCode' in safePatch)
+        ) {
+          const nextName = String(safePatch.fullName ?? existing?.fullName ?? '').trim();
+          const nextNameBn = String(safePatch.fullNameBn ?? existing?.fullNameBn ?? '').trim();
+          const nextCode = safePatch.phoneCode ?? existing?.phoneCode ?? '+880';
+          const nextNum = safePatch.phoneNumber ?? existing?.phoneNumber ?? '';
+          const nextNorm = nextNum ? normalizePhone(nextCode, nextNum) : existing?.normalizedPhone || '';
+          const nextCt = { ...settings.classTeachers };
+          let ctUpdated = false;
+          for (const [clsKey, ctVal] of Object.entries(nextCt)) {
+            if (ctVal && ctVal.staffId === staffId) {
+              nextCt[clsKey] = {
+                ...ctVal,
+                name: nextName || ctVal.name,
+                nameBn: nextNameBn || ctVal.nameBn || '',
+                phone: nextNorm || ctVal.phone || '',
+              };
+              ctUpdated = true;
+            }
+          }
+          if (ctUpdated) {
+            setSettings((prev) => {
+              const updated = { ...prev, classTeachers: nextCt };
+              void persistSchoolSettingsLocally(updated);
+              return updated;
+            });
+          }
+        }
         setGdrivePendingSync(true);
         try {
           await refreshServerState();
@@ -6860,13 +6893,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const num = safePatch.phoneNumber ?? existing.phoneNumber ?? '';
       const norm = num ? normalizePhone(code, num) : existing.normalizedPhone;
       if (norm && !isSamePhoneNumber(norm, existing.normalizedPhone)) {
-        const linkedStaffUserPre = users.find(
-          (u) =>
-            u.role !== 'student' &&
-            (isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone) ||
-              u.uid === `usr_stf_${staffId}` ||
-              staffId === `stf_usr_${u.uid}`)
-        );
+        const linkedStaffUserPre = findLinkedUserForStaff(existing, users);
         const staffExcludeIds = [
           staffId,
           ...(linkedStaffUserPre ? [linkedStaffUserPre.uid, linkedStaffUserPre.id] : []),
@@ -6950,14 +6977,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           qrCodeValue: `CCS|STAFF|${staffId}|${(safePatch.fullName ?? existing.fullName)}|${(safePatch.roleType ?? existing.roleType)}`.slice(0, 120),
           updatedAt: serverTimestamp(),
         });
-        // Mirror edits to linked user account (non-fatal)
-        const linkedStaffUser = users.find(
-          (u) =>
-            u.role !== 'student' &&
-            ((existing.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, existing.normalizedPhone)) ||
-              (norm && isSamePhoneNumber(u.normalizedPhone, norm)) ||
-              u.uid === existing.ownerId)
-        );
+        // Mirror edits strictly to this staff member's 1:1 linked user account (NEVER via ownerId)
+        const linkedStaffUser = findLinkedUserForStaff(existing, users);
         if (linkedStaffUser) {
           try {
             await updateDoc(doc(db, 'users', linkedStaffUser.uid || linkedStaffUser.id), {
@@ -6991,6 +7012,38 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             // Non-fatal mirror
           }
         }
+        // Keep any Class Teacher assignments referencing this staffId synced with updated real name/phone
+        if (
+          settings.classTeachers &&
+          ('fullName' in safePatch || 'fullNameBn' in safePatch || 'phoneNumber' in safePatch || 'phoneCode' in safePatch)
+        ) {
+          const nextName = (safePatch.fullName ?? existing.fullName).slice(0, 120);
+          const nextNameBn = (safePatch.fullNameBn ?? existing.fullNameBn ?? '').slice(0, 120);
+          const nextCt = { ...settings.classTeachers };
+          let ctUpdated = false;
+          for (const [clsKey, ctVal] of Object.entries(nextCt)) {
+            if (ctVal && ctVal.staffId === staffId) {
+              nextCt[clsKey] = {
+                ...ctVal,
+                name: nextName || ctVal.name,
+                nameBn: nextNameBn || ctVal.nameBn || '',
+                phone: norm || ctVal.phone || '',
+              };
+              ctUpdated = true;
+            }
+          }
+          if (ctUpdated) {
+            try {
+              await setDoc(
+                doc(db, 'settings', 'main'),
+                { classTeachers: nextCt, updatedAt: serverTimestamp() },
+                { merge: true }
+              );
+            } catch {
+              // Non-fatal mirror
+            }
+          }
+        }
         pushToast('success', 'Profile & Photo Saved Successfully!');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `staff/${staffId}`);
@@ -7004,6 +7057,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       refreshServerState,
       registerPhoneLock,
       releasePhoneLock,
+      settings.classTeachers,
       staff,
       users,
     ]
@@ -7205,10 +7259,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const ct = resolveAssignedClassTeacher(settings, className || stu?.className, staff, users);
         if (ct?.userId) assignedClassTeacherUid = ct.userId;
       } else {
-        const stf = staff.find((s) => s.id === targetId || s.ownerId === targetId);
-        const usr = users.find(
-          (u) => u.uid === targetId || (stf?.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, stf.normalizedPhone))
-        );
+        const stf = staff.find((s) => s.id === targetId);
+        const usr =
+          (stf ? findLinkedUserForStaff(stf, users) : null) ||
+          users.find((u) => u.uid === targetId) ||
+          null;
         targetPhone = (stf?.normalizedPhone || usr?.normalizedPhone || '').trim();
         if (usr) personTargetUid = usr.uid;
       }
@@ -9709,7 +9764,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cleanExam = input.examName.trim().slice(0, 120);
       const session = (input.session || settings.academicSession || '2026').slice(0, 32);
       const official = resolveOfficialSubject(input.subject, input.subjectCode);
-      const subjectCode = (input.subjectCode || official.code).trim().slice(0, 12);
+      const subjectCode = String(official.code || input.subjectCode || '').trim().slice(0, 12);
       const targetSubjectKey = normalizeSubjectKey(official.name, subjectCode);
       const targetBucket = {
         className: input.className,
@@ -9726,7 +9781,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             );
             const alreadyHasSubjectMark = matchingRecords.some((rec) =>
               (rec.subjects || []).some(
-                (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubjectKey
+                (s) =>
+                  normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetSubjectKey
               )
             );
             return !alreadyHasSubjectMark;
@@ -9761,33 +9817,58 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         // Prefer an existing deterministic record ID if present, otherwise first matching record
         const existing =
           matchingRecords.find((r) => r.id.startsWith('res_')) || matchingRecords[0];
+        const safeFull = Math.max(1, parseSafeMarkNumber(input.fullMarks) ?? 100);
+        const parsedPass = parseSafeMarkNumber(input.passMarks);
+        const safePass =
+          parsedPass !== null ? Math.min(safeFull, parsedPass) : Math.round((safeFull * 33) / 100);
+        const wNum = parseSafeMarkNumber(entry.writtenMarks);
+        const oNum = parseSafeMarkNumber(entry.oralMarks);
+        const pNum = parseSafeMarkNumber(entry.practicalMarks);
+        const rawObt = parseSafeMarkNumber(entry.obtainedMarks);
+        const hasComp = wNum !== null || oNum !== null || pNum !== null;
+        const compSum = (wNum ?? 0) + (oNum ?? 0) + (pNum ?? 0);
+        const safeObtained = hasComp
+          ? compSum > 0
+            ? Math.max(0, Math.min(safeFull, compSum))
+            : rawObt !== null && rawObt > 0
+              ? Math.max(0, Math.min(safeFull, rawObt))
+              : 0
+          : rawObt !== null
+            ? Math.max(0, Math.min(safeFull, rawObt))
+            : 0;
+        const computedGrade = scoreToGrade(safeObtained, safeFull, safePass, markSystem.gradeScale);
         const subjectMark: SubjectMark = {
+          subjectId: targetSubjectKey,
           subjectCode,
           subject: official.name,
-          fullMarks: input.fullMarks,
-          passMarks: input.passMarks,
+          fullMarks: safeFull,
+          passMarks: safePass,
           writtenFull: input.writtenFull,
           oralFull: input.oralFull,
           practicalFull: input.practicalFull,
-          writtenMarks: entry.writtenMarks,
-          oralMarks: entry.oralMarks,
-          practicalMarks: entry.practicalMarks,
-          obtainedMarks: entry.obtainedMarks,
-          grade: entry.grade,
-          gpa: entry.gpa,
+          ...(wNum !== null ? { writtenMarks: wNum } : {}),
+          ...(oNum !== null ? { oralMarks: oNum } : {}),
+          ...(pNum !== null ? { practicalMarks: pNum } : {}),
+          obtainedMarks: safeObtained,
+          grade: computedGrade.grade,
+          gpa: computedGrade.gpa,
         };
         const baseSubjects = mergeSubjectMarksList(
           matchingRecords.map((m) => m.subjects || []),
           markSystem.gradeScale
         );
         const sIdx = baseSubjects.findIndex(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubjectKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetSubjectKey
         );
         if (sIdx >= 0) baseSubjects[sIdx] = subjectMark;
         else baseSubjects.push(subjectMark);
 
-        const remainingClearedKeys = (existing?.clearedSubjectKeys || []).filter(
-          (k) => String(k || '').trim().toLowerCase() !== targetSubjectKey
+        const remainingClearedKeys = Array.from(
+          new Set(
+            (existing?.clearedSubjectKeys || [])
+              .map((k) => normalizeClearedSubjectKey(k))
+              .filter((k) => k && k !== targetSubjectKey)
+          )
         );
         const summary = calculateOverallResult(baseSubjects, markSystem.gradeScale);
         const id =
@@ -9841,7 +9922,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           markSystem.gradeScale
         );
         const remainingSubjects = mergedSubjects.filter(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetSubjectKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) !== targetSubjectKey
         );
         if (remainingSubjects.length === mergedSubjects.length) continue;
 
@@ -9859,7 +9940,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           const summary = calculateOverallResult(remainingSubjects, markSystem.gradeScale);
           const nextClearedKeys = Array.from(
-            new Set([...(primaryRec.clearedSubjectKeys || []), targetSubjectKey])
+            new Set([
+              ...(primaryRec.clearedSubjectKeys || [])
+                .map((k) => normalizeClearedSubjectKey(k))
+                .filter(Boolean),
+              targetSubjectKey,
+            ])
           );
           const nextRec: ExamResultRecord = {
             ...primaryRec,
@@ -9997,6 +10083,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           studentId: entry.studentId,
           subject: official.name,
           subjectCode,
+          subjectId: targetSubjectKey,
         });
         const optionalNumbers: Record<string, number> = {};
         if (typeof input.writtenFull === 'number' && Number.isFinite(input.writtenFull)) {
@@ -10955,11 +11042,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return res.record;
       }
       const id = generateSafeId('sal');
-      const matchedUser = users.find(
-        (u) =>
-          (member.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, member.normalizedPhone)) ||
-          (member.ownerId && u.uid === member.ownerId)
-      );
+      const matchedUser = findLinkedUserForStaff(member, users);
       const payload = {
         staffId: member.id,
         staffName: member.fullName.slice(0, 120),

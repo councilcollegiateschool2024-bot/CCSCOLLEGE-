@@ -22,13 +22,13 @@ import {
   collectPersonNidDocuments,
   computePersonAttendanceStats,
   evaluateTeacherPerformance,
+  findLinkedStaffForUser,
 } from '../../lib/performance';
 import { buildUserProfileQrEntity, downloadEntityQrPng } from '../../lib/qrDownload';
 import {
   formatDateDMYDash,
   formatDisplayMobile,
   getOfficialPrintableMeta,
-  isSamePhoneNumber,
 } from '../../lib/utils';
 import type { UploadedDocumentFile } from '../../types';
 import { AssignedClassSubjectsDisplay } from '../AssignedClassSubjectsEditor';
@@ -80,15 +80,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
 
   const linkedStaff = useMemo(() => {
     if (!currentProfile || isStudentAccount) return null;
-    return (
-      staff.find(
-        (m) =>
-          (currentProfile.normalizedPhone &&
-            isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone)) ||
-          m.ownerId === currentProfile.uid ||
-          m.fullName.trim().toLowerCase() === currentProfile.fullName.trim().toLowerCase()
-      ) || null
-    );
+    return findLinkedStaffForUser(currentProfile, staff);
   }, [currentProfile, isStudentAccount, staff]);
 
   const ownAttendanceStats = useMemo(() => {

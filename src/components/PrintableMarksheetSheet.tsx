@@ -144,11 +144,12 @@ export const PrintableMarksheetSheet: React.FC<PrintableMarksheetSheetProps> = (
     () =>
       resolveActiveMarksheetSubjects({
         className: record.className,
+        examName: record.examName,
         subjects: record.subjects,
         markSystem: resolvedMarkSystem,
         peerRows,
       }),
-    [peerRows, record.className, record.subjects, resolvedMarkSystem]
+    [peerRows, record.className, record.examName, record.subjects, resolvedMarkSystem]
   );
 
   const effectiveTotalMarks =

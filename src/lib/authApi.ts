@@ -45,8 +45,11 @@ import {
   isSameExamBucket,
   isSamePhoneNumber,
   mergeSubjectMarksList,
+  normalizeClearedSubjectKey,
   normalizeMarkSystemConfig,
   normalizeSubjectKey,
+  parseSafeMarkNumber,
+  resolveOfficialSubject,
   scoreToGrade,
 } from './utils';
 import { buildDeterministicResultDocId } from './cloudSync';
@@ -858,9 +861,10 @@ function localUserMatchesPhone(
     const expectedStaffId = u.uid.startsWith('usr_stf_') ? u.uid.slice('usr_stf_'.length) : '';
     const linkedStaff = staffList.find(
       (s) =>
-        s.ownerId === u.uid ||
+        (u.uid === 'core_headteacher_sohel' && s.id === 'stf_headteacher_sohel') ||
         s.id === u.uid ||
-        (expectedStaffId && s.id === expectedStaffId)
+        (expectedStaffId && s.id === expectedStaffId) ||
+        s.id === `stf_${u.uid}`
     );
     if (linkedStaff) {
       const staffPhone =
@@ -1487,11 +1491,21 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             };
           });
         } else {
+          const isTargetCoreHt = existingUser.uid === 'core_headteacher_sohel';
+          const safeUserSuffix = String(existingUser.uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
           store.staff = store.staff.map((stf) => {
-            const matches =
-              stf.ownerId === existingUser.uid ||
-              (prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
-              (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm));
+            const stfId = String(stf.id || '').trim();
+            // Strict 1:1 matching ONLY — NEVER match by stf.ownerId (which is the creator/Headteacher who added a teacher)
+            const matches = isTargetCoreHt
+              ? stfId === 'stf_headteacher_sohel'
+              : stfId !== 'stf_headteacher_sohel' &&
+                (stfId === existingUser.uid ||
+                  stfId === `stf_usr_${existingUser.uid}` ||
+                  stfId === `stf_usr_${safeUserSuffix}` ||
+                  existingUser.uid === `usr_stf_${stfId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                  (!stfId.startsWith('stf_usr_') &&
+                    ((prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
+                      (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm)))));
             if (!matches) return stf;
             return {
               ...stf,
@@ -1597,11 +1611,21 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             };
           });
         } else {
+          const isTargetCoreHt = updatedUser.uid === 'core_headteacher_sohel';
+          const safeUserSuffix = String(updatedUser.uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
           store.staff = store.staff.map((stf) => {
-            const matches =
-              stf.ownerId === updatedUser.uid ||
-              (prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
-              (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm));
+            const stfId = String(stf.id || '').trim();
+            // Strict 1:1 matching ONLY — NEVER match by stf.ownerId (which records the creator/Headteacher)
+            const matches = isTargetCoreHt
+              ? stfId === 'stf_headteacher_sohel'
+              : stfId !== 'stf_headteacher_sohel' &&
+                (stfId === updatedUser.uid ||
+                  stfId === `stf_usr_${updatedUser.uid}` ||
+                  stfId === `stf_usr_${safeUserSuffix}` ||
+                  updatedUser.uid === `usr_stf_${stfId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                  (!stfId.startsWith('stf_usr_') &&
+                    ((prevNorm && isSamePhoneNumber(stf.normalizedPhone, prevNorm)) ||
+                      (nextNorm && isSamePhoneNumber(stf.normalizedPhone, nextNorm)))));
             if (!matches) return stf;
             return {
               ...stf,
@@ -1855,7 +1879,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
         const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
         const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
-        store.staff[idx] = {
+        const updatedStaffRec = {
           ...existing,
           ...(patch as Partial<StaffMember>),
           phoneCode: nextCode,
@@ -1863,23 +1887,59 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           normalizedPhone: nextNorm,
           updatedAt: now,
         };
+        store.staff[idx] = updatedStaffRec;
+
+        const isCoreHtStaff = existing.id === 'stf_headteacher_sohel';
+        const safeStaffSuffix = String(existing.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
         store.users = store.users.map((u) => {
           if (u.role === 'student') return u;
-          const matches =
-            (prevNorm && isSamePhoneNumber(u.normalizedPhone, prevNorm)) ||
-            u.uid === `usr_stf_${existing.id}` ||
-            existing.id === `stf_usr_${u.uid}`;
+          const matches = isCoreHtStaff
+            ? u.uid === 'core_headteacher_sohel' || u.id === 'core_headteacher_sohel'
+            : u.uid !== 'core_headteacher_sohel' &&
+              (u.uid === existing.id ||
+                u.id === existing.id ||
+                u.uid === `usr_stf_${safeStaffSuffix}` ||
+                existing.id === `stf_usr_${u.uid}` ||
+                (!existing.id.startsWith('stf_usr_') &&
+                  prevNorm &&
+                  isSamePhoneNumber(u.normalizedPhone, prevNorm)));
           if (!matches) return u;
           return {
             ...u,
             fullName: String(patch.fullName ?? u.fullName),
+            ...(patch.fullNameBn !== undefined ? { fullNameBn: String(patch.fullNameBn) } : {}),
             phoneCode: nextCode,
             phoneNumber: nextNum,
             normalizedPhone: nextNorm,
             ...(patch.avatarUrl !== undefined ? { avatarUrl: String(patch.avatarUrl) } : {}),
+            ...(patch.signatureDataUrl !== undefined
+              ? { signatureDataUrl: String(patch.signatureDataUrl) }
+              : {}),
             updatedAt: now,
           };
         });
+
+        // Keep any Class Teacher assignments referencing this staffId in sync with their real name & phone
+        if (store.settings?.classTeachers && typeof store.settings.classTeachers === 'object') {
+          const nextCt: Record<string, Record<string, unknown>> = {
+            ...(store.settings.classTeachers as Record<string, Record<string, unknown>>),
+          };
+          let ctChanged = false;
+          for (const [clsKey, ctVal] of Object.entries(nextCt)) {
+            if (ctVal && typeof ctVal === 'object' && ctVal.staffId === existing.id) {
+              nextCt[clsKey] = {
+                ...ctVal,
+                name: updatedStaffRec.fullName || String(ctVal.name || ''),
+                nameBn: updatedStaffRec.fullNameBn || String(ctVal.nameBn || ''),
+                phone: updatedStaffRec.normalizedPhone || String(ctVal.phone || ''),
+              };
+              ctChanged = true;
+            }
+          }
+          if (ctChanged) {
+            store.settings.classTeachers = nextCt;
+          }
+        }
         writeLocalStore(store);
       }
       return { ok: true } as unknown as T;
@@ -2184,10 +2244,15 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
       const examName = String(payload.examName || '').trim();
       const session = String(payload.session || store.settings?.academicSession || '').trim();
       const className = String(payload.className || '').trim();
-      const subjectCode = String(payload.subjectCode || '').trim();
-      const subjectName = String(payload.subject || '').trim();
-      const fullMarks = Number(payload.fullMarks) || 100;
-      const passMarks = Number(payload.passMarks) || 33;
+      const rawSubjectCode = String(payload.subjectCode || '').trim();
+      const rawSubjectName = String(payload.subject || '').trim();
+      const official = resolveOfficialSubject(rawSubjectName, rawSubjectCode);
+      const subjectCode = String(official.code || rawSubjectCode).trim();
+      const subjectName = official.name || rawSubjectName;
+      const fullMarks = Math.max(1, parseSafeMarkNumber(payload.fullMarks) ?? 100);
+      const parsedPass = parseSafeMarkNumber(payload.passMarks);
+      const passMarks =
+        parsedPass !== null ? Math.min(fullMarks, parsedPass) : Math.round((fullMarks * 33) / 100);
       const writtenFull =
         payload.writtenFull !== undefined ? Number(payload.writtenFull) : undefined;
       const oralFull = payload.oralFull !== undefined ? Number(payload.oralFull) : undefined;
@@ -2228,19 +2293,30 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           gradeScale
         );
         const sIdx = prevSubs.findIndex(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) === targetSubKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) === targetSubKey
         );
         // Non-Headteacher roles cannot modify already-saved marks
         if (!isStrictHeadteacher && sIdx >= 0) {
           continue;
         }
-        const obtainedMarks = Number(entry.obtainedMarks ?? entry.obtained ?? 0);
-        const written = entry.writtenMarks !== undefined ? Number(entry.writtenMarks) : undefined;
-        const oral = entry.oralMarks !== undefined ? Number(entry.oralMarks) : undefined;
-        const practical =
-          entry.practicalMarks !== undefined ? Number(entry.practicalMarks) : undefined;
+        const written = parseSafeMarkNumber(entry.writtenMarks);
+        const oral = parseSafeMarkNumber(entry.oralMarks);
+        const practical = parseSafeMarkNumber(entry.practicalMarks);
+        const rawObtained = parseSafeMarkNumber(entry.obtainedMarks ?? entry.obtained);
+        const hasComp = written !== null || oral !== null || practical !== null;
+        const compSum = (written ?? 0) + (oral ?? 0) + (practical ?? 0);
+        const obtainedMarks = hasComp
+          ? compSum > 0
+            ? Math.max(0, Math.min(fullMarks, compSum))
+            : rawObtained !== null && rawObtained > 0
+              ? Math.max(0, Math.min(fullMarks, rawObtained))
+              : 0
+          : rawObtained !== null
+            ? Math.max(0, Math.min(fullMarks, rawObtained))
+            : 0;
         const subGrade = scoreToGrade(obtainedMarks, fullMarks, passMarks, gradeScale);
         const subObj = {
+          subjectId: targetSubKey,
           subjectCode,
           subject: subjectName,
           fullMarks,
@@ -2251,13 +2327,20 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           obtainedMarks,
           grade: subGrade.grade,
           gpa: subGrade.gpa,
-          ...(written !== undefined ? { writtenMarks: written } : {}),
-          ...(oral !== undefined ? { oralMarks: oral } : {}),
-          ...(practical !== undefined ? { practicalMarks: practical } : {}),
+          ...(written !== null ? { writtenMarks: written } : {}),
+          ...(oral !== null ? { oralMarks: oral } : {}),
+          ...(practical !== null ? { practicalMarks: practical } : {}),
         };
         if (sIdx >= 0) prevSubs[sIdx] = { ...prevSubs[sIdx], ...subObj };
         else prevSubs.push(subObj);
         const overall = calculateOverallResult(prevSubs, gradeScale);
+        const remainingClearedKeys = Array.from(
+          new Set(
+            (existing?.clearedSubjectKeys || [])
+              .map((k) => normalizeClearedSubjectKey(k))
+              .filter((k) => k && k !== targetSubKey)
+          )
+        );
         const student = store.students.find((s) => s.id === studentId);
         const detId =
           existing?.id ||
@@ -2276,6 +2359,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           examName,
           session,
           subjects: prevSubs.slice(0, 15),
+          ...(remainingClearedKeys.length > 0 ? { clearedSubjectKeys: remainingClearedKeys } : {}),
           totalMarks: overall.totalMarks,
           obtainedTotal: overall.obtainedTotal,
           gpa: overall.gpa,
@@ -2329,7 +2413,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           gradeScale
         );
         const remainingSubs = prevSubs.filter(
-          (s) => normalizeSubjectKey(s.subject, s.subjectCode) !== targetSubKey
+          (s) => normalizeSubjectKey(s.subject, s.subjectCode, s.subjectId) !== targetSubKey
         );
         if (remainingSubs.length === prevSubs.length) continue;
         clearedCount += 1;
@@ -2341,9 +2425,18 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           }
         } else {
           const overall = calculateOverallResult(remainingSubs, gradeScale);
+          const nextClearedKeys = Array.from(
+            new Set([
+              ...(existing.clearedSubjectKeys || [])
+                .map((k) => normalizeClearedSubjectKey(k))
+                .filter(Boolean),
+              targetSubKey,
+            ])
+          );
           const rec: ExamResultRecord = {
             ...existing,
             subjects: remainingSubs.slice(0, 15),
+            clearedSubjectKeys: nextClearedKeys,
             totalMarks: overall.totalMarks,
             obtainedTotal: overall.obtainedTotal,
             gpa: overall.gpa,

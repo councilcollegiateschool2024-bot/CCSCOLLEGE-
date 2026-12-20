@@ -29,11 +29,11 @@ import {
   normalizeStructuredAddress,
 } from '../lib/bdLocations';
 import { fmtDigits, localizeClassName, localizeRole, tx } from '../lib/i18n';
+import { findLinkedStaffForUser } from '../lib/performance';
 import {
   formatTitleCaseName,
   hasNonEnglishNameChars,
   isImageFileCandidate,
-  isSamePhoneNumber,
   isValidEnglishName,
   optimizeProfilePhotoFile,
   parseSmartPhoneInput,
@@ -96,15 +96,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
 
   const linkedStaff = useMemo(() => {
     if (!currentProfile || isStudentAccount) return null;
-    return (
-      staff.find(
-        (m) =>
-          (currentProfile.normalizedPhone &&
-            isSamePhoneNumber(m.normalizedPhone, currentProfile.normalizedPhone)) ||
-          m.ownerId === currentProfile.uid ||
-          m.fullName.trim().toLowerCase() === currentProfile.fullName.trim().toLowerCase()
-      ) || null
-    );
+    return findLinkedStaffForUser(currentProfile, staff);
   }, [currentProfile, isStudentAccount, staff]);
 
   const [activeSubTab, setActiveSubTab] = useState<'profile' | 'password'>(initialTab);

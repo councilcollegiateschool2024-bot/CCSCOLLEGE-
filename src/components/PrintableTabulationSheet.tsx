@@ -11,6 +11,10 @@ import {
   isAttemptedSubjectMark,
   isSubjectFailed,
   normalizeSubjectKey,
+  normalizeSubjectMarkEntry,
+  normalizeSubjectText,
+  parseSafeMarkNumber,
+  resolveOfficialSubject,
   scoreToGrade,
 } from '../lib/utils';
 import type { SubjectMark, TabulationSubjectColumn } from '../types';
@@ -252,7 +256,19 @@ function mergeReligionColumns(
     | (TabulationSubjectColumn & { sourceKeys: string[]; displayName: string })
     | null = null;
 
+  const collectSourceKeys = (col: TabulationSubjectColumn): string[] => {
+    const official = resolveOfficialSubject(col.name, col.code);
+    const keys = [
+      normalizeSubjectKey(col.name, col.code, col.key),
+      col.key,
+      normalizeSubjectText(official.name),
+      normalizeSubjectText(col.name),
+    ].filter(Boolean);
+    return Array.from(new Set(keys));
+  };
+
   for (const col of cols) {
+    const colKeys = collectSourceKeys(col);
     if (isReligionSubjectColumn(col)) {
       if (!combinedReligionCol) {
         combinedReligionCol = {
@@ -261,12 +277,14 @@ function mergeReligionColumns(
           name: 'Religion',
           displayName: 'Religion',
           isReligion: true,
-          sourceKeys: [col.key],
+          sourceKeys: colKeys,
         };
         result.push(combinedReligionCol);
       } else {
-        if (!combinedReligionCol.sourceKeys.includes(col.key)) {
-          combinedReligionCol.sourceKeys.push(col.key);
+        for (const k of colKeys) {
+          if (!combinedReligionCol.sourceKeys.includes(k)) {
+            combinedReligionCol.sourceKeys.push(k);
+          }
         }
         if ((Number(col.writtenFull) || 0) > (Number(combinedReligionCol.writtenFull) || 0)) {
           combinedReligionCol.writtenFull = col.writtenFull;
@@ -282,7 +300,7 @@ function mergeReligionColumns(
       result.push({
         ...col,
         displayName: formatCompactTabulationHeader(col.name, false),
-        sourceKeys: [col.key],
+        sourceKeys: colKeys,
       });
     }
   }
@@ -335,8 +353,8 @@ function buildSubjectSubColumns(
 
 /**
  * Extracts exact component mark or Subject Total for a student's subject entry.
- * Strict Blank Cell Rule: returns "" whenever the student was absent/unattempted or
- * no mark was entered for that component (never outputs 0, 00, -, N/A, or AB).
+ * Preserves explicit numeric `0` as a valid entered mark ("0") while returning ""
+ * whenever the student was absent/unattempted or no mark was entered for that component.
  */
 function resolveTabulationCellText(
   sub: SubjectMark | undefined,
@@ -345,22 +363,22 @@ function resolveTabulationCellText(
 ): string {
   if (!sub || !isAttemptedSubjectMark(sub)) return '';
 
-  const rawW = sub.writtenMarks !== undefined && sub.writtenMarks !== null ? Number(sub.writtenMarks) : NaN;
-  const rawO = sub.oralMarks !== undefined && sub.oralMarks !== null ? Number(sub.oralMarks) : NaN;
-  const rawP = sub.practicalMarks !== undefined && sub.practicalMarks !== null ? Number(sub.practicalMarks) : NaN;
+  const validW = parseSafeMarkNumber(sub.writtenMarks);
+  const validO = parseSafeMarkNumber(sub.oralMarks);
+  const validP = parseSafeMarkNumber(sub.practicalMarks);
+  const hasAnyComponent = validW !== null || validO !== null || validP !== null;
 
-  const validW = Number.isFinite(rawW) && rawW > 0 ? rawW : null;
-  const validO = Number.isFinite(rawO) && rawO > 0 ? rawO : null;
-  const validP = Number.isFinite(rawP) && rawP > 0 ? rawP : null;
+  const componentSum = (validW ?? 0) + (validO ?? 0) + (validP ?? 0);
+  const validObtained = parseSafeMarkNumber(sub.obtainedMarks);
+  const safeFull = Math.max(1, Number(sub.fullMarks) || col.fullMarks || 100);
 
-  const componentSum = (validW || 0) + (validO || 0) + (validP || 0);
-  const rawObtained = Number(sub.obtainedMarks);
-  const validObtained = Number.isFinite(rawObtained) && rawObtained > 0 ? rawObtained : null;
-
-  const computedTotal =
-    componentSum > 0
-      ? Math.min(Math.max(1, Number(sub.fullMarks) || col.fullMarks || 100), componentSum)
-      : validObtained;
+  const computedTotal = hasAnyComponent
+    ? componentSum > 0
+      ? Math.min(safeFull, componentSum)
+      : validObtained !== null && validObtained > 0
+        ? Math.min(safeFull, validObtained)
+        : 0
+    : validObtained;
 
   if (subColKey === 'total') {
     return computedTotal !== null ? String(computedTotal) : '';
@@ -368,8 +386,7 @@ function resolveTabulationCellText(
 
   if (subColKey === 'written') {
     if (validW !== null) return String(validW);
-    // Legacy single-component record where obtainedMarks holds the sole Written score
-    if (col.soleComponentKey === 'written' && componentSum === 0 && validObtained !== null) {
+    if (col.soleComponentKey === 'written' && !hasAnyComponent && validObtained !== null) {
       return String(validObtained);
     }
     return '';
@@ -377,7 +394,7 @@ function resolveTabulationCellText(
 
   if (subColKey === 'oral') {
     if (validO !== null) return String(validO);
-    if (col.soleComponentKey === 'oral' && componentSum === 0 && validObtained !== null) {
+    if (col.soleComponentKey === 'oral' && !hasAnyComponent && validObtained !== null) {
       return String(validObtained);
     }
     return '';
@@ -385,7 +402,7 @@ function resolveTabulationCellText(
 
   if (subColKey === 'practical') {
     if (validP !== null) return String(validP);
-    if (col.soleComponentKey === 'practical' && componentSum === 0 && validObtained !== null) {
+    if (col.soleComponentKey === 'practical' && !hasAnyComponent && validObtained !== null) {
       return String(validObtained);
     }
     return '';
@@ -432,18 +449,7 @@ export function sortTabulationRowsDescending<T extends TabulationRowData>(
     const attemptedSubjects = hasSubjectList
       ? (row.subjects || [])
           .filter(isAttemptedSubjectMark)
-          .map((sub) => {
-            // Recompute each subject's obtainedMarks accurately from entered component marks when present
-            const w = Math.max(0, Number(sub.writtenMarks ?? 0) || 0);
-            const o = Math.max(0, Number(sub.oralMarks ?? 0) || 0);
-            const p = Math.max(0, Number(sub.practicalMarks ?? 0) || 0);
-            const sum = w + o + p;
-            const full = Math.max(1, Number(sub.fullMarks) || 100);
-            if (sum > 0 && sum !== Number(sub.obtainedMarks)) {
-              return { ...sub, obtainedMarks: Math.min(full, sum) };
-            }
-            return sub;
-          })
+          .map((sub) => normalizeSubjectMarkEntry(sub))
       : [];
 
     // Recompute totals/GPA/grade strictly from attempted subjects whenever subject data is present
@@ -565,7 +571,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       const colMap = new Map<string, TabulationSubjectColumn>();
       const order: string[] = [];
       for (const col of subjectColumns) {
-        const key = col.key || normalizeSubjectKey(col.name, col.code);
+        const key = normalizeSubjectKey(col.name, col.code, col.key) || col.key;
         if (!key || colMap.has(key)) continue;
         colMap.set(key, { ...col, key });
         order.push(key);
@@ -574,29 +580,35 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       for (const row of rankedRows) {
         for (const sub of row.subjects || []) {
           if (!isAttemptedSubjectMark(sub)) continue;
-          const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
+          const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+          const key = normalizeSubjectKey(
+            sub.subject || official.name,
+            sub.subjectCode || official.code,
+            sub.subjectId
+          );
           if (!key) continue;
           const subWFull = Math.max(0, Number(sub.writtenFull) || 0);
           const subOFull = Math.max(0, Number(sub.oralFull) || 0);
           const subPFull = Math.max(0, Number(sub.practicalFull) || 0);
-          const subWMark = Math.max(0, Number(sub.writtenMarks) || 0);
-          const subOMark = Math.max(0, Number(sub.oralMarks) || 0);
-          const subPMark = Math.max(0, Number(sub.practicalMarks) || 0);
+          const subWMark = parseSafeMarkNumber(sub.writtenMarks);
+          const subOMark = parseSafeMarkNumber(sub.oralMarks);
+          const subPMark = parseSafeMarkNumber(sub.practicalMarks);
 
           const existing = colMap.get(key);
           if (!existing) {
             const fullMarks = Math.max(1, Number(sub.fullMarks) || 100);
-            const wF = subWFull > 0 ? subWFull : subWMark > 0 ? fullMarks : 0;
-            const oF = subOFull > 0 ? subOFull : subOMark > 0 ? fullMarks : 0;
-            const pF = subPFull > 0 ? subPFull : subPMark > 0 ? fullMarks : 0;
+            const wF = subWFull > 0 ? subWFull : subWMark !== null ? fullMarks : 0;
+            const oF = subOFull > 0 ? subOFull : subOMark !== null ? fullMarks : 0;
+            const pF = subPFull > 0 ? subPFull : subPMark !== null ? fullMarks : 0;
             colMap.set(key, {
               key,
-              code: String(sub.subjectCode || '').trim(),
-              name: String(sub.subject || '').trim(),
+              code: String(sub.subjectCode || official.code || '').trim(),
+              name: String(official.name || sub.subject || '').trim(),
               fullMarks,
               writtenFull: wF === 0 && oF === 0 && pF === 0 ? fullMarks : wF,
               oralFull: oF,
               practicalFull: pF,
+              ...(official.isReligion ? { isReligion: true } : {}),
             });
             order.push(key);
           } else {
@@ -610,13 +622,13 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
               (Number(existing.oralFull) || 0) > 0 ||
               (Number(existing.practicalFull) || 0) > 0;
             if (!existingHasConfiguredSplit) {
-              if (subWFull > 0 || subWMark > 0) {
+              if (subWFull > 0 || subWMark !== null) {
                 existing.writtenFull = subWFull > 0 ? subWFull : existing.fullMarks;
               }
-              if (subOFull > 0 || subOMark > 0) {
+              if (subOFull > 0 || subOMark !== null) {
                 existing.oralFull = subOFull > 0 ? subOFull : existing.fullMarks;
               }
-              if (subPFull > 0 || subPMark > 0) {
+              if (subPFull > 0 || subPMark !== null) {
                 existing.practicalFull = subPFull > 0 ? subPFull : existing.fullMarks;
               }
             }
@@ -625,11 +637,11 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
       }
       baseCols = order.map((k) => colMap.get(k)!);
     } else {
-      baseCols = getTabulationSubjectColumnsForClass(classNameLabel, undefined, rankedRows);
+      baseCols = getTabulationSubjectColumnsForClass(classNameLabel, undefined, rankedRows, examName);
     }
 
     return mergeReligionColumns(baseCols).map(buildSubjectSubColumns);
-  }, [classNameLabel, rankedRows, subjectColumns]);
+  }, [classNameLabel, examName, rankedRows, subjectColumns]);
 
   const activeClassFullMarks = useMemo(
     () =>
@@ -1282,18 +1294,33 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
 
                 <tbody>
                   {pageRows.map((row, rowIdx) => {
-                    // Index this student's attempted subject marks by canonical subject key
+                    // Index this student's attempted subject marks by canonical subjectId/key + normalized name
                     const markByColKey = new Map<string, SubjectMark>();
                     let religionMarkFallback: SubjectMark | undefined;
                     for (const sub of row.subjects || []) {
                       if (!isAttemptedSubjectMark(sub)) continue;
-                      const key = normalizeSubjectKey(sub.subject, sub.subjectCode);
+                      const official = resolveOfficialSubject(sub.subjectId || sub.subject, sub.subjectCode);
+                      const key = normalizeSubjectKey(
+                        sub.subject || official.name,
+                        sub.subjectCode || official.code,
+                        sub.subjectId
+                      );
                       if (key) markByColKey.set(key, sub);
+                      if (sub.subjectId) markByColKey.set(sub.subjectId, sub);
+                      const officialNorm = normalizeSubjectText(official.name);
+                      if (officialNorm && !markByColKey.has(officialNorm)) {
+                        markByColKey.set(officialNorm, sub);
+                      }
+                      const rawNorm = normalizeSubjectText(sub.subject);
+                      if (rawNorm && !markByColKey.has(rawNorm)) {
+                        markByColKey.set(rawNorm, sub);
+                      }
                       if (
                         !religionMarkFallback &&
                         isReligionSubjectColumn({
-                          name: sub.subject,
-                          code: sub.subjectCode,
+                          name: official.name || sub.subject,
+                          code: sub.subjectCode || official.code,
+                          isReligion: official.isReligion,
                         })
                       ) {
                         religionMarkFallback = sub;

@@ -577,40 +577,252 @@ const OFFICIAL_SUBJECTS_SERVER = [
   { code: '154', name: 'Computer' },
 ] as const;
 
+function toEnglishDigitsServer(val: unknown): string {
+  const bn = '০১২৩৪৫৬৭৮৯';
+  return String(val ?? '').replace(/[০-৯]/g, (ch) => {
+    const idx = bn.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+function parseSafeMarkNumberServer(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  const str = toEnglishDigitsServer(val).trim();
+  if (!str) return null;
+  const parsed = parseFloat(str);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function normClassKeyServer(v: unknown): string {
+  const cleaned = toEnglishDigitsServer(v)
+    .trim()
+    .toLowerCase()
+    .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const aliases: Record<string, string> = {
+    play: 'play',
+    'play group': 'play',
+    playgroup: 'play',
+    প্লে: 'play',
+    nursery: 'nursery',
+    নার্সারি: 'nursery',
+    kg: 'kg',
+    'k.g': 'kg',
+    'k.g.': 'kg',
+    কেজি: 'kg',
+    one: 'one',
+    '1': 'one',
+    '1st': 'one',
+    i: 'one',
+    '১ম': 'one',
+    প্রথম: 'one',
+    two: 'two',
+    '2': 'two',
+    '2nd': 'two',
+    ii: 'two',
+    '২য়': 'two',
+    '২য়': 'two',
+    দ্বিতীয়: 'two',
+    দ্বিতীয়: 'two',
+    three: 'three',
+    '3': 'three',
+    '3rd': 'three',
+    iii: 'three',
+    '৩য়': 'three',
+    '৩য়': 'three',
+    তৃতীয়: 'three',
+    তৃতীয়: 'three',
+    four: 'four',
+    '4': 'four',
+    '4th': 'four',
+    iv: 'four',
+    '৪র্থ': 'four',
+    চতুর্থ: 'four',
+    five: 'five',
+    '5': 'five',
+    '5th': 'five',
+    v: 'five',
+    '৫ম': 'five',
+    পঞ্চম: 'five',
+  };
+  return aliases[cleaned] || cleaned;
+}
+
+function normExamKeyServer(v: unknown): string {
+  const raw = toEnglishDigitsServer(v).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!raw) return '';
+  const spaced = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (raw === 'tutorial' || spaced.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) {
+    return 'tutorial';
+  }
+  if (raw === 'first_terminal' || /\b(1st|first)\b/.test(spaced) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) {
+    return 'first_terminal';
+  }
+  if (raw === 'second_terminal' || /\b(2nd|second)\b/.test(spaced) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) {
+    return 'second_terminal';
+  }
+  if (raw === 'pre_test' || spaced.includes('pre test') || spaced.includes('pretest') || spaced.includes('pre annual') || raw.includes('প্রাক')) {
+    return 'pre_test';
+  }
+  if (raw === 'annual' || spaced.includes('annual') || spaced.includes('final') || raw.includes('বার্ষিক')) {
+    return 'annual';
+  }
+  return raw
+    .replace(/\(\d{4}-\d{2}-\d{2}\)/g, '')
+    .replace(/\(\d{1,2}[/-]\d{1,2}[/-]\d{4}\)/g, '')
+    .replace(/\b20\d{2}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractYearKeyServer(ex: unknown, sess: unknown): string {
+  const m1 = toEnglishDigitsServer(ex).match(/\b(20\d{2})\b/);
+  if (m1) return m1[1];
+  const m2 = toEnglishDigitsServer(sess).match(/\b(20\d{2})\b/);
+  if (m2) return m2[1];
+  return '';
+}
+
+function extractDateKeyServer(ex: unknown): string {
+  const norm = toEnglishDigitsServer(ex);
+  const iso = norm.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso) return iso[1];
+  const dmy = norm.match(/\((\d{1,2})[/-](\d{1,2})[/-](\d{4})\)/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  return '';
+}
+
 function resolveOfficialSubjectServer(
   rawSubject?: string,
   rawCode?: string
 ): { code: string; name: string; matched: boolean } {
-  const codeTrim = String(rawCode || '').trim();
+  const codeTrim = toEnglishDigitsServer(rawCode).trim();
   const subTrim = String(rawSubject || '').trim();
   if (codeTrim) {
     const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === codeTrim);
     if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
   }
   if (subTrim) {
+    const codeOnly = subTrim.match(/^code\s*:\s*(\d{2,4})$/i);
+    if (codeOnly) {
+      const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === codeOnly[1]);
+      if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
+    }
     const prefix = subTrim.match(/^(\d{2,4})\s*[-–—:]\s*(.+)$/);
     if (prefix) {
       const byCode = OFFICIAL_SUBJECTS_SERVER.find((s) => s.code === prefix[1]);
       if (byCode) return { code: byCode.code, name: byCode.name, matched: true };
+      const nested = resolveOfficialSubjectServer(prefix[2], '');
+      if (nested.matched) return nested;
     }
-    const lower = subTrim.toLowerCase();
+    const lower = subTrim.toLowerCase().replace(/\s+/g, ' ');
+    const compactAlpha = lower.replace(/[.()\-–—,&/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const compactNoSpace = lower.replace(/[^a-z0-9\u0980-\u09ff]/g, '');
     const exact = OFFICIAL_SUBJECTS_SERVER.find(
       (s) => s.code === subTrim || s.name.toLowerCase() === lower
     );
     if (exact) return { code: exact.code, name: exact.name, matched: true };
-    if (lower.includes('bangla') && !lower.includes('global')) return { code: '101', name: 'Bangla', matched: true };
-    if (lower.includes('english')) return { code: '107', name: 'English', matched: true };
-    if (lower.includes('math')) return { code: '109', name: 'Mathematics', matched: true };
-    if (lower.includes('science')) return { code: '127', name: 'Science', matched: true };
-    if (lower.includes('global') || lower.includes('bgs')) return { code: '150', name: 'Bangladesh and Global Studies', matched: true };
-    if (lower.includes('islam') || lower.includes('moral')) return { code: '111', name: 'Islam and Moral Education', matched: true };
-    if (lower.includes('hindu')) return { code: '112', name: 'Hindu Religion', matched: true };
-    if (lower.includes('general') || lower === 'gk') return { code: '155', name: 'General Knowledge', matched: true };
-    if (lower.includes('arabic')) return { code: '139', name: 'Arabic', matched: true };
-    if (lower.includes('draw') || lower.includes('art')) return { code: '148', name: 'Drawing', matched: true };
-    if (lower.includes('comp') || lower.includes('ict')) return { code: '154', name: 'Computer', matched: true };
+
+    if (
+      compactNoSpace === 'bgs' ||
+      /\bbgs\b/.test(compactAlpha) ||
+      compactAlpha.includes('bangladesh and global') ||
+      compactAlpha.includes('bangladesh global') ||
+      compactAlpha.includes('bangladesh studies') ||
+      compactAlpha.includes('global studies') ||
+      compactAlpha.includes('social science') ||
+      compactAlpha.includes('social studies') ||
+      lower.includes('বাংলাদেশ ও বিশ্ব') ||
+      lower.includes('বিশ্বপরিচ') ||
+      lower.includes('সমাজ') ||
+      lower.includes('বিজিএস')
+    ) {
+      return { code: '150', name: 'Bangladesh and Global Studies', matched: true };
+    }
+    if (compactAlpha.includes('hindu') || lower.includes('হিন্দু') || lower.includes('সনাতন')) {
+      return { code: '112', name: 'Hindu Religion', matched: true };
+    }
+    if (
+      compactAlpha.includes('islam') ||
+      compactAlpha.includes('islamic') ||
+      compactAlpha.includes('moral education') ||
+      compactAlpha === 'moral' ||
+      compactAlpha === 'religion' ||
+      lower.includes('ইসলাম') ||
+      lower.includes('ধর্ম ও নৈতিক')
+    ) {
+      return { code: '111', name: 'Islam and Moral Education', matched: true };
+    }
+    if (
+      compactNoSpace === 'gk' ||
+      /\bgk\b/.test(compactAlpha) ||
+      compactAlpha.includes('general knowledge') ||
+      compactAlpha === 'general' ||
+      lower.includes('সাধারণ জ্ঞান') ||
+      lower.includes('সাধারন জ্ঞান')
+    ) {
+      return { code: '155', name: 'General Knowledge', matched: true };
+    }
+    if (
+      compactAlpha.includes('draw') ||
+      /\bart(s)?\b/.test(compactAlpha) ||
+      compactAlpha.includes('fine art') ||
+      lower.includes('অঙ্কন') ||
+      lower.includes('অংকন') ||
+      lower.includes('আঁকা') ||
+      lower.includes('চারু')
+    ) {
+      return { code: '148', name: 'Drawing', matched: true };
+    }
+    if (compactAlpha.includes('bangla') || compactAlpha.includes('bengali') || lower.includes('বাংলা')) {
+      return { code: '101', name: 'Bangla', matched: true };
+    }
+    if (compactAlpha.includes('english') || compactAlpha === 'eng' || /\beng\b/.test(compactAlpha) || lower.includes('ইংরেজি') || lower.includes('ইংরেজী')) {
+      return { code: '107', name: 'English', matched: true };
+    }
+    if (compactAlpha.includes('math') || compactAlpha.includes('arithmetic') || lower.includes('গণিত') || lower.includes('গনিত') || lower === 'অঙ্ক' || lower === 'অংক') {
+      return { code: '109', name: 'Mathematics', matched: true };
+    }
+    if (compactAlpha.includes('science') || lower.includes('বিজ্ঞান')) {
+      return { code: '127', name: 'Science', matched: true };
+    }
+    if (compactAlpha.includes('arabic') || compactAlpha === 'arbi' || lower.includes('আরবি') || lower.includes('আরবী')) {
+      return { code: '139', name: 'Arabic', matched: true };
+    }
+    if (compactAlpha.includes('comp') || compactNoSpace === 'ict' || /\bict\b/.test(compactAlpha) || compactAlpha.includes('information and communication') || lower.includes('কম্পিউটার') || lower.includes('আইসিটি') || lower.includes('তথ্য ও যোগাযোগ')) {
+      return { code: '154', name: 'Computer', matched: true };
+    }
   }
-  return { code: codeTrim || '101', name: subTrim || 'Bangla', matched: false };
+  const strippedName = subTrim.replace(/^\d{2,4}\s*[-–—:]\s*/, '').trim();
+  return { code: codeTrim, name: strippedName || subTrim, matched: false };
+}
+
+function normalizeSubjectKeyServer(rawSubject?: unknown, rawCode?: unknown, rawSubjectId?: unknown): string {
+  const idStr = String(rawSubjectId || '').trim();
+  if (idStr) {
+    const idRes = resolveOfficialSubjectServer(idStr, '');
+    if (idRes.matched) return `${idRes.code}:${idRes.name.toLowerCase()}`;
+  }
+  const codeStr = toEnglishDigitsServer(rawCode).trim();
+  const nameStr = String(rawSubject || '').trim();
+  const res = resolveOfficialSubjectServer(nameStr, codeStr);
+  if (res.matched) return `${res.code}:${res.name.toLowerCase()}`;
+  const cleanName = nameStr.replace(/^\d{2,4}\s*[-–—:]\s*/, '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (cleanName) return codeStr ? `${codeStr}:${cleanName}` : cleanName;
+  if (idStr) return idStr.toLowerCase().replace(/\s+/g, ' ');
+  return codeStr;
+}
+
+function normalizeClearedSubjectKeyServer(rawKey?: unknown): string {
+  const trimmed = String(rawKey || '').trim();
+  if (!trimmed) return '';
+  const codeOnly = trimmed.match(/^code\s*:\s*(\d{2,4})$/i);
+  if (codeOnly) return normalizeSubjectKeyServer('', codeOnly[1]);
+  return normalizeSubjectKeyServer(trimmed, '');
 }
 
 function createDefaultMarkSystemServer(): Record<string, unknown> {
@@ -1801,12 +2013,18 @@ function userMatchesPhoneServer(
     }
   } else if (staffList.length > 0) {
     const expectedStaffId = u.uid.startsWith('usr_stf_') ? u.uid.slice('usr_stf_'.length) : '';
-    const linkedStaff = staffList.find(
-      (s) =>
-        String(s.ownerId || '') === u.uid ||
-        String(s.id || '') === u.uid ||
-        (expectedStaffId && String(s.id || '') === expectedStaffId)
-    );
+    const safeUidSuffix = u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    const linkedStaff = staffList.find((s) => {
+      const sid = String(s.id || '').trim();
+      if (u.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+      if (sid === 'stf_headteacher_sohel') return false;
+      return (
+        sid === u.uid ||
+        sid === `stf_usr_${u.uid}` ||
+        sid === `stf_usr_${safeUidSuffix}` ||
+        (expectedStaffId && sid === expectedStaffId)
+      );
+    });
     if (linkedStaff) {
       const staffPhone =
         String(linkedStaff.normalizedPhone || '').trim() ||
@@ -2156,12 +2374,19 @@ function syncPersonnelDirectoryFromUsers(state: SchoolDbState): boolean {
     if (u.status !== 'approved' || !directoryRoles.includes(u.role)) continue;
     if (!u.normalizedPhone) continue;
 
-    const existing = state.staff.find(
-      (s) =>
-        isSamePhoneServer(s.normalizedPhone, u.normalizedPhone) ||
-        (u.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel') ||
-        (String(s.ownerId || '') === u.uid && String(s.id || '').startsWith('stf_usr_'))
-    );
+    const safeUidSuffix = u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    const existing = state.staff.find((s) => {
+      const sid = String(s.id || '').trim();
+      if (u.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+      if (sid === 'stf_headteacher_sohel') return false;
+      return (
+        sid === u.uid ||
+        sid === `stf_usr_${u.uid}` ||
+        sid === `stf_usr_${safeUidSuffix}` ||
+        u.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+        (!sid.startsWith('stf_usr_') && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
+      );
+    });
 
     if (!existing) {
       const staffId =
@@ -3118,18 +3343,41 @@ function resolveAssignedClassTeacherServer(className: string): {
   const entryUserId = String(entry.userId || '').trim();
   const entryPhone = String(entry.phone || '').trim();
 
-  const staffRec = dbState.staff.find(
-    (s) =>
-      (staffId && String(s.id) === staffId) ||
-      (entryPhone && isSamePhoneServer(s.normalizedPhone, entryPhone))
-  );
+  const staffRec =
+    (staffId ? dbState.staff.find((s) => String(s.id) === staffId) : undefined) ||
+    (entryUserId
+      ? dbState.staff.find((s) => {
+          const sid = String(s.id || '');
+          if (entryUserId === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+          return sid === entryUserId || sid === `stf_usr_${entryUserId}`;
+        })
+      : undefined) ||
+    (entryPhone
+      ? dbState.staff.find((s) => isSamePhoneServer(s.normalizedPhone, entryPhone))
+      : undefined);
+  const resolvedStaffId = String(staffRec?.id || staffId || '').trim();
+  const safeStaffSuffix = resolvedStaffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   const staffPhone = String(staffRec?.normalizedPhone || entryPhone || '').trim();
-  const userRec = dbState.users.find(
-    (u) =>
-      (entryUserId && u.uid === entryUserId) ||
-      (staffPhone && isSamePhoneServer(u.normalizedPhone, staffPhone)) ||
-      (staffRec?.ownerId && u.uid === String(staffRec.ownerId))
-  );
+  const userRec =
+    (entryUserId ? dbState.users.find((u) => u.uid === entryUserId) : undefined) ||
+    (resolvedStaffId === 'stf_headteacher_sohel'
+      ? dbState.users.find((u) => u.uid === 'core_headteacher_sohel')
+      : undefined) ||
+    (safeStaffSuffix
+      ? dbState.users.find(
+          (u) =>
+            u.role !== 'student' &&
+            (u.uid === `usr_stf_${safeStaffSuffix}` || resolvedStaffId === `stf_usr_${u.uid}`)
+        )
+      : undefined) ||
+    (staffPhone
+      ? dbState.users.find(
+          (u) =>
+            u.role !== 'student' &&
+            u.uid !== 'core_headteacher_sohel' &&
+            isSamePhoneServer(u.normalizedPhone, staffPhone)
+        )
+      : undefined);
 
   const name = String(staffRec?.fullName || userRec?.fullName || entry.name || '').trim();
   if (!name) return null;
@@ -3182,12 +3430,17 @@ function isTeacherAllowedForMarkClassServer(u: StoredUser, className?: string): 
       if (pair?.className) directClasses.add(String(pair.className).trim().toLowerCase());
     }
   }
-  const linkedStaff = dbState.staff.find(
-    (s) =>
-      String(s.ownerId || '') === u.uid ||
-      String(s.id || '') === u.uid ||
+  const linkedStaff = dbState.staff.find((s) => {
+    const sid = String(s.id || '').trim();
+    if (u.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+    if (sid === 'stf_headteacher_sohel') return false;
+    return (
+      sid === u.uid ||
+      sid === `stf_usr_${u.uid}` ||
+      u.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
       (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
-  );
+    );
+  });
   if (linkedStaff) {
     if (Array.isArray(linkedStaff.assignedClasses)) {
       for (const c of linkedStaff.assignedClasses as unknown[]) {
@@ -3223,11 +3476,17 @@ function isTeacherAllowedToRequestStudentEditServer(u: StoredUser, className?: s
       if (pair?.className) directClasses.add(String(pair.className).trim());
     }
   }
-  const linkedStaff = dbState.staff.find(
-    (s) =>
-      String(s.ownerId || '') === u.uid ||
+  const linkedStaff = dbState.staff.find((s) => {
+    const sid = String(s.id || '').trim();
+    if (u.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+    if (sid === 'stf_headteacher_sohel') return false;
+    return (
+      sid === u.uid ||
+      sid === `stf_usr_${u.uid}` ||
+      u.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
       (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
-  );
+    );
+  });
   if (linkedStaff) {
     if (Array.isArray(linkedStaff.assignedClasses)) {
       for (const c of linkedStaff.assignedClasses as unknown[]) {
@@ -6447,6 +6706,7 @@ function buildApiRouter(): express.Router {
                       name,
                       nameBn: String(entry.nameBn || '').trim().slice(0, 120),
                       phone: String(entry.phone || '').trim().slice(0, 30),
+                      ...(entry.section ? { section: String(entry.section).trim().slice(0, 20) } : {}),
                     };
                   }
                 }
@@ -6775,15 +7035,23 @@ function buildApiRouter(): express.Router {
           // Institutional fields (role, status, studentClass, studentRoll, schoolId) remain strictly protected from self-edit
           user.updatedAt = nowIso;
 
-          // Mirror saved profile changes onto linked Teachers & Staff directory card immediately
+          // Mirror saved profile changes strictly onto this user's own 1:1 linked Staff card (NEVER by ownerId)
           if (!isStudentRole) {
-            const linkedStaff = dbState.staff.find(
-              (s) =>
-                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
-                (user.normalizedPhone && String(s.normalizedPhone || '') === user.normalizedPhone) ||
-                String(s.ownerId || '') === user.uid ||
-                (user.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel')
-            );
+            const safeUidSuffix = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+            const linkedStaff = dbState.staff.find((s) => {
+              const sid = String(s.id || '').trim();
+              if (user.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+              if (sid === 'stf_headteacher_sohel') return false;
+              return (
+                sid === user.uid ||
+                sid === `stf_usr_${user.uid}` ||
+                sid === `stf_usr_${safeUidSuffix}` ||
+                user.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                (!sid.startsWith('stf_usr_') &&
+                  ((prevNorm && isSamePhoneServer(s.normalizedPhone, prevNorm)) ||
+                    (user.normalizedPhone && isSamePhoneServer(s.normalizedPhone, user.normalizedPhone))))
+              );
+            });
             if (linkedStaff) {
               linkedStaff.fullName = user.fullName;
               if (user.fullNameBn !== undefined) linkedStaff.fullNameBn = user.fullNameBn;
@@ -7189,14 +7457,22 @@ function buildApiRouter(): express.Router {
               ownedStu.updatedAt = nowIso;
             }
           } else {
-            // Mirror updates to linked Teachers & Staff directory card
-            const linkedStaff = dbState.staff.find(
-              (s) =>
-                String(s.ownerId || '') === target.uid ||
-                (prevNorm && String(s.normalizedPhone || '') === prevNorm) ||
-                (target.normalizedPhone && String(s.normalizedPhone || '') === target.normalizedPhone) ||
-                (target.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel')
-            );
+            // Mirror updates strictly onto this user's own 1:1 linked Staff card (NEVER by ownerId)
+            const safeTargetSuffix = target.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+            const linkedStaff = dbState.staff.find((s) => {
+              const sid = String(s.id || '').trim();
+              if (target.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+              if (sid === 'stf_headteacher_sohel') return false;
+              return (
+                sid === target.uid ||
+                sid === `stf_usr_${target.uid}` ||
+                sid === `stf_usr_${safeTargetSuffix}` ||
+                target.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
+                (!sid.startsWith('stf_usr_') &&
+                  ((prevNorm && isSamePhoneServer(s.normalizedPhone, prevNorm)) ||
+                    (target.normalizedPhone && isSamePhoneServer(s.normalizedPhone, target.normalizedPhone))))
+              );
+            });
             if (linkedStaff) {
               linkedStaff.fullName = target.fullName;
               if (target.fullNameBn !== undefined) linkedStaff.fullNameBn = target.fullNameBn;
@@ -7370,11 +7646,17 @@ function buildApiRouter(): express.Router {
             });
             return;
           }
-          const targetLinkedStaff = dbState.staff.find(
-            (s) =>
-              String(s.ownerId || '') === target.uid ||
+          const targetLinkedStaff = dbState.staff.find((s) => {
+            const sid = String(s.id || '').trim();
+            if (target.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+            if (sid === 'stf_headteacher_sohel') return false;
+            return (
+              sid === target.uid ||
+              sid === `stf_usr_${target.uid}` ||
+              target.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
               (target.normalizedPhone && isSamePhoneServer(s.normalizedPhone, target.normalizedPhone))
-          );
+            );
+          });
           if (
             targetLinkedStaff &&
             (String(targetLinkedStaff.resignationDate || '').trim() ||
@@ -7394,12 +7676,17 @@ function buildApiRouter(): express.Router {
                 u.designation = 'Former Headteacher';
               }
               u.updatedAt = nowIso;
-              const prevStaff = dbState.staff.find(
-                (s) =>
-                  (u.uid === 'core_headteacher_sohel' && String(s.id) === 'stf_headteacher_sohel') ||
-                  String(s.ownerId || '') === u.uid ||
+              const prevStaff = dbState.staff.find((s) => {
+                const sid = String(s.id || '').trim();
+                if (u.uid === 'core_headteacher_sohel') return sid === 'stf_headteacher_sohel';
+                if (sid === 'stf_headteacher_sohel') return false;
+                return (
+                  sid === u.uid ||
+                  sid === `stf_usr_${u.uid}` ||
+                  u.uid === `usr_stf_${sid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
                   (u.normalizedPhone && isSamePhoneServer(s.normalizedPhone, u.normalizedPhone))
-              );
+                );
+              });
               if (prevStaff) {
                 prevStaff.roleType = 'teacher';
                 prevStaff.updatedAt = nowIso;
@@ -8630,17 +8917,27 @@ function buildApiRouter(): express.Router {
                 )
               : prevNorm;
 
-          const linkedUser = dbState.users.find(
-            (u) =>
-              (prevNorm &&
+          const safeStaffSuffix = staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+          const linkedUser = dbState.users.find((u) => {
+            if (u.role === 'student') return false;
+            if (staffId === 'stf_headteacher_sohel') {
+              return u.uid === 'core_headteacher_sohel' || u.id === 'core_headteacher_sohel';
+            }
+            if (u.uid === 'core_headteacher_sohel') return false;
+            return (
+              u.uid === staffId ||
+              u.id === staffId ||
+              u.uid === `usr_stf_${safeStaffSuffix}` ||
+              staffId === `stf_usr_${u.uid}` ||
+              staffId === `stf_usr_${u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
+              (!staffId.startsWith('stf_usr_') &&
+                prevNorm &&
                 isSamePhoneServer(
                   u.normalizedPhone || normalizePhoneServer(u.phoneCode, u.phoneNumber),
                   prevNorm
-                )) ||
-              u.uid === `usr_stf_${staffId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` ||
-              staffId === `stf_usr_${u.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}` ||
-              (staffId === 'stf_headteacher_sohel' && u.uid === 'core_headteacher_sohel')
-          );
+                ))
+            );
+          });
 
           // Guard Admin & active Headteacher from role change via directory edit, and disallow promoting to admin/headteacher here
           if (
@@ -8884,6 +9181,22 @@ function buildApiRouter(): express.Router {
               }
             }
             linkedUser.updatedAt = nowIso;
+          }
+
+          // Keep any Class Teacher assignments pointing to this staffId in sync with updated real name/phone
+          const ctMap = dbState.settings.classTeachers as Record<string, Record<string, string>> | undefined;
+          if (ctMap && typeof ctMap === 'object') {
+            const updatedRec = dbState.staff[idx];
+            for (const [clsKey, ctVal] of Object.entries(ctMap)) {
+              if (ctVal && String(ctVal.staffId || '') === staffId) {
+                ctMap[clsKey] = {
+                  ...ctVal,
+                  name: String(updatedRec.fullName || ctVal.name || '').trim().slice(0, 120),
+                  nameBn: String(updatedRec.fullNameBn || ctVal.nameBn || '').trim().slice(0, 120),
+                  phone: String(updatedRec.normalizedPhone || ctVal.phone || '').trim().slice(0, 30),
+                };
+              }
+            }
           }
 
           ensureDirectoryLoginAccounts(dbState);
@@ -10948,25 +11261,74 @@ function buildApiRouter(): express.Router {
               }
             >;
           };
-          const classRules = (ms.classes && ms.classes[requestedClass]) || [];
-          const rule = classRules.find((r) => r.name === resolvedSub.name);
-          const examOverrideKey = makeExamSubjectKeyServer(examName, requestedClass, resolvedSub.name);
-          const examOverride = ms.examOverrides?.[examOverrideKey];
-          const subjectCode = String(rule?.code || payload.subjectCode || resolvedSub.code).trim().slice(0, 12);
+          const targetClassKey = normClassKeyServer(requestedClass);
+          const matchedClassProp =
+            (ms.classes &&
+              Object.keys(ms.classes).find((k) => normClassKeyServer(k) === targetClassKey)) ||
+            requestedClass;
+          const classRules = (ms.classes && ms.classes[matchedClassProp]) || [];
+          const canonicalSubKey = normalizeSubjectKeyServer(
+            resolvedSub.name,
+            resolvedSub.code || payload.subjectCode
+          );
+          const rule = classRules.find(
+            (r) =>
+              normalizeSubjectKeyServer(r.name, r.code) === canonicalSubKey ||
+              r.name.toLowerCase() === resolvedSub.name.toLowerCase()
+          );
+          const examOverrideKey = makeExamSubjectKeyServer(examName, matchedClassProp, resolvedSub.name);
+          let examOverride = ms.examOverrides?.[examOverrideKey];
+          if (!examOverride && ms.examOverrides) {
+            const targetExKey = normExamKeyServer(examName);
+            const targetYrKey = extractYearKeyServer(examName, payload.session);
+            const targetDtKey = targetExKey === 'tutorial' ? extractDateKeyServer(examName) : '';
+            for (const [ovK, ovV] of Object.entries(ms.examOverrides)) {
+              const parts = ovK.split('::');
+              if (parts.length !== 3) continue;
+              if (normClassKeyServer(parts[1]) !== targetClassKey) continue;
+              if (normalizeSubjectKeyServer(parts[2]) !== canonicalSubKey) continue;
+              if (normExamKeyServer(parts[0]) !== targetExKey) continue;
+              const ovYr = extractYearKeyServer(parts[0], '');
+              if (targetYrKey && ovYr && ovYr !== targetYrKey) continue;
+              if (targetExKey === 'tutorial') {
+                const ovDt = extractDateKeyServer(parts[0]);
+                if (targetDtKey && ovDt && ovDt !== targetDtKey) continue;
+              }
+              examOverride = ovV;
+              break;
+            }
+          }
+          const subjectCode = String(resolvedSub.code || rule?.code || payload.subjectCode || '')
+            .trim()
+            .slice(0, 12);
+          const payloadFull = parseSafeMarkNumberServer(payload.fullMarks);
+          const payloadPass = parseSafeMarkNumberServer(payload.passMarks);
+          const payloadWFull = parseSafeMarkNumberServer(payload.writtenFull);
+          const payloadOFull = parseSafeMarkNumberServer(payload.oralFull);
+          const payloadPFull = parseSafeMarkNumberServer(payload.practicalFull);
+
           const fullMarks = Math.max(
             1,
-            Math.min(500, Number(examOverride?.fullMarks ?? rule?.fullMarks ?? payload.fullMarks ?? 100))
+            Math.min(
+              500,
+              Number(examOverride?.fullMarks ?? payloadFull ?? rule?.fullMarks ?? 100)
+            )
           );
           const passMarks = Math.max(
             0,
             Math.min(
               fullMarks,
-              Number(examOverride?.passMarks ?? rule?.passMarks ?? payload.passMarks ?? Math.round((fullMarks * 33) / 100))
+              Number(
+                examOverride?.passMarks ??
+                  payloadPass ??
+                  rule?.passMarks ??
+                  Math.round((fullMarks * 33) / 100)
+              )
             )
           );
-          let writtenFull = Math.max(0, Number(rule?.writtenMarks ?? payload.writtenFull ?? fullMarks));
-          let oralFull = Math.max(0, Number(rule?.oralMarks ?? payload.oralFull ?? 0));
-          let practicalFull = Math.max(0, Number(rule?.practicalMarks ?? payload.practicalFull ?? 0));
+          let writtenFull = Math.max(0, Number(rule?.writtenMarks ?? payloadWFull ?? fullMarks));
+          let oralFull = Math.max(0, Number(rule?.oralMarks ?? payloadOFull ?? 0));
+          let practicalFull = Math.max(0, Number(rule?.practicalMarks ?? payloadPFull ?? 0));
           if (examOverride) {
             const hasExplicit =
               examOverride.writtenMarks !== undefined ||
@@ -10998,6 +11360,23 @@ function buildApiRouter(): express.Router {
               oralFull = 0;
               practicalFull = 0;
             }
+          } else if (
+            (payloadWFull !== null || payloadOFull !== null || payloadPFull !== null) &&
+            (payloadWFull ?? 0) + (payloadOFull ?? 0) + (payloadPFull ?? 0) === fullMarks
+          ) {
+            writtenFull = payloadWFull ?? 0;
+            oralFull = payloadOFull ?? 0;
+            practicalFull = payloadPFull ?? 0;
+          } else if (writtenFull + oralFull + practicalFull !== fullMarks) {
+            if (rule && rule.writtenMarks === 0 && rule.oralMarks === 0 && rule.practicalMarks > 0) {
+              writtenFull = 0;
+              oralFull = 0;
+              practicalFull = fullMarks;
+            } else {
+              writtenFull = fullMarks;
+              oralFull = 0;
+              practicalFull = 0;
+            }
           }
           const gradeScale =
             Array.isArray(ms.gradeScale) && ms.gradeScale.length >= 2
@@ -11013,7 +11392,7 @@ function buildApiRouter(): express.Router {
                 ];
 
           const evalSubjectGrade = (obtained: number, full: number, pass: number) => {
-            if (obtained < pass) return { grade: 'F', gpa: 0.0 };
+            if (pass > 0 && obtained < pass) return { grade: 'F', gpa: 0.0 };
             const pct = full > 0 ? (obtained / full) * 100 : 0;
             for (const band of gradeScale) {
               if (pct >= Number(band.minPercent)) {
@@ -11049,24 +11428,27 @@ function buildApiRouter(): express.Router {
           for (const rawItem of rawEntries.slice(0, 300)) {
             const item = (rawItem || {}) as Record<string, unknown>;
             const stuName = String(item.studentName || 'Student').slice(0, 120);
-            const w = writtenFull > 0 ? Number(item.writtenMarks ?? 0) : 0;
-            const o = oralFull > 0 ? Number(item.oralMarks ?? 0) : 0;
-            const p = practicalFull > 0 ? Number(item.practicalMarks ?? 0) : 0;
-            if (Number.isNaN(w) || w < 0 || w > writtenFull) {
+            const wParsed = writtenFull > 0 ? parseSafeMarkNumberServer(item.writtenMarks ?? 0) : 0;
+            const oParsed = oralFull > 0 ? parseSafeMarkNumberServer(item.oralMarks ?? 0) : 0;
+            const pParsed = practicalFull > 0 ? parseSafeMarkNumberServer(item.practicalMarks ?? 0) : 0;
+            const w = wParsed ?? 0;
+            const o = oParsed ?? 0;
+            const p = pParsed ?? 0;
+            if (wParsed === null || w < 0 || w > writtenFull) {
               res.status(400).json({
-                error: `${stuName}: Written mark (${w}) must be between 0 and ${writtenFull}.`,
+                error: `${stuName}: Written mark (${String(item.writtenMarks ?? 0)}) must be between 0 and ${writtenFull}.`,
               });
               return;
             }
-            if (Number.isNaN(o) || o < 0 || o > oralFull) {
+            if (oParsed === null || o < 0 || o > oralFull) {
               res.status(400).json({
-                error: `${stuName}: Oral mark (${o}) must be between 0 and ${oralFull}.`,
+                error: `${stuName}: Oral mark (${String(item.oralMarks ?? 0)}) must be between 0 and ${oralFull}.`,
               });
               return;
             }
-            if (Number.isNaN(p) || p < 0 || p > practicalFull) {
+            if (pParsed === null || p < 0 || p > practicalFull) {
               res.status(400).json({
-                error: `${stuName}: Practical mark (${p}) must be between 0 and ${practicalFull}.`,
+                error: `${stuName}: Practical mark (${String(item.practicalMarks ?? 0)}) must be between 0 and ${practicalFull}.`,
               });
               return;
             }
@@ -11078,6 +11460,11 @@ function buildApiRouter(): express.Router {
             }
           }
 
+          const targetCls = normClassKeyServer(requestedClass);
+          const targetEx = normExamKeyServer(examName);
+          const targetYr = extractYearKeyServer(examName, session);
+          const targetDt = targetEx === 'tutorial' ? extractDateKeyServer(examName) : '';
+
           for (const rawItem of rawEntries.slice(0, 300)) {
             const item = (rawItem || {}) as Record<string, unknown>;
             const studentId = String(item.studentId || '').trim().slice(0, 128);
@@ -11086,13 +11473,22 @@ function buildApiRouter(): express.Router {
             const studentName = String(item.studentName || matchedStudent?.fullName || 'Student').slice(0, 120);
             const rollNumber = String(item.rollNumber || matchedStudent?.rollNumber || '').slice(0, 30);
 
-            const w = writtenFull > 0 ? Math.max(0, Math.min(writtenFull, Number(item.writtenMarks ?? 0))) : 0;
-            const o = oralFull > 0 ? Math.max(0, Math.min(oralFull, Number(item.oralMarks ?? 0))) : 0;
-            const p = practicalFull > 0 ? Math.max(0, Math.min(practicalFull, Number(item.practicalMarks ?? 0))) : 0;
-            const obtainedMarks = Math.min(fullMarks, w + o + p);
+            const w = writtenFull > 0 ? Math.max(0, Math.min(writtenFull, parseSafeMarkNumberServer(item.writtenMarks) ?? 0)) : 0;
+            const o = oralFull > 0 ? Math.max(0, Math.min(oralFull, parseSafeMarkNumberServer(item.oralMarks) ?? 0)) : 0;
+            const p = practicalFull > 0 ? Math.max(0, Math.min(practicalFull, parseSafeMarkNumberServer(item.practicalMarks) ?? 0)) : 0;
+            const parsedObtained = parseSafeMarkNumberServer(item.obtainedMarks);
+            const compSum = w + o + p;
+            // Protect single-total marks against component mismatch while strictly preserving explicit 0
+            const obtainedMarks =
+              compSum > 0
+                ? Math.min(fullMarks, compSum)
+                : parsedObtained !== null && parsedObtained > 0
+                  ? Math.min(fullMarks, parsedObtained)
+                  : 0;
             const { grade, gpa } = evalSubjectGrade(obtainedMarks, fullMarks, passMarks);
 
             const subjectEntry = {
+              subjectId: canonicalSubKey,
               subjectCode,
               subject: resolvedSub.name,
               fullMarks,
@@ -11108,48 +11504,16 @@ function buildApiRouter(): express.Router {
               gpa,
             };
 
-            const normClassKey = (v: unknown) =>
-              String(v || '')
-                .trim()
-                .toLowerCase()
-                .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
-                .replace(/\s+/g, ' ');
-            const normExamKey = (v: unknown) => {
-              const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
-              if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
-              if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
-              if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
-              if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
-              if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
-              return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
-            };
-            const extractYearKey = (ex: unknown, sess: unknown) => {
-              const m1 = String(ex || '').match(/\b(20\d{2})\b/);
-              if (m1) return m1[1];
-              const m2 = String(sess || '').match(/\b(20\d{2})\b/);
-              if (m2) return m2[1];
-              return '';
-            };
-            const extractDateKey = (ex: unknown) => {
-              const m = String(ex || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
-              return m ? m[1] : '';
-            };
-
-            const targetCls = normClassKey(requestedClass);
-            const targetEx = normExamKey(examName);
-            const targetYr = extractYearKey(examName, session);
-            const targetDt = targetEx === 'tutorial' ? extractDateKey(examName) : '';
-
             const matchingIndices: number[] = [];
             dbState.results.forEach((r, rIdx) => {
               if (r.studentId !== studentId) return;
-              if (normClassKey(r.className) !== targetCls) return;
-              if (normExamKey(r.examName) !== targetEx) return;
+              if (normClassKeyServer(r.className) !== targetCls) return;
+              if (normExamKeyServer(r.examName) !== targetEx) return;
               if (targetYr) {
-                const rYr = extractYearKey(r.examName, r.session);
+                const rYr = extractYearKeyServer(r.examName, r.session);
                 if (rYr && rYr !== targetYr) return;
               }
-              if (targetEx === 'tutorial' && extractDateKey(r.examName) !== targetDt) return;
+              if (targetEx === 'tutorial' && extractDateKeyServer(r.examName) !== targetDt) return;
               matchingIndices.push(rIdx);
             });
 
@@ -11160,18 +11524,16 @@ function buildApiRouter(): express.Router {
                 ? (dbState.results[mIdx].subjects as Array<Record<string, unknown>>)
                 : [];
               for (const s of subs) {
-                const sc = String(s.subjectCode || '').trim().toLowerCase();
-                const sn = String(s.subject || '').trim().toLowerCase();
-                if (!sc && !sn) continue;
-                mergedSubMap.set(sc ? `code:${sc}` : sn, s);
+                const sKey = normalizeSubjectKeyServer(s.subject, s.subjectCode, s.subjectId);
+                if (!sKey) continue;
+                mergedSubMap.set(sKey, { ...s, subjectId: sKey });
               }
             }
             const existingSubjects: Array<Record<string, unknown>> = Array.from(mergedSubMap.values());
 
             const subIdx = existingSubjects.findIndex(
               (s) =>
-                String(s.subject || '').trim().toLowerCase() === resolvedSub.name.trim().toLowerCase() ||
-                (subjectCode && String(s.subjectCode || '').trim() === subjectCode)
+                normalizeSubjectKeyServer(s.subject, s.subjectCode, s.subjectId) === canonicalSubKey
             );
             // Non-Headteacher roles can only save blank/unsubmitted marks — never edit existing saved marks
             if (!isStrictHeadteacherServer && subIdx >= 0) {
@@ -11182,10 +11544,12 @@ function buildApiRouter(): express.Router {
 
             const prevCleared =
               existingIdx >= 0 && Array.isArray(dbState.results[existingIdx].clearedSubjectKeys)
-                ? (dbState.results[existingIdx].clearedSubjectKeys as string[]).filter(
-                    (k) =>
-                      String(k || '').trim().toLowerCase() !== resolvedSub.name.trim().toLowerCase() &&
-                      String(k || '').trim().toLowerCase() !== `code:${subjectCode.toLowerCase()}`
+                ? Array.from(
+                    new Set(
+                      (dbState.results[existingIdx].clearedSubjectKeys as string[])
+                        .map((k) => normalizeClearedSubjectKeyServer(k))
+                        .filter((k) => k && k !== canonicalSubKey)
+                    )
                   )
                 : [];
 
@@ -11242,37 +11606,6 @@ function buildApiRouter(): express.Router {
           const savedStudentIdSet = new Set(
             rawEntries.map((item) => String((item as Record<string, unknown>)?.studentId || '').trim())
           );
-          const normClassKeyClear = (v: unknown) =>
-            String(v || '')
-              .trim()
-              .toLowerCase()
-              .replace(/^(class|cls|শ্রেণি|শ্রেণী)\s*[-:.]?\s*/i, '')
-              .replace(/\s+/g, ' ');
-          const normExamKeyClear = (v: unknown) => {
-            const raw = String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
-            if (raw.includes('tutorial') || raw.includes('টিউটোরিয়াল') || raw.includes('টিউটোরিয়াল')) return 'tutorial';
-            if (/\b(1st|first)\b/.test(raw) || raw.includes('প্রথম সাময়িক') || raw.includes('প্রথম সাময়িক')) return 'first_terminal';
-            if (/\b(2nd|second)\b/.test(raw) || raw.includes('দ্বিতীয় সাময়িক') || raw.includes('দ্বিতীয় সাময়িক')) return 'second_terminal';
-            if (raw.includes('pre-test') || raw.includes('pre test') || raw.includes('pretest') || raw.includes('pre-annual') || raw.includes('pre annual') || raw.includes('প্রাক')) return 'pre_test';
-            if (raw.includes('annual') || raw.includes('final') || raw.includes('বার্ষিক')) return 'annual';
-            return raw.replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
-          };
-          const extractYearKeyClear = (ex: unknown, sess: unknown) => {
-            const m1 = String(ex || '').match(/\b(20\d{2})\b/);
-            if (m1) return m1[1];
-            const m2 = String(sess || '').match(/\b(20\d{2})\b/);
-            if (m2) return m2[1];
-            return '';
-          };
-          const extractDateKeyClear = (ex: unknown) => {
-            const m = String(ex || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
-            return m ? m[1] : '';
-          };
-          const clearCls = normClassKeyClear(requestedClass);
-          const clearEx = normExamKeyClear(examName);
-          const clearYr = extractYearKeyClear(examName, session);
-          const clearDt = clearEx === 'tutorial' ? extractDateKeyClear(examName) : '';
-          const clearSubKey = resolvedSub.name.trim().toLowerCase();
 
           for (const stuId of rawClearIds.slice(0, 300)) {
             if (!stuId || savedStudentIdSet.has(stuId)) continue;
@@ -11280,13 +11613,13 @@ function buildApiRouter(): express.Router {
             for (let i = 0; i < dbState.results.length; i += 1) {
               const r = dbState.results[i];
               if (r.studentId !== stuId) continue;
-              if (normClassKeyClear(r.className) !== clearCls) continue;
-              if (normExamKeyClear(r.examName) !== clearEx) continue;
-              if (clearYr) {
-                const rYr = extractYearKeyClear(r.examName, r.session);
-                if (rYr && rYr !== clearYr) continue;
+              if (normClassKeyServer(r.className) !== targetCls) continue;
+              if (normExamKeyServer(r.examName) !== targetEx) continue;
+              if (targetYr) {
+                const rYr = extractYearKeyServer(r.examName, r.session);
+                if (rYr && rYr !== targetYr) continue;
               }
-              if (clearEx === 'tutorial' && extractDateKeyClear(r.examName) !== clearDt) continue;
+              if (targetEx === 'tutorial' && extractDateKeyServer(r.examName) !== targetDt) continue;
               matchingIndices.push(i);
             }
             if (matchingIndices.length === 0) continue;
@@ -11301,8 +11634,8 @@ function buildApiRouter(): express.Router {
                 : [];
               const remainingSubs = existingSubs.filter(
                 (s) =>
-                  String(s.subject || '').trim().toLowerCase() !== clearSubKey &&
-                  (!subjectCode || String(s.subjectCode || '').trim() !== subjectCode)
+                  normalizeSubjectKeyServer(s.subject, s.subjectCode, s.subjectId) !==
+                  canonicalSubKey
               );
               if (remainingSubs.length === existingSubs.length) continue;
               touchedStudent = true;
@@ -11317,12 +11650,16 @@ function buildApiRouter(): express.Router {
                 }
               } else {
                 const summary = evalOverall(remainingSubs);
-                const prevCleared = Array.isArray(existingRec.clearedSubjectKeys)
-                  ? [...(existingRec.clearedSubjectKeys as string[])]
-                  : [];
-                const canonicalClearKey = subjectCode ? `code:${subjectCode.toLowerCase()}` : clearSubKey;
-                if (!prevCleared.includes(canonicalClearKey)) prevCleared.push(canonicalClearKey);
-                if (!prevCleared.includes(clearSubKey)) prevCleared.push(clearSubKey);
+                const prevCleared = Array.from(
+                  new Set([
+                    ...(Array.isArray(existingRec.clearedSubjectKeys)
+                      ? (existingRec.clearedSubjectKeys as string[])
+                          .map((k) => normalizeClearedSubjectKeyServer(k))
+                          .filter(Boolean)
+                      : []),
+                    canonicalSubKey,
+                  ])
+                );
                 const updatedRec = {
                   ...existingRec,
                   subjects: remainingSubs,

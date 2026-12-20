@@ -96,9 +96,12 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     updateUserAccount,
     updateStudent,
     updateStaff,
+    saveSettings,
     submitAdminApprovalRequest,
     pushToast,
   } = useSchool();
+
+  const canAssignClassTeacher = effectiveRole === 'headteacher' || effectiveRole === 'admin';
 
   const canManageDueFee = ['headteacher', 'admin', 'accountant'].includes(effectiveRole);
 
@@ -183,6 +186,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
   const [nidNumber, setNidNumber] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
+  const [classTeacherDraft, setClassTeacherDraft] = useState<Record<string, string>>({});
 
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoFeedback, setPhotoFeedback] = useState<{
@@ -240,19 +244,23 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         ? 'student'
         : (resolvedLinkedStaff?.roleType as UserRole) || 'teacher');
 
-    // When editing a student record, ALWAYS prioritize that specific student's own fields first
-    // so no linked user fallback can ever bleed a sibling's name, class, roll, or photo into the form.
+    // Prioritize the specific target record's own fields first so linked account fallbacks never bleed another person's identity
     const preferStudent = Boolean(resolvedLinkedStudent) && (Boolean(student) || inferredRole === 'student');
+    const preferStaff = Boolean(resolvedLinkedStaff) && !preferStudent && (Boolean(staffMember) || inferredRole !== 'student');
 
     setFullName(
       preferStudent
         ? resolvedLinkedStudent?.fullName || user?.fullName || ''
-        : user?.fullName || resolvedLinkedStudent?.fullName || resolvedLinkedStaff?.fullName || ''
+        : preferStaff
+          ? resolvedLinkedStaff?.fullName || user?.fullName || ''
+          : user?.fullName || resolvedLinkedStudent?.fullName || resolvedLinkedStaff?.fullName || ''
     );
     setFullNameBn(
       preferStudent
         ? resolvedLinkedStudent?.fullNameBn || user?.fullNameBn || ''
-        : user?.fullNameBn || resolvedLinkedStudent?.fullNameBn || resolvedLinkedStaff?.fullNameBn || ''
+        : preferStaff
+          ? resolvedLinkedStaff?.fullNameBn || user?.fullNameBn || ''
+          : user?.fullNameBn || resolvedLinkedStudent?.fullNameBn || resolvedLinkedStaff?.fullNameBn || ''
     );
     const initFather = preferStudent
       ? resolvedLinkedStudent?.fatherName || user?.fatherName || ''
@@ -316,15 +324,19 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setPhoneCode(
       preferStudent
         ? resolvedLinkedStudent?.phoneCode || user?.phoneCode || '+880'
-        : user?.phoneCode || resolvedLinkedStudent?.phoneCode || resolvedLinkedStaff?.phoneCode || '+880'
+        : preferStaff
+          ? resolvedLinkedStaff?.phoneCode || user?.phoneCode || '+880'
+          : user?.phoneCode || resolvedLinkedStudent?.phoneCode || resolvedLinkedStaff?.phoneCode || '+880'
     );
     setPhoneNumber(
       preferStudent
         ? resolvedLinkedStudent?.phoneNumber || user?.phoneNumber || ''
-        : user?.phoneNumber ||
-          resolvedLinkedStudent?.phoneNumber ||
-          resolvedLinkedStaff?.phoneNumber ||
-          ''
+        : preferStaff
+          ? resolvedLinkedStaff?.phoneNumber || user?.phoneNumber || ''
+          : user?.phoneNumber ||
+            resolvedLinkedStudent?.phoneNumber ||
+            resolvedLinkedStaff?.phoneNumber ||
+            ''
     );
     setBloodGroup(
       preferStudent
@@ -414,16 +426,31 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
         resolvedLinkedStaff?.assignedClassSubjects
       )
     );
-    setNidNumber(user?.nidNumber || resolvedLinkedStaff?.nidNumber || '');
-    setJoiningDate(user?.joiningDate || resolvedLinkedStaff?.joiningDate || '');
-    setSignatureDataUrl(user?.signatureDataUrl || resolvedLinkedStaff?.signatureDataUrl || '');
+    setNidNumber(resolvedLinkedStaff?.nidNumber || user?.nidNumber || '');
+    setJoiningDate(resolvedLinkedStaff?.joiningDate || user?.joiningDate || '');
+    setSignatureDataUrl(resolvedLinkedStaff?.signatureDataUrl || user?.signatureDataUrl || '');
+
+    // Hydrate current Class Teacher assignments for this teacher
+    const initCt: Record<string, string> = {};
+    if (settings.classTeachers && (resolvedLinkedStaff?.id || user?.uid)) {
+      for (const [cls, ct] of Object.entries(settings.classTeachers)) {
+        if (!ct) continue;
+        if (
+          (resolvedLinkedStaff?.id && ct.staffId === resolvedLinkedStaff.id) ||
+          (user?.uid && ct.userId === user.uid)
+        ) {
+          initCt[cls] = ct.section || '';
+        }
+      }
+    }
+    setClassTeacherDraft(initCt);
 
     setNewPassword('');
     setShowPassword(false);
     setPhotoFeedback(null);
     setSaveError('');
     setSaveSuccess('');
-  }, [resolvedLinkedStaff, resolvedLinkedStudent, settings.academicSession, user]);
+  }, [resolvedLinkedStaff, resolvedLinkedStudent, settings.academicSession, settings.classTeachers, user]);
 
   const isStudentMode = role === 'student' || (!user && Boolean(resolvedLinkedStudent));
 
@@ -449,6 +476,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
     setSaveError('');
     setSaveSuccess('');
     const targetStudentId = resolvedLinkedStudent?.id || '';
+    const targetStaffId = resolvedLinkedStaff?.id || '';
     const targetUserId = user?.uid || user?.id || '';
     setProcessingPhoto(true);
     try {
@@ -459,6 +487,9 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       if (isDirectEditor && isStudentMode && targetStudentId) {
         // Strictly update ONLY this single student record by unique student.id
         await updateStudent(targetStudentId, { avatarUrl: optimized });
+      } else if (isDirectEditor && !isStudentMode && targetStaffId) {
+        // Strictly update ONLY this single staff record by unique staff.id
+        await updateStaff(targetStaffId, { avatarUrl: optimized });
       } else if (isDirectEditor && targetUserId) {
         await updateUserAccount(targetUserId, { avatarUrl: optimized });
         pushToast('success', tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে'));
@@ -756,6 +787,72 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
         }
+      } else if (!isStudentMode && resolvedLinkedStaff) {
+        // Always update teacher/staff records strictly by unique staff.id first
+        const selectedCtClasses = canAssignClassTeacher ? Object.keys(classTeacherDraft) : [];
+        const mergedAssignedClasses = Array.from(new Set([...derivedClasses, ...selectedCtClasses]));
+        await updateStaff(resolvedLinkedStaff.id, {
+          fullName: trimmedName,
+          fullNameBn: fullNameBn.trim(),
+          fatherName: normalizedFather,
+          fatherNameBn: fatherNameBn.trim(),
+          motherName: normalizedMother,
+          motherNameBn: motherNameBn.trim(),
+          ...resolvedGuardianPayload,
+          designation: '',
+          qualification: qualification.trim(),
+          assignedClassSubjects: cleanedAssignments,
+          assignedClasses: mergedAssignedClasses,
+          subjects: derivedSubjects,
+          nidNumber: nidNumber.trim(),
+          joiningDate: joiningDate.trim(),
+          phoneCode,
+          phoneNumber: phoneNumber.trim(),
+          email: trimmedEmail,
+          bloodGroup: bloodGroup.trim(),
+          ...structuredAddressPayload,
+          avatarUrl,
+          signatureDataUrl,
+        });
+
+        // Update linked user account role/status/password if present and changed
+        if (user) {
+          const nextRole = isRoleLocked ? user.role : role;
+          const nextStatus = isRoleLocked ? 'approved' : status;
+          if (Boolean(trimmedPassword) || nextRole !== user.role || nextStatus !== user.status) {
+            await updateUserAccount(user.uid || user.id, {
+              role: nextRole,
+              status: nextStatus,
+              ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
+            });
+          }
+        }
+
+        // Sync Class Teacher assignments if Headteacher / Admin
+        if (canAssignClassTeacher) {
+          const nextCt = { ...(settings.classTeachers || {}) };
+          for (const [cls, ct] of Object.entries(nextCt)) {
+            if (!ct) continue;
+            const belongs =
+              ct.staffId === resolvedLinkedStaff.id || (user?.uid && ct.userId === user.uid);
+            if (belongs && !(cls in classTeacherDraft)) {
+              delete nextCt[cls];
+            }
+          }
+          for (const [cls, sec] of Object.entries(classTeacherDraft)) {
+            nextCt[cls] = {
+              staffId: resolvedLinkedStaff.id,
+              userId: user?.uid || '',
+              name: trimmedName,
+              nameBn: fullNameBn.trim(),
+              phone: phoneNumber.trim()
+                ? `${phoneCode}${phoneNumber.trim().replace(/^0+/, '')}`
+                : resolvedLinkedStaff.normalizedPhone || '',
+              ...(sec.trim() ? { section: sec.trim() } : {}),
+            };
+          }
+          await saveSettings({ classTeachers: nextCt });
+        }
       } else if (user) {
         if (isStudentMode) {
           await updateUserAccount(user.uid || user.id, {
@@ -808,30 +905,6 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
             ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
           });
         }
-      } else if (resolvedLinkedStaff) {
-        await updateStaff(resolvedLinkedStaff.id, {
-          fullName: trimmedName,
-          fullNameBn: fullNameBn.trim(),
-          fatherName: normalizedFather,
-          fatherNameBn: fatherNameBn.trim(),
-          motherName: normalizedMother,
-          motherNameBn: motherNameBn.trim(),
-          ...resolvedGuardianPayload,
-          designation: '',
-          qualification: qualification.trim(),
-          assignedClassSubjects: cleanedAssignments,
-          assignedClasses: derivedClasses,
-          subjects: derivedSubjects,
-          nidNumber: nidNumber.trim(),
-          joiningDate: joiningDate.trim(),
-          phoneCode,
-          phoneNumber: phoneNumber.trim(),
-          email: trimmedEmail,
-          bloodGroup: bloodGroup.trim(),
-          ...structuredAddressPayload,
-          avatarUrl,
-          signatureDataUrl,
-        });
       }
 
       setSaveSuccess(
@@ -1596,6 +1669,85 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
                   />
                 </div>
               </div>
+
+              {canAssignClassTeacher && resolvedLinkedStaff && (
+                <div className="pt-3 border-t border-[#E4E6EB] space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                      {tx(language, 'Assign Class Teacher', 'শ্রেণি শিক্ষক নির্ধারণ')}
+                    </p>
+                    <span className="text-[11px] font-semibold text-[#65676B]">
+                      {tx(language, 'Select class(es) & section', 'শ্রেণি ও শাখা নির্বাচন করুন')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {CLASS_LIST.map((clsName) => {
+                      const isSelected = clsName in classTeacherDraft;
+                      const currentAssign = settings.classTeachers?.[clsName];
+                      const heldByOther =
+                        currentAssign &&
+                        currentAssign.staffId &&
+                        currentAssign.staffId !== resolvedLinkedStaff.id;
+                      return (
+                        <div
+                          key={clsName}
+                          className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${
+                            isSelected
+                              ? 'bg-emerald-50/70 border-emerald-400'
+                              : 'bg-[#F7F8FA] border-[#E4E6EB]'
+                          }`}
+                        >
+                          <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setClassTeacherDraft((prev) => {
+                                  const next = { ...prev };
+                                  if (checked) next[clsName] = prev[clsName] ?? '';
+                                  else delete next[clsName];
+                                  return next;
+                                });
+                              }}
+                              className="w-4 h-4 accent-emerald-600 rounded shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-[#050505] block">
+                                {tx(language, `Class ${clsName}`, `${localizeClassName(clsName, 'bn')} শ্রেণি`)}
+                              </span>
+                              {heldByOther && !isSelected && (
+                                <span className="text-[10px] text-[#65676B] truncate block">
+                                  {currentAssign.name}
+                                </span>
+                              )}
+                            </div>
+                          </label>
+                          {isSelected && (
+                            <select
+                              value={classTeacherDraft[clsName] || ''}
+                              onChange={(e) =>
+                                setClassTeacherDraft((prev) => ({
+                                  ...prev,
+                                  [clsName]: e.target.value,
+                                }))
+                              }
+                              aria-label={`Section for ${clsName}`}
+                              className="h-7 px-2 rounded-lg bg-white border border-emerald-300 text-[11px] font-bold text-emerald-900"
+                            >
+                              <option value="">{tx(language, 'All Sec', 'সকল শাখা')}</option>
+                              <option value="A">{tx(language, 'Sec A', 'শাখা ক')}</option>
+                              <option value="B">{tx(language, 'Sec B', 'শাখা খ')}</option>
+                              <option value="C">{tx(language, 'Sec C', 'শাখা গ')}</option>
+                            </select>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-[#E4E6EB] space-y-2">
                 <p className="text-xs font-bold text-[#050505]">

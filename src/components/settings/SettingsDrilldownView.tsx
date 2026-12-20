@@ -60,6 +60,7 @@ import {
   isValidGoogleDriveWebhookUrl,
   resolveEffectiveGdriveUrl,
 } from '../../lib/googleDriveSync';
+import { findLinkedUserForStaff } from '../../lib/performance';
 import {
   fmtDigits,
   localizeClassName,
@@ -445,11 +446,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
     for (const m of staff) {
       if (m.status === 'inactive') continue;
       if (!['headteacher', 'assistant_headteacher', 'teacher'].includes(m.roleType)) continue;
-      const linkedUsr = users.find(
-        (u) =>
-          (m.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, m.normalizedPhone)) ||
-          (m.ownerId && u.uid === m.ownerId)
-      );
+      const linkedUsr = findLinkedUserForStaff(m, users);
       const phone = m.normalizedPhone || linkedUsr?.normalizedPhone || '';
       const phoneKey = normalizeBdPhone(phone);
       if (phoneKey) seenPhones.add(phoneKey);
@@ -457,7 +454,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
       list.push({
         key: m.id,
         staffId: m.id,
-        userId: linkedUsr?.uid || m.ownerId || '',
+        userId: linkedUsr?.uid || '',
         name: m.fullName,
         nameBn: m.fullNameBn || linkedUsr?.fullNameBn || '',
         phone,
@@ -1599,6 +1596,7 @@ export const SettingsDrilldownView: React.FC<SettingsDrilldownViewProps> = ({
                                   name: cand.name,
                                   nameBn: cand.nameBn,
                                   phone: cand.phone,
+                                  ...(prev[clsName]?.section ? { section: prev[clsName].section } : {}),
                                 };
                               }
                               return next;
