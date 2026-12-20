@@ -58,6 +58,7 @@ import {
   deduplicateAndCanonicalizeResults,
   deduplicateStudentProfiles,
   getStudentRosterSlotKey,
+  isMeritEligiblePassed,
   isSameExamBucket,
   isSamePhoneNumber,
   isSchoolHolidayDate,
@@ -10464,7 +10465,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             obtainedTotal: Number(record.obtainedTotal),
             gpa: Number(record.gpa),
             letterGrade: record.letterGrade.slice(0, 10),
-            ...(rankIdx >= 0 ? { meritRank: rankIdx + 1 } : {}),
+            ...(rankIdx >= 0 && isMeritEligiblePassed(rankedPeers[rankIdx])
+              ? { meritRank: rankIdx + 1 }
+              : {}),
             classTotalStudents: rankedPeers.length,
             schoolName: (settings.schoolName || 'Council Collegiate School and College').slice(0, 140),
             schoolNameBn: (settings.schoolNameBn || '').slice(0, 180),
@@ -10559,7 +10562,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           obtainedTotal: Number(record.obtainedTotal),
           gpa: Number(record.gpa),
           letterGrade: record.letterGrade.slice(0, 10),
-          ...(rankIdx >= 0 ? { meritRank: rankIdx + 1 } : {}),
+          ...(rankIdx >= 0 && isMeritEligiblePassed(peers[rankIdx])
+            ? { meritRank: rankIdx + 1 }
+            : {}),
           classTotalStudents: peers.length,
           schoolName: (settings.schoolName || 'Council Collegiate School and College').slice(0, 140),
           schoolNameBn: (settings.schoolNameBn || '').slice(0, 180),

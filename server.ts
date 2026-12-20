@@ -5791,6 +5791,27 @@ function buildApiRouter(): express.Router {
       return grade === 'F' || Number(rec.gpa || 0) <= 0 ? 1 : 0;
     };
 
+    const isPassedServer = (rec: Record<string, unknown>): boolean => {
+      const subs = Array.isArray(rec.subjects)
+        ? (rec.subjects as Array<Record<string, unknown>>)
+        : [];
+      const attempted = subs.length > 0 ? subs.length : Number(rec.obtainedTotal || 0) > 0 || Number(rec.gpa || 0) > 0 ? 1 : 0;
+      if (attempted <= 0) return false;
+      if (countFailedSubsServer(rec as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown }) > 0) {
+        return false;
+      }
+      const grade = String(rec.letterGrade || '').trim().toUpperCase();
+      if (grade === 'F') return false;
+      return Number(rec.gpa || 0) > 0;
+    };
+
+    const compareRollServer = (rawA: unknown, rawB: unknown): number => {
+      const rA = Number(String(rawA || '').replace(/\D+/g, ''));
+      const rB = Number(String(rawB || '').replace(/\D+/g, ''));
+      if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
+      return String(rawA || '').localeCompare(String(rawB || ''), 'en', { numeric: true });
+    };
+
     const peers = dbState.results
       .filter((r) => {
         if (normClassKey(r.className) !== targetCls) return false;
@@ -5802,22 +5823,25 @@ function buildApiRouter(): express.Router {
         return true;
       })
       .sort((a, b) => {
-        const failDiff =
-          countFailedSubsServer(a as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown }) -
-          countFailedSubsServer(b as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown });
-        if (failDiff !== 0) return failDiff;
+        const passedA = isPassedServer(a as unknown as Record<string, unknown>);
+        const passedB = isPassedServer(b as unknown as Record<string, unknown>);
+        if (passedA !== passedB) return passedA ? -1 : 1;
+        if (!passedA && !passedB) {
+          return compareRollServer(a.rollNumber, b.rollNumber);
+        }
+        // Passed students: strictly Total Marks desc -> GPA (2dp) desc -> Roll asc
         const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
         if (totDiff !== 0) return totDiff;
-        const gpaDiff = Number(b.gpa || 0) - Number(a.gpa || 0);
-        if (gpaDiff !== 0) return gpaDiff;
-        const rA = Number(String(a.rollNumber || '').replace(/\D+/g, ''));
-        const rB = Number(String(b.rollNumber || '').replace(/\D+/g, ''));
-        if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
-        return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''));
+        const gpaA = Math.round(Number(a.gpa || 0) * 100);
+        const gpaB = Math.round(Number(b.gpa || 0) * 100);
+        if (gpaB !== gpaA) return gpaB - gpaA;
+        return compareRollServer(a.rollNumber, b.rollNumber);
       });
     const meritIdx = peers.findIndex(
       (p) => String(p.id) === String(result.id) || String(p.studentId) === String(result.studentId)
     );
+    const resultPassed =
+      meritIdx >= 0 && isPassedServer(peers[meritIdx] as unknown as Record<string, unknown>);
     const settingsObj = dbState.settings as Record<string, unknown>;
     const assignedCt = resolveAssignedClassTeacherServer(String(result.className || ''));
     const cleanedAddr = String(settingsObj.address || 'Council Bazar, Ranishankail, Thakurgaon')
@@ -5850,7 +5874,7 @@ function buildApiRouter(): express.Router {
       obtainedTotal: Number(result.obtainedTotal || 0),
       gpa: Number(result.gpa || 0),
       letterGrade: String(result.letterGrade || 'F'),
-      meritRank: meritIdx >= 0 ? meritIdx + 1 : undefined,
+      meritRank: resultPassed ? meritIdx + 1 : undefined,
       classTotalStudents: peers.length > 0 ? peers.length : undefined,
       schoolName: String(settingsObj.schoolName || 'Council Collegiate School and College'),
       schoolNameBn: String(settingsObj.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
@@ -6032,11 +6056,16 @@ function buildApiRouter(): express.Router {
 
     sanitized.sort((a, b) => {
       if (order === 'merit') {
-        const rankA = typeof a.meritRank === 'number' ? a.meritRank : Number.MAX_SAFE_INTEGER;
-        const rankB = typeof b.meritRank === 'number' ? b.meritRank : Number.MAX_SAFE_INTEGER;
-        if (rankA !== rankB) return rankA - rankB;
-        const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
-        if (totDiff !== 0) return totDiff;
+        const hasRankA = typeof a.meritRank === 'number';
+        const hasRankB = typeof b.meritRank === 'number';
+        if (hasRankA !== hasRankB) return hasRankA ? -1 : 1;
+        if (hasRankA && hasRankB) {
+          if (a.meritRank !== b.meritRank) return (a.meritRank as number) - (b.meritRank as number);
+          const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
+          if (totDiff !== 0) return totDiff;
+          const gpaDiff = Math.round(Number(b.gpa || 0) * 100) - Math.round(Number(a.gpa || 0) * 100);
+          if (gpaDiff !== 0) return gpaDiff;
+        }
       }
       return compareRoll(a.rollNumber, b.rollNumber);
     });

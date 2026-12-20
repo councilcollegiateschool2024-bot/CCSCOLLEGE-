@@ -3299,6 +3299,35 @@ export function countFailedSubjects(record: {
   return 0;
 }
 
+export function isMeritEligiblePassed(r: {
+  subjects?: SubjectMark[];
+  failedSubjectCount?: number;
+  passedSubjectCount?: number;
+  obtainedTotal?: number;
+  gpa?: number;
+  letterGrade?: string;
+}): boolean {
+  const attempted = Array.isArray(r.subjects)
+    ? countAttemptedSubjects(r)
+    : Number(r.obtainedTotal || 0) > 0 || Number(r.gpa || 0) > 0
+      ? 1
+      : 0;
+  if (attempted <= 0) return false;
+  if (countFailedSubjects(r) > 0) return false;
+  const grade = String(r.letterGrade || '').trim().toUpperCase();
+  if (grade === 'F') return false;
+  return Number(r.gpa || 0) > 0;
+}
+
+/**
+ * Canonical School-Wide Merit Comparator:
+ * 1) Passed students strictly above Failed / unattempted students
+ * 2) Passed students sorted strictly by:
+ *    a. Highest Total Marks (obtainedTotal) descending
+ *    b. Highest GPA (2-decimal precision) descending (tie-breaker only)
+ *    c. Lowest Roll Number ascending (final tie-breaker)
+ * 3) Failed / unattempted students at the bottom, sorted strictly by Roll Number ascending
+ */
 export function compareMeritRanking(
   a: {
     subjects?: SubjectMark[];
@@ -3319,28 +3348,8 @@ export function compareMeritRanking(
     rollNumber?: string;
   }
 ): number {
-  const isPassed = (r: {
-    subjects?: SubjectMark[];
-    failedSubjectCount?: number;
-    passedSubjectCount?: number;
-    obtainedTotal?: number;
-    gpa?: number;
-    letterGrade?: string;
-  }): boolean => {
-    const attempted = Array.isArray(r.subjects)
-      ? countAttemptedSubjects(r)
-      : Number(r.obtainedTotal || 0) > 0 || Number(r.gpa || 0) > 0
-        ? 1
-        : 0;
-    if (attempted <= 0) return false;
-    if (countFailedSubjects(r) > 0) return false;
-    const grade = String(r.letterGrade || '').trim().toUpperCase();
-    if (grade === 'F') return false;
-    return Number(r.gpa || 0) > 0;
-  };
-
-  const passedA = isPassed(a);
-  const passedB = isPassed(b);
+  const passedA = isMeritEligiblePassed(a);
+  const passedB = isMeritEligiblePassed(b);
 
   // 1. Passed students strictly above Failed / unattempted students
   if (passedA !== passedB) return passedA ? -1 : 1;
@@ -3350,16 +3359,16 @@ export function compareMeritRanking(
     return compareRollAsc(a.rollNumber, b.rollNumber);
   }
 
-  // 3. Passed students ordered by highest GPA descending (2-decimal precision)
+  // 3. Passed students ordered strictly by highest Total Marks descending FIRST
+  const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
+  if (totalDiff !== 0) return totalDiff;
+
+  // 4. Tie-breaker: highest GPA descending (2-decimal precision) when Total Marks are identical
   const gpaA = Math.round((Number(a.gpa) || 0) * 100);
   const gpaB = Math.round((Number(b.gpa) || 0) * 100);
   if (gpaB !== gpaA) return gpaB - gpaA;
 
-  // 4. Tie-breaker: highest Total Marks descending
-  const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
-  if (totalDiff !== 0) return totalDiff;
-
-  // 5. Final tie-breaker: Roll Number ascending
+  // 5. Final tie-breaker: lowest Roll Number ascending
   return compareRollAsc(a.rollNumber, b.rollNumber);
 }
 
@@ -5089,10 +5098,9 @@ export function formatOrdinalRank(rank: number | undefined | null, lang: 'en' | 
 
 /**
  * Sorts a class exam's results strictly by:
- * 1) Failed Subject Count ascending (0 fails -> 1 fail -> 2 fails -> ...)
- * 2) Total Obtained Marks descending (within same fail-count group)
- * 3) GPA descending, then Roll Number ascending
- * and returns a map of record.id -> 1-based merit position.
+ * 1) Passed students first, ordered by Total Marks descending -> GPA descending -> Roll ascending
+ * 2) Failed students at the bottom, ordered by Roll ascending (not assigned a merit position)
+ * and returns a map of record.id -> 1-based merit position for passed students.
  */
 export function computeClassMeritRanks(
   records: Array<
@@ -5105,9 +5113,12 @@ export function computeClassMeritRanks(
 ): Map<string, number> {
   const sorted = [...records].sort(compareMeritRanking);
   const rankMap = new Map<string, number>();
-  sorted.forEach((rec, index) => {
-    rankMap.set(rec.id, index + 1);
-  });
+  let nextRank = 1;
+  for (const rec of sorted) {
+    if (isMeritEligiblePassed(rec)) {
+      rankMap.set(rec.id, nextRank++);
+    }
+  }
   return rankMap;
 }
 

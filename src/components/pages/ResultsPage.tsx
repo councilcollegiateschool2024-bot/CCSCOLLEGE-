@@ -79,6 +79,7 @@ import {
   getLocalizedHeadteacherName,
   getOfficialPrintableMeta,
   getTabulationSubjectColumnsForClass,
+  isMeritEligiblePassed,
   isSamePhoneNumber,
   isStudentEnrolledInYear,
   localizeExamName,
@@ -1355,7 +1356,12 @@ export const ResultsPage: React.FC = () => {
 
     const byMerit = [...merged].sort(compareTabulationMeritDesc);
     const rankMap = new Map<string, number>();
-    byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
+    let nextRank = 1;
+    for (const rec of byMerit) {
+      if (isMeritEligiblePassed(rec)) {
+        rankMap.set(rec.id, nextRank++);
+      }
+    }
 
     // Dynamically fetch EVERY enabled subject configured for the selected Class & Exam
     // (applying any exam overrides + merging any extra recorded subjects on saved student rows)
@@ -1580,7 +1586,12 @@ export const ResultsPage: React.FC = () => {
     const meritEligible = merged.filter((rec) => !leftStudentIds.has(rec.studentId));
     const byMerit = [...meritEligible].sort(compareMeritRanking);
     const rankMap = new Map<string, number>();
-    byMerit.forEach((rec, i) => rankMap.set(rec.id, i + 1));
+    let nextMsRank = 1;
+    for (const rec of byMerit) {
+      if (isMeritEligiblePassed(rec)) {
+        rankMap.set(rec.id, nextMsRank++);
+      }
+    }
 
     const byRollAsc = [...merged].sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
 
@@ -3615,13 +3626,19 @@ export const ResultsPage: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[#E4E6EB]">
                   {classResults.map((res, idx) => {
-                    const meritRank = meritRankById.get(res.id) ?? 1;
+                    const meritRank = meritRankById.get(res.id);
                     const failedCnt = countFailedSubjects(res);
                     const passed = failedCnt === 0 && res.letterGrade !== 'F' && res.gpa > 0;
                     return (
                       <tr key={`${res.id}-${res.studentId || idx}`} className="hover:bg-[#FAFBFD]">
-                        <td className="px-3 py-3 font-mono-num font-extrabold text-[#1877F2] whitespace-nowrap">
-                          {formatOrdinalRank(meritRank, 'en')}
+                        <td className="px-3 py-3 font-mono-num font-extrabold whitespace-nowrap">
+                          {meritRank ? (
+                            <span className="text-[#1877F2]">
+                              {formatOrdinalRank(meritRank, 'en')}
+                            </span>
+                          ) : (
+                            <span className="text-[#E41E3F]">Fail</span>
+                          )}
                         </td>
                         <td className="px-3 py-3 font-mono-num font-extrabold text-[#050505] whitespace-nowrap">
                           {res.rollNumber}

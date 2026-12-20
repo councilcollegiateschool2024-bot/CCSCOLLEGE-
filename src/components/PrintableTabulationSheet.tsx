@@ -417,7 +417,7 @@ function resolveTabulationCellText(
 
 /**
  * Re-export canonical Tabulation-2 Merit Comparator:
- * 1) Passed students first: highest GPA desc -> highest Total Marks desc -> Roll Number asc
+ * 1) Passed students first: highest Total Marks desc -> highest GPA (2dp) desc -> Roll Number asc
  * 2) Failed students at bottom: Roll Number asc
  */
 export const compareTabulationMeritDesc = compareMeritRanking;
@@ -734,13 +734,31 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
   const PRINT_INNER_WIDTH_PX = 1096;
 
   const colWidths = useMemo(() => {
-    const rollW = 36;
-    const nameW = showMeritCol ? 155 : 165;
-    const totalW = showMeritCol ? 68 : 74;
-    const gpaW = showMeritCol ? 48 : 54;
-    const gradeW = showMeritCol ? 48 : 54;
-    const meritW = showMeritCol ? 48 : 0;
-    const viewW = showActionCol ? 50 : 0;
+    const rollW = paginateForPrint ? 36 : 42;
+    const nameW = paginateForPrint
+      ? showMeritCol
+        ? 152
+        : 164
+      : showMeritCol
+        ? 162
+        : 170;
+    const totalW = paginateForPrint
+      ? showMeritCol
+        ? 70
+        : 74
+      : 84;
+    const gpaW = paginateForPrint
+      ? showMeritCol
+        ? 48
+        : 54
+      : 60;
+    const gradeW = paginateForPrint
+      ? showMeritCol
+        ? 48
+        : 54
+      : 60;
+    const meritW = showMeritCol ? (paginateForPrint ? 50 : 64) : 0;
+    const viewW = showActionCol ? 56 : 0;
 
     const fixedSum = rollW + nameW + totalW + gpaW + gradeW + meritW + viewW;
 
@@ -1086,7 +1104,7 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                 style={{
                   tableLayout: 'fixed',
                   width: paginateForPrint ? `${PRINT_INNER_WIDTH_PX}px` : `${colWidths.tableMinWidthPx}px`,
-                  minWidth: paginateForPrint ? `${PRINT_INNER_WIDTH_PX}px` : '100%',
+                  minWidth: paginateForPrint ? `${PRINT_INNER_WIDTH_PX}px` : `${colWidths.tableMinWidthPx}px`,
                   borderCollapse: paginateForPrint ? 'collapse' : 'separate',
                   borderSpacing: 0,
                   border: paginateForPrint ? strictBorder : undefined,
@@ -1176,12 +1194,17 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                           : col.displayName}
                       </th>
                     ))}
-                    <th style={groupThStyle()}>Total</th>
-                    <th style={groupThStyle()}>GPA</th>
-                    <th style={groupThStyle()}>Grade</th>
-                    {showMeritCol && <th style={groupThStyle()}>Merit</th>}
+                    <th style={groupThStyle({ width: `${colWidths.totalW}px`, minWidth: `${colWidths.totalW}px`, whiteSpace: 'nowrap' })}>Total</th>
+                    <th style={groupThStyle({ width: `${colWidths.gpaW}px`, minWidth: `${colWidths.gpaW}px`, whiteSpace: 'nowrap' })}>GPA</th>
+                    <th style={groupThStyle({ width: `${colWidths.gradeW}px`, minWidth: `${colWidths.gradeW}px`, whiteSpace: 'nowrap' })}>Grade</th>
+                    {showMeritCol && (
+                      <th style={groupThStyle({ width: `${colWidths.meritW}px`, minWidth: `${colWidths.meritW}px`, whiteSpace: 'nowrap' })}>Merit</th>
+                    )}
                     {showActionCol && (
-                      <th className="no-print" style={groupThStyle()}>
+                      <th
+                        className="no-print"
+                        style={groupThStyle({ width: `${colWidths.viewW}px`, minWidth: `${colWidths.viewW}px`, whiteSpace: 'nowrap' })}
+                      >
                         View
                       </th>
                     )}
@@ -1260,6 +1283,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       style={subThStyle({
                         backgroundColor: '#e2e8f0',
                         color: '#0f172a',
+                        width: `${colWidths.totalW}px`,
+                        minWidth: `${colWidths.totalW}px`,
+                        whiteSpace: 'nowrap',
                       })}
                     >
                       {activeClassFullMarks > 0 ? `Full: ${activeClassFullMarks}` : 'Marks'}
@@ -1268,6 +1294,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       style={subThStyle({
                         backgroundColor: '#f8fafc',
                         color: '#334155',
+                        width: `${colWidths.gpaW}px`,
+                        minWidth: `${colWidths.gpaW}px`,
+                        whiteSpace: 'nowrap',
                       })}
                     >
                       5.00
@@ -1276,6 +1305,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                       style={subThStyle({
                         backgroundColor: '#f8fafc',
                         color: '#334155',
+                        width: `${colWidths.gradeW}px`,
+                        minWidth: `${colWidths.gradeW}px`,
+                        whiteSpace: 'nowrap',
                       })}
                     >
                       L.G.
@@ -1285,6 +1317,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         style={subThStyle({
                           backgroundColor: '#f8fafc',
                           color: '#334155',
+                          width: `${colWidths.meritW}px`,
+                          minWidth: `${colWidths.meritW}px`,
+                          whiteSpace: 'nowrap',
                         })}
                       >
                         Pos.
@@ -1296,6 +1331,9 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         style={subThStyle({
                           backgroundColor: '#f8fafc',
                           color: '#334155',
+                          width: `${colWidths.viewW}px`,
+                          minWidth: `${colWidths.viewW}px`,
+                          whiteSpace: 'nowrap',
                         })}
                       >
                         Sheet
@@ -1550,6 +1588,8 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             color: '#0f172a',
                             backgroundColor: stickyBgHex,
                             whiteSpace: 'nowrap',
+                            width: `${colWidths.totalW}px`,
+                            minWidth: `${colWidths.totalW}px`,
                           })}
                           className="font-mono-num"
                         >
@@ -1578,6 +1618,8 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             color: '#0f172a',
                             backgroundColor: stickyBgHex,
                             whiteSpace: 'nowrap',
+                            width: `${colWidths.gpaW}px`,
+                            minWidth: `${colWidths.gpaW}px`,
                           })}
                           className="font-mono-num"
                         >
@@ -1589,6 +1631,8 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                             fontWeight: 700,
                             backgroundColor: stickyBgHex,
                             whiteSpace: 'nowrap',
+                            width: `${colWidths.gradeW}px`,
+                            minWidth: `${colWidths.gradeW}px`,
                           })}
                           className="font-mono-num"
                         >
@@ -1620,6 +1664,8 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                               fontWeight: 700,
                               backgroundColor: stickyBgHex,
                               whiteSpace: 'nowrap',
+                              width: `${colWidths.meritW}px`,
+                              minWidth: `${colWidths.meritW}px`,
                             })}
                             className="font-mono-num"
                           >
@@ -1641,7 +1687,11 @@ export const PrintableTabulationSheet: React.FC<PrintableTabulationSheetProps> =
                         {showActionCol && (
                           <td
                             className={`no-print ${borderColorClass} px-1 py-1 text-center align-middle`}
-                            style={bodyTdStyle({ backgroundColor: stickyBgHex })}
+                            style={bodyTdStyle({
+                              backgroundColor: stickyBgHex,
+                              width: `${colWidths.viewW}px`,
+                              minWidth: `${colWidths.viewW}px`,
+                            })}
                           >
                             <button
                               type="button"

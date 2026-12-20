@@ -7,6 +7,7 @@ import {
   extractResultYear,
   formatDateDMY,
   formatOrdinalRank,
+  isMeritEligiblePassed,
   isSameExamBucket,
   localizeExamName,
   mergeAndRecalculateTabulationResults,
@@ -312,7 +313,8 @@ export function buildMarksheetRecordFromLocal(
     obtainedTotal: Number(resolvedResult.obtainedTotal || 0),
     gpa: Number(resolvedResult.gpa || 0),
     letterGrade: resolvedResult.letterGrade || 'F',
-    meritRank: rankIdx >= 0 ? rankIdx + 1 : undefined,
+    meritRank:
+      rankIdx >= 0 && isMeritEligiblePassed(resolvedResult) ? rankIdx + 1 : undefined,
     classTotalStudents: peers.length > 0 ? peers.length : undefined,
     schoolName: settings.schoolName || 'Council Collegiate School and College',
     schoolNameBn: settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ',

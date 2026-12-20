@@ -31,6 +31,7 @@ import {
   formatDateDMY,
   formatOrdinalRank,
   formatTutorialExamName,
+  isMeritEligiblePassed,
   isStudentEnrolledInYear,
   matchesExamFilter,
   mergeAndRecalculateTabulationResults,
@@ -260,9 +261,12 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
   const currentMeritRankByStudentId = useMemo(() => {
     const sorted = [...classExamResults].sort(compareMeritRanking);
     const map = new Map<string, number>();
-    sorted.forEach((rec, idx) => {
-      if (rec.studentId) map.set(rec.studentId, idx + 1);
-    });
+    let nextRank = 1;
+    for (const rec of sorted) {
+      if (rec.studentId && isMeritEligiblePassed(rec)) {
+        map.set(rec.studentId, nextRank++);
+      }
+    }
     return map;
   }, [classExamResults]);
 
@@ -597,6 +601,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
         };
         const simulatedRanked = [...peersWithoutSelf, simulatedRec].sort(compareMeritRanking);
         const newRankIdx = simulatedRanked.findIndex((rec) => rec.studentId === selectedStudent.id);
+        const simulatedPassed = isMeritEligiblePassed(simulatedRec);
 
         projectedOverall = {
           totalMarks: overall.totalMarks,
@@ -604,7 +609,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
           gpa: overall.gpa,
           letterGrade: overall.letterGrade,
           failedCount: countFailedSubjects(simulatedRec),
-          meritRank: newRankIdx >= 0 ? newRankIdx + 1 : 1,
+          meritRank: simulatedPassed && newRankIdx >= 0 ? newRankIdx + 1 : null,
           totalPeers: simulatedRanked.length,
           previousMeritRank: currentMeritRankByStudentId.get(selectedStudent.id) ?? null,
         };

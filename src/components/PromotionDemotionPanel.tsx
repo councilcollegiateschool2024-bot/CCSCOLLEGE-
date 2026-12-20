@@ -51,31 +51,39 @@ interface RankedStudentRow {
   obtainedTotal: number;
   totalMarks: number;
   letterGrade: string;
-  meritPosition: number;
+  meritPosition: number | null;
 }
 
 /**
- * Exact Multi-Tier Pass-First, Fail-Count-Based Merit Ranking Comparator:
- * 1) Exam participants before No-Result students
- * 2) Failed Subject Count ascending (0 fails first -> 1 fail -> 2 fails -> 3 fails...)
- * 3) Total Obtained Marks descending (highest to lowest within the exact same fail-count group)
- * 4) GPA descending, then Previous Roll Number ascending
+ * Canonical School-Wide Merit Ranking Comparator (synced with Tabulation-2 & MarkSheets):
+ * 1) Passed students strictly above Failed / No-Result students
+ * 2) Passed students sorted strictly by:
+ *    a. Highest Total Marks (obtainedTotal) descending
+ *    b. Highest GPA (2-decimal precision) descending (tie-breaker only)
+ *    c. Lowest Roll Number ascending (final tie-breaker)
+ * 3) Failed students (with result) below all passed students, sorted strictly by Roll Number ascending
+ * 4) No-Result students at the very bottom, sorted strictly by Roll Number ascending
  */
 function compareMeritOrder(
   a: Omit<RankedStudentRow, 'meritPosition'>,
   b: Omit<RankedStudentRow, 'meritPosition'>
 ): number {
+  const passedA = a.isPassed ? 1 : 0;
+  const passedB = b.isPassed ? 1 : 0;
+  if (passedA !== passedB) return passedB - passedA;
+
+  if (a.isPassed && b.isPassed) {
+    if (a.obtainedTotal !== b.obtainedTotal) return b.obtainedTotal - a.obtainedTotal;
+    const gpaA = Math.round((Number(a.gpa) || 0) * 100);
+    const gpaB = Math.round((Number(b.gpa) || 0) * 100);
+    if (gpaB !== gpaA) return gpaB - gpaA;
+    return compareRollAsc(a.student.rollNumber, b.student.rollNumber);
+  }
+
+  // Failed students with results appear before No-Result students, each sorted strictly by Roll ascending
   const hasResA = a.hasResult ? 1 : 0;
   const hasResB = b.hasResult ? 1 : 0;
   if (hasResA !== hasResB) return hasResB - hasResA;
-
-  if (a.failedSubjectCount !== b.failedSubjectCount) {
-    return a.failedSubjectCount - b.failedSubjectCount;
-  }
-
-  if (a.obtainedTotal !== b.obtainedTotal) return b.obtainedTotal - a.obtainedTotal;
-
-  if (a.gpa !== b.gpa) return b.gpa - a.gpa;
 
   return compareRollAsc(a.student.rollNumber, b.student.rollNumber);
 }
@@ -274,9 +282,10 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
     });
 
     const sorted = [...baseRows].sort(compareMeritOrder);
-    return sorted.map((row, index) => ({
+    let nextMerit = 1;
+    return sorted.map((row) => ({
       ...row,
-      meritPosition: index + 1,
+      meritPosition: row.isPassed ? nextMerit++ : null,
     }));
   }, [mergedExamResultsByStudent, settings.academicSession, sourceClass, sourceYear, students]);
 
@@ -1045,11 +1054,19 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
 
                       {/* Merit Position */}
                       <td className="px-3 py-3 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-num ${meritBadgeClass}`}
-                        >
-                          {formatOrdinalRank(row.meritPosition, language)}
-                        </span>
+                        {row.meritPosition !== null ? (
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-num ${meritBadgeClass}`}
+                          >
+                            {formatOrdinalRank(row.meritPosition, language)}
+                          </span>
+                        ) : row.hasResult ? (
+                          <span className="inline-block px-2 py-0.5 rounded-lg text-[11px] font-extrabold bg-rose-50 text-[#E41E3F] border border-rose-200">
+                            {tx(language, 'Fail', 'অকৃতকার্য')}
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-[#65676B]">&mdash;</span>
+                        )}
                       </td>
 
                       {/* Current Class & Old Roll -> Target Class & New Roll (Editable Input) */}
