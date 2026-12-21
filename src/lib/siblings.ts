@@ -61,6 +61,7 @@ export function getSiblingRelationFromGender(gender?: string): {
 export function findSiblingsForStudent(
   target: {
     id: string;
+    siblingIds?: string[];
     normalizedPhone?: string;
     phoneCode?: string;
     phoneNumber?: string;
@@ -70,43 +71,59 @@ export function findSiblingsForStudent(
   allStudents: StudentRecord[],
   familySiblingsFallback?: SiblingAccountSummary[]
 ): LinkedSiblingInfo[] {
-  const targetPhone = getStudentNormalizedPhone(target);
-  if (!targetPhone) return [];
-
   const targetFather = normText(target.fatherName);
   const targetMother = normText(target.motherName);
 
   const byId = new Map<string, LinkedSiblingInfo>();
 
-  for (const other of allStudents) {
-    if (!other || other.id === target.id) continue;
-    if (other.status === 'left' || other.status === 'alumni') continue;
-    const otherPhone = getStudentNormalizedPhone(other);
-    if (!otherPhone || !isSamePhoneNumber(targetPhone, otherPhone)) continue;
+  // 1. Primary: resolve strictly by immutable `siblingIds: string[]` (zero shared mutable objects)
+  if (Array.isArray(target.siblingIds) && target.siblingIds.length > 0 && allStudents.length > 0) {
+    const resolvedByIds = resolveSiblingsByIds(target.id, target.siblingIds, allStudents);
+    for (const item of resolvedByIds) {
+      const otherFather = normText(item.fatherName);
+      const otherMother = normText(item.motherName);
+      const fatherMatches = Boolean(targetFather && otherFather && targetFather === otherFather);
+      const motherMatches = Boolean(targetMother && otherMother && targetMother === otherMother);
+      byId.set(item.id, {
+        ...item,
+        confirmedByParents: fatherMatches || motherMatches,
+      });
+    }
+  } else {
+    // Fallback for admission preview or legacy unsynced records without `siblingIds` yet
+    const targetPhone = getStudentNormalizedPhone(target);
+    if (targetPhone) {
+      for (const other of allStudents) {
+        if (!other || other.id === target.id) continue;
+        if (other.status === 'left' || other.status === 'alumni') continue;
+        const otherPhone = getStudentNormalizedPhone(other);
+        if (!otherPhone || !isSamePhoneNumber(targetPhone, otherPhone)) continue;
 
-    const otherFather = normText(other.fatherName);
-    const otherMother = normText(other.motherName);
-    const fatherMatches = Boolean(targetFather && otherFather && targetFather === otherFather);
-    const motherMatches = Boolean(targetMother && otherMother && targetMother === otherMother);
-    const { relationEn, relationBn } = getSiblingRelationFromGender(other.gender);
+        const otherFather = normText(other.fatherName);
+        const otherMother = normText(other.motherName);
+        const fatherMatches = Boolean(targetFather && otherFather && targetFather === otherFather);
+        const motherMatches = Boolean(targetMother && otherMother && targetMother === otherMother);
+        const { relationEn, relationBn } = getSiblingRelationFromGender(other.gender);
 
-    const resolvedPhoto = getAvatarUrl(other);
-    byId.set(other.id, {
-      id: other.id,
-      fullName: other.fullName,
-      fullNameBn: other.fullNameBn,
-      className: other.className || '',
-      section: other.section || '',
-      rollNumber: other.rollNumber || '',
-      gender: other.gender || '',
-      avatarUrl: resolvedPhoto,
-      photoDataUrl: resolvedPhoto,
-      fatherName: other.fatherName,
-      motherName: other.motherName,
-      relationEn,
-      relationBn,
-      confirmedByParents: fatherMatches || motherMatches,
-    });
+        const resolvedPhoto = getAvatarUrl(other);
+        byId.set(other.id, {
+          id: other.id,
+          fullName: other.fullName,
+          fullNameBn: other.fullNameBn,
+          className: other.className || '',
+          section: other.section || '',
+          rollNumber: other.rollNumber || '',
+          gender: other.gender || '',
+          avatarUrl: resolvedPhoto,
+          photoDataUrl: resolvedPhoto,
+          fatherName: other.fatherName,
+          motherName: other.motherName,
+          relationEn,
+          relationBn,
+          confirmedByParents: fatherMatches || motherMatches,
+        });
+      }
+    }
   }
 
   // Merge server-provided read-only familySiblings (used inside isolated Student self-service view)
@@ -231,21 +248,66 @@ export function findExistingSiblingsByPhone(
   );
 }
 
+export {
+  areDistinctPeopleWithSameId,
+  ensureUniqueRecordIds,
+  generateUniqueAccountId,
+  generateUniqueStudentId,
+  type AccountIdPrefix,
+} from './accountId';
+
 /**
- * Generates a strictly unique internal studentId (`STU-<timestamp>-<randomSuffix>`).
- * Never derives an ID from a phone number and guarantees zero collisions across all existing student IDs.
+ * Computes and stores lightweight, immutable `siblingIds: string[]` on every active
+ * StudentRecord purely by ID (never copying sibling objects, photos, marks, or attendance).
  */
-export function generateUniqueStudentId(
-  existingStudents: Array<{ id?: string }>,
-  _sessionYear?: string
-): string {
-  const existingSet = new Set(existingStudents.map((s) => String(s.id || '').trim().toUpperCase()));
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const rand = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, 'X');
-    const candidate = `STU-${Date.now()}-${rand}`;
-    if (!existingSet.has(candidate.toUpperCase())) {
-      return candidate;
+export function syncStudentSiblingIds(students: StudentRecord[]): {
+  students: StudentRecord[];
+  changed: boolean;
+} {
+  if (!Array.isArray(students) || students.length === 0) {
+    return { students: Array.isArray(students) ? students : [], changed: false };
+  }
+
+  // Group active student IDs by normalized guardian phone (read-only grouping for ID links only)
+  const phoneGroups = new Map<string, string[]>();
+  const studentPhoneById = new Map<string, string>();
+
+  for (const stu of students) {
+    if (!stu?.id || stu.status === 'left' || stu.status === 'alumni') continue;
+    const norm = getStudentNormalizedPhone(stu);
+    if (!norm) continue;
+    // Canonical 10-digit BD subscriber tail or full normalized phone for read-only grouping
+    const digits = norm.replace(/\D/g, '');
+    const groupKey = digits.length >= 10 ? digits.slice(-10) : norm;
+    studentPhoneById.set(stu.id, groupKey);
+    const list = phoneGroups.get(groupKey);
+    if (list) {
+      if (!list.includes(stu.id)) list.push(stu.id);
+    } else {
+      phoneGroups.set(groupKey, [stu.id]);
     }
   }
-  return `STU-${Date.now()}-${Math.floor(100000 + Math.random() * 900000)}`;
+
+  let changed = false;
+  const nextStudents = students.map((stu) => {
+    if (!stu?.id) return stu;
+    const groupKey = studentPhoneById.get(stu.id);
+    const group = groupKey ? phoneGroups.get(groupKey) || [] : [];
+    const desiredIds = group.filter((id) => id !== stu.id).sort();
+    const prevIds = Array.isArray(stu.siblingIds)
+      ? stu.siblingIds.map((x) => String(x || '').trim()).filter(Boolean).sort()
+      : [];
+    const same =
+      desiredIds.length === prevIds.length &&
+      desiredIds.every((id, idx) => id === prevIds[idx]);
+    if (same) return stu;
+    changed = true;
+    return {
+      ...stu,
+      siblingIds: desiredIds,
+    };
+  });
+
+  return { students: nextStudents, changed };
 }
+

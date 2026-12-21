@@ -628,11 +628,16 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
           language
         )}`;
 
-        // Account status guard
+        // Account status guard — strictly match ONLY this student's 1:1 login account by studentId (NEVER by shared guardian phone!)
+        const expectedStudentUid = `usr_stu_${String(matchedStudent.id || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 64)}`;
         const linkedAccount = users.find(
           (u) =>
-            (matchedStudent.normalizedPhone && isSamePhoneNumber(u.normalizedPhone, matchedStudent.normalizedPhone)) ||
-            u.uid === matchedStudent.ownerId
+            u.role === 'student' &&
+            (u.linkedStudentId === matchedStudent.id ||
+              u.uid === expectedStudentUid ||
+              u.id === expectedStudentUid)
         );
         if (
           matchedStudent.status === 'left' ||

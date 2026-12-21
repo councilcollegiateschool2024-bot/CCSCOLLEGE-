@@ -1899,23 +1899,154 @@ function getStandardDefaultPassword(): string {
   return ['123', '456'].join('');
 }
 
+function resolveServerIdYear(sessionYear?: string): string {
+  const m = String(sessionYear || '').match(/\b(20\d{2})\b/);
+  if (m) return m[1];
+  return String(new Date().getFullYear());
+}
+
 /**
- * Generates a strictly unique internal studentId (`STU-<timestamp>-<randomSuffix>`).
- * Never uses the phone number as an ID and guarantees zero collisions across all existing student IDs.
+ * Generates a globally unique, immutable account ID (`CCSC-<PREFIX>-<YEAR>-<UUID_HEX>`)
+ * using `crypto.randomUUID()`. NEVER derives an ID from a phone number, roll, or name.
  */
-function generateUniqueStudentIdServer(
-  students: Array<Record<string, unknown>>,
-  _sessionYear?: string
+function generateUniqueAccountIdServer(
+  prefix: 'STU' | 'TCH' | 'GRD' | 'STF' | 'USR',
+  existingIds: Iterable<string> = [],
+  sessionYear?: string
 ): string {
-  const existingSet = new Set(students.map((s) => String(s.id || '').trim().toUpperCase()));
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
-    const candidate = `STU-${Date.now()}-${suffix}`;
+  const year = resolveServerIdYear(sessionYear);
+  const existingSet = new Set<string>();
+  for (const raw of existingIds) {
+    const clean = String(raw || '').trim().toUpperCase();
+    if (clean) existingSet.add(clean);
+  }
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const seg =
+      typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()
+        : crypto.randomBytes(4).toString('hex').toUpperCase();
+    const candidate = `CCSC-${prefix}-${year}-${seg}`;
     if (!existingSet.has(candidate.toUpperCase())) {
       return candidate;
     }
   }
-  return `STU-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  return `CCSC-${prefix}-${year}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+}
+
+/**
+ * Generates a strictly unique internal studentId (`CCSC-STU-<YEAR>-<UUID_HEX>`).
+ * Never uses the phone number as an ID and guarantees zero collisions across all existing student IDs.
+ */
+function generateUniqueStudentIdServer(
+  students: Array<Record<string, unknown>>,
+  sessionYear?: string
+): string {
+  return generateUniqueAccountIdServer(
+    'STU',
+    students.map((s) => String(s?.id || '')),
+    sessionYear
+  );
+}
+
+/**
+ * Startup & mutation non-destructive ID integrity repair on server state:
+ * - If any student, staff, or user record lacks an `id`/`uid` OR two records accidentally share
+ *   the same ID, assigns a fresh unique immutable ID immediately WITHOUT deleting or merging either record.
+ */
+function ensureUniqueRecordIdsServer(state: SchoolDbState): boolean {
+  let modified = false;
+  const defaultSession = String(state.settings?.academicSession || '2026');
+
+  const repairList = (
+    list: Array<Record<string, unknown>>,
+    prefix: 'STU' | 'STF' | 'USR',
+    isUserList = false
+  ) => {
+    const allExisting = new Set<string>();
+    for (const r of list) {
+      const k = String((isUserList ? r?.uid || r?.id : r?.id) || '').trim();
+      if (k) allExisting.add(k.toUpperCase());
+    }
+    const seen = new Set<string>();
+    for (const r of list) {
+      if (!r || typeof r !== 'object') continue;
+      const raw = String((isUserList ? r.uid || r.id : r.id) || '').trim();
+      const upper = raw.toUpperCase();
+      const effPrefix: 'STU' | 'TCH' | 'STF' | 'USR' =
+        isUserList && r.role === 'teacher'
+          ? 'TCH'
+          : prefix === 'STF' && r.roleType === 'teacher'
+            ? 'TCH'
+            : prefix;
+      if (!raw || seen.has(upper)) {
+        const fresh = generateUniqueAccountIdServer(
+          effPrefix,
+          allExisting,
+          String(r.session || defaultSession)
+        );
+        allExisting.add(fresh.toUpperCase());
+        seen.add(fresh.toUpperCase());
+        r.id = fresh;
+        if (isUserList) r.uid = fresh;
+        modified = true;
+      } else {
+        seen.add(upper);
+        if (isUserList && (r.id !== raw || r.uid !== raw)) {
+          r.id = raw;
+          r.uid = raw;
+          modified = true;
+        }
+      }
+    }
+  };
+
+  repairList(state.students, 'STU', false);
+  repairList(state.staff, 'STF', false);
+  repairList(state.users as unknown as Array<Record<string, unknown>>, 'USR', true);
+  return modified;
+}
+
+/**
+ * Maintains lightweight, immutable `siblingIds: string[]` on every active StudentRecord
+ * purely by unique studentId (zero shared mutable objects or photo copying).
+ */
+function syncStudentSiblingIdsServer(state: SchoolDbState): boolean {
+  let modified = false;
+  const groups = new Map<string, string[]>();
+  const keyById = new Map<string, string>();
+  for (const stu of state.students) {
+    const sid = String(stu?.id || '').trim();
+    const status = String(stu?.status || 'active');
+    if (!sid || status === 'left' || status === 'alumni') continue;
+    const rawPhone =
+      String(stu.normalizedPhone || '').trim() ||
+      normalizePhoneServer(String(stu.phoneCode || '+880'), String(stu.phoneNumber || ''));
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 8) continue;
+    const gKey = digits.length >= 10 ? digits.slice(-10) : digits;
+    keyById.set(sid, gKey);
+    const arr = groups.get(gKey);
+    if (arr) {
+      if (!arr.includes(sid)) arr.push(sid);
+    } else {
+      groups.set(gKey, [sid]);
+    }
+  }
+  for (const stu of state.students) {
+    const sid = String(stu?.id || '').trim();
+    if (!sid) continue;
+    const gKey = keyById.get(sid);
+    const desired = (gKey ? groups.get(gKey) || [] : []).filter((id) => id !== sid).sort();
+    const prev = Array.isArray(stu.siblingIds)
+      ? (stu.siblingIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).sort()
+      : [];
+    const same = desired.length === prev.length && desired.every((id, i) => id === prev[i]);
+    if (!same) {
+      stu.siblingIds = desired;
+      modified = true;
+    }
+  }
+  return modified;
 }
 
 function safeStudentUidForId(studentId: string): string {
@@ -2345,7 +2476,8 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         studentClass: String(stu.className || '').trim().slice(0, 40),
         studentRoll: String(stu.rollNumber || '').trim().slice(0, 30),
         gender: String(stu.gender || '').trim().slice(0, 20),
-        avatarUrl: String(stu.avatarUrl || ''),
+        avatarUrl: sanitizePermanentPhotoUrlServer(stu.photoDataUrl || stu.avatarUrl, 250000),
+        photoDataUrl: sanitizePermanentPhotoUrlServer(stu.photoDataUrl || stu.avatarUrl, 250000),
         signatureDataUrl: '',
         passwordSalt: salt,
         passwordHash: hash,
@@ -2370,8 +2502,10 @@ function ensureDirectoryLoginAccounts(state: SchoolDbState): boolean {
         existing.normalizedPhone = norm;
         modified = true;
       }
-      if (stu.avatarUrl && !existing.avatarUrl) {
-        existing.avatarUrl = String(stu.avatarUrl);
+      const cleanStuPhoto = sanitizePermanentPhotoUrlServer(stu.photoDataUrl || stu.avatarUrl, 250000);
+      if (cleanStuPhoto && !sanitizePermanentPhotoUrlServer(existing.photoDataUrl || existing.avatarUrl, 250000)) {
+        existing.avatarUrl = cleanStuPhoto;
+        existing.photoDataUrl = cleanStuPhoto;
         modified = true;
       }
     }
@@ -3063,14 +3197,18 @@ function loadDb(): SchoolDbState {
       marksWipeVersion: MARKS_WIPE_VERSION,
     };
     const classesChanged = migrateLegacyClasses(loaded);
+    const uniqueIdsChanged = ensureUniqueRecordIdsServer(loaded);
     const coreChanged = ensurePermanentCoreAccounts(loaded);
     const dirChanged = ensureDirectoryLoginAccounts(loaded);
     const personnelChanged = syncPersonnelDirectoryFromUsers(loaded);
+    const siblingsChanged = syncStudentSiblingIdsServer(loaded);
     if (
       classesChanged ||
+      uniqueIdsChanged ||
       coreChanged ||
       dirChanged ||
       personnelChanged ||
+      siblingsChanged ||
       !parsedPrimary
     ) {
       try {
@@ -3094,9 +3232,11 @@ function loadDb(): SchoolDbState {
   const initial = createInitialSeedState();
   initial.marksWipeVersion = MARKS_WIPE_VERSION;
   migrateLegacyClasses(initial);
+  ensureUniqueRecordIdsServer(initial);
   ensurePermanentCoreAccounts(initial);
   ensureDirectoryLoginAccounts(initial);
   syncPersonnelDirectoryFromUsers(initial);
+  syncStudentSiblingIdsServer(initial);
   try {
     saveDb(initial);
   } catch (err) {
@@ -3617,13 +3757,8 @@ function maybeTriggerThreeDayLateAlarmServer(
     targetName = String(stu?.fullName || 'Student').trim();
     targetClass = String(stu?.className || '').trim();
     targetPhone = String(stu?.normalizedPhone || stu?.guardianPhone || '').trim();
-    const stuUser = dbState.users.find(
-      (u) =>
-        (targetPhone && isSamePhoneServer(u.normalizedPhone, targetPhone)) ||
-        (u.role === 'student' &&
-          String(u.studentClass || '').toLowerCase() === targetClass.toLowerCase() &&
-          String(u.studentRoll || '') === String(stu?.rollNumber || ''))
-    );
+    // Strict 1:1 studentId lookup ONLY — NEVER match a sibling sharing the same guardian phone!
+    const stuUser = stu ? findOwnedUserForStudentServer(stu, dbState.users) : undefined;
     if (stuUser) personTargetUid = stuUser.uid;
     const ct = resolveAssignedClassTeacherServer(targetClass);
     if (ct?.userId) assignedClassTeacherUid = ct.userId;
@@ -4462,7 +4597,11 @@ function buildApiRouter(): express.Router {
       releasePhoneInDb(normalizedPhone);
     }
 
-    const uid = generateId('usr');
+    const uid = generateUniqueAccountIdServer(
+      assignedRole === 'teacher' ? 'TCH' : 'USR',
+      dbState.users.map((u) => u.uid || u.id),
+      String(dbState.settings.academicSession || '2026')
+    );
     const nowIso = new Date().toISOString();
     const { salt, hash } = hashPassword(effectivePassword);
     const cleanSubscriber = normalizedPhone.startsWith(phoneCode)
@@ -4541,7 +4680,8 @@ function buildApiRouter(): express.Router {
       ...(nidDocuments.length > 0 ? { nidDocuments } : {}),
       ...(academicCertificates.length > 0 ? { academicCertificates } : {}),
       ...(trainingCertificates.length > 0 ? { trainingCertificates } : {}),
-      avatarUrl: typeof body.avatarUrl === 'string' ? body.avatarUrl.slice(0, 160000) : '',
+      avatarUrl: sanitizePermanentPhotoUrlServer(body.photoDataUrl || body.avatarUrl, 250000),
+      photoDataUrl: sanitizePermanentPhotoUrlServer(body.photoDataUrl || body.avatarUrl, 250000),
       signatureDataUrl:
         assignedRole !== 'student' && typeof body.signatureDataUrl === 'string'
           ? body.signatureDataUrl.slice(0, 120000)
@@ -8034,7 +8174,8 @@ function buildApiRouter(): express.Router {
             ...(stuPresent ? { presentAddress: stuPresent } : {}),
             ...(stuPermanent ? { permanentAddress: stuPermanent } : {}),
             sameAsPresentAddress: stuSameAddr,
-            avatarUrl: typeof payload.avatarUrl === 'string' ? payload.avatarUrl.slice(0, 160000) : '',
+            avatarUrl: sanitizePermanentPhotoUrlServer(payload.photoDataUrl || payload.avatarUrl, 250000),
+            photoDataUrl: sanitizePermanentPhotoUrlServer(payload.photoDataUrl || payload.avatarUrl, 250000),
             identityDocType: sanitizeIdentityDocTypeServer(payload.identityDocType),
             identityDoc: sanitizeDocumentServer(payload.identityDoc, nowIso),
             fatherNidDoc: sanitizeDocumentServer(payload.fatherNidDoc, nowIso),
@@ -8079,6 +8220,7 @@ function buildApiRouter(): express.Router {
             updatedAt: nowIso,
           };
           dbState.students.push(rec);
+          syncStudentSiblingIdsServer(dbState);
           ensureDirectoryLoginAccounts(dbState);
           saveDb();
           res.json({ ok: true, record: rec });
@@ -8469,6 +8611,7 @@ function buildApiRouter(): express.Router {
             }
           }
 
+          syncStudentSiblingIdsServer(dbState);
           ensureDirectoryLoginAccounts(dbState);
           saveDb();
           res.json({ ok: true });
@@ -8958,7 +9101,11 @@ function buildApiRouter(): express.Router {
           )
             ? requestedStaffRole
             : 'teacher';
-          const id = generateId('stf');
+          const id = generateUniqueAccountIdServer(
+            safeStaffRole === 'teacher' ? 'TCH' : 'STF',
+            dbState.staff.map((m) => String(m.id || '')),
+            String(dbState.settings.academicSession || '2026')
+          );
           const stfPresent = sanitizeAddressServer(payload.presentAddress);
           const stfSameAddr = Boolean(payload.sameAsPresentAddress);
           const stfPermanent = stfSameAddr ? stfPresent : sanitizeAddressServer(payload.permanentAddress);
@@ -10556,6 +10703,7 @@ function buildApiRouter(): express.Router {
             updatedAt: nowIso,
           };
           dbState.students.push(enrolledStudent);
+          syncStudentSiblingIdsServer(dbState);
           ensureDirectoryLoginAccounts(dbState);
           // Ensure student photo from Admission Form transfers strictly to THIS newly enrolled student's own login account (zero sibling mixing)
           if (adm.studentPhotoUrl) {

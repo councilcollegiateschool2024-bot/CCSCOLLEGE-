@@ -56,6 +56,7 @@ import {
   formatDateDMY,
   formatDateDMYDash,
   formatDisplayMobile,
+  getAvatarUrl,
   getTodayISO,
   isNewAdmissionForEducationYear,
   isSamePhoneNumber,
@@ -1809,65 +1810,68 @@ export const EntityProfileModal: React.FC = () => {
       aria-modal="true"
     >
       <div
-        className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[100dvh] sm:max-h-[94dvh] flex flex-col shadow-2xl my-auto"
+        key={`student-profile-modal-${s.id}`}
+        className="bg-[#F0F2F5] rounded-2xl w-full max-w-3xl max-h-[100dvh] sm:max-h-[94dvh] flex flex-col shadow-2xl my-auto overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sticky Top Bar */}
-        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <GraduationCap className="w-5 h-5 text-[#1877F2] shrink-0" />
-            <h2 className="text-sm sm:text-base font-extrabold text-[#050505] truncate">
-              {tx(language, 'Full Student Profile', 'শিক্ষার্থীর পূর্ণ প্রোফাইল')}
-            </h2>
+        {/* Sticky Top Bar — Title + Close pinned top-right, Actions cleanly wrapped on row below */}
+        <div className="bg-white border-b border-[#E4E6EB] px-4 py-3 shrink-0 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <GraduationCap className="w-5 h-5 text-[#1877F2] shrink-0" />
+              <h2 className="text-sm sm:text-base font-extrabold text-[#050505] truncate">
+                {tx(language, 'Full Student Profile', 'শিক্ষার্থীর পূর্ণ প্রোফাইল')}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={closeEntityProfile}
+              className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0 transition-colors"
+            >
+              <X className="w-4 h-4" />
+              {tx(language, 'Close', 'বন্ধ করুন')}
+            </button>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
-            {canAdminEditProfile && !isLeftStudent && (
-              <button
-                type="button"
-                onClick={() => {
-                  setLeftDateDraft(getTodayISO());
-                  setLeftReasonDraft('');
-                  setLeftFormOpen((prev) => !prev);
-                }}
-                className="min-h-[34px] px-2.5 sm:px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 inline-flex items-center gap-1 shrink-0 transition-colors"
-              >
-                <Archive className="w-3.5 h-3.5" />
-                {tx(language, 'Mark as Left School', 'স্কুল ত্যাগ (Left)')}
-              </button>
-            )}
-            {canAdminEditProfile && isLeftStudent && (
-              <button
-                type="button"
-                disabled={leftActionBusy}
-                onClick={handleReactivateStudent}
-                className="min-h-[34px] px-2.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                {tx(language, 'Re-activate', 'পুনরায় সক্রিয়')}
-              </button>
-            )}
-            {(canAdminEditProfile ||
-              canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
+          {(canAdminEditProfile ||
+            canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F0F2F5]">
+              {canAdminEditProfile && !isLeftStudent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeftDateDraft(getTodayISO());
+                    setLeftReasonDraft('');
+                    setLeftFormOpen((prev) => !prev);
+                  }}
+                  className="min-h-[34px] px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  {tx(language, 'Mark as Left School', 'স্কুল ত্যাগ (Left)')}
+                </button>
+              )}
+              {canAdminEditProfile && isLeftStudent && (
+                <button
+                  type="button"
+                  disabled={leftActionBusy}
+                  onClick={handleReactivateStudent}
+                  className="min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {tx(language, 'Re-activate', 'পুনরায় সক্রিয়')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setEditProfileOpen(true)}
-                className="min-h-[34px] px-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-bold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
+                className="min-h-[34px] px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 {canAdminEditProfile
                   ? tx(language, 'Edit Profile', 'প্রোফাইল এডিট')
                   : tx(language, 'Edit (Approval)', 'এডিট (অনুমোদন)')}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={closeEntityProfile}
-              className="min-h-[34px] px-3 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-bold text-[#050505] inline-flex items-center gap-1 shrink-0"
-            >
-              <X className="w-4 h-4" />
-              {tx(language, 'Close', 'বন্ধ করুন')}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Body */}
@@ -2025,20 +2029,27 @@ export const EntityProfileModal: React.FC = () => {
 
           {/* Student Hero Header — Bangla Name FIRST, then English Name */}
           <div className="bg-white rounded-2xl border border-[#E4E6EB] p-4 sm:p-5 flex flex-col sm:flex-row items-start gap-4">
-            {s.avatarUrl ? (
-              <img
-                src={s.avatarUrl}
-                alt={s.fullNameBn || s.fullName}
-                loading="lazy"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
-              />
-            ) : (
-              <div className="w-20 h-20 rounded-2xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center text-3xl font-extrabold shrink-0">
-                {(s.fullNameBn || s.fullName || 'S').charAt(0).toUpperCase()}
-              </div>
-            )}
+            {(() => {
+              const studentPhoto = getAvatarUrl(s);
+              return studentPhoto ? (
+                <img
+                  key={`profile-avatar-${s.id}`}
+                  src={studentPhoto}
+                  alt={s.fullNameBn || s.fullName}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-2xl object-cover border-2 border-[#1877F2]/30 shrink-0"
+                />
+              ) : (
+                <div
+                  key={`profile-initial-${s.id}`}
+                  className="w-20 h-20 rounded-2xl bg-[#E7F3FF] text-[#1877F2] flex items-center justify-center text-3xl font-extrabold shrink-0"
+                >
+                  {(s.fullNameBn || s.fullName || 'S').charAt(0).toUpperCase()}
+                </div>
+              );
+            })()}
 
             <div className="flex-1 min-w-0 space-y-1.5">
               {s.fullNameBn && (
@@ -2353,6 +2364,7 @@ export const EntityProfileModal: React.FC = () => {
         (canAdminEditProfile ||
           canClassTeacherEditClass(s.className, currentProfile, staff, settings)) && (
           <AdminEditUserModal
+            key={`edit-student-${s.id}`}
             user={
               canAdminEditProfile &&
               resolved.linkedUser &&

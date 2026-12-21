@@ -762,6 +762,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           bloodGroup: bloodGroup.trim(),
           ...structuredAddressPayload,
           avatarUrl,
+          photoDataUrl: avatarUrl,
           ...(dueFeeChanged ? { extraDues: buildUpdatedExtraDues() } : {}),
         });
         // If a strictly 1:1 linked login account also has role/status/password changes, update ONLY that uid
@@ -812,6 +813,7 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
           bloodGroup: bloodGroup.trim(),
           ...structuredAddressPayload,
           avatarUrl,
+          photoDataUrl: avatarUrl,
           signatureDataUrl,
         });
 

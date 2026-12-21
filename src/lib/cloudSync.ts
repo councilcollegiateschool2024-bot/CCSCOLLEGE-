@@ -34,6 +34,13 @@ import {
 } from './phone';
 import { pickNewestMarkSystem } from './markSystemStorage';
 import { mergeNotificationLists } from './notificationEngine';
+import {
+  areDistinctPeopleWithSameId,
+  ensureUniqueRecordIds,
+  generateUniqueAccountId,
+  type AccountIdPrefix,
+} from './accountId';
+import { syncStudentSiblingIds } from './siblings';
 
 export interface SubjectMarkCloudDoc {
   id: string;
@@ -411,77 +418,114 @@ export function mergeCollectionRecordsById<
   localList: T[],
   remoteList: T[],
   deletedSet: Set<string>,
-  preferLocalOnTie = true
+  preferLocalOnTie = true,
+  personCollisionPrefix?: AccountIdPrefix
 ): T[] {
   const map = new Map<string, T>();
+  const usedIds = new Set<string>();
   const getKey = (item: T): string => String(item?.id || item?.uid || '').trim();
+  for (const item of [...(remoteList || []), ...(localList || [])]) {
+    const k = getKey(item);
+    if (k) usedIds.add(k);
+  }
+
+  const normalizeRecordPhoto = (rec: T): T => {
+    const r = rec as Record<string, unknown>;
+    if (!('avatarUrl' in r) && !('photoDataUrl' in r)) return rec;
+    const cleanPhoto = resolvePreferredPhotoUrl(r.photoDataUrl, r.avatarUrl);
+    if (cleanPhoto) {
+      if (r.avatarUrl === cleanPhoto && r.photoDataUrl === cleanPhoto) return rec;
+      return { ...rec, avatarUrl: cleanPhoto, photoDataUrl: cleanPhoto };
+    }
+    // Strip temporary blob: URLs so they never persist into Drive or local state
+    const rawAv = typeof r.avatarUrl === 'string' ? r.avatarUrl : '';
+    const rawPd = typeof r.photoDataUrl === 'string' ? r.photoDataUrl : '';
+    if (
+      (rawAv && !sanitizePermanentPhotoUrl(rawAv)) ||
+      (rawPd && !sanitizePermanentPhotoUrl(rawPd))
+    ) {
+      return { ...rec, avatarUrl: '', photoDataUrl: '' };
+    }
+    return rec;
+  };
+
+  /**
+   * NEVER let an empty, null, undefined, or blob: photo on a newer or remote record
+   * wipe an existing valid permanent photo (`photoDataUrl` / `avatarUrl`) during sync/merge.
+   */
+  const preserveMediaAlways = (winner: T, loser: T): T => {
+    const w = winner as Record<string, unknown>;
+    const l = loser as Record<string, unknown>;
+    const winnerPhoto = resolvePreferredPhotoUrl(w.photoDataUrl, w.avatarUrl);
+    const loserPhoto = resolvePreferredPhotoUrl(l.photoDataUrl, l.avatarUrl);
+    const bestPhoto = winnerPhoto || loserPhoto;
+    const needsPhotoSync =
+      Boolean(bestPhoto) &&
+      (w.avatarUrl !== bestPhoto || w.photoDataUrl !== bestPhoto);
+    const needsSig =
+      !w.signatureDataUrl &&
+      typeof l.signatureDataUrl === 'string' &&
+      l.signatureDataUrl.length > 0;
+    if (!needsPhotoSync && !needsSig) return winner;
+    return {
+      ...winner,
+      ...(needsPhotoSync ? { avatarUrl: bestPhoto, photoDataUrl: bestPhoto } : {}),
+      ...(needsSig ? { signatureDataUrl: l.signatureDataUrl } : {}),
+    };
+  };
 
   const insert = (item: T, isLocal: boolean) => {
-    const key = getKey(item);
-    if (!key || deletedSet.has(key)) return;
-    const prev = map.get(key);
-    const normalizeRecordPhoto = (rec: T): T => {
-      const r = rec as Record<string, unknown>;
-      if (!('avatarUrl' in r) && !('photoDataUrl' in r)) return rec;
-      const cleanPhoto = resolvePreferredPhotoUrl(r.photoDataUrl, r.avatarUrl);
-      if (cleanPhoto) {
-        if (r.avatarUrl === cleanPhoto && r.photoDataUrl === cleanPhoto) return rec;
-        return { ...rec, avatarUrl: cleanPhoto, photoDataUrl: cleanPhoto };
-      }
-      // Strip temporary blob: URLs so they never persist into Drive or local state
-      const rawAv = typeof r.avatarUrl === 'string' ? r.avatarUrl : '';
-      const rawPd = typeof r.photoDataUrl === 'string' ? r.photoDataUrl : '';
-      if (
-        (rawAv && !sanitizePermanentPhotoUrl(rawAv)) ||
-        (rawPd && !sanitizePermanentPhotoUrl(rawPd))
-      ) {
-        return { ...rec, avatarUrl: '', photoDataUrl: '' };
-      }
-      return rec;
-    };
+    if (!item || typeof item !== 'object') return;
+    let key = getKey(item);
+    let workingItem = normalizeRecordPhoto(item);
+    if (!key) {
+      if (!personCollisionPrefix) return;
+      key = generateUniqueAccountId(personCollisionPrefix, usedIds);
+      usedIds.add(key);
+      const isUser = personCollisionPrefix === 'USR';
+      workingItem = isUser
+        ? ({ ...workingItem, id: key, uid: key } as T)
+        : ({ ...workingItem, id: key } as T);
+    }
+    if (deletedSet.has(key)) return;
 
-    const cleanItem = normalizeRecordPhoto(item);
+    const prev = map.get(key);
     if (!prev) {
-      map.set(key, cleanItem);
+      map.set(key, workingItem);
       return;
     }
-    const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
-    const nextTs = Math.max(toTimestampMs(cleanItem.updatedAt), toTimestampMs(cleanItem.createdAt));
 
-    /**
-     * NEVER let an empty, null, undefined, or blob: photo on a newer or remote record
-     * wipe an existing valid permanent photo (`photoDataUrl` / `avatarUrl`) during sync/merge.
-     */
-    const preserveMediaAlways = (winner: T, loser: T): T => {
-      const w = winner as Record<string, unknown>;
-      const l = loser as Record<string, unknown>;
-      const winnerPhoto = resolvePreferredPhotoUrl(w.photoDataUrl, w.avatarUrl);
-      const loserPhoto = resolvePreferredPhotoUrl(l.photoDataUrl, l.avatarUrl);
-      const bestPhoto = winnerPhoto || loserPhoto;
-      const needsPhotoSync =
-        Boolean(bestPhoto) &&
-        (w.avatarUrl !== bestPhoto || w.photoDataUrl !== bestPhoto);
-      const needsSig =
-        !w.signatureDataUrl &&
-        typeof l.signatureDataUrl === 'string' &&
-        l.signatureDataUrl.length > 0;
-      if (!needsPhotoSync && !needsSig) return winner;
-      return {
-        ...winner,
-        ...(needsPhotoSync ? { avatarUrl: bestPhoto, photoDataUrl: bestPhoto } : {}),
-        ...(needsSig ? { signatureDataUrl: l.signatureDataUrl } : {}),
-      };
-    };
+    // If two records in a people collection share the same ID but represent DIFFERENT people
+    // (e.g., sibling collision in legacy data), preserve BOTH with a fresh unique ID!
+    if (
+      personCollisionPrefix &&
+      areDistinctPeopleWithSameId(
+        prev as Record<string, unknown>,
+        workingItem as Record<string, unknown>
+      )
+    ) {
+      const freshKey = generateUniqueAccountId(personCollisionPrefix, usedIds);
+      usedIds.add(freshKey);
+      const isUser = personCollisionPrefix === 'USR';
+      const rescued = isUser
+        ? ({ ...workingItem, id: freshKey, uid: freshKey } as T)
+        : ({ ...workingItem, id: freshKey } as T);
+      map.set(freshKey, rescued);
+      return;
+    }
+
+    const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
+    const nextTs = Math.max(toTimestampMs(workingItem.updatedAt), toTimestampMs(workingItem.createdAt));
 
     if (nextTs > prevTs) {
-      map.set(key, preserveMediaAlways(cleanItem, prev));
+      map.set(key, preserveMediaAlways(workingItem, prev));
     } else if (nextTs < prevTs) {
-      map.set(key, preserveMediaAlways(prev, cleanItem));
+      map.set(key, preserveMediaAlways(prev, workingItem));
     } else {
       if ((isLocal && preferLocalOnTie) || (!isLocal && !preferLocalOnTie)) {
-        map.set(key, preserveMediaAlways(cleanItem, prev));
+        map.set(key, preserveMediaAlways(workingItem, prev));
       } else {
-        map.set(key, preserveMediaAlways(prev, cleanItem));
+        map.set(key, preserveMediaAlways(prev, workingItem));
       }
     }
   };
@@ -634,16 +678,23 @@ function normalizeIsoDateKey(val: unknown): string {
 }
 
 function mergeRecordMediaPreserve<T extends Record<string, unknown>>(winner: T, loser: T): T {
-  const needsAvatar =
-    !winner.avatarUrl && typeof loser.avatarUrl === 'string' && loser.avatarUrl.length > 0;
+  const bestPhoto = resolvePreferredPhotoUrl(
+    winner.photoDataUrl,
+    winner.avatarUrl,
+    loser.photoDataUrl,
+    loser.avatarUrl
+  );
+  const needsPhoto =
+    Boolean(bestPhoto) &&
+    (winner.avatarUrl !== bestPhoto || winner.photoDataUrl !== bestPhoto);
   const needsSig =
     !winner.signatureDataUrl &&
     typeof loser.signatureDataUrl === 'string' &&
     loser.signatureDataUrl.length > 0;
-  if (!needsAvatar && !needsSig) return winner;
+  if (!needsPhoto && !needsSig) return winner;
   return {
     ...winner,
-    ...(needsAvatar ? { avatarUrl: loser.avatarUrl } : {}),
+    ...(needsPhoto ? { avatarUrl: bestPhoto, photoDataUrl: bestPhoto } : {}),
     ...(needsSig ? { signatureDataUrl: loser.signatureDataUrl } : {}),
   };
 }
@@ -704,19 +755,34 @@ export function deduplicateAttendanceRecords(
 
 /**
  * Deduplicates staff/teacher records strictly by unique `id` ONLY.
- * NEVER auto-deletes or auto-merges two distinct staff/teacher accounts because they share a phone number.
+ * NEVER auto-deletes or auto-merges two distinct staff/teacher accounts because they share a phone number
+ * or accidentally collided onto the same `id` (assigns a fresh unique ID to preserve both).
  */
 export function deduplicateStaffRecords(
   records: Array<Record<string, unknown>>,
   deletedSet: Set<string>
 ): Array<Record<string, unknown>> {
   const byId = new Map<string, Record<string, unknown>>();
-  for (const item of records || []) {
-    const id = String(item?.id || '').trim();
-    if (!id || deletedSet.has(id)) continue;
+  const usedIds = new Set<string>(
+    (records || []).map((r) => String(r?.id || '').trim()).filter(Boolean)
+  );
+  for (const raw of records || []) {
+    if (!raw || typeof raw !== 'object') continue;
+    let id = String(raw.id || '').trim();
+    let item = raw;
+    if (!id) {
+      id = generateUniqueAccountId(raw.roleType === 'teacher' ? 'TCH' : 'STF', usedIds);
+      usedIds.add(id);
+      item = { ...raw, id };
+    }
+    if (deletedSet.has(id)) continue;
     const prev = byId.get(id);
     if (!prev) {
       byId.set(id, item);
+    } else if (areDistinctPeopleWithSameId(prev, item)) {
+      const freshId = generateUniqueAccountId(item.roleType === 'teacher' ? 'TCH' : 'STF', usedIds);
+      usedIds.add(freshId);
+      byId.set(freshId, { ...item, id: freshId });
     } else {
       const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
       const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
@@ -731,19 +797,34 @@ export function deduplicateStaffRecords(
 
 /**
  * Deduplicates user accounts strictly by unique `uid`/`id` ONLY.
- * NEVER auto-deletes or auto-merges two distinct user accounts because they share a phone, name, class, or roll.
+ * NEVER auto-deletes or auto-merges two distinct user accounts because they share a phone, name, class, or roll,
+ * or accidentally collided onto the same `uid` (assigns a fresh unique ID to preserve both).
  */
 export function deduplicateUserRecords(
   records: Array<Record<string, unknown>>,
   deletedSet: Set<string>
 ): Array<Record<string, unknown>> {
   const byId = new Map<string, Record<string, unknown>>();
-  for (const item of records || []) {
-    const id = String(item?.uid || item?.id || '').trim();
-    if (!id || deletedSet.has(id)) continue;
+  const usedIds = new Set<string>(
+    (records || []).map((r) => String(r?.uid || r?.id || '').trim()).filter(Boolean)
+  );
+  for (const raw of records || []) {
+    if (!raw || typeof raw !== 'object') continue;
+    let id = String(raw.uid || raw.id || '').trim();
+    let item = raw;
+    if (!id) {
+      id = generateUniqueAccountId(raw.role === 'teacher' ? 'TCH' : 'USR', usedIds);
+      usedIds.add(id);
+      item = { ...raw, id, uid: id };
+    }
+    if (deletedSet.has(id)) continue;
     const prev = byId.get(id);
     if (!prev) {
       byId.set(id, item);
+    } else if (areDistinctPeopleWithSameId(prev, item)) {
+      const freshId = generateUniqueAccountId(item.role === 'teacher' ? 'TCH' : 'USR', usedIds);
+      usedIds.add(freshId);
+      byId.set(freshId, { ...item, id: freshId, uid: freshId });
     } else {
       const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
       const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
@@ -848,13 +929,15 @@ export function mergeCloudSnapshots(
     asList(localSnap.students),
     asList(remoteSnap.students),
     deletedSet,
-    preferLocalOnTie
+    preferLocalOnTie,
+    'STU'
   ) as unknown as StudentRecord[];
 
   const studentDedup = deduplicateStudentsStrict(mergedStudentsRaw, mergedResultsRaw);
+  const studentsWithSiblingIds = syncStudentSiblingIds(studentDedup.students).students;
   const resultDedup = deduplicateAndCanonicalizeResults(
     mergedResultsRaw,
-    studentDedup.students,
+    studentsWithSiblingIds,
     gradeScale,
     studentDedup.idRemap
   );
@@ -873,13 +956,15 @@ export function mergeCloudSnapshots(
     asList(localSnap.users),
     asList(remoteSnap.users),
     deletedSet,
-    preferLocalOnTie
+    preferLocalOnTie,
+    'USR'
   );
   const mergedStaffRaw = mergeCollectionRecordsById(
     asList(localSnap.staff),
     asList(remoteSnap.staff),
     deletedSet,
-    preferLocalOnTie
+    preferLocalOnTie,
+    'STF'
   );
   const mergedAttendanceRaw = mergeCollectionRecordsById(
     asList(localSnap.attendance),
@@ -888,13 +973,23 @@ export function mergeCloudSnapshots(
     preferLocalOnTie
   );
 
+  const uniqueUsers = ensureUniqueRecordIds(
+    deduplicateUserRecords(mergedUsersRaw, deletedSet),
+    'USR',
+    { isUserCollection: true }
+  ).records;
+  const uniqueStaff = ensureUniqueRecordIds(
+    deduplicateStaffRecords(mergedStaffRaw, deletedSet),
+    'STF'
+  ).records;
+
   return {
     settings: mergedSettings,
-    users: deduplicateUserRecords(mergedUsersRaw, deletedSet).map(canonicalizeSyncRecordPhoneFields),
-    students: (studentDedup.students as unknown as Array<Record<string, unknown>>).map(
+    users: uniqueUsers.map(canonicalizeSyncRecordPhoneFields),
+    students: (studentsWithSiblingIds as unknown as Array<Record<string, unknown>>).map(
       canonicalizeSyncRecordPhoneFields
     ),
-    staff: deduplicateStaffRecords(mergedStaffRaw, deletedSet).map(canonicalizeSyncRecordPhoneFields),
+    staff: uniqueStaff.map(canonicalizeSyncRecordPhoneFields),
     attendance: deduplicateAttendanceRecords(mergedAttendanceRaw, deletedSet, studentDedup.idRemap),
     notices: mergeCollectionRecordsById(
       asList(localSnap.notices),

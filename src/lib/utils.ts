@@ -36,6 +36,11 @@ import {
   toE164Phone,
 } from './phone';
 
+import {
+  areDistinctPeopleWithSameId,
+  generateUniqueAccountId,
+} from './accountId';
+
 export { matchesPhoneSearchQuery, normalizeBdPhone, normalizeLocalPhone };
 
 const BASE_URL = (import.meta.env.BASE_URL || '/').endsWith('/')
@@ -2491,6 +2496,19 @@ function mergeStudentProfileFields(winner: StudentRecord, loser: StudentRecord):
       ? winner.nidDocuments
       : loser.nidDocuments;
 
+  const preservedPhoto = resolvePreferredPhotoUrl(
+    winner.photoDataUrl,
+    winner.avatarUrl,
+    loser.photoDataUrl,
+    loser.avatarUrl
+  );
+  const mergedSiblingIds = Array.from(
+    new Set([
+      ...(Array.isArray(winner.siblingIds) ? winner.siblingIds : []),
+      ...(Array.isArray(loser.siblingIds) ? loser.siblingIds : []),
+    ])
+  ).filter((sid) => sid && sid !== winner.id);
+
   return {
     ...loser,
     ...winner,
@@ -2512,7 +2530,9 @@ function mergeStudentProfileFields(winner: StudentRecord, loser: StudentRecord):
     phoneNumber: pickStr(winner.phoneNumber, loser.phoneNumber),
     normalizedPhone: pickStr(winner.normalizedPhone, loser.normalizedPhone),
     address: pickStr(winner.address, loser.address),
-    avatarUrl: pickStr(winner.avatarUrl, loser.avatarUrl) || undefined,
+    avatarUrl: preservedPhoto || undefined,
+    photoDataUrl: preservedPhoto || undefined,
+    ...(mergedSiblingIds.length > 0 ? { siblingIds: mergedSiblingIds } : {}),
     bloodGroup: pickStr(winner.bloodGroup, loser.bloodGroup) || undefined,
     dateOfBirth: pickStr(winner.dateOfBirth, loser.dateOfBirth) || undefined,
     gender: pickStr(winner.gender, loser.gender) || undefined,
@@ -2534,8 +2554,10 @@ export interface StudentDeduplicationResult {
 
 /**
  * Deduplicates student profiles strictly by unique `studentId` (`id`) ONLY.
- * NEVER merges or deletes two distinct students just because they share a guardian
- * phone number (siblings!) or temporarily share a Roll number.
+ * - NEVER drops a student missing an `id` (assigns a fresh unique `CCSC-STU-...` ID).
+ * - NEVER merges or deletes two distinct students just because they share a guardian
+ *   phone number (siblings!), temporarily share a Roll number, or accidentally collided on the same `id`
+ *   (assigns a fresh unique ID to preserve BOTH students intact).
  */
 export function deduplicateStudentProfiles(
   studentsList: StudentRecord[],
@@ -2548,17 +2570,36 @@ export function deduplicateStudentProfiles(
     return { students: [], idRemap, removedStudentIds, mergedProfiles, changed: false };
   }
 
-  // Strictly deduplicate exact duplicate `id`s ONLY — never collapse different studentIds
   const byId = new Map<string, StudentRecord>();
-  let exactIdDuplicates = false;
-  for (const stu of studentsList) {
-    const sid = String(stu?.id || '').trim();
-    if (!sid) continue;
+  const usedIds = new Set<string>(
+    studentsList.map((s) => String(s?.id || '').trim()).filter(Boolean)
+  );
+  let changed = false;
+
+  for (const rawStu of studentsList) {
+    if (!rawStu || typeof rawStu !== 'object') continue;
+    let stu = rawStu;
+    let sid = String(stu.id || '').trim();
+    if (!sid) {
+      sid = generateUniqueAccountId('STU', usedIds, stu.session);
+      usedIds.add(sid);
+      stu = { ...stu, id: sid };
+      changed = true;
+    }
+
     const prev = byId.get(sid);
     if (!prev) {
       byId.set(sid, stu);
+    } else if (areDistinctPeopleWithSameId(prev, stu)) {
+      // Accidental ID collision between TWO distinct students (e.g., siblings):
+      // Assign a fresh unique ID immediately WITHOUT deleting or merging either record!
+      const freshId = generateUniqueAccountId('STU', usedIds, stu.session);
+      usedIds.add(freshId);
+      const rescued = { ...stu, id: freshId };
+      byId.set(freshId, rescued);
+      changed = true;
     } else {
-      exactIdDuplicates = true;
+      changed = true;
       const prevTs = toEpochMs(prev.updatedAt || prev.createdAt);
       const nextTs = toEpochMs(stu.updatedAt || stu.createdAt);
       const merged =
@@ -2575,7 +2616,7 @@ export function deduplicateStudentProfiles(
     idRemap,
     removedStudentIds,
     mergedProfiles,
-    changed: exactIdDuplicates,
+    changed,
   };
 }
 

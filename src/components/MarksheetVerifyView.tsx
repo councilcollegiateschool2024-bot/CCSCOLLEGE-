@@ -407,15 +407,17 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
           (s.className.trim().toLowerCase() === record.className.trim().toLowerCase() &&
             String(s.rollNumber).trim() === String(record.rollNumber).trim())
       );
-      if (matchedStudent?.avatarUrl) return matchedStudent.avatarUrl;
-      const mediaMap = getLocalProfileMediaSync();
-      const recAvatar = getProfileMediaEntryForId(mediaMap, record.studentId)?.avatarUrl;
-      if (recAvatar) {
-        return recAvatar;
+      if (matchedStudent?.photoDataUrl || matchedStudent?.avatarUrl) {
+        return matchedStudent.photoDataUrl || matchedStudent.avatarUrl || '';
       }
-      const stuAvatar = getProfileMediaEntryForId(mediaMap, matchedStudent?.id)?.avatarUrl;
-      if (stuAvatar) {
-        return stuAvatar;
+      const mediaMap = getLocalProfileMediaSync();
+      const recEntry = getProfileMediaEntryForId(mediaMap, record.studentId);
+      if (recEntry?.photoDataUrl || recEntry?.avatarUrl) {
+        return recEntry.photoDataUrl || recEntry.avatarUrl || '';
+      }
+      const stuEntry = getProfileMediaEntryForId(mediaMap, matchedStudent?.id);
+      if (stuEntry?.photoDataUrl || stuEntry?.avatarUrl) {
+        return stuEntry.photoDataUrl || stuEntry.avatarUrl || '';
       }
       const targetStudentId = matchedStudent?.id || record.studentId || '';
       const expectedStuUid = targetStudentId
@@ -429,10 +431,12 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                 (expectedStuUid && (u.uid === expectedStuUid || u.id === expectedStuUid)))
           )
         : undefined;
-      if (matchedUser?.avatarUrl) return matchedUser.avatarUrl;
-      const usrAvatar = getProfileMediaEntryForId(mediaMap, matchedUser?.uid)?.avatarUrl;
-      if (usrAvatar) {
-        return usrAvatar;
+      if (matchedUser?.photoDataUrl || matchedUser?.avatarUrl) {
+        return matchedUser.photoDataUrl || matchedUser.avatarUrl || '';
+      }
+      const usrEntry = getProfileMediaEntryForId(mediaMap, matchedUser?.uid);
+      if (usrEntry?.photoDataUrl || usrEntry?.avatarUrl) {
+        return usrEntry.photoDataUrl || usrEntry.avatarUrl || '';
       }
     } catch {
       // ignore local storage lookup issues

@@ -54,7 +54,12 @@ import {
   scoreToGrade,
 } from './utils';
 import { buildDeterministicResultDocId } from './cloudSync';
-import { generateUniqueStudentId } from './siblings';
+import {
+  ensureUniqueRecordIds,
+  generateUniqueAccountId,
+  generateUniqueStudentId,
+  syncStudentSiblingIds,
+} from './siblings';
 
 export interface SessionResponse {
   authenticated: boolean;
@@ -269,6 +274,29 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
     changed = true;
   }
 
+  // 0. Non-destructive ID integrity repair on startup/migration:
+  //    Assign fresh unique immutable IDs to any record missing an ID or accidentally
+  //    colliding with another record's ID — NEVER deleting or merging either record.
+  const defaultSessionYear = String(store.settings?.academicSession || '2026');
+  const stuIdRepair = ensureUniqueRecordIds(store.students, 'STU', { defaultSessionYear });
+  if (stuIdRepair.changed) {
+    store.students = stuIdRepair.records;
+    changed = true;
+  }
+  const staffIdRepair = ensureUniqueRecordIds(store.staff, 'STF', { defaultSessionYear });
+  if (staffIdRepair.changed) {
+    store.staff = staffIdRepair.records;
+    changed = true;
+  }
+  const userIdRepair = ensureUniqueRecordIds(store.users, 'USR', {
+    isUserCollection: true,
+    defaultSessionYear,
+  });
+  if (userIdRepair.changed) {
+    store.users = userIdRepair.records;
+    changed = true;
+  }
+
   // 1. Ensure core Headteacher and Admin accounts always exist
   for (const coreUser of baseDefaults.users) {
     const exists = store.users.find(
@@ -442,6 +470,13 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
         changed = true;
       }
     }
+  }
+
+  // 5. Recompute immutable, read-only `siblingIds: string[]` links purely by studentId
+  const siblingSync = syncStudentSiblingIds(store.students);
+  if (siblingSync.changed) {
+    store.students = siblingSync.students;
+    changed = true;
   }
 
   return { store, changed };
@@ -1282,7 +1317,12 @@ export async function registerWithMobileApi(input: {
     if (samePhoneUsers.length === 0) {
       store.phoneRegistry = store.phoneRegistry.filter((r) => !isSamePhoneNumber(r.normalizedPhone, norm));
     }
-    const uid = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const uid = generateUniqueAccountId(
+      input.role === 'teacher' ? 'TCH' : 'USR',
+      store.users.map((u) => u.uid || u.id),
+      String(input.session || input.studentSession || store.settings?.academicSession || '2026')
+    );
+    const regPhoto = sanitizePermanentPhotoUrl(input.avatarUrl || '');
     const newUser: UserProfile & { password?: string } = {
       id: uid,
       uid,
@@ -1305,7 +1345,8 @@ export async function registerWithMobileApi(input: {
       ...(input.assignedClassSubjects?.length ? { assignedClassSubjects: input.assignedClassSubjects } : {}),
       ...(input.assignedClasses?.length ? { assignedClasses: input.assignedClasses } : {}),
       ...(input.subjects?.length ? { subjects: input.subjects } : {}),
-      avatarUrl: input.avatarUrl || '',
+      avatarUrl: regPhoto,
+      photoDataUrl: regPhoto,
       signatureDataUrl: input.signatureDataUrl || '',
       usingDefaultPassword: isDefaultPwd,
       schoolId: 'ccs_main',
@@ -1987,6 +2028,10 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             updatedAt: now,
           };
         });
+        const sibSynced = syncStudentSiblingIds(store.students);
+        if (sibSynced.changed) {
+          store.students = sibSynced.students;
+        }
         writeLocalStore(store);
       }
       return { ok: true } as unknown as T;
@@ -2026,9 +2071,18 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
     if (action === 'addStaff') {
       const code = String(payload.phoneCode || '+880');
       const norm = normBdPhone(code, String(payload.phoneNumber || ''));
+      const staffPrefix = String(payload.roleType || '').toLowerCase() === 'teacher' ? 'TCH' : 'STF';
+      const uniqueStaffId = generateUniqueAccountId(
+        staffPrefix,
+        store.staff.map((m) => m.id),
+        String(store.settings?.academicSession || '2026')
+      );
+      const cleanStaffPhoto = resolvePreferredPhotoUrl(payload.photoDataUrl, payload.avatarUrl);
       const rec = {
         ...payload,
-        id,
+        id: uniqueStaffId,
+        avatarUrl: cleanStaffPhoto,
+        photoDataUrl: cleanStaffPhoto,
         phoneCode: code,
         phoneNumber: toSubscriberNumber(norm || payload.phoneNumber, code),
         normalizedPhone: norm,

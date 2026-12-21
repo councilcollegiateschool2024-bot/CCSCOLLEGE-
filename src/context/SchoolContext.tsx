@@ -404,7 +404,11 @@ import {
   findLinkedUserForStaff,
   findLinkedUserForStudent,
 } from '../lib/performance';
-import { generateUniqueStudentId } from '../lib/siblings';
+import {
+  ensureUniqueRecordIds,
+  generateUniqueStudentId,
+  syncStudentSiblingIds,
+} from '../lib/siblings';
 import {
   backupHasMeaningfulRecords,
   DEFAULT_GOOGLE_DRIVE_BACKUP_URL,
@@ -1760,7 +1764,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
 
     const studentsMerge = mergeProtected(data.students || [], cachedSnap?.students);
-    const hydratedStudents = studentsMerge.merged.map((s) => {
+    const uniqueMergedStudents = ensureUniqueRecordIds(studentsMerge.merged, 'STU', {
+      defaultSessionYear: resolvedSettings.academicSession,
+    }).records;
+    const hydratedStudentsWithPhotos = uniqueMergedStudents.map((s) => {
       const expectedStuUid = `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
       const matchedUser = hydratedUsers.find(
         (u) =>
@@ -1787,6 +1794,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ? { ...s, avatarUrl: resolvedAvatar, photoDataUrl: resolvedAvatar }
         : s;
     });
+    const hydratedStudents = syncStudentSiblingIds(hydratedStudentsWithPhotos).students;
 
     const rawStaffMerge = mergeProtected(data.staff || [], cachedSnap?.staff);
     const hydratedStaff = rawStaffMerge.merged
@@ -3817,12 +3825,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     markSystemRef.current = markSystem;
   }, [markSystem]);
 
-  // Single source of truth: deduplicate active student profiles sharing (Class + Section + Roll + Session)
+  // Single source of truth: guarantee every student has a globally unique immutable studentId
+  // and read-only `siblingIds: string[]` (NEVER collapses distinct students or copies sibling objects)
   const studentDedup = useMemo(
     () => deduplicateStudentProfiles(students, results),
     [results, students]
   );
-  const canonicalStudents = studentDedup.students;
+  const canonicalStudents = useMemo(
+    () => syncStudentSiblingIds(studentDedup.students).students,
+    [studentDedup.students]
+  );
 
   // Unified live results combining legacy `results` docs and atomic per-subject `/marks` docs,
   // strictly canonicalized against active student profiles so duplicate/orphan rows never render.

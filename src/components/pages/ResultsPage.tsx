@@ -4572,13 +4572,17 @@ export const ResultsPage: React.FC = () => {
                 const mediaMap = getLocalProfileMediaSync();
                 const msStudentAny = msStudent as unknown as Record<string, unknown> | undefined;
                 const studentPhotoSrc = String(
-                  msStudent?.avatarUrl ||
+                  msStudent?.photoDataUrl ||
+                    msStudent?.avatarUrl ||
                     msStudentAny?.photo ||
                     msStudentAny?.photoUrl ||
                     msStudentAny?.image ||
                     msStudentAny?.avatar ||
+                    linkedStudentUser?.photoDataUrl ||
                     linkedStudentUser?.avatarUrl ||
+                    getProfileMediaEntryForId(mediaMap, msStudent?.id)?.photoDataUrl ||
                     getProfileMediaEntryForId(mediaMap, msStudent?.id)?.avatarUrl ||
+                    getProfileMediaEntryForId(mediaMap, linkedStudentUser?.uid)?.photoDataUrl ||
                     getProfileMediaEntryForId(mediaMap, linkedStudentUser?.uid)?.avatarUrl ||
                     msLocalSnapshot.studentAvatarUrl ||
                     ''
