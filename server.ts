@@ -5731,6 +5731,105 @@ function buildApiRouter(): express.Router {
     });
   });
 
+  // Single canonical server-side merit comparator (identical to client compareStudentsByMerit):
+  // 1) Passed students ALWAYS before Failed students
+  // 2) For BOTH Passed and Failed: Highest Total Marks (obtainedTotal) desc
+  // 3) Tie-breaker 1: Lowest Roll Number asc whenever Total Marks are equal
+  // 4) Final fallback: Highest GPA desc
+  const countFailedSubsServer = (rec: {
+    subjects?: Array<Record<string, unknown>>;
+    letterGrade?: unknown;
+    gpa?: unknown;
+  }): number => {
+    if (Array.isArray(rec.subjects) && rec.subjects.length > 0) {
+      return rec.subjects.reduce((cnt, sub) => {
+        const full = Math.max(1, Number(sub.fullMarks) || 100);
+        const rawPass = Number(sub.passMarks);
+        const passMarks =
+          Number.isFinite(rawPass) && rawPass > 0
+            ? rawPass
+            : full === 100
+              ? 33
+              : full === 50
+                ? 17
+                : Math.ceil((full * 33) / 100);
+        const obtained = Number(sub.obtainedMarks) || 0;
+        const grade = String(sub.grade || '').trim().toUpperCase();
+        const failed =
+          obtained < passMarks ||
+          grade === 'F' ||
+          (sub.gpa !== undefined && Number(sub.gpa) <= 0);
+        return cnt + (failed ? 1 : 0);
+      }, 0);
+    }
+    const grade = String(rec.letterGrade || '').trim().toUpperCase();
+    return grade === 'F' || Number(rec.gpa || 0) <= 0 ? 1 : 0;
+  };
+
+  const isPassedServer = (rec: Record<string, unknown>): boolean => {
+    const subs = Array.isArray(rec.subjects)
+      ? (rec.subjects as Array<Record<string, unknown>>)
+      : [];
+    const attempted =
+      subs.length > 0
+        ? subs.length
+        : Number(rec.obtainedTotal || 0) > 0 || Number(rec.gpa || 0) > 0
+          ? 1
+          : 0;
+    if (attempted <= 0) return false;
+    if (
+      countFailedSubsServer(
+        rec as unknown as {
+          subjects?: Array<Record<string, unknown>>;
+          letterGrade?: unknown;
+          gpa?: unknown;
+        }
+      ) > 0
+    ) {
+      return false;
+    }
+    const grade = String(rec.letterGrade || '').trim().toUpperCase();
+    if (grade === 'F') return false;
+    return Number(rec.gpa || 0) > 0;
+  };
+
+  const compareRollServer = (rawA: unknown, rawB: unknown): number => {
+    const rA = Number(String(rawA || '').replace(/\D+/g, ''));
+    const rB = Number(String(rawB || '').replace(/\D+/g, ''));
+    if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
+    return String(rawA || '').localeCompare(String(rawB || ''), 'en', { numeric: true });
+  };
+
+  const compareStudentsByMeritServer = (
+    a: Record<string, unknown>,
+    b: Record<string, unknown>
+  ): number => {
+    // 1. Passed students ALWAYS come before Failed students
+    const passedA = isPassedServer(a);
+    const passedB = isPassedServer(b);
+    if (passedA !== passedB) return passedA ? -1 : 1;
+
+    // 2. Highest TOTAL MARKS first (descending)
+    const totalA =
+      a.obtainedTotal !== undefined && a.obtainedTotal !== null
+        ? Number(a.obtainedTotal) || 0
+        : Number(a.totalMarks) || 0;
+    const totalB =
+      b.obtainedTotal !== undefined && b.obtainedTotal !== null
+        ? Number(b.obtainedTotal) || 0
+        : Number(b.totalMarks) || 0;
+    if (totalB !== totalA) return totalB - totalA;
+
+    // 3. Tie-breaker: Whenever Total Marks are equal, LOWER ROLL NUMBER comes FIRST (ascending)
+    const rollDiff = compareRollServer(a.rollNumber, b.rollNumber);
+    if (rollDiff !== 0) return rollDiff;
+
+    // 4. Final fallback (only if both Total Marks and Roll are identical): Highest GPA (descending)
+    const gpaA = Math.round((Number(a.gpa) || 0) * 100);
+    const gpaB = Math.round((Number(b.gpa) || 0) * 100);
+    return gpaB - gpaA;
+  };
+
   // 6B. Public Verifiable MarkSheet Lookup (Supports both ?verify_marksheet=<studentId>&exam=<exam>&year=<year> and /:id)
   const buildSanitizedMarksheetPayload = (result: Record<string, unknown>) => {
     const normClassKey = (v: unknown) =>
@@ -5761,56 +5860,6 @@ function buildApiRouter(): express.Router {
     const targetYr = extractYr(result.examName, result.session);
 
     const student = dbState.students.find((s) => String(s.id) === String(result.studentId));
-    const countFailedSubsServer = (rec: {
-      subjects?: Array<Record<string, unknown>>;
-      letterGrade?: unknown;
-      gpa?: unknown;
-    }): number => {
-      if (Array.isArray(rec.subjects) && rec.subjects.length > 0) {
-        return rec.subjects.reduce((cnt, sub) => {
-          const full = Math.max(1, Number(sub.fullMarks) || 100);
-          const rawPass = Number(sub.passMarks);
-          const passMarks =
-            Number.isFinite(rawPass) && rawPass > 0
-              ? rawPass
-              : full === 100
-                ? 33
-                : full === 50
-                  ? 17
-                  : Math.ceil((full * 33) / 100);
-          const obtained = Number(sub.obtainedMarks) || 0;
-          const grade = String(sub.grade || '').trim().toUpperCase();
-          const failed =
-            obtained < passMarks ||
-            grade === 'F' ||
-            (sub.gpa !== undefined && Number(sub.gpa) <= 0);
-          return cnt + (failed ? 1 : 0);
-        }, 0);
-      }
-      const grade = String(rec.letterGrade || '').trim().toUpperCase();
-      return grade === 'F' || Number(rec.gpa || 0) <= 0 ? 1 : 0;
-    };
-
-    const isPassedServer = (rec: Record<string, unknown>): boolean => {
-      const subs = Array.isArray(rec.subjects)
-        ? (rec.subjects as Array<Record<string, unknown>>)
-        : [];
-      const attempted = subs.length > 0 ? subs.length : Number(rec.obtainedTotal || 0) > 0 || Number(rec.gpa || 0) > 0 ? 1 : 0;
-      if (attempted <= 0) return false;
-      if (countFailedSubsServer(rec as unknown as { subjects?: Array<Record<string, unknown>>; letterGrade?: unknown; gpa?: unknown }) > 0) {
-        return false;
-      }
-      const grade = String(rec.letterGrade || '').trim().toUpperCase();
-      if (grade === 'F') return false;
-      return Number(rec.gpa || 0) > 0;
-    };
-
-    const compareRollServer = (rawA: unknown, rawB: unknown): number => {
-      const rA = Number(String(rawA || '').replace(/\D+/g, ''));
-      const rB = Number(String(rawB || '').replace(/\D+/g, ''));
-      if (Number.isFinite(rA) && Number.isFinite(rB) && rA !== rB) return rA - rB;
-      return String(rawA || '').localeCompare(String(rawB || ''), 'en', { numeric: true });
-    };
 
     const peers = dbState.results
       .filter((r) => {
@@ -5822,21 +5871,12 @@ function buildApiRouter(): express.Router {
         }
         return true;
       })
-      .sort((a, b) => {
-        const passedA = isPassedServer(a as unknown as Record<string, unknown>);
-        const passedB = isPassedServer(b as unknown as Record<string, unknown>);
-        if (passedA !== passedB) return passedA ? -1 : 1;
-        if (!passedA && !passedB) {
-          return compareRollServer(a.rollNumber, b.rollNumber);
-        }
-        // Passed students: strictly Total Marks desc -> GPA (2dp) desc -> Roll asc
-        const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
-        if (totDiff !== 0) return totDiff;
-        const gpaA = Math.round(Number(a.gpa || 0) * 100);
-        const gpaB = Math.round(Number(b.gpa || 0) * 100);
-        if (gpaB !== gpaA) return gpaB - gpaA;
-        return compareRollServer(a.rollNumber, b.rollNumber);
-      });
+      .sort((a, b) =>
+        compareStudentsByMeritServer(
+          a as unknown as Record<string, unknown>,
+          b as unknown as Record<string, unknown>
+        )
+      );
     const meritIdx = peers.findIndex(
       (p) => String(p.id) === String(result.id) || String(p.studentId) === String(result.studentId)
     );
@@ -6047,28 +6087,26 @@ function buildApiRouter(): express.Router {
       buildSanitizedMarksheetPayload(r as Record<string, unknown>)
     );
 
-    const compareRoll = (a: unknown, b: unknown) => {
-      const na = Number(String(a || '').replace(/\D+/g, ''));
-      const nb = Number(String(b || '').replace(/\D+/g, ''));
-      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
-      return String(a || '').localeCompare(String(b || ''));
-    };
-
-    sanitized.sort((a, b) => {
-      if (order === 'merit') {
-        const hasRankA = typeof a.meritRank === 'number';
-        const hasRankB = typeof b.meritRank === 'number';
-        if (hasRankA !== hasRankB) return hasRankA ? -1 : 1;
-        if (hasRankA && hasRankB) {
-          if (a.meritRank !== b.meritRank) return (a.meritRank as number) - (b.meritRank as number);
-          const totDiff = Number(b.obtainedTotal || 0) - Number(a.obtainedTotal || 0);
-          if (totDiff !== 0) return totDiff;
-          const gpaDiff = Math.round(Number(b.gpa || 0) * 100) - Math.round(Number(a.gpa || 0) * 100);
-          if (gpaDiff !== 0) return gpaDiff;
-        }
+    // Always compute fresh merit order & meritRank via compareStudentsByMeritServer
+    sanitized.sort((a, b) =>
+      compareStudentsByMeritServer(
+        a as unknown as Record<string, unknown>,
+        b as unknown as Record<string, unknown>
+      )
+    );
+    let nextBulkRank = 1;
+    for (const item of sanitized) {
+      if (isPassedServer(item as unknown as Record<string, unknown>)) {
+        item.meritRank = nextBulkRank++;
+      } else {
+        item.meritRank = undefined;
       }
-      return compareRoll(a.rollNumber, b.rollNumber);
-    });
+      item.classTotalStudents = sanitized.length;
+    }
+
+    if (order !== 'merit') {
+      sanitized.sort((a, b) => compareRollServer(a.rollNumber, b.rollNumber));
+    }
 
     const ms = (dbState.settings.markSystem || createDefaultMarkSystemServer()) as {
       classes?: Record<

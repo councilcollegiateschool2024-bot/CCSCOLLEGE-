@@ -3319,58 +3319,76 @@ export function isMeritEligiblePassed(r: {
   return Number(r.gpa || 0) > 0;
 }
 
+export interface MeritComparableStudent {
+  subjects?: SubjectMark[];
+  failedSubjectCount?: number;
+  passedSubjectCount?: number;
+  obtainedTotal?: number;
+  totalMarks?: number;
+  gpa?: number;
+  letterGrade?: string;
+  rollNumber?: string | number;
+  roll?: string | number;
+  isPass?: boolean;
+  isPassed?: boolean;
+  passed?: boolean;
+}
+
 /**
- * Canonical School-Wide Merit Comparator:
- * 1) Passed students strictly above Failed / unattempted students
- * 2) Passed students sorted strictly by:
- *    a. Highest Total Marks (obtainedTotal) descending
- *    b. Highest GPA (2-decimal precision) descending (tie-breaker only)
- *    c. Lowest Roll Number ascending (final tie-breaker)
- * 3) Failed / unattempted students at the bottom, sorted strictly by Roll Number ascending
+ * Single Canonical School-Wide Merit Comparator:
+ * 1) Passed students ALWAYS come before Failed students
+ * 2) For BOTH Passed and Failed students, sort strictly by HIGHEST TOTAL MARKS first (descending)
+ * 3) Tie-breaker 1: Whenever Total Marks are equal, LOWER ROLL NUMBER comes FIRST (ascending)
+ * 4) Final fallback (only if both Total Marks and Roll Number are identical): Highest GPA (descending)
  */
-export function compareMeritRanking(
-  a: {
-    subjects?: SubjectMark[];
-    failedSubjectCount?: number;
-    passedSubjectCount?: number;
-    obtainedTotal?: number;
-    gpa?: number;
-    letterGrade?: string;
-    rollNumber?: string;
-  },
-  b: {
-    subjects?: SubjectMark[];
-    failedSubjectCount?: number;
-    passedSubjectCount?: number;
-    obtainedTotal?: number;
-    gpa?: number;
-    letterGrade?: string;
-    rollNumber?: string;
-  }
+export function compareStudentsByMerit(
+  a: MeritComparableStudent,
+  b: MeritComparableStudent
 ): number {
-  const passedA = isMeritEligiblePassed(a);
-  const passedB = isMeritEligiblePassed(b);
+  const resolvePassed = (r: MeritComparableStudent): boolean => {
+    if (typeof r.isPass === 'boolean') return Boolean(r.isPass && Number(r.gpa) > 0);
+    if (typeof r.isPassed === 'boolean') return Boolean(r.isPassed && Number(r.gpa) > 0);
+    if (typeof r.passed === 'boolean') return Boolean(r.passed && Number(r.gpa) > 0);
+    return isMeritEligiblePassed(r);
+  };
 
-  // 1. Passed students strictly above Failed / unattempted students
-  if (passedA !== passedB) return passedA ? -1 : 1;
+  const resolveObtainedTotal = (r: MeritComparableStudent): number => {
+    if (r.obtainedTotal !== undefined && r.obtainedTotal !== null) {
+      return Number(r.obtainedTotal) || 0;
+    }
+    return Number(r.totalMarks) || 0;
+  };
 
-  // 2. Failed students at the bottom, ordered strictly by Roll Number ascending
-  if (!passedA && !passedB) {
-    return compareRollAsc(a.rollNumber, b.rollNumber);
-  }
+  const resolveRoll = (r: MeritComparableStudent): string => {
+    if (r.rollNumber !== undefined && r.rollNumber !== null && String(r.rollNumber).trim() !== '') {
+      return String(r.rollNumber);
+    }
+    if (r.roll !== undefined && r.roll !== null) {
+      return String(r.roll);
+    }
+    return '';
+  };
 
-  // 3. Passed students ordered strictly by highest Total Marks descending FIRST
-  const totalDiff = (Number(b.obtainedTotal) || 0) - (Number(a.obtainedTotal) || 0);
+  // 1. Passed students ALWAYS come before Failed students
+  const aPassed = resolvePassed(a);
+  const bPassed = resolvePassed(b);
+  if (aPassed !== bPassed) return aPassed ? -1 : 1;
+
+  // 2. Highest TOTAL MARKS first (descending)
+  const totalDiff = resolveObtainedTotal(b) - resolveObtainedTotal(a);
   if (totalDiff !== 0) return totalDiff;
 
-  // 4. Tie-breaker: highest GPA descending (2-decimal precision) when Total Marks are identical
+  // 3. Tie-breaker: Whenever Total Marks are equal, LOWER ROLL NUMBER comes FIRST (ascending)
+  const rollDiff = compareRollAsc(resolveRoll(a), resolveRoll(b));
+  if (rollDiff !== 0) return rollDiff;
+
+  // 4. Final fallback (only if both Total Marks and Roll are identical): Highest GPA (descending)
   const gpaA = Math.round((Number(a.gpa) || 0) * 100);
   const gpaB = Math.round((Number(b.gpa) || 0) * 100);
-  if (gpaB !== gpaA) return gpaB - gpaA;
-
-  // 5. Final tie-breaker: lowest Roll Number ascending
-  return compareRollAsc(a.rollNumber, b.rollNumber);
+  return gpaB - gpaA;
 }
+
+export const compareMeritRanking = compareStudentsByMerit;
 
 export function calculateOverallResult(
   subjects: SubjectMark[],
@@ -5097,9 +5115,9 @@ export function formatOrdinalRank(rank: number | undefined | null, lang: 'en' | 
 }
 
 /**
- * Sorts a class exam's results strictly by:
- * 1) Passed students first, ordered by Total Marks descending -> GPA descending -> Roll ascending
- * 2) Failed students at the bottom, ordered by Roll ascending (not assigned a merit position)
+ * Sorts a class exam's results strictly by compareStudentsByMerit:
+ * 1) Passed students ALWAYS before Failed students
+ * 2) For BOTH Passed and Failed: Highest Total Marks desc -> Lowest Roll asc -> Highest GPA desc
  * and returns a map of record.id -> 1-based merit position for passed students.
  */
 export function computeClassMeritRanks(
@@ -5111,7 +5129,7 @@ export function computeClassMeritRanks(
     }
   >
 ): Map<string, number> {
-  const sorted = [...records].sort(compareMeritRanking);
+  const sorted = [...records].sort(compareStudentsByMerit);
   const rankMap = new Map<string, number>();
   let nextRank = 1;
   for (const rec of sorted) {

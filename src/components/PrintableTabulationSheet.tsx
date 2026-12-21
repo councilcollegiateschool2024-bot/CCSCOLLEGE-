@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { FALLBACK_SCHOOL_LOGO_SVG_DATA_URL } from '../lib/universalDownload';
 import {
   calculateOverallResult,
-  compareMeritRanking,
+  compareStudentsByMerit,
   countAttemptedSubjects,
   countFailedSubjects,
   countPassedSubjects,
@@ -417,10 +417,10 @@ function resolveTabulationCellText(
 
 /**
  * Re-export canonical Tabulation-2 Merit Comparator:
- * 1) Passed students first: highest Total Marks desc -> highest GPA (2dp) desc -> Roll Number asc
- * 2) Failed students at bottom: Roll Number asc
+ * 1) Passed students ALWAYS before Failed students
+ * 2) For BOTH Passed and Failed: Highest Total Marks desc -> Lowest Roll asc -> Highest GPA desc
  */
-export const compareTabulationMeritDesc = compareMeritRanking;
+export const compareTabulationMeritDesc = compareStudentsByMerit;
 
 function parseNumericRoll(roll?: string | number | null): number {
   const clean = String(roll ?? '').trim();
@@ -506,7 +506,7 @@ export function sortTabulationRowsDescending<T extends TabulationRowData>(
     0
   );
 
-  const sorted = [...enriched].sort(compareMeritRanking);
+  const sorted = [...enriched].sort(compareStudentsByMerit);
 
   let nextMeritRank = 1;
   return sorted.map((row) => {

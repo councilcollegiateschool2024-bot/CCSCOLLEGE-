@@ -24,8 +24,8 @@ import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
 import {
   buildExaminationOptions,
   calculateOverallResult,
-  compareMeritRanking,
   compareRollAsc,
+  compareStudentsByMerit,
   countFailedSubjects,
   deduplicateStudentProfiles,
   formatDateDMY,
@@ -259,7 +259,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
   }, [classExamResults]);
 
   const currentMeritRankByStudentId = useMemo(() => {
-    const sorted = [...classExamResults].sort(compareMeritRanking);
+    const sorted = [...classExamResults].sort(compareStudentsByMerit);
     const map = new Map<string, number>();
     let nextRank = 1;
     for (const rec of sorted) {
@@ -599,7 +599,7 @@ export const MarkEditPanel: React.FC<MarkEditPanelProps> = ({
           enteredBy: selectedStudentResult?.enteredBy || '',
           schoolId: 'ccs_main',
         };
-        const simulatedRanked = [...peersWithoutSelf, simulatedRec].sort(compareMeritRanking);
+        const simulatedRanked = [...peersWithoutSelf, simulatedRec].sort(compareStudentsByMerit);
         const newRankIdx = simulatedRanked.findIndex((rec) => rec.studentId === selectedStudent.id);
         const simulatedPassed = isMeritEligiblePassed(simulatedRec);
 

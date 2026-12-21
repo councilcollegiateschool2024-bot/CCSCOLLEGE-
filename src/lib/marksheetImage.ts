@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { fmtDigits, localizeClassName, tx, type AppLang } from './i18n';
 import { getLocalSchoolSettingsSync } from './markSystemStorage';
 import {
-  compareMeritRanking,
+  compareStudentsByMerit,
   extractEducationYear,
   extractResultYear,
   formatDateDMY,
@@ -267,7 +267,7 @@ export function buildMarksheetRecordFromLocal(
     matchingPeers.length > 0 ? matchingPeers : [result],
     settings.markSystem?.gradeScale
   );
-  const peers = [...mergedPeers].sort(compareMeritRanking);
+  const peers = [...mergedPeers].sort(compareStudentsByMerit);
   const rankIdx = peers.findIndex(
     (p) => p.id === result.id || (p.studentId && p.studentId === result.studentId)
   );

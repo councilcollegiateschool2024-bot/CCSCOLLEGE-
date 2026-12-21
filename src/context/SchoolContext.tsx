@@ -54,7 +54,7 @@ import {
   getCurrentHHMM,
   getStudentSessionYear,
   getTodayISO,
-  compareMeritRanking,
+  compareStudentsByMerit,
   deduplicateAndCanonicalizeResults,
   deduplicateStudentProfiles,
   getStudentRosterSlotKey,
@@ -10432,7 +10432,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const stu = students.find((s) => s.id === p.studentId);
         return !stu || stu.status !== 'left';
       });
-      const rankedPeers = [...activePeers].sort(compareMeritRanking);
+      const rankedPeers = [...activePeers].sort(compareStudentsByMerit);
       const snapshotTargets = new Map<string, ExamResultRecord>();
       for (const { record } of recordsToPersist) {
         snapshotTargets.set(record.id, record);
@@ -10538,7 +10538,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         markSystem.gradeScale,
         students
       );
-      const peers = [...mergedPeers].sort(compareMeritRanking);
+      const peers = [...mergedPeers].sort(compareStudentsByMerit);
       const rankIdx = peers.findIndex(
         (p) => p.id === record.id || (p.studentId && p.studentId === record.studentId)
       );

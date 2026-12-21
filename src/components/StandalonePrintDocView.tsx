@@ -44,8 +44,10 @@ import {
 import { generateBulkMarksheetsSequentialPdf } from '../lib/bulkMarksheetPdf';
 import {
   calculateOverallResult,
-  compareMeritRanking,
+  compareRollAsc,
+  compareStudentsByMerit,
   getTabulationSubjectColumnsForClass,
+  isMeritEligiblePassed,
   mergeSubjectMarksList,
   normalizeSubjectKey,
   resolveSchoolLogoUrl,
@@ -203,19 +205,29 @@ function sortMarksheetRecords(
   records: MarksheetVerificationRecord[],
   order: 'roll' | 'merit'
 ): MarksheetVerificationRecord[] {
-  const compareRoll = (a?: string, b?: string) => {
-    const na = Number(String(a || '').replace(/\D+/g, ''));
-    const nb = Number(String(b || '').replace(/\D+/g, ''));
-    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
-    return String(a || '').localeCompare(String(b || ''));
-  };
-
-  return [...records].sort((a, b) => {
-    if (order === 'merit') {
-      return compareMeritRanking(a, b);
+  const meritSorted = [...records].sort(compareStudentsByMerit);
+  const freshRankByKey = new Map<string, number>();
+  let nextRank = 1;
+  for (const rec of meritSorted) {
+    if (isMeritEligiblePassed(rec)) {
+      const key = rec.id || `${rec.studentId}_${rec.rollNumber}`;
+      freshRankByKey.set(key, nextRank++);
     }
-    return compareRoll(a.rollNumber, b.rollNumber);
+  }
+
+  const withFreshRanks = meritSorted.map((rec) => {
+    const key = rec.id || `${rec.studentId}_${rec.rollNumber}`;
+    return {
+      ...rec,
+      meritRank: freshRankByKey.get(key),
+      classTotalStudents: meritSorted.length,
+    };
   });
+
+  if (order === 'merit') {
+    return withFreshRanks;
+  }
+  return [...withFreshRanks].sort((a, b) => compareRollAsc(a.rollNumber, b.rollNumber));
 }
 
 interface StandalonePrintDocViewProps {
@@ -618,7 +630,10 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
             }
           }
 
-          const sortedRows = sortTabulationRowsDescending(Array.from(byStudentKey.values()));
+          const sortedRows = sortTabulationRowsDescending(
+            Array.from(byStudentKey.values()),
+            getLocalMarkSystemSync()?.gradeScale
+          );
           if (sortedRows.length === 0) {
             throw new Error(
               'No tabulation records were found for this link. Please open "Download Tabulation Sheet (PDF)" from the Tabulation tab.'
@@ -1011,7 +1026,10 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
 
   const tabulationPageCount = docState?.tabulationData
     ? (() => {
-        const meritSorted = sortTabulationRowsDescending(docState.tabulationData.rows);
+        const meritSorted = sortTabulationRowsDescending(
+          docState.tabulationData.rows,
+          getLocalMarkSystemSync()?.gradeScale
+        );
         const orderedRows =
           docState.tabulationData.sortMode === 'roll'
             ? [...meritSorted].sort(compareTabulationRollAsc)

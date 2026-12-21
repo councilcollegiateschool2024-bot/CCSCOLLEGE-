@@ -17,6 +17,7 @@ import { fmtDigits, localizeClassName, tx } from '../lib/i18n';
 import {
   buildExaminationOptions,
   compareRollAsc,
+  compareStudentsByMerit,
   countFailedSubjects,
   extractEducationYear,
   extractResultYear,
@@ -52,40 +53,6 @@ interface RankedStudentRow {
   totalMarks: number;
   letterGrade: string;
   meritPosition: number | null;
-}
-
-/**
- * Canonical School-Wide Merit Ranking Comparator (synced with Tabulation-2 & MarkSheets):
- * 1) Passed students strictly above Failed / No-Result students
- * 2) Passed students sorted strictly by:
- *    a. Highest Total Marks (obtainedTotal) descending
- *    b. Highest GPA (2-decimal precision) descending (tie-breaker only)
- *    c. Lowest Roll Number ascending (final tie-breaker)
- * 3) Failed students (with result) below all passed students, sorted strictly by Roll Number ascending
- * 4) No-Result students at the very bottom, sorted strictly by Roll Number ascending
- */
-function compareMeritOrder(
-  a: Omit<RankedStudentRow, 'meritPosition'>,
-  b: Omit<RankedStudentRow, 'meritPosition'>
-): number {
-  const passedA = a.isPassed ? 1 : 0;
-  const passedB = b.isPassed ? 1 : 0;
-  if (passedA !== passedB) return passedB - passedA;
-
-  if (a.isPassed && b.isPassed) {
-    if (a.obtainedTotal !== b.obtainedTotal) return b.obtainedTotal - a.obtainedTotal;
-    const gpaA = Math.round((Number(a.gpa) || 0) * 100);
-    const gpaB = Math.round((Number(b.gpa) || 0) * 100);
-    if (gpaB !== gpaA) return gpaB - gpaA;
-    return compareRollAsc(a.student.rollNumber, b.student.rollNumber);
-  }
-
-  // Failed students with results appear before No-Result students, each sorted strictly by Roll ascending
-  const hasResA = a.hasResult ? 1 : 0;
-  const hasResB = b.hasResult ? 1 : 0;
-  if (hasResA !== hasResB) return hasResB - hasResA;
-
-  return compareRollAsc(a.student.rollNumber, b.student.rollNumber);
 }
 
 interface PromotionDemotionPanelProps {
@@ -281,7 +248,25 @@ export const PromotionDemotionPanel: React.FC<PromotionDemotionPanelProps> = ({
       };
     });
 
-    const sorted = [...baseRows].sort(compareMeritOrder);
+    const sorted = [...baseRows].sort((a, b) => {
+      if (!a.isPassed && !b.isPassed && a.hasResult !== b.hasResult) {
+        return a.hasResult ? -1 : 1;
+      }
+      return compareStudentsByMerit(
+        {
+          isPassed: a.isPassed,
+          obtainedTotal: a.obtainedTotal,
+          gpa: a.gpa,
+          rollNumber: a.student.rollNumber,
+        },
+        {
+          isPassed: b.isPassed,
+          obtainedTotal: b.obtainedTotal,
+          gpa: b.gpa,
+          rollNumber: b.student.rollNumber,
+        }
+      );
+    });
     let nextMerit = 1;
     return sorted.map((row) => ({
       ...row,

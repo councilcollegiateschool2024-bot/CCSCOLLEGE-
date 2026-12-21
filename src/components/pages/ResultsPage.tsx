@@ -59,12 +59,11 @@ import {
 } from '../../lib/printDocRoute';
 import {
   PrintableTabulationSheet,
-  compareTabulationMeritDesc,
 } from '../PrintableTabulationSheet';
 import {
   buildExaminationOptions,
-  compareMeritRanking,
   compareRollAsc,
+  compareStudentsByMerit,
   countFailedSubjects,
   deduplicateStudentProfiles,
   extractEducationYear,
@@ -1354,7 +1353,7 @@ export const ResultsPage: React.FC = () => {
       ? mergedRaw
       : mergedRaw.filter((rec) => !leftStudentIds.has(rec.studentId));
 
-    const byMerit = [...merged].sort(compareTabulationMeritDesc);
+    const byMerit = [...merged].sort(compareStudentsByMerit);
     const rankMap = new Map<string, number>();
     let nextRank = 1;
     for (const rec of byMerit) {
@@ -1584,7 +1583,7 @@ export const ResultsPage: React.FC = () => {
 
     // Exclude Left School students from class merit list rankings
     const meritEligible = merged.filter((rec) => !leftStudentIds.has(rec.studentId));
-    const byMerit = [...meritEligible].sort(compareMeritRanking);
+    const byMerit = [...meritEligible].sort(compareStudentsByMerit);
     const rankMap = new Map<string, number>();
     let nextMsRank = 1;
     for (const rec of byMerit) {
@@ -1765,7 +1764,7 @@ export const ResultsPage: React.FC = () => {
 
     return mapped.sort((a, b) => {
       if (msBulkOrder === 'merit') {
-        return compareMeritRanking(a, b);
+        return compareStudentsByMerit(a, b);
       }
       return compareRollAsc(a.rollNumber, b.rollNumber);
     });
