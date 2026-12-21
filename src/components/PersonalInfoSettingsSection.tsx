@@ -196,7 +196,15 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     setPhoneCode(currentProfile.phoneCode || linkedStudent?.phoneCode || linkedStaff?.phoneCode || '+880');
     setPhoneNumber(currentProfile.phoneNumber || linkedStudent?.phoneNumber || linkedStaff?.phoneNumber || '');
     setBloodGroup(currentProfile.bloodGroup || linkedStudent?.bloodGroup || linkedStaff?.bloodGroup || '');
-    setAvatarUrl(currentProfile.avatarUrl || linkedStudent?.avatarUrl || linkedStaff?.avatarUrl || '');
+    setAvatarUrl(
+      currentProfile.photoDataUrl ||
+        currentProfile.avatarUrl ||
+        linkedStudent?.photoDataUrl ||
+        linkedStudent?.avatarUrl ||
+        linkedStaff?.photoDataUrl ||
+        linkedStaff?.avatarUrl ||
+        ''
+    );
 
     // Student fields
     setDateOfBirth(currentProfile.dateOfBirth || linkedStudent?.dateOfBirth || '');
@@ -265,7 +273,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
       // Show immediate preview
       setAvatarUrl(optimized);
       // Immediately persist compressed 300x300 JPEG (<60 KB) with localStorage + IndexedDB fallback
-      await updateOwnProfile({ avatarUrl: optimized });
+      await updateOwnProfile({ avatarUrl: optimized, photoDataUrl: optimized });
       setSaveSuccessMsg(
         tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে')
       );
@@ -294,7 +302,7 @@ export const PersonalInfoSettingsSection: React.FC<PersonalInfoSettingsSectionPr
     setProcessingPhoto(true);
     try {
       setAvatarUrl('');
-      await updateOwnProfile({ avatarUrl: '' });
+      await updateOwnProfile({ avatarUrl: '', photoDataUrl: '' });
       setSaveSuccessMsg(
         tx(language, 'Profile photo removed.', 'প্রোফাইল ছবি মুছে ফেলা হয়েছে।')
       );

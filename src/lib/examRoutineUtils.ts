@@ -331,11 +331,15 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   const subjectFontSize = rowH <= 42 ? 12 : rowH <= 50 ? 13 : 14;
   const dateFontSize = rowH <= 42 ? 13 : 14;
 
+  const dpiScale = 2; // Crisp 300 DPI (3508 x 2480 px)
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * dpiScale;
+  canvas.height = height * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
@@ -373,12 +377,12 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   ctx.font = 'bold 34px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.primaryName, width / 2, 74);
 
-  ctx.fillStyle = '#374151';
-  ctx.font = '600 16px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 16px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.locationLine, width / 2, 102);
 
-  ctx.fillStyle = '#111827';
-  ctx.font = '600 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.codesLine, width / 2, 126);
 
   // Copy Banner + Exam Title
@@ -462,21 +466,21 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
         ctx.fillRect(x, y, cw, rowH);
       }
 
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.2;
       ctx.strokeRect(x, y, cw, rowH);
 
       ctx.textAlign = 'center';
       if (cIdx >= 2 && !val) {
-        ctx.fillStyle = '#DC2626';
+        ctx.fillStyle = '#B91C1C';
         ctx.font = `bold ${Math.min(18, subjectFontSize + 4)}px Inter, sans-serif`;
         ctx.fillText('✕', x + cw / 2, y + rowH / 2 + 6);
       } else {
-        ctx.fillStyle = cIdx < 2 ? '#0B3B8C' : '#111827';
+        ctx.fillStyle = cIdx < 2 ? '#0B3B8C' : '#000000';
         ctx.font =
           cIdx < 2
-            ? `bold ${dateFontSize}px Inter, "Noto Sans Bengali", sans-serif`
-            : `600 ${subjectFontSize}px Inter, "Noto Sans Bengali", sans-serif`;
+            ? `800 ${dateFontSize}px Inter, "Noto Sans Bengali", sans-serif`
+            : `700 ${subjectFontSize}px Inter, "Noto Sans Bengali", sans-serif`;
         const lines = wrapCanvasText(ctx, val, cw - 14).slice(0, 2);
         const lineStep = subjectFontSize + 4;
         const startY =
@@ -498,15 +502,15 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   if (sigImg) {
     ctx.drawImage(sigImg, sigX - 75, sigBaseY - 48, 150, 44);
   }
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(sigX - 115, sigBaseY);
   ctx.lineTo(sigX + 115, sigBaseY);
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#111827';
+  ctx.fillStyle = '#000000';
   ctx.font = 'bold 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${getLocalizedHeadteacherName(settings)}`,
@@ -515,8 +519,8 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   );
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#6B7280';
-  ctx.font = '500 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     language === 'bn'
       ? 'বিঃদ্রঃ ✕ চিহ্নিত শ্রেণির উক্ত তারিখে কোনো পরীক্ষা নেই।'
@@ -526,8 +530,8 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
   );
 
   if (sheet.headteacherApprovedAt) {
-    ctx.fillStyle = '#374151';
-    ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       `${language === 'bn' ? 'অনুমোদনের তারিখ:' : 'Approved Date:'} ${formatDateDMY(
         sheet.headteacherApprovedAt.slice(0, 10),
@@ -540,9 +544,9 @@ export async function renderUnifiedExamRoutineA4Assets(params: {
 
   return {
     pngDataUrl: canvas.toDataURL('image/png'),
-    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.94),
-    width,
-    height,
+    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.98),
+    width: canvas.width,
+    height: canvas.height,
   };
 }
 
@@ -570,11 +574,15 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   const margin = 64;
   const tableWidth = width - margin * 2; // 1112px
 
+  const dpiScale = 2; // Crisp 300 DPI (2480 x 3508 px)
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * dpiScale;
+  canvas.height = height * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
@@ -612,12 +620,12 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   ctx.font = 'bold 32px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.primaryName, width / 2 + 24, 92);
 
-  ctx.fillStyle = '#374151';
-  ctx.font = '600 17px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 17px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.locationLine, width / 2 + 24, 124);
 
-  ctx.fillStyle = '#111827';
-  ctx.font = '600 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.codesLine, width / 2 + 24, 152);
 
   // Divider line under institutional header
@@ -653,7 +661,7 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
 
   ctx.fillStyle = '#F0F6FF';
   ctx.fillRect(margin, bannerY + bannerH + 14, tableWidth, 74);
-  ctx.strokeStyle = '#BFD9FF';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(margin, bannerY + bannerH + 14, tableWidth, 74);
 
@@ -662,8 +670,8 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   ctx.textAlign = 'center';
   ctx.fillText(examTitle, width / 2, bannerY + bannerH + 45);
 
-  ctx.fillStyle = '#374151';
-  ctx.font = '600 16px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 16px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'শ্রেণি:' : 'Class:'} ${localizedClass}   |   ${
       language === 'bn' ? 'পরীক্ষার সময়:' : 'Exam Time:'
@@ -698,11 +706,11 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   ctx.fillRect(margin, y, tableWidth, tableHeadH);
   headers.forEach((h, idx) => {
     const cw = colWidths[idx];
-    ctx.strokeStyle = '#0B3B8C';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x, y, cw, tableHeadH);
-    ctx.fillStyle = '#0B3B8C';
-    ctx.font = 'bold 18px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '800 18px Inter, "Noto Sans Bengali", sans-serif';
     ctx.textAlign = idx === 2 ? 'left' : 'center';
     ctx.fillText(h, idx === 2 ? x + 18 : x + cw / 2, y + 35);
     x += cw;
@@ -712,11 +720,11 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   if (entries.length === 0) {
     ctx.fillStyle = '#F8FAFC';
     ctx.fillRect(margin, y, tableWidth, 84);
-    ctx.strokeStyle = '#CBD5E1';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.25;
     ctx.strokeRect(margin, y, tableWidth, 84);
-    ctx.fillStyle = '#6B7280';
-    ctx.font = '600 18px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 18px Inter, "Noto Sans Bengali", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
       language === 'bn'
@@ -747,15 +755,15 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
 
       rowCells.forEach((val, cIdx) => {
         const cw = colWidths[cIdx];
-        ctx.strokeStyle = '#CBD5E1';
+        ctx.strokeStyle = '#000000';
         ctx.lineWidth = 1.25;
         ctx.strokeRect(x, y, cw, rowH);
 
-        ctx.fillStyle = cIdx === 0 ? '#0B3B8C' : '#111827';
+        ctx.fillStyle = cIdx === 0 ? '#0B3B8C' : '#000000';
         ctx.font =
           cIdx === 0 || cIdx === 2
-            ? `bold ${cellFontSize}px Inter, "Noto Sans Bengali", sans-serif`
-            : `600 ${cellFontSize - 1}px Inter, "Noto Sans Bengali", sans-serif`;
+            ? `800 ${cellFontSize}px Inter, "Noto Sans Bengali", sans-serif`
+            : `700 ${cellFontSize - 1}px Inter, "Noto Sans Bengali", sans-serif`;
 
         const isSubjectCol = cIdx === 2;
         ctx.textAlign = isSubjectCol ? 'left' : 'center';
@@ -780,20 +788,20 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   const noteTopY = Math.min(height - 236, Math.max(y + 30, height - 290));
   ctx.fillStyle = '#F8FAFC';
   ctx.fillRect(margin, noteTopY, tableWidth, 84);
-  ctx.strokeStyle = '#CBD5E1';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.25;
   ctx.strokeRect(margin, noteTopY, tableWidth, 84);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0B3B8C';
-  ctx.font = 'bold 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.font = '800 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     language === 'bn' ? 'শিক্ষার্থীদের জন্য নির্দেশনা:' : 'Instructions for Students:',
     margin + 18,
     noteTopY + 28
   );
-  ctx.fillStyle = '#374151';
-  ctx.font = '500 14px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     language === 'bn'
       ? '১। পরীক্ষা শুরুর কমপক্ষে ১৫ মিনিট পূর্বে প্রবেশপত্রসহ পরীক্ষাকক্ষে উপস্থিত হতে হবে।'
@@ -815,15 +823,15 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
   if (sigImg) {
     ctx.drawImage(sigImg, sigX - 80, sigBaseY - 50, 160, 46);
   }
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(sigX - 125, sigBaseY);
   ctx.lineTo(sigX + 125, sigBaseY);
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#111827';
+  ctx.fillStyle = '#000000';
   ctx.font = 'bold 16px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${getLocalizedHeadteacherName(settings)}`,
@@ -833,8 +841,8 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
 
   if (sheet.headteacherApprovedAt) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#374151';
-    ctx.font = '600 15px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       `${language === 'bn' ? 'অনুমোদনের তারিখ:' : 'Approved Date:'} ${formatDateDMY(
         sheet.headteacherApprovedAt.slice(0, 10),
@@ -847,9 +855,9 @@ export async function renderStudentSingleClassRoutineA4Assets(params: {
 
   return {
     pngDataUrl: canvas.toDataURL('image/png'),
-    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.94),
-    width,
-    height,
+    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.98),
+    width: canvas.width,
+    height: canvas.height,
   };
 }
 
@@ -990,7 +998,7 @@ export async function downloadTeachersCopyA4Pdf(params: {
   });
   return downloadPDF(
     {
-      imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
+      imageDataUrl: assets.pngDataUrl || assets.jpegDataUrl,
       orientation: 'landscape',
       marginMm: 0,
     },
@@ -1032,7 +1040,7 @@ export async function downloadStudentsCopyA4Pdf(params: {
   });
   return downloadPDF(
     {
-      imageDataUrl: assets.jpegDataUrl || assets.pngDataUrl,
+      imageDataUrl: assets.pngDataUrl || assets.jpegDataUrl,
       orientation: 'portrait',
       marginMm: 0,
     },

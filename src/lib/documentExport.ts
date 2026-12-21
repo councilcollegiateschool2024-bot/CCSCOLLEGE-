@@ -628,7 +628,7 @@ export function downloadLandscapeCertificatePdf(
   externalPrintUrl?: string
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
-  const sourceImage = rendered.jpegDataUrl || rendered.pngDataUrl;
+  const sourceImage = rendered.pngDataUrl || rendered.jpegDataUrl;
   if (!sourceImage) {
     return Promise.reject(new Error('Rendered certificate image is empty.'));
   }
@@ -659,17 +659,21 @@ export async function renderLandscapeCertificateAssets(params: {
   const heading = getCertificateHeading(cert.certType);
   const body = buildCertificateBodyContent(cert, settings);
 
-  // Strict A4 Landscape ratio (297:210 -> 1754 x 1240 px)
+  // Strict A4 Landscape ratio rendered at crisp 300 DPI (2x backing scale: 3508 x 2480 px)
   const W = 1754;
   const H = 1240;
+  const dpiScale = 2;
 
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = W * dpiScale;
+  canvas.height = H * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return { pngDataUrl: '', jpegDataUrl: '', width: W, height: H };
+    return { pngDataUrl: '', jpegDataUrl: '', width: canvas.width, height: canvas.height };
   }
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   // Subtle parchment outer canvas + crisp certificate field
   ctx.fillStyle = '#FFFDF7';
@@ -717,10 +721,10 @@ export async function renderLandscapeCertificateAssets(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
-  // Subtle central watermark emblem
+  // Subtle central watermark emblem (7% opacity for crisp print legibility)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.045;
+    ctx.globalAlpha = 0.07;
     const wmSize = 440;
     ctx.drawImage(logoImg, W / 2 - wmSize / 2, H / 2 - wmSize / 2 + 40, wmSize, wmSize);
     ctx.restore();
@@ -760,8 +764,8 @@ export async function renderLandscapeCertificateAssets(params: {
   ctx.font = '800 40px Georgia, serif';
   ctx.fillText(header.schoolName, W / 2, 234);
 
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 19px Inter, sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 19px Inter, sans-serif';
   ctx.fillText(header.locationLine, W / 2, 268);
 
   ctx.fillStyle = '#0B3B8C';
@@ -798,7 +802,7 @@ export async function renderLandscapeCertificateAssets(params: {
   // Clean Single Metadata Row: Ref: CCSC-<Year>-<Serial> | Educational Year | Issue Date: January 02, <NextYear>
   const metaY = bannerY + 90;
   ctx.font = '700 19px Inter, sans-serif';
-  ctx.fillStyle = '#1E293B';
+  ctx.fillStyle = '#000000';
   ctx.textAlign = 'left';
   ctx.fillText(body.formattedRefNo, 128, metaY);
 
@@ -807,11 +811,11 @@ export async function renderLandscapeCertificateAssets(params: {
   ctx.fillText(`Educational Year: ${body.educationalYear}`, W / 2, metaY);
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#1E293B';
+  ctx.fillStyle = '#000000';
   ctx.fillText(`Issue Date: ${body.formattedIssueDate}`, W - 128, metaY);
 
-  // Subtle hairline beneath metadata row
-  ctx.strokeStyle = '#E2E8F0';
+  // Crisp hairline beneath metadata row
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(128, metaY + 16);
@@ -824,8 +828,8 @@ export async function renderLandscapeCertificateAssets(params: {
   let curY = metaY + 64;
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = '500 25px Georgia, serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '600 25px Georgia, serif';
 
   const drawParagraph = (text: string, lineHeight = 42, extraAfter = 20) => {
     const lines = wrapCanvasText(ctx, text, contentW);
@@ -858,8 +862,8 @@ export async function renderLandscapeCertificateAssets(params: {
       ry += 36;
     }
     curY += boxH + 14;
-    ctx.fillStyle = '#0F172A';
-    ctx.font = '500 25px Georgia, serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '600 25px Georgia, serif';
   }
 
   drawParagraph(body.remarksParagraph, 42, 18);
@@ -869,14 +873,14 @@ export async function renderLandscapeCertificateAssets(params: {
   const sigLineY = H - 155;
 
   // Left: Office Seal & Date
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(150, sigLineY);
   ctx.lineTo(440, sigLineY);
   ctx.stroke();
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#475569';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 19px Inter, sans-serif';
   ctx.fillText('Office Seal & Date', 295, sigLineY + 32);
 
@@ -911,25 +915,25 @@ export async function renderLandscapeCertificateAssets(params: {
     ctx.fillText(header.headteacherName, htCenterX, sigLineY - 18);
   }
 
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(htCenterX - 165, sigLineY);
   ctx.lineTo(htCenterX + 165, sigLineY);
   ctx.stroke();
 
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '800 21px Inter, sans-serif';
   ctx.fillText(header.headteacherName, htCenterX, sigLineY + 32);
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 15px Inter, sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 15px Inter, sans-serif';
   ctx.fillText(`Headteacher, ${header.schoolName}`, htCenterX, sigLineY + 58);
 
   return {
     pngDataUrl: canvas.toDataURL('image/png'),
-    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.94),
-    width: W,
-    height: H,
+    jpegDataUrl: canvas.toDataURL('image/jpeg', 0.98),
+    width: canvas.width,
+    height: canvas.height,
   };
 }
 
@@ -973,11 +977,15 @@ export async function renderAdmitCardToPngDataUrl(params: {
   const tableRows = Math.max(1, routineRows.length);
   const H = Math.max(820, 480 + tableRows * rowH + 170);
 
+  const dpiScale = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = W * dpiScale;
+  canvas.height = H * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
@@ -1017,12 +1025,12 @@ export async function renderAdmitCardToPngDataUrl(params: {
   ctx.font = '800 25px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.primaryName, margin + 104, 80, headerTextMaxW);
 
-  ctx.fillStyle = '#4B5563';
-  ctx.font = '500 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.locationLine, margin + 104, 105, headerTextMaxW);
 
-  ctx.fillStyle = '#1E293B';
-  ctx.font = '600 12.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.codesLine, margin + 104, 127, headerTextMaxW);
 
   // Admit Card Badge (top right)
@@ -1035,7 +1043,7 @@ export async function renderAdmitCardToPngDataUrl(params: {
   ctx.font = '800 17px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'প্রবেশপত্র' : 'ADMIT CARD', W - margin - 105, 81);
 
-  ctx.fillStyle = '#111827';
+  ctx.fillStyle = '#000000';
   ctx.textAlign = 'right';
   ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(examName, W - margin, 120);
@@ -1054,7 +1062,7 @@ export async function renderAdmitCardToPngDataUrl(params: {
   const infoY = 172;
   const infoH = 166;
   ctx.fillStyle = '#F8FAFC';
-  ctx.strokeStyle = '#CBD5E1';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(margin, infoY, contentW, infoH, 12);
@@ -1106,11 +1114,11 @@ export async function renderAdmitCardToPngDataUrl(params: {
     const cx = margin + 22 + col * halfW;
     const cy = infoY + 38 + row * 72;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#64748B';
-    ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(c.label, cx, cy);
 
-    ctx.fillStyle = c.color;
+    ctx.fillStyle = c.color === '#050505' ? '#000000' : c.color;
     ctx.font = '800 19px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(c.val.slice(0, 32), cx, cy + 28);
   });
@@ -1139,14 +1147,14 @@ export async function renderAdmitCardToPngDataUrl(params: {
   let x = margin;
   ctx.fillStyle = '#E7F3FF';
   ctx.fillRect(margin, y, contentW, 44);
-  ctx.strokeStyle = '#0B3B8C';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
 
   headers.forEach((h, idx) => {
     const cw = colWidths[idx];
     ctx.strokeRect(x, y, cw, 44);
-    ctx.fillStyle = '#0B3B8C';
-    ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '800 15px Inter, "Noto Sans Bengali", sans-serif';
     ctx.textAlign = idx === 3 ? 'left' : 'center';
     ctx.fillText(h, idx === 3 ? x + 16 : x + cw / 2, y + 28);
     x += cw;
@@ -1154,10 +1162,10 @@ export async function renderAdmitCardToPngDataUrl(params: {
   y += 44;
 
   if (routineRows.length === 0) {
-    ctx.strokeStyle = '#CBD5E1';
+    ctx.strokeStyle = '#000000';
     ctx.strokeRect(margin, y, contentW, rowH);
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#64748B';
+    ctx.fillStyle = '#000000';
     ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       language === 'bn'
@@ -1181,14 +1189,14 @@ export async function renderAdmitCardToPngDataUrl(params: {
 
       vals.forEach((v, cIdx) => {
         const cw = colWidths[cIdx];
-        ctx.strokeStyle = '#CBD5E1';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.25;
         ctx.strokeRect(x, y, cw, rowH);
-        ctx.fillStyle = cIdx === 0 ? '#0B3B8C' : '#0F172A';
+        ctx.fillStyle = cIdx === 0 ? '#0B3B8C' : '#000000';
         ctx.font =
           cIdx === 0 || cIdx === 3
             ? '700 15px Inter, "Noto Sans Bengali", sans-serif'
-            : '600 14px Inter, "Noto Sans Bengali", sans-serif';
+            : '600 14.5px Inter, "Noto Sans Bengali", sans-serif';
         ctx.textAlign = cIdx === 3 ? 'left' : 'center';
         ctx.fillText(v, cIdx === 3 ? x + 16 : x + cw / 2, y + 28);
         x += cw;
@@ -1199,7 +1207,7 @@ export async function renderAdmitCardToPngDataUrl(params: {
 
   // Footer Signatures
   const sigY = H - 86;
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(margin + 20, sigY);
@@ -1207,7 +1215,7 @@ export async function renderAdmitCardToPngDataUrl(params: {
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#475569';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'শ্রেণি শিক্ষক' : 'Class Teacher', margin + 130, sigY + 26);
 
@@ -1219,11 +1227,12 @@ export async function renderAdmitCardToPngDataUrl(params: {
     ctx.font = 'italic 17px Georgia, serif';
     ctx.fillText(getLocalizedHeadteacherName(settings), htX, sigY - 12);
   }
+  ctx.strokeStyle = '#000000';
   ctx.beginPath();
   ctx.moveTo(htX - 115, sigY);
   ctx.lineTo(htX + 115, sigY);
   ctx.stroke();
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${getLocalizedHeadteacherName(settings)}`,
@@ -1258,11 +1267,15 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   const H = 740;
   const margin = 52;
 
+  const dpiScale = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = W * dpiScale;
+  canvas.height = H * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
@@ -1279,10 +1292,10 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
-  // Centered official school logo watermark (12% opacity, completely visible behind receipt content)
+  // Centered official school logo watermark (7% subtle opacity so receipt text stays razor-sharp)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.12;
+    ctx.globalAlpha = 0.07;
     const wmSize = 352;
     ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
@@ -1310,12 +1323,12 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   ctx.font = '800 25px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.primaryName, margin + 104, 80, receiptHeaderMaxW);
 
-  ctx.fillStyle = '#4B5563';
-  ctx.font = '500 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.locationLine, margin + 104, 105, receiptHeaderMaxW);
 
-  ctx.fillStyle = '#1E293B';
-  ctx.font = '600 12.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(meta.codesLine, margin + 104, 127, receiptHeaderMaxW);
 
   // Right badge
@@ -1333,15 +1346,15 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   );
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '800 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'রসিদ নং:' : 'Receipt No:'} ${fmtDigits(receipt.receiptNo, language)}`,
     W - margin,
     120
   );
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateDMY(receipt.createdAt, language)}`,
     W - margin,
@@ -1360,7 +1373,7 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   const boxY = 192;
   const boxW = W - margin * 2;
   const boxH = 310;
-  ctx.strokeStyle = '#CBD5E1';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(boxX, boxY, boxW, boxH, 12);
@@ -1394,14 +1407,14 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     const fy = boxY + 46 + row * 104;
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#64748B';
-    ctx.font = '600 15px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(f.label, fx, fy);
 
-    ctx.fillStyle = f.accent ? '#047857' : '#0F172A';
+    ctx.fillStyle = f.accent ? '#047857' : '#000000';
     ctx.font = f.accent
       ? '800 28px Inter, "Noto Sans Bengali", sans-serif'
-      : '700 21px Inter, "Noto Sans Bengali", sans-serif';
+      : '800 21px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(f.value, fx, fy + 36);
   });
 
@@ -1421,8 +1434,8 @@ export async function renderFeeReceiptToPngDataUrl(params: {
 
   if (receipt.notes) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 14px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       `${language === 'bn' ? 'কারণ / মন্তব্য:' : 'Reason / Remarks:'} ${receipt.notes}`,
       boxX + 30,
@@ -1434,8 +1447,8 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   // Footer
   const sigY = H - 106;
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 16px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 16px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'সংগ্রহকারী:' : 'Collected by:'} ${receipt.collectedByName || '—'}`,
     margin,
@@ -1451,7 +1464,7 @@ export async function renderFeeReceiptToPngDataUrl(params: {
     ctx.font = 'italic 18px Georgia, serif';
     ctx.fillText(getLocalizedHeadteacherName(settings), htX, sigY - 12);
   }
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(htX - 120, sigY);
@@ -1459,7 +1472,7 @@ export async function renderFeeReceiptToPngDataUrl(params: {
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${getLocalizedHeadteacherName(settings)}`,
@@ -1513,11 +1526,15 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   );
   const margin = 52;
 
+  const dpiScale = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = W * dpiScale;
+  canvas.height = H * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   // Clean white background
   ctx.fillStyle = '#FFFFFF';
@@ -1536,18 +1553,18 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     loadCanvasImage(settings.headteacherSignature),
   ]);
 
-  // Centered official school logo watermark (12% opacity, completely visible behind fee rows)
+  // Centered official school logo watermark (7% subtle opacity so fee rows stay crisp)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.12;
+    ctx.globalAlpha = 0.07;
     const wmSize = 388;
     ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
   }
 
   // Top codes bar
-  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
-  ctx.fillStyle = '#334155';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
   ctx.textAlign = 'left';
   ctx.fillText(`School Code: ${settings.schoolCode || '491957'}`, margin, 56);
   ctx.textAlign = 'right';
@@ -1581,8 +1598,8 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     headerMaxW
   );
 
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     meta.locationLine || 'Council Bazar, Ranishankail, Thakurgaon | ESTD-2024',
     margin + 104,
@@ -1614,15 +1631,15 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   );
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '800 14.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'রসিদ নং:' : 'Receipt No:'} ${fmtDigits(receipt.receiptNo, language)}`,
     W - margin,
     136
   );
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${language === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateDMY(receipt.date, language)}`,
     W - margin,
@@ -1642,7 +1659,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   const infoY = 198;
   const infoW = W - margin * 2;
   const infoH = 116;
-  ctx.strokeStyle = '#CBD5E1';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(infoX, infoY, infoW, infoH, 10);
@@ -1652,18 +1669,18 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   const col2X = infoX + infoW * 0.52;
   ctx.textAlign = 'left';
 
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'শিক্ষার্থীর নাম' : 'Student Name', col1X, infoY + 28);
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '800 19px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(receipt.studentName, col1X, infoY + 52, infoW * 0.46);
 
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'শ্রেণি ও রোল' : 'Class & Roll', col2X, infoY + 28);
-  ctx.fillStyle = '#0F172A';
-  ctx.font = '700 18px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '800 18px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${localizeClassName(receipt.className, language)}  |  ${language === 'bn' ? 'রোল' : 'Roll'}: ${
       receipt.rollNumber ? fmtDigits(receipt.rollNumber, language) : '—'
@@ -1673,18 +1690,18 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     infoW * 0.44
   );
 
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'শিক্ষাবর্ষ / সেশন' : 'Session / Year', col1X, infoY + 84);
-  ctx.fillStyle = '#0F172A';
-  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '800 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(fmtDigits(receipt.session || settings.academicSession, language), col1X + 122, infoY + 84);
 
-  ctx.fillStyle = '#64748B';
-  ctx.font = '600 13px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'পেমেন্ট মাধ্যম' : 'Payment Method', col2X, infoY + 84);
   ctx.fillStyle = '#047857';
-  ctx.font = '700 15px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.font = '800 15px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(receipt.paymentMethod || 'Cash', col2X + 132, infoY + 84);
 
   // Itemized Fee Table
@@ -1699,7 +1716,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '700 14px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.font = '800 14px Inter, "Noto Sans Bengali", sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(language === 'bn' ? 'ক্রমিক' : 'SL', tableX + 18, tableY + 26);
   ctx.fillText(language === 'bn' ? 'ফির বিবরণ' : 'Fee Description', tableX + 86, tableY + 26);
@@ -1709,21 +1726,21 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
 
   let cursorY = tableY + headerH;
   items.forEach((item, idx) => {
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.25;
     ctx.strokeRect(tableX, cursorY, tableW, rowHeight);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 14px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(fmtDigits(String(idx + 1).padStart(2, '0'), language), tableX + 18, cursorY + 29);
 
-    ctx.fillStyle = '#0F172A';
+    ctx.fillStyle = '#000000';
     ctx.font = '700 15.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(item.label, tableX + 86, cursorY + 29, 430);
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '600 14px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 14px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       fmtDigits(item.month || receipt.session || settings.academicSession, language),
       tableX + 540,
@@ -1851,16 +1868,16 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#334155';
-    ctx.font = '700 12px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '800 12px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(sc.label, cx + cardW / 2, cursorY + 23, cardW - 12);
 
-    ctx.fillStyle = sc.color;
+    ctx.fillStyle = sc.color === '#0F172A' ? '#000000' : sc.color;
     ctx.font = '800 19px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(sc.value, cx + cardW / 2, cursorY + 53, cardW - 12);
 
-    ctx.fillStyle = carried2026Due > 0 && idx === 0 ? '#B45309' : '#64748B';
-    ctx.font = carried2026Due > 0 && idx === 0 ? '700 10.5px Inter, "Noto Sans Bengali", sans-serif' : '600 10.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = carried2026Due > 0 && idx === 0 ? '#B45309' : '#000000';
+    ctx.font = '700 10.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(sc.sub, cx + cardW / 2, cursorY + 73, cardW - 12);
   });
 
@@ -1878,16 +1895,16 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     const historyLine = `${language === 'bn' ? 'জমার ইতিহাস:' : 'Payment History:'} ${prefix}${histItems.join('  •  ')}`;
 
     ctx.fillStyle = '#F8FAFC';
-    ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.roundRect(tableX, cursorY, tableW, 34, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#334155';
-    ctx.font = '700 12px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 12.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(historyLine, tableX + 14, cursorY + 21, tableW - 28);
     cursorY += 42;
   }
@@ -1968,8 +1985,8 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
 
   if (receipt.notes) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       `${language === 'bn' ? 'মন্তব্য:' : 'Note:'} ${receipt.notes}`,
       tableX + 4,
@@ -1981,19 +1998,19 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   // Footer Signatures
   const sigY = H - 96;
   const colSigX = margin + 125;
-  ctx.strokeStyle = '#64748B';
-  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(colSigX - 110, sigY);
   ctx.lineTo(colSigX + 110, sigY);
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(receipt.collectedByName || 'Accounts Office', colSigX, sigY - 10);
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 13.5px Inter, "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(language === 'bn' ? 'সংগ্রহকারী / হিসাবরক্ষক' : 'Collected By / Accounts', colSigX, sigY + 24);
 
   const htX = W - margin - 140;
@@ -2006,7 +2023,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
     ctx.font = 'italic 18px Georgia, serif';
     ctx.fillText(htName, htX, sigY - 12);
   }
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(htX - 120, sigY);
@@ -2014,7 +2031,7 @@ export async function renderEconomicMoneyReceiptToPngDataUrl(params: {
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 14.5px Inter, "Noto Sans Bengali", sans-serif';
   ctx.fillText(`${language === 'bn' ? 'প্রধান শিক্ষক' : 'Headteacher'}, ${htName}`, htX, sigY + 24);
 

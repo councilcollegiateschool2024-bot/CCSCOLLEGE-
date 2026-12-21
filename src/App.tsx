@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -52,54 +52,55 @@ import { AttendanceTab } from './components/tabs/AttendanceTab';
 import { HomeTab } from './components/tabs/HomeTab';
 import { MenuTab } from './components/tabs/MenuTab';
 import { NotificationsTab } from './components/tabs/NotificationsTab';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { SchoolProvider, useSchool } from './context/SchoolContext';
 
-const GlobalSearchModal = lazy(() =>
+const GlobalSearchModal = lazyWithRetry(() =>
   import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
 );
-const EntityProfileModal = lazy(() =>
+const EntityProfileModal = lazyWithRetry(() =>
   import('./components/EntityProfileModal').then((m) => ({ default: m.EntityProfileModal }))
 );
-const AccountMatchReviewModal = lazy(() =>
+const AccountMatchReviewModal = lazyWithRetry(() =>
   import('./components/AccountMatchReviewModal').then((m) => ({ default: m.AccountMatchReviewModal }))
 );
-const MarksheetVerifyView = lazy(() =>
+const MarksheetVerifyView = lazyWithRetry(() =>
   import('./components/MarksheetVerifyView').then((m) => ({ default: m.MarksheetVerifyView }))
 );
-const StandalonePrintDocView = lazy(() =>
+const StandalonePrintDocView = lazyWithRetry(() =>
   import('./components/StandalonePrintDocView').then((m) => ({ default: m.StandalonePrintDocView }))
 );
-const AdmissionPage = lazy(() =>
+const AdmissionPage = lazyWithRetry(() =>
   import('./components/pages/AdmissionPage').then((m) => ({ default: m.AdmissionPage }))
 );
-const AdmitCardPage = lazy(() =>
+const AdmitCardPage = lazyWithRetry(() =>
   import('./components/pages/AdmitCardPage').then((m) => ({ default: m.AdmitCardPage }))
 );
-const CertificatesPage = lazy(() =>
+const CertificatesPage = lazyWithRetry(() =>
   import('./components/pages/CertificatesPage').then((m) => ({ default: m.CertificatesPage }))
 );
-const EconomicAccountPage = lazy(() =>
+const EconomicAccountPage = lazyWithRetry(() =>
   import('./components/pages/EconomicAccountPage').then((m) => ({ default: m.EconomicAccountPage }))
 );
-const ExamRoutinePage = lazy(() =>
+const ExamRoutinePage = lazyWithRetry(() =>
   import('./components/pages/ExamRoutinePage').then((m) => ({ default: m.ExamRoutinePage }))
 );
-const LeavesPage = lazy(() =>
+const LeavesPage = lazyWithRetry(() =>
   import('./components/pages/LeavesPage').then((m) => ({ default: m.LeavesPage }))
 );
-const QrScannerPage = lazy(() =>
+const QrScannerPage = lazyWithRetry(() =>
   import('./components/pages/QrScannerPage').then((m) => ({ default: m.QrScannerPage }))
 );
-const ResultsPage = lazy(() =>
+const ResultsPage = lazyWithRetry(() =>
   import('./components/pages/ResultsPage').then((m) => ({ default: m.ResultsPage }))
 );
-const StaffPage = lazy(() =>
+const StaffPage = lazyWithRetry(() =>
   import('./components/pages/StaffPage').then((m) => ({ default: m.StaffPage }))
 );
-const StudentsPage = lazy(() =>
+const StudentsPage = lazyWithRetry(() =>
   import('./components/pages/StudentsPage').then((m) => ({ default: m.StudentsPage }))
 );
-const NoticesTab = lazy(() =>
+const NoticesTab = lazyWithRetry(() =>
   import('./components/tabs/NoticesTab').then((m) => ({ default: m.NoticesTab }))
 );
 import {

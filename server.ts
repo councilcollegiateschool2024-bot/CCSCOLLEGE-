@@ -404,6 +404,7 @@ interface StoredUser {
   academicCertificates?: UploadedDocumentServer[];
   trainingCertificates?: UploadedDocumentServer[];
   avatarUrl: string;
+  photoDataUrl?: string;
   signatureDataUrl: string;
   passwordSalt?: string;
   passwordHash?: string;
@@ -413,6 +414,25 @@ interface StoredUser {
   schoolId: string;
   createdAt: string;
   updatedAt: string;
+}
+
+function sanitizePermanentPhotoUrlServer(raw: unknown, maxLen = 250000): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('blob:') || lower.startsWith('filesystem:') || lower === 'null' || lower === 'undefined') {
+    return '';
+  }
+  if (
+    lower.startsWith('data:image/') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed.slice(0, maxLen);
+  }
+  return '';
 }
 
 function sanitizeAddressServer(raw: unknown): StructuredAddressServer | undefined {
@@ -1956,6 +1976,7 @@ interface SiblingSummaryServer {
   rollNumber?: string;
   gender?: string;
   avatarUrl?: string;
+  photoDataUrl?: string;
   fatherName?: string;
   motherName?: string;
   normalizedPhone?: string;
@@ -1967,18 +1988,23 @@ function buildSiblingSummaryFromUserServer(
   students: Array<Record<string, unknown>>
 ): SiblingSummaryServer {
   if (u.role !== 'student') {
+    const cleanAv = sanitizePermanentPhotoUrlServer(u.photoDataUrl || u.avatarUrl);
     return {
       uid: u.uid,
       role: u.role,
       designation: u.designation || '',
       fullName: String(u.fullName || 'Teacher'),
       fullNameBn: String(u.fullNameBn || ''),
-      avatarUrl: String(u.avatarUrl || ''),
+      avatarUrl: cleanAv,
+      photoDataUrl: cleanAv,
       normalizedPhone: u.normalizedPhone || '',
       status: String(u.status || 'approved'),
     };
   }
   const linked = findOwnedStudentForUserServer(u, students);
+  const cleanStuAv = sanitizePermanentPhotoUrlServer(
+    linked?.photoDataUrl || linked?.avatarUrl || u.photoDataUrl || u.avatarUrl
+  );
   return {
     uid: u.uid,
     studentId: linked ? String(linked.id || '') : u.linkedStudentId || undefined,
@@ -1989,7 +2015,8 @@ function buildSiblingSummaryFromUserServer(
     section: String(linked?.section || ''),
     rollNumber: String(linked?.rollNumber || u.studentRoll || ''),
     gender: String(linked?.gender || u.gender || ''),
-    avatarUrl: String(linked?.avatarUrl || u.avatarUrl || ''),
+    avatarUrl: cleanStuAv,
+    photoDataUrl: cleanStuAv,
     fatherName: String(linked?.fatherName || u.fatherName || ''),
     motherName: String(linked?.motherName || u.motherName || ''),
     normalizedPhone: u.normalizedPhone || '',
@@ -7040,7 +7067,20 @@ function buildApiRouter(): express.Router {
               ? user.presentAddress
               : sanitizeAddressServer(payload.permanentAddress);
           }
-          if (typeof payload.avatarUrl === 'string') user.avatarUrl = payload.avatarUrl.slice(0, 250000);
+          if (typeof payload.photoDataUrl === 'string' || typeof payload.avatarUrl === 'string') {
+            const rawPhoto =
+              typeof payload.photoDataUrl === 'string' ? payload.photoDataUrl : String(payload.avatarUrl || '');
+            if (rawPhoto === '') {
+              user.avatarUrl = '';
+              user.photoDataUrl = '';
+            } else {
+              const cleanPhoto = sanitizePermanentPhotoUrlServer(rawPhoto, 250000);
+              if (cleanPhoto) {
+                user.avatarUrl = cleanPhoto;
+                user.photoDataUrl = cleanPhoto;
+              }
+            }
+          }
 
           user.phoneCode = newCode;
           user.phoneNumber =
@@ -7211,7 +7251,10 @@ function buildApiRouter(): express.Router {
               }
               if (user.permanentAddress !== undefined) ownedStu.permanentAddress = user.permanentAddress;
               if (user.sameAsPresentAddress !== undefined) ownedStu.sameAsPresentAddress = user.sameAsPresentAddress;
-              if (typeof payload.avatarUrl === 'string') ownedStu.avatarUrl = user.avatarUrl;
+              if (typeof payload.photoDataUrl === 'string' || typeof payload.avatarUrl === 'string') {
+                ownedStu.avatarUrl = user.avatarUrl;
+                ownedStu.photoDataUrl = user.avatarUrl;
+              }
               ownedStu.updatedAt = nowIso;
             }
           }
@@ -7448,7 +7491,20 @@ function buildApiRouter(): express.Router {
           }
           if (typeof payload.studentClass === 'string') target.studentClass = payload.studentClass.trim().slice(0, 40);
           if (typeof payload.studentRoll === 'string') target.studentRoll = payload.studentRoll.trim().slice(0, 30);
-          if (typeof payload.avatarUrl === 'string') target.avatarUrl = payload.avatarUrl.slice(0, 250000);
+          if (typeof payload.photoDataUrl === 'string' || typeof payload.avatarUrl === 'string') {
+            const rawPhoto =
+              typeof payload.photoDataUrl === 'string' ? payload.photoDataUrl : String(payload.avatarUrl || '');
+            if (rawPhoto === '') {
+              target.avatarUrl = '';
+              target.photoDataUrl = '';
+            } else {
+              const cleanPhoto = sanitizePermanentPhotoUrlServer(rawPhoto, 250000);
+              if (cleanPhoto) {
+                target.avatarUrl = cleanPhoto;
+                target.photoDataUrl = cleanPhoto;
+              }
+            }
+          }
           if (typeof payload.signatureDataUrl === 'string') {
             target.signatureDataUrl = payload.signatureDataUrl.slice(0, 180000);
           }
@@ -7533,7 +7589,10 @@ function buildApiRouter(): express.Router {
               ownedStu.phoneCode = target.phoneCode;
               ownedStu.phoneNumber = target.phoneNumber;
               ownedStu.normalizedPhone = target.normalizedPhone;
-              if (typeof payload.avatarUrl === 'string') ownedStu.avatarUrl = target.avatarUrl;
+              if (typeof payload.photoDataUrl === 'string' || typeof payload.avatarUrl === 'string') {
+                ownedStu.avatarUrl = target.avatarUrl;
+                ownedStu.photoDataUrl = target.avatarUrl;
+              }
               ownedStu.updatedAt = nowIso;
             }
           } else {
@@ -8150,8 +8209,22 @@ function buildApiRouter(): express.Router {
           if (patch.nidDocuments !== undefined) {
             cleanStuPatch.nidDocuments = sanitizeDocumentListServer(patch.nidDocuments, nowIso);
           }
-          if (typeof patch.avatarUrl === 'string') {
-            cleanStuPatch.avatarUrl = patch.avatarUrl.slice(0, 160000);
+          if (typeof patch.photoDataUrl === 'string' || typeof patch.avatarUrl === 'string') {
+            const rawStuPhoto =
+              typeof patch.photoDataUrl === 'string' ? patch.photoDataUrl : String(patch.avatarUrl || '');
+            if (rawStuPhoto === '') {
+              cleanStuPatch.avatarUrl = '';
+              cleanStuPatch.photoDataUrl = '';
+            } else {
+              const cleanPhoto = sanitizePermanentPhotoUrlServer(rawStuPhoto, 160000);
+              if (cleanPhoto) {
+                cleanStuPatch.avatarUrl = cleanPhoto;
+                cleanStuPatch.photoDataUrl = cleanPhoto;
+              } else {
+                delete cleanStuPatch.avatarUrl;
+                delete cleanStuPatch.photoDataUrl;
+              }
+            }
           }
 
           // Enrollment Type (New Admission vs Regular/Promoted) — editable by Teachers, Admin & Headteacher
@@ -8370,7 +8443,11 @@ function buildApiRouter(): express.Router {
             if (typeof updatedStudent.rollNumber === 'string') linkedStuUser.studentRoll = updatedStudent.rollNumber;
             if (typeof updatedStudent.bloodGroup === 'string') linkedStuUser.bloodGroup = updatedStudent.bloodGroup;
             if (typeof updatedStudent.address === 'string') linkedStuUser.address = updatedStudent.address;
-            if (typeof patch.avatarUrl === 'string') linkedStuUser.avatarUrl = String(cleanStuPatch.avatarUrl || '');
+            if (typeof patch.photoDataUrl === 'string' || typeof patch.avatarUrl === 'string') {
+              const nextSyncedPhoto = String(updatedStudent.photoDataUrl || updatedStudent.avatarUrl || '');
+              linkedStuUser.avatarUrl = nextSyncedPhoto;
+              linkedStuUser.photoDataUrl = nextSyncedPhoto;
+            }
             if (newNorm) {
               linkedStuUser.phoneCode = String(updatedStudent.phoneCode || '+880');
               linkedStuUser.phoneNumber = String(updatedStudent.phoneNumber || '');
@@ -10405,7 +10482,10 @@ function buildApiRouter(): express.Router {
 
           const stuId = generateUniqueStudentIdServer(dbState.students, assignedSession);
           const roll = assignedRoll;
-          const enrolledStudent = {
+          const cleanInitAdmPhoto = adm.studentPhotoUrl
+            ? sanitizePermanentPhotoUrlServer(adm.studentPhotoUrl, 250000)
+            : '';
+          const enrolledStudent: Record<string, unknown> = {
             id: stuId,
             fullName: adm.applicantName,
             ...(adm.applicantNameBn ? { fullNameBn: adm.applicantNameBn } : {}),
@@ -10416,7 +10496,7 @@ function buildApiRouter(): express.Router {
             ...(adm.birthCertificateNo ? { birthCertificateNo: adm.birthCertificateNo } : {}),
             ...(adm.fatherNidNo ? { fatherNidNo: adm.fatherNidNo } : {}),
             ...(adm.motherNidNo ? { motherNidNo: adm.motherNidNo } : {}),
-            ...(adm.studentPhotoUrl ? { avatarUrl: adm.studentPhotoUrl } : {}),
+            ...(cleanInitAdmPhoto ? { avatarUrl: cleanInitAdmPhoto, photoDataUrl: cleanInitAdmPhoto } : {}),
             className: adm.appliedClass,
             section: assignedSection,
             rollNumber: roll,
@@ -10479,11 +10559,17 @@ function buildApiRouter(): express.Router {
           ensureDirectoryLoginAccounts(dbState);
           // Ensure student photo from Admission Form transfers strictly to THIS newly enrolled student's own login account (zero sibling mixing)
           if (adm.studentPhotoUrl) {
-            const linkedUser = findOwnedUserForStudentServer(enrolledStudent, dbState.users);
-            if (linkedUser) {
-              linkedUser.avatarUrl = String(adm.studentPhotoUrl);
-              linkedUser.linkedStudentId = stuId;
-              linkedUser.updatedAt = nowIso;
+            const cleanAdmPhoto = sanitizePermanentPhotoUrlServer(adm.studentPhotoUrl, 250000);
+            if (cleanAdmPhoto) {
+              enrolledStudent.avatarUrl = cleanAdmPhoto;
+              enrolledStudent.photoDataUrl = cleanAdmPhoto;
+              const linkedUser = findOwnedUserForStudentServer(enrolledStudent, dbState.users);
+              if (linkedUser) {
+                linkedUser.avatarUrl = cleanAdmPhoto;
+                linkedUser.photoDataUrl = cleanAdmPhoto;
+                linkedUser.linkedStudentId = stuId;
+                linkedUser.updatedAt = nowIso;
+              }
             }
           }
 

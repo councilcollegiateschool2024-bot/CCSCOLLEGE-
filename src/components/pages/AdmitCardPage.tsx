@@ -446,19 +446,19 @@ export const AdmitCardPage: React.FC = () => {
                         <h3 className="text-base sm:text-lg font-extrabold text-[#0B3B8C] leading-tight">
                           {getOfficialPrintableMeta(settings).primaryName}
                         </h3>
-                        <p className="text-[11px] sm:text-xs font-medium text-[#475569] leading-snug mt-0.5">
+                        <p className="text-[11px] sm:text-xs font-bold text-[#000000] leading-snug mt-0.5">
                           {getOfficialPrintableMeta(settings).locationLine}
                         </p>
-                        <p className="text-[11px] font-mono-num font-medium text-[#0B3B8C]/90 leading-snug mt-0.5">
+                        <p className="text-[11px] font-mono-num font-bold text-[#000000] leading-snug mt-0.5">
                           {getOfficialPrintableMeta(settings).codesLine}
                         </p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <span className="inline-block px-3 py-1 rounded-md bg-[#0B3B8C] text-white text-xs font-bold tracking-wide">
+                      <span className="inline-block px-3 py-1 rounded-md bg-[#0B3B8C] text-white text-xs font-extrabold tracking-wide">
                         {tx(language, 'ADMIT CARD', 'প্রবেশপত্র')}
                       </span>
-                      <p className="text-xs font-bold text-[#050505] mt-1">{displayExamName}</p>
+                      <p className="text-xs font-extrabold text-[#000000] mt-1">{displayExamName}</p>
                       <div className="no-print mt-1.5 flex items-center justify-end gap-1.5 flex-wrap">
                         <button
                           type="button"
@@ -491,42 +491,42 @@ export const AdmitCardPage: React.FC = () => {
                   </div>
 
                   {/* Student Details + Passport-Style Student Photo (Top-Right) */}
-                  <div className="flex items-start justify-between gap-4 py-3 text-xs border-b border-[#E4E6EB]">
+                  <div className="flex items-start justify-between gap-4 py-3 text-xs border-b border-[#000000]">
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 flex-1 min-w-0">
                       <div>
-                        <span className="text-[#65676B]">
+                        <span className="font-bold text-[#000000]">
                           {tx(language, 'Student Name:', 'শিক্ষার্থীর নাম:')}
                         </span>
-                        <p className="font-bold text-[#050505] text-sm leading-snug">
+                        <p className="font-extrabold text-[#000000] text-sm leading-snug">
                           {language === 'bn' ? student.fullNameBn || student.fullName : student.fullName}
                         </p>
                       </div>
                       <div>
-                        <span className="text-[#65676B]">
+                        <span className="font-bold text-[#000000]">
                           {tx(language, 'Class Roll:', 'রোল নম্বর:')}
                         </span>
-                        <p className="font-bold text-[#0B3B8C] font-mono-num text-sm">
+                        <p className="font-extrabold text-[#000000] font-mono-num text-sm">
                           {fmtDigits(student.rollNumber, language)}
                         </p>
                       </div>
                       <div>
-                        <span className="text-[#65676B]">
+                        <span className="font-bold text-[#000000]">
                           {tx(language, 'Class & Section:', 'শ্রেণি ও শাখা:')}
                         </span>
-                        <p className="font-bold text-[#050505]">
+                        <p className="font-extrabold text-[#000000]">
                           {localizeClassName(student.className, language)} ({student.section || 'A'})
                         </p>
                       </div>
                       <div>
-                        <span className="text-[#65676B]">
+                        <span className="font-bold text-[#000000]">
                           {tx(language, 'Guardian:', 'অভিভাবক:')}
                         </span>
-                        <p className="font-semibold text-[#050505]">{student.guardianName}</p>
+                        <p className="font-bold text-[#000000]">{student.guardianName}</p>
                       </div>
                     </div>
 
                     {/* Passport-Style Student Photo Box */}
-                    <div className="w-[76px] h-[94px] rounded-lg border-2 border-[#0B3B8C] bg-white p-0.5 overflow-hidden shadow-xs shrink-0 flex items-center justify-center">
+                    <div className="w-[76px] h-[94px] rounded-lg border-2 border-[#000000] bg-white p-0.5 overflow-hidden shadow-xs shrink-0 flex items-center justify-center">
                       {student.avatarUrl ? (
                         <img
                           src={student.avatarUrl}
@@ -535,9 +535,9 @@ export const AdmitCardPage: React.FC = () => {
                           className="w-full h-full object-cover object-top rounded-[4px]"
                         />
                       ) : (
-                        <div className="w-full h-full rounded-[4px] bg-slate-100 flex flex-col items-center justify-center text-slate-400">
+                        <div className="w-full h-full rounded-[4px] bg-slate-100 flex flex-col items-center justify-center text-[#000000]">
                           <User className="w-6 h-6" />
-                          <span className="text-[9px] font-bold uppercase tracking-wide mt-0.5">
+                          <span className="text-[9.5px] font-bold uppercase tracking-wide mt-0.5">
                             {tx(language, 'Photo', 'ছবি')}
                           </span>
                         </div>
@@ -547,12 +547,12 @@ export const AdmitCardPage: React.FC = () => {
 
                   {/* Embedded Class-Specific Exam Routine (Excludes ❌ No-Exam Days) */}
                   <div className="py-3">
-                    <p className="text-[11px] font-bold text-[#0B3B8C] mb-1.5">
+                    <p className="text-[11.5px] font-extrabold text-[#000000] mb-1.5">
                       {tx(language, 'EXAMINATION ROUTINE', 'পরীক্ষার রুটিন')} (
                       {localizeClassName(activeClass, language)})
                     </p>
                     {admitRoutineRows.length === 0 ? (
-                      <p className="text-xs text-[#65676B]">
+                      <p className="text-xs font-semibold text-[#000000]">
                         {tx(
                           language,
                           'Approved Exam Routine for this class will appear here automatically once published by the Headteacher.',
@@ -560,19 +560,19 @@ export const AdmitCardPage: React.FC = () => {
                         )}
                       </p>
                     ) : (
-                      <table className="w-full text-xs border-collapse border border-[#CED0D4]">
+                      <table className="w-full text-xs border-collapse border border-[#000000]">
                         <thead>
-                          <tr className="bg-[#F0F2F5] text-[#0B3B8C]">
-                            <th className="border border-[#CED0D4] px-2 py-1 text-left">
+                          <tr className="bg-[#F0F2F5] text-[#000000]">
+                            <th className="border border-[#000000] px-2 py-1 text-left font-extrabold">
                               {tx(language, 'Date', 'তারিখ')}
                             </th>
-                            <th className="border border-[#CED0D4] px-2 py-1 text-left">
+                            <th className="border border-[#000000] px-2 py-1 text-left font-extrabold">
                               {tx(language, 'Day', 'বার')}
                             </th>
-                            <th className="border border-[#CED0D4] px-2 py-1 text-left">
+                            <th className="border border-[#000000] px-2 py-1 text-left font-extrabold">
                               {tx(language, 'Time', 'সময়')}
                             </th>
-                            <th className="border border-[#CED0D4] px-2 py-1 text-left">
+                            <th className="border border-[#000000] px-2 py-1 text-left font-extrabold">
                               {tx(language, 'Subject', 'বিষয়')}
                             </th>
                           </tr>
@@ -580,16 +580,16 @@ export const AdmitCardPage: React.FC = () => {
                         <tbody>
                           {admitRoutineRows.map((r) => (
                             <tr key={r.id}>
-                              <td className="border border-[#CED0D4] px-2 py-1 font-mono-num font-semibold text-[#0B3B8C]">
+                              <td className="border border-[#000000] px-2 py-1 font-mono-num font-bold text-[#000000]">
                                 {formatDateDMY(r.examDate, language)}
                               </td>
-                              <td className="border border-[#CED0D4] px-2 py-1 font-medium text-[#050505]">
+                              <td className="border border-[#000000] px-2 py-1 font-bold text-[#000000]">
                                 {localizeDayName(r.dayName, language)}
                               </td>
-                              <td className="border border-[#CED0D4] px-2 py-1 font-mono-num">
+                              <td className="border border-[#000000] px-2 py-1 font-mono-num font-bold text-[#000000]">
                                 {r.timeLabel}
                               </td>
-                              <td className="border border-[#CED0D4] px-2 py-1 font-semibold text-[#050505]">
+                              <td className="border border-[#000000] px-2 py-1 font-extrabold text-[#000000]">
                                 {r.subjectLabel}
                               </td>
                             </tr>
@@ -602,13 +602,13 @@ export const AdmitCardPage: React.FC = () => {
                   {/* Official Signatures Footer */}
                   <div className="pt-4 flex items-end justify-between gap-4 text-xs">
                     <div className="text-center">
-                      <div className="w-32 border-b border-[#050505] h-10" />
-                      <p className="mt-1 font-semibold text-[#65676B]">
+                      <div className="w-32 border-b border-[#000000] h-10" />
+                      <p className="mt-1 font-extrabold text-[#000000]">
                         {tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক')}
                       </p>
                     </div>
                     <div className="text-center">
-                      <div className="w-40 border-b border-[#050505] h-10 flex items-end justify-center pb-1">
+                      <div className="w-40 border-b border-[#000000] h-10 flex items-end justify-center pb-1">
                         {settings.headteacherSignature ? (
                           <img
                             src={settings.headteacherSignature}
@@ -617,12 +617,12 @@ export const AdmitCardPage: React.FC = () => {
                             className="max-h-9 object-contain"
                           />
                         ) : (
-                          <span className="text-[11px] italic text-[#0B3B8C]">
+                          <span className="text-[11px] italic font-bold text-[#000000]">
                             {getLocalizedHeadteacherName(settings)}
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 font-bold text-[#050505]">
+                      <p className="mt-1 font-extrabold text-[#000000]">
                         {tx(language, 'Headteacher', 'প্রধান শিক্ষক')},{' '}
                         {getLocalizedHeadteacherName(settings)}
                       </p>

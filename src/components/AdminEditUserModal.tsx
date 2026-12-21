@@ -486,12 +486,12 @@ export const AdminEditUserModal: React.FC<AdminEditUserModalProps> = ({
       const isDirectEditor = effectiveRole === 'headteacher' || effectiveRole === 'admin';
       if (isDirectEditor && isStudentMode && targetStudentId) {
         // Strictly update ONLY this single student record by unique student.id
-        await updateStudent(targetStudentId, { avatarUrl: optimized });
+        await updateStudent(targetStudentId, { avatarUrl: optimized, photoDataUrl: optimized });
       } else if (isDirectEditor && !isStudentMode && targetStaffId) {
         // Strictly update ONLY this single staff record by unique staff.id
-        await updateStaff(targetStaffId, { avatarUrl: optimized });
+        await updateStaff(targetStaffId, { avatarUrl: optimized, photoDataUrl: optimized });
       } else if (isDirectEditor && targetUserId) {
-        await updateUserAccount(targetUserId, { avatarUrl: optimized });
+        await updateUserAccount(targetUserId, { avatarUrl: optimized, photoDataUrl: optimized });
         pushToast('success', tx(language, 'Profile photo updated', 'প্রোফাইল ছবি আপডেট হয়েছে'));
       } else {
         pushToast(

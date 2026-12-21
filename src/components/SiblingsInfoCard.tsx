@@ -130,20 +130,24 @@ export const SiblingsInSchoolCard: React.FC<SiblingsInSchoolCardProps> = ({
                 canOpen ? 'cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40' : ''
               }`}
             >
-              {sib.avatarUrl ? (
-                <img
-                  src={sib.avatarUrl}
-                  alt={sib.fullNameBn || sib.fullName}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="w-10 h-10 rounded-xl object-cover border border-indigo-200 shrink-0"
-                />
-              ) : (
-                <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-extrabold shrink-0">
-                  {(sib.fullNameBn || sib.fullName || 'S').charAt(0).toUpperCase()}
-                </div>
-              )}
+              {(() => {
+                const sibPhoto = sib.photoDataUrl || sib.avatarUrl || '';
+                return sibPhoto ? (
+                  <img
+                    key={`sib-avatar-${sib.id}`}
+                    src={sibPhoto}
+                    alt={sib.fullNameBn || sib.fullName}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-xl object-cover border border-indigo-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-extrabold shrink-0">
+                    {(sib.fullNameBn || sib.fullName || 'S').charAt(0).toUpperCase()}
+                  </div>
+                );
+              })()}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-wrap">

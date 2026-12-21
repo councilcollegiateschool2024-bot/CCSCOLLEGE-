@@ -1980,7 +1980,7 @@ export const ResultsPage: React.FC = () => {
         {
           minCaptureWidth: 1120,
           containerPaddingPx: 0,
-          scale: 2,
+          scale: 3,
           settleMs: 250,
           dialogTitle:
             tabulationMode === 'roll'
@@ -4447,7 +4447,12 @@ export const ResultsPage: React.FC = () => {
             <div
               id="marksheet-print-area"
               data-marksheet-page="true"
-              className="pdf-export-root print-a4-sheet w-[794px] min-w-[794px] mx-auto bg-[#FFFFFF] text-[#0F172A] p-5 box-border print:shadow-none"
+              className="pdf-export-root pdf-crisp-print-root print-a4-sheet w-[794px] min-w-[794px] mx-auto bg-[#FFFFFF] text-[#000000] p-5 box-border print:shadow-none"
+              style={{
+                WebkitFontSmoothing: 'antialiased',
+                MozOsxFontSmoothing: 'grayscale',
+                textRendering: 'geometricPrecision',
+              }}
             >
               <div className="border-[2.5px] border-[#1B365D] p-[3px] bg-[#FFFFFF]">
               <div
@@ -4475,7 +4480,7 @@ export const ResultsPage: React.FC = () => {
                     width: '280px',
                     height: '280px',
                     objectFit: 'contain',
-                    opacity: 0.12,
+                    opacity: 0.07,
                     pointerEvents: 'none',
                     zIndex: 0,
                   }}
@@ -4620,11 +4625,11 @@ export const ResultsPage: React.FC = () => {
                   <>
                     {/* 1. Official Top Header */}
                     <div className="pb-2.5 border-b-2 border-[#1B365D]">
-                      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#E2E8F0] text-[11px]">
-                        <span className="font-mono-num font-bold text-[#1B365D]">
+                      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#000000] text-[11px]">
+                        <span className="font-mono-num font-extrabold text-[#000000]">
                           School Code: {schoolCodeVal}
                         </span>
-                        <span className="font-mono-num font-bold text-[#1B365D]">
+                        <span className="font-mono-num font-extrabold text-[#000000]">
                           EMIS Code: {emisCodeVal}
                         </span>
                       </div>
@@ -4651,7 +4656,7 @@ export const ResultsPage: React.FC = () => {
                               settings.schoolName || 'COUNCIL COLLEGIATE SCHOOL AND COLLEGE'
                             ).toUpperCase()}
                           </h1>
-                          <p className="text-[11px] font-semibold text-[#334155] mt-0.5 leading-snug">
+                          <p className="text-[11.5px] font-bold text-[#000000] mt-0.5 leading-snug">
                             Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYearVal}
                           </p>
                         </div>
@@ -4700,9 +4705,9 @@ export const ResultsPage: React.FC = () => {
 
                     {/* 2. Student Information Grid (Borderless Colon-Aligned Table + Passport Photo) & Compact Grading Scale */}
                     <div className="grid grid-cols-[1fr_202px] gap-2.5 items-stretch">
-                      <div className="bg-[#F8FAFC] border border-[#94A3B8] rounded-md px-3 py-2 flex items-start justify-between gap-2.5">
+                      <div className="bg-[#F8FAFC] border border-[#000000] rounded-md px-3 py-2 flex items-start justify-between gap-2.5">
                         <table
-                          className="marksheet-info-table flex-1 min-w-0 border-collapse text-[11px]"
+                          className="marksheet-info-table flex-1 min-w-0 border-collapse text-[11.5px]"
                           style={{ width: '100%', borderCollapse: 'collapse', border: 'none' }}
                         >
                           <tbody>
@@ -4719,8 +4724,8 @@ export const ResultsPage: React.FC = () => {
                                     paddingTop: '1px',
                                     paddingBottom: '3px',
                                     whiteSpace: 'nowrap',
-                                    color: '#475569',
-                                    fontWeight: 600,
+                                    color: '#000000',
+                                    fontWeight: 700,
                                   }}
                                 >
                                   {row.label}
@@ -4736,8 +4741,8 @@ export const ResultsPage: React.FC = () => {
                                     verticalAlign: 'middle',
                                     paddingTop: '1px',
                                     paddingBottom: '3px',
-                                    color: '#475569',
-                                    fontWeight: 700,
+                                    color: '#000000',
+                                    fontWeight: 800,
                                   }}
                                 >
                                   :
@@ -4749,9 +4754,9 @@ export const ResultsPage: React.FC = () => {
                                     verticalAlign: 'middle',
                                     paddingTop: '1px',
                                     paddingBottom: '3px',
-                                    color: row.accent ? '#1B365D' : '#0F172A',
-                                    fontWeight: row.bold ? 800 : 600,
-                                    fontSize: row.label === 'Student Name' ? '12px' : '11px',
+                                    color: row.accent ? '#1B365D' : '#000000',
+                                    fontWeight: row.bold ? 800 : 700,
+                                    fontSize: row.label === 'Student Name' ? '12.5px' : '11.5px',
                                   }}
                                 >
                                   {row.value}
@@ -4764,7 +4769,7 @@ export const ResultsPage: React.FC = () => {
                         {/* Passport Photo Box */}
                         <div
                           data-keep-overflow-hidden="true"
-                          className="w-[74px] h-[90px] border-2 border-[#1B365D] rounded overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 mt-0.5"
+                          className="w-[74px] h-[90px] border-2 border-[#000000] rounded overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 mt-0.5"
                         >
                           {studentPhotoSrc ? (
                             <img
@@ -4778,7 +4783,7 @@ export const ResultsPage: React.FC = () => {
                               className="w-full h-full object-cover object-top"
                             />
                           ) : (
-                            <div className="text-center text-[#94A3B8] text-[9px] p-1 flex flex-col items-center justify-center">
+                            <div className="text-center text-[#000000] font-bold text-[9.5px] p-1 flex flex-col items-center justify-center">
                               <User className="w-5 h-5 mb-0.5" />
                               <span>PHOTO</span>
                             </div>
@@ -4787,7 +4792,7 @@ export const ResultsPage: React.FC = () => {
                       </div>
 
                       {/* Compact Grading Scale */}
-                      <div className="border border-[#1B365D] rounded-md overflow-hidden bg-[#FFFFFF] flex flex-col">
+                      <div className="border border-[#000000] rounded-md overflow-hidden bg-[#FFFFFF] flex flex-col">
                         <div
                           style={{
                             display: 'table',
@@ -4816,16 +4821,16 @@ export const ResultsPage: React.FC = () => {
                             Grading Scale
                           </div>
                         </div>
-                        <table className="marksheet-grade-table w-full text-[9.5px] border-collapse flex-1">
+                        <table className="marksheet-grade-table w-full text-[10px] border-collapse flex-1">
                           <thead>
-                            <tr className="bg-[#EFF6FF] text-[#1B365D] font-bold">
-                              <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                            <tr className="bg-[#EFF6FF] text-[#000000] font-extrabold">
+                              <th className="border border-[#000000] px-1 py-0.5 text-center">
                                 Marks %
                               </th>
-                              <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                              <th className="border border-[#000000] px-1 py-0.5 text-center">
                                 Grade
                               </th>
-                              <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                              <th className="border border-[#000000] px-1 py-0.5 text-center">
                                 GP
                               </th>
                             </tr>
@@ -4836,17 +4841,17 @@ export const ResultsPage: React.FC = () => {
                                 key={row.grade}
                                 className={idx % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}
                               >
-                                <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num text-[#334155]">
+                                <td className="border border-[#000000] px-1 py-0.5 text-center font-mono-num font-bold text-[#000000]">
                                   {row.minPercent}-{row.maxPercent}
                                 </td>
                                 <td
-                                  className={`border border-[#CBD5E1] px-1 py-0.5 text-center font-extrabold ${
-                                    row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0F172A]'
+                                  className={`border border-[#000000] px-1 py-0.5 text-center font-extrabold ${
+                                    row.grade === 'F' ? 'text-[#B91C1C]' : 'text-[#000000]'
                                   }`}
                                 >
                                   {row.grade}
                                 </td>
-                                <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num font-bold text-[#1B365D]">
+                                <td className="border border-[#000000] px-1 py-0.5 text-center font-mono-num font-extrabold text-[#000000]">
                                   {row.gpa.toFixed(2)}
                                 </td>
                               </tr>
@@ -4859,13 +4864,13 @@ export const ResultsPage: React.FC = () => {
                     {/* 3. Formal 6-Column Marks Table (All Active Class Subjects | NO Written/Oral/Practical Columns) */}
                     <div className="w-full" style={{ position: 'relative', zIndex: 10 }}>
                       <table
-                        className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]"
+                        className="marksheet-table w-full text-[12px] border-collapse border border-[#000000]"
                         style={{ backgroundColor: 'transparent' }}
                       >
                         <thead>
                           <tr className="bg-[#1B365D] text-[#FFFFFF] font-extrabold">
                             <th
-                              className="border border-[#334155] px-2 text-center w-[44px]"
+                              className="border border-[#000000] px-2 text-center w-[44px]"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4881,7 +4886,7 @@ export const ResultsPage: React.FC = () => {
                               SL
                             </th>
                             <th
-                              className="marksheet-subject-cell border border-[#334155] px-3 text-left"
+                              className="marksheet-subject-cell border border-[#000000] px-3 text-left"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4897,7 +4902,7 @@ export const ResultsPage: React.FC = () => {
                               Subject Name
                             </th>
                             <th
-                              className="border border-[#334155] px-2 text-center w-[90px]"
+                              className="border border-[#000000] px-2 text-center w-[90px]"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4913,7 +4918,7 @@ export const ResultsPage: React.FC = () => {
                               Full Marks
                             </th>
                             <th
-                              className="border border-[#334155] px-2 text-center w-[112px]"
+                              className="border border-[#000000] px-2 text-center w-[112px]"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4929,7 +4934,7 @@ export const ResultsPage: React.FC = () => {
                               Obtained Marks
                             </th>
                             <th
-                              className="border border-[#334155] px-2 text-center w-[94px]"
+                              className="border border-[#000000] px-2 text-center w-[94px]"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4945,7 +4950,7 @@ export const ResultsPage: React.FC = () => {
                               Letter Grade
                             </th>
                             <th
-                              className="border border-[#334155] px-2 text-center w-[94px]"
+                              className="border border-[#000000] px-2 text-center w-[94px]"
                               style={{
                                 display: 'table-cell',
                                 verticalAlign: 'middle',
@@ -4969,35 +4974,33 @@ export const ResultsPage: React.FC = () => {
                               style={{ backgroundColor: 'transparent' }}
                             >
                               <td
-                                className={`border border-[#94A3B8] px-2 ${
+                                className={`border border-[#000000] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
-                                } text-center font-mono-num font-semibold text-[#334155]`}
+                                } text-center font-mono-num font-bold text-[#000000]`}
                                 style={{ backgroundColor: 'transparent' }}
                               >
                                 {i + 1}
                               </td>
                               <td
-                                className={`marksheet-subject-cell border border-[#94A3B8] px-3 ${
+                                className={`marksheet-subject-cell border border-[#000000] px-3 ${
                                   compactRow ? 'py-1' : 'py-1.5'
-                                } text-left font-bold text-[#0F172A]`}
+                                } text-left font-bold text-[#000000]`}
                                 style={{ textAlign: 'left', backgroundColor: 'transparent' }}
                               >
                                 {sub.subject}
                               </td>
                               <td
-                                className={`border border-[#94A3B8] px-2 ${
+                                className={`border border-[#000000] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
-                                } text-center font-mono-num text-[#334155]`}
+                                } text-center font-mono-num font-bold text-[#000000]`}
                                 style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.fullMarks}
                               </td>
                               <td
-                                className={`border border-[#94A3B8] px-2 ${
+                                className={`border border-[#000000] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
-                                } text-center font-mono-num font-extrabold ${
-                                  sub.isAttempted ? 'text-[#0F172A]' : 'text-[#94A3B8]'
-                                }`}
+                                } text-center font-mono-num font-extrabold text-[#000000]`}
                                 style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.isAttempted && sub.obtainedMarks !== null
@@ -5005,13 +5008,13 @@ export const ResultsPage: React.FC = () => {
                                   : '—'}
                               </td>
                               <td
-                                className={`border border-[#94A3B8] px-2 ${
+                                className={`border border-[#000000] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
                                 } text-center font-extrabold ${
                                   !sub.isAttempted
-                                    ? 'text-[#94A3B8]'
+                                    ? 'text-[#000000]'
                                     : sub.grade === 'F'
-                                      ? 'text-[#DC2626]'
+                                      ? 'text-[#B91C1C]'
                                       : 'text-[#047857]'
                                 }`}
                                 style={{ backgroundColor: 'transparent' }}
@@ -5019,11 +5022,9 @@ export const ResultsPage: React.FC = () => {
                                 {sub.isAttempted ? sub.grade : '—'}
                               </td>
                               <td
-                                className={`border border-[#94A3B8] px-2 ${
+                                className={`border border-[#000000] px-2 ${
                                   compactRow ? 'py-1' : 'py-1.5'
-                                } text-center font-mono-num font-bold ${
-                                  sub.isAttempted ? 'text-[#1B365D]' : 'text-[#94A3B8]'
-                                }`}
+                                } text-center font-mono-num font-extrabold text-[#000000]`}
                                 style={{ backgroundColor: 'transparent' }}
                               >
                                 {sub.isAttempted && sub.gpa !== null ? sub.gpa.toFixed(2) : '—'}
@@ -5033,30 +5034,30 @@ export const ResultsPage: React.FC = () => {
                         </tbody>
                         <tfoot>
                           <tr
-                            className="font-extrabold text-[#0F172A]"
-                            style={{ backgroundColor: 'rgba(239, 246, 255, 0.55)' }}
+                            className="font-extrabold text-[#000000]"
+                            style={{ backgroundColor: 'rgba(239, 246, 255, 0.72)' }}
                           >
                             <td
                               colSpan={2}
-                              className="marksheet-subject-cell border border-[#334155] px-3 py-1.5 text-left text-[#1B365D]"
+                              className="marksheet-subject-cell border border-[#000000] px-3 py-1.5 text-left text-[#000000]"
                               style={{ textAlign: 'left' }}
                             >
                               Grand Total
                             </td>
-                            <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num">
+                            <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                               {effectiveTotalMarks}
                             </td>
-                            <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                            <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                               {activeMarksheet.obtainedTotal}
                             </td>
                             <td
-                              className={`border border-[#334155] px-2 py-1.5 text-center ${
-                                isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                              className={`border border-[#000000] px-2 py-1.5 text-center ${
+                                isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                               }`}
                             >
                               {activeMarksheet.letterGrade}
                             </td>
-                            <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                            <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                               {activeMarksheet.gpa.toFixed(2)}
                             </td>
                           </tr>
@@ -5065,62 +5066,62 @@ export const ResultsPage: React.FC = () => {
                     </div>
 
                     {/* 4. Academic Result Summary Strip */}
-                    <div className="grid grid-cols-5 border border-[#1B365D] rounded-md overflow-hidden bg-[#F8FAFC] divide-x divide-[#CBD5E1] text-center">
+                    <div className="grid grid-cols-5 border border-[#000000] rounded-md overflow-hidden bg-[#F8FAFC] divide-x divide-[#000000] text-center">
                       <div className="px-2 pt-1.5 pb-2">
-                        <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                           Total Marks
                         </span>
-                        <span className="block text-[12.5px] font-extrabold font-mono-num text-[#0F172A] mt-0.5 leading-tight">
+                        <span className="block text-[13px] font-black font-mono-num text-[#000000] mt-0.5 leading-tight">
                           {activeMarksheet.obtainedTotal} / {effectiveTotalMarks}
                         </span>
                       </div>
                       <div className="px-2 pt-1.5 pb-2">
-                        <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                           GPA
                         </span>
-                        <span className="block text-[12.5px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                        <span className="block text-[13px] font-black font-mono-num text-[#1B365D] mt-0.5 leading-tight">
                           {activeMarksheet.gpa.toFixed(2)}
                         </span>
                       </div>
                       <div className="px-2 pt-1.5 pb-2">
-                        <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                           Final Grade
                         </span>
                         <span
-                          className={`block text-[12.5px] font-extrabold mt-0.5 leading-tight ${
-                            isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                          className={`block text-[13px] font-black mt-0.5 leading-tight ${
+                            isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                           }`}
                         >
                           {activeMarksheet.letterGrade}
                         </span>
                       </div>
                       <div className="px-2 pt-1.5 pb-2">
-                        <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                           Result Status
                         </span>
                         <span
-                          className={`block text-[11.5px] font-black tracking-wide mt-0.5 leading-tight ${
-                            isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                          className={`block text-[12px] font-black tracking-wide mt-0.5 leading-tight ${
+                            isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                           }`}
                         >
                           {isPassed ? 'PASSED' : 'FAILED'}
                         </span>
                       </div>
                       <div className="px-2 pt-1.5 pb-2">
-                        <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                           Merit Position
                         </span>
-                        <span className="block text-[12px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                        <span className="block text-[12.5px] font-black font-mono-num text-[#1B365D] mt-0.5 leading-tight">
                           {meritLabel}
                         </span>
                       </div>
                     </div>
 
                     {/* 5. Footer: Class Teacher Signature | QR Verification Code | Headteacher Signature */}
-                    <div className="pt-3 grid grid-cols-[1fr_168px_1fr] items-end gap-3 text-xs border-t border-[#CBD5E1] mt-1">
+                    <div className="pt-3 grid grid-cols-[1fr_168px_1fr] items-end gap-3 text-xs border-t border-[#000000] mt-1">
                       {/* Left: Class Teacher Signature */}
                       <div className="flex flex-col items-start text-center">
-                        <div className="w-48 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                        <div className="w-48 border-b border-[#000000] h-10 flex items-end justify-center pb-1">
                           {msClassTeacher?.signatureDataUrl ? (
                             <img
                               src={msClassTeacher.signatureDataUrl}
@@ -5133,18 +5134,18 @@ export const ResultsPage: React.FC = () => {
                               className="max-h-9 object-contain"
                             />
                           ) : ctDisplayName ? (
-                            <span className="italic text-[#1B365D] text-xs font-semibold">
+                            <span className="italic text-[#1B365D] text-xs font-bold">
                               {ctDisplayName}
                             </span>
                           ) : null}
                         </div>
                         <div className="w-48 text-center mt-1">
                           {ctDisplayName && (
-                            <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                            <p className="font-extrabold text-[#000000] text-[11.5px] leading-tight">
                               {ctDisplayName}
                             </p>
                           )}
-                          <p className="font-semibold text-[#475569] text-[10.5px]">
+                          <p className="font-bold text-[#000000] text-[10.5px]">
                             Class Teacher
                           </p>
                         </div>
@@ -5152,7 +5153,7 @@ export const ResultsPage: React.FC = () => {
 
                       {/* Center: Verification QR Code */}
                       <div className="flex justify-center">
-                        <div className="flex flex-col items-center text-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg px-3 py-1.5">
+                        <div className="flex flex-col items-center text-center bg-[#F8FAFC] border border-[#000000] rounded-lg px-3 py-1.5">
                           <div
                             style={{
                               display: 'table',
@@ -5196,14 +5197,14 @@ export const ResultsPage: React.FC = () => {
                             <img
                               src={marksheetQrUrl}
                               alt="MarkSheet Verification QR Code"
-                              className="w-[68px] h-[68px] rounded border border-[#E2E8F0] bg-[#FFFFFF] p-0.5"
+                              className="w-[68px] h-[68px] rounded border border-[#000000] bg-[#FFFFFF] p-0.5"
                             />
                           ) : (
-                            <div className="w-[68px] h-[68px] rounded border border-[#E2E8F0] bg-[#FFFFFF] flex items-center justify-center text-[#94A3B8]">
+                            <div className="w-[68px] h-[68px] rounded border border-[#000000] bg-[#FFFFFF] flex items-center justify-center text-[#000000]">
                               <QrCode className="w-7 h-7" />
                             </div>
                           )}
-                          <p className="text-[8.5px] font-mono-num text-[#475569] mt-1 leading-tight">
+                          <p className="text-[9px] font-mono-num font-bold text-[#000000] mt-1 leading-tight">
                             ID: {activeMarksheet.id.slice(0, 16)}
                           </p>
                         </div>
@@ -5211,7 +5212,7 @@ export const ResultsPage: React.FC = () => {
 
                       {/* Right: Headteacher Signature */}
                       <div className="flex flex-col items-end text-center">
-                        <div className="w-56 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                        <div className="w-56 border-b border-[#000000] h-10 flex items-end justify-center pb-1">
                           {settings.headteacherSignature ? (
                             <img
                               src={settings.headteacherSignature}
@@ -5224,16 +5225,16 @@ export const ResultsPage: React.FC = () => {
                               className="max-h-9 object-contain"
                             />
                           ) : (
-                            <span className="italic text-[#1B365D] text-xs font-semibold">
+                            <span className="italic text-[#1B365D] text-xs font-bold">
                               {getLocalizedHeadteacherName(settings)}
                             </span>
                           )}
                         </div>
                         <div className="w-56 text-center mt-1">
-                          <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                          <p className="font-extrabold text-[#000000] text-[11.5px] leading-tight">
                             {getLocalizedHeadteacherName(settings)}
                           </p>
-                          <p className="font-semibold text-[#475569] text-[10px] leading-tight mt-0.5">
+                          <p className="font-bold text-[#000000] text-[10px] leading-tight mt-0.5">
                             Headteacher, Council Collegiate School and College
                           </p>
                         </div>

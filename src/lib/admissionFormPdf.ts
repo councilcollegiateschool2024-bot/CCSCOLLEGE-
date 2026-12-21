@@ -498,8 +498,8 @@ function drawFieldGrid(
   const colW = totalW / 2;
   let y = startY;
 
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.25;
 
   for (const row of rows) {
     let colOffset = 0;
@@ -511,15 +511,15 @@ function drawFieldGrid(
       ctx.strokeRect(cx, y, cw, rowH);
 
       // Label
-      ctx.fillStyle = '#475569';
-      ctx.font = '600 12px "DM Sans", "Noto Sans Bengali", sans-serif';
+      ctx.fillStyle = '#000000';
+      ctx.font = '700 12px "DM Sans", "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(cell.label, cx + 10, y + 5, cw - 18);
 
       // Value
-      ctx.fillStyle = cell.valueColor || '#0F172A';
-      ctx.font = `${cell.boldValue ? '700' : '600'} 15px "DM Sans", "Noto Sans Bengali", sans-serif`;
+      ctx.fillStyle = cell.valueColor || '#000000';
+      ctx.font = `${cell.boldValue ? '800' : '700'} 15px "DM Sans", "Noto Sans Bengali", sans-serif`;
       ctx.textBaseline = 'bottom';
       ctx.fillText(cell.value, cx + 10, y + rowH - 6, cw - 18);
 
@@ -549,13 +549,17 @@ export async function renderAdmissionFormA4(
 
   const width = 1240;
   const height = 1754;
+  const dpiScale = 2; // Crisp 300 DPI (2480 x 3508 px)
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * dpiScale;
+  canvas.height = height * dpiScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Unable to initialize canvas for A4 Admission Form.');
   }
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const schoolNameEn = settings.schoolName || 'Council Collegiate School and College';
   const schoolNameBn = settings.schoolNameBn || 'কাউন্সিল কলেজিয়েট স্কুল অ্যান্ড কলেজ';
@@ -576,19 +580,19 @@ export async function renderAdmissionFormA4(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle decorative double border
+  // Decorative double border
   const margin = 44;
   ctx.strokeStyle = '#0B3B8C';
   ctx.lineWidth = 3;
   ctx.strokeRect(margin, margin, width - margin * 2, height - margin * 2);
-  ctx.strokeStyle = '#94A3B8';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.25;
   ctx.strokeRect(margin + 7, margin + 7, width - (margin + 7) * 2, height - (margin + 7) * 2);
 
-  // Centered official school logo watermark (12% opacity, completely visible behind form fields)
+  // Centered official school logo watermark (7% subtle opacity so form text stays crisp)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.12;
+    ctx.globalAlpha = 0.07;
     const wmSize = 440;
     ctx.drawImage(logoImg, (width - wmSize) / 2, height * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
@@ -641,12 +645,12 @@ export async function renderAdmissionFormA4(
   ctx.font = '800 28px "DM Sans", sans-serif';
   ctx.fillText(schoolNameEn.toUpperCase(), centerX, y + 6, centerMaxW);
 
-  ctx.fillStyle = '#1E293B';
+  ctx.fillStyle = '#000000';
   ctx.font = '700 22px "Noto Sans Bengali", "DM Sans", sans-serif';
   ctx.fillText(schoolNameBn, centerX, y + 42, centerMaxW);
 
-  ctx.fillStyle = '#475569';
-  ctx.font = '600 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
   ctx.fillText(
     `${schoolAddress}  |  ESTD-${establishedYear}`,
     centerX,
@@ -680,8 +684,8 @@ export async function renderAdmissionFormA4(
 
   // Application Meta Bar
   ctx.fillStyle = '#F8FAFC';
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.25;
   drawRoundedRect(ctx, contentX, y, contentW, 34, 6);
   ctx.fill();
   ctx.stroke();
@@ -692,8 +696,8 @@ export async function renderAdmissionFormA4(
     ? formatDateDMY(data.createdAt.slice(0, 10))
     : formatDateDMY(getTodayISO());
 
-  ctx.fillStyle = '#1E293B';
-  ctx.font = '700 13px "DM Sans", "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(`Form / Ref ID: ${appIdText}`, contentX + 14, y + 17);
@@ -765,15 +769,15 @@ export async function renderAdmissionFormA4(
   const addrHalfW = (contentW - 14) / 2;
 
   const drawAddrCard = (bx: number, title: string, addrText: string, addrObj?: StructuredAddress) => {
-    ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.25;
     drawRoundedRect(ctx, bx, y, addrHalfW, addrBoxH, 6);
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.55)';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.7)';
     ctx.fillRect(bx + 1, y + 1, addrHalfW - 2, 24);
     ctx.fillStyle = '#0B3B8C';
-    ctx.font = '700 12.5px "DM Sans", "Noto Sans Bengali", sans-serif';
+    ctx.font = '800 12.5px "DM Sans", "Noto Sans Bengali", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(title, bx + 10, y + 13);
@@ -786,8 +790,8 @@ export async function renderAdmissionFormA4(
     if (addrObj?.district) line2Parts.push(`District: ${addrObj.district}`);
     if (addrObj?.division) line2Parts.push(`Division: ${addrObj.division}`);
 
-    ctx.fillStyle = '#0F172A';
-    ctx.font = '600 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 13.5px "DM Sans", "Noto Sans Bengali", sans-serif';
     ctx.textBaseline = 'top';
     if (line1Parts.length > 0 || line2Parts.length > 0) {
       const l1 = line1Parts.join(', ') || '—';
@@ -938,14 +942,14 @@ export async function renderAdmissionFormA4(
   // === DECLARATION BOX ===
   const declY = Math.min(y + 4, height - 270);
   ctx.fillStyle = '#F8FAFC';
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.25;
   drawRoundedRect(ctx, contentX, declY, contentW, 66, 6);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#334155';
-  ctx.font = '600 12.5px "DM Sans", "Noto Sans Bengali", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 12.5px "DM Sans", "Noto Sans Bengali", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillText(
@@ -998,33 +1002,33 @@ export async function renderAdmissionFormA4(
       ctx.drawImage(sig.img, sig.x + (sigW - dw) / 2, sigLineY - dh - 6, dw, dh);
     }
 
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(sig.x, sigLineY);
     ctx.lineTo(sig.x + sigW, sigLineY);
     ctx.stroke();
 
-    ctx.fillStyle = '#0F172A';
-    ctx.font = '700 13px "DM Sans", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '800 13px "DM Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillText(sig.en, sig.x + sigW / 2, sigLineY + 7);
 
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 12px "Noto Sans Bengali", "DM Sans", sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 12px "Noto Sans Bengali", "DM Sans", sans-serif';
     ctx.fillText(sig.bn, sig.x + sigW / 2, sigLineY + 25);
 
     if (sig.sub) {
       ctx.fillStyle = '#0B3B8C';
-      ctx.font = '700 11.5px "DM Sans", sans-serif';
+      ctx.font = '800 12px "DM Sans", sans-serif';
       ctx.fillText(sig.sub, sig.x + sigW / 2, sigLineY + 42, sigW);
     }
   }
 
   // Footer generated timestamp
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 11px "DM Sans", sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = '600 11.5px "DM Sans", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
   ctx.fillText(
@@ -1034,8 +1038,8 @@ export async function renderAdmissionFormA4(
   );
 
   const pngDataUrl = canvas.toDataURL('image/png');
-  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.94);
-  return { pngDataUrl, jpegDataUrl, width, height };
+  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.98);
+  return { pngDataUrl, jpegDataUrl, width: canvas.width, height: canvas.height };
 }
 
 /**
@@ -1131,7 +1135,7 @@ export function downloadAdmissionFormPdf(
   externalPrintUrl?: string
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
-  const sourceImage = rendered.jpegDataUrl || rendered.pngDataUrl;
+  const sourceImage = rendered.pngDataUrl || rendered.jpegDataUrl;
   if (!sourceImage) {
     return Promise.reject(new Error('Rendered admission form image is empty.'));
   }

@@ -7,6 +7,9 @@ import type { MarkSystemConfig, MarksheetVerificationRecord } from '../types';
 import {
   FALLBACK_SCHOOL_LOGO_SVG_DATA_URL,
   downloadPDF,
+  encodeCrispPdfCanvasImage,
+  enhanceCrispPrintContrastForHtml2Canvas,
+  getHighDpiPdfScale,
   injectPdfExportBaselineFix,
   sanitizeClonedDocumentStylesForHtml2Canvas,
   sanitizeDownloadFilename,
@@ -28,7 +31,12 @@ const A4_WIDTH_PX = 794;
 const A4_MIN_HEIGHT_PX = 1123;
 const PDF_MARGIN_MM = 2;
 
-function addSingleStudentCanvasToPdf(pdf: jsPDF, canvas: HTMLCanvasElement, isFirstPage: boolean): void {
+function addSingleStudentCanvasToPdf(
+  pdf: jsPDF,
+  canvas: HTMLCanvasElement,
+  isFirstPage: boolean,
+  totalPages: number
+): void {
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const usableW = Math.max(10, pageWidth - PDF_MARGIN_MM * 2);
@@ -38,7 +46,9 @@ function addSingleStudentCanvasToPdf(pdf: jsPDF, canvas: HTMLCanvasElement, isFi
     pdf.addPage();
   }
 
-  const imgData = canvas.toDataURL('image/jpeg', 0.92);
+  // Prefer lossless PNG; only fall back to 0.98 JPEG if individual page PNG is huge in very large bulk exports
+  const maxPngChars = totalPages > 25 ? 2_800_000 : 7_500_000;
+  const encoded = encodeCrispPdfCanvasImage(canvas, { maxPngChars });
   const aspectHeight = (canvas.height * usableW) / Math.max(1, canvas.width);
 
   let renderW = usableW;
@@ -54,7 +64,7 @@ function addSingleStudentCanvasToPdf(pdf: jsPDF, canvas: HTMLCanvasElement, isFi
     offsetY = PDF_MARGIN_MM;
   }
 
-  pdf.addImage(imgData, 'JPEG', offsetX, offsetY, renderW, renderH);
+  pdf.addImage(encoded.dataUrl, encoded.format, offsetX, offsetY, renderW, renderH);
 }
 
 /**
@@ -186,12 +196,10 @@ export async function generateBulkMarksheetsSequentialPdf({
         pageEl.offsetHeight
       );
 
-      const isCompactDevice =
-        typeof window !== 'undefined' &&
-        (window.innerWidth <= 900 || /Android|iPhone|iPad|iPod|wv/i.test(navigator.userAgent || ''));
+      pageEl.classList.add('pdf-crisp-print-root');
 
       const canvas = await html2canvas(pageEl, {
-        scale: isCompactDevice ? 1.55 : 1.8,
+        scale: getHighDpiPdfScale(3),
         useCORS: true,
         allowTaint: false,
         logging: false,
@@ -208,10 +216,11 @@ export async function generateBulkMarksheetsSequentialPdf({
           sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
           sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
           injectPdfExportBaselineFix(clonedDoc);
+          enhanceCrispPrintContrastForHtml2Canvas(clonedDoc, clonedHost);
         },
       });
 
-      addSingleStudentCanvasToPdf(pdf, canvas, i === 0);
+      addSingleStudentCanvasToPdf(pdf, canvas, i === 0, total);
 
       // Immediately release canvas bitmap memory and temporary page DOM before moving to the next student
       canvas.width = 0;

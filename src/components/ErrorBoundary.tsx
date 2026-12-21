@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { attemptGuardedChunkReload, isDynamicImportError } from '../lib/lazyWithRetry';
 
 interface State {
   hasError: boolean;
@@ -16,6 +17,12 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): State {
+    if (isDynamicImportError(error)) {
+      return {
+        hasError: true,
+        message: 'A fresh app update or network refresh is needed to load this page. Please tap Reload Portal.',
+      };
+    }
     let readable = error.message || 'An unexpected application error occurred.';
     try {
       const parsed = JSON.parse(error.message);
@@ -29,6 +36,9 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error) {
+    if (isDynamicImportError(error) && attemptGuardedChunkReload()) {
+      return;
+    }
     console.error('ErrorBoundary caught:', error);
   }
 

@@ -172,6 +172,7 @@ export interface UserProfile {
   academicCertificates?: UploadedDocumentFile[];
   trainingCertificates?: UploadedDocumentFile[];
   avatarUrl?: string;
+  photoDataUrl?: string;
   signatureDataUrl?: string;
   securityPin?: string;
   isProtected?: boolean;
@@ -193,6 +194,7 @@ export interface SiblingAccountSummary {
   rollNumber?: string;
   gender?: string;
   avatarUrl?: string;
+  photoDataUrl?: string;
   fatherName?: string;
   motherName?: string;
   normalizedPhone?: string;
@@ -389,6 +391,8 @@ export interface StudentRecord {
   permanentAddress?: StructuredAddress;
   sameAsPresentAddress?: boolean;
   avatarUrl?: string;
+  photoDataUrl?: string;
+  siblingIds?: string[];
   identityDocType?: IdentityDocType;
   identityDoc?: UploadedDocumentFile | null;
   fatherNidDoc?: UploadedDocumentFile | null;
@@ -448,6 +452,7 @@ export interface StaffMember {
   bloodGroup?: string;
   nidNumber?: string;
   avatarUrl?: string;
+  photoDataUrl?: string;
   signatureDataUrl?: string;
   address?: string;
   presentAddress?: StructuredAddress;

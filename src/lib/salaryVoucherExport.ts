@@ -102,7 +102,7 @@ function buildCompactVoucherHistoryStripHtml(
   const chips: string[] = [];
   if (overflowCount > 0) {
     chips.push(
-      `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #cbd5e1;background:#f1f5f9;color:#475569;font-size:9px;font-weight:700;font-variant-numeric:tabular-nums;">+${overflowCount} earlier · ৳${earlierSum.toLocaleString()}</span>`
+      `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #000000;background:#f1f5f9;color:#000000;font-size:9.5px;font-weight:700;font-variant-numeric:tabular-nums;">+${overflowCount} earlier · ৳${earlierSum.toLocaleString()}</span>`
     );
   }
 
@@ -111,20 +111,20 @@ function buildCompactVoucherHistoryStripHtml(
     const entryAmount = Math.max(0, Math.round(Number(entry.amount) || 0));
     if (entry.isCurrent) {
       chips.push(
-        `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #10b981;background:#ecfdf5;color:#065f46;font-size:9px;font-weight:800;font-variant-numeric:tabular-nums;">${entryDate} · ৳${entryAmount.toLocaleString()} (Current)</span>`
+        `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #065f46;background:#ecfdf5;color:#065f46;font-size:9.5px;font-weight:800;font-variant-numeric:tabular-nums;">${entryDate} · ৳${entryAmount.toLocaleString()} (Current)</span>`
       );
     } else {
       chips.push(
-        `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #cbd5e1;background:#ffffff;color:#334155;font-size:9px;font-weight:700;font-variant-numeric:tabular-nums;">${entryDate} · ৳${entryAmount.toLocaleString()}</span>`
+        `<span style="display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:4px;border:1px solid #000000;background:#ffffff;color:#000000;font-size:9.5px;font-weight:700;font-variant-numeric:tabular-nums;">${entryDate} · ৳${entryAmount.toLocaleString()}</span>`
       );
     }
   }
 
   return `
-    <div style="border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;padding:5px 8px;margin-bottom:6px;">
-      <div style="font-size:9px;font-weight:800;color:#475569;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
+    <div style="border:1px solid #000000;border-radius:6px;background:#ffffff;padding:5px 8px;margin-bottom:6px;">
+      <div style="font-size:9.5px;font-weight:800;color:#000000;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
         <span>Payment History Log (বেতন প্রদানের তারিখ ও পরিমাণ)</span>
-        <span style="color:#64748b;font-weight:700;">${normalized.length} ${normalized.length === 1 ? 'entry' : 'entries'}</span>
+        <span style="color:#000000;font-weight:700;">${normalized.length} ${normalized.length === 1 ? 'entry' : 'entries'}</span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;">
         ${chips.join('')}
@@ -261,14 +261,14 @@ function buildSingleVoucherCopyMarkup(params: {
   return `
     <div style="border:2px solid #0B3B8C;border-radius:10px;padding:10px 14px;background:#ffffff;box-sizing:border-box;">
       <!-- Top Codes & Copy Strip -->
-      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;color:#334155;margin-bottom:5px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:800;color:#000000;margin-bottom:5px;">
         <span>School Code: ${schoolCode}</span>
         <span style="display:inline-block;padding:2px 10px;border-radius:4px;background:${copyAccentBg};color:#ffffff;font-size:9.5px;font-weight:800;letter-spacing:0.6px;">${copyLabel}</span>
         <span>EMIS Code: ${emisCode}</span>
       </div>
 
       <!-- Institutional Header -->
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:7px;border-bottom:2px solid #0B3B8C;margin-bottom:7px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:7px;border-bottom:2px solid #000000;margin-bottom:7px;">
         <div style="display:flex;align-items:center;gap:9px;min-width:0;">
           <img
             src="${escapeHtml(schoolLogoUrl)}"
@@ -276,92 +276,92 @@ function buildSingleVoucherCopyMarkup(params: {
             style="width:40px;height:40px;border-radius:9999px;object-fit:cover;border:2px solid #d97706;flex-shrink:0;background:#ffffff;"
           />
           <div>
-            <div style="font-size:15px;font-weight:800;color:#0B3B8C;line-height:1.15;">
+            <div style="font-size:15.5px;font-weight:800;color:#0B3B8C;line-height:1.15;">
               Council Collegiate School and College
             </div>
-            <div style="font-size:10px;font-weight:600;color:#475569;margin-top:1px;">
+            <div style="font-size:10.5px;font-weight:700;color:#000000;margin-top:1px;">
               Council Bazar, Ranishankail, Thakurgaon | ESTD-2024
             </div>
           </div>
         </div>
         <div style="text-align:right;flex-shrink:0;">
-          <div style="font-size:10.5px;font-weight:800;color:#0B3B8C;letter-spacing:0.4px;">SALARY PAYMENT RECEIPT</div>
-          <div style="font-size:10.5px;font-weight:800;color:#0f172a;margin-top:1px;font-variant-numeric:tabular-nums;">
+          <div style="font-size:11px;font-weight:800;color:#0B3B8C;letter-spacing:0.4px;">SALARY PAYMENT RECEIPT</div>
+          <div style="font-size:11px;font-weight:800;color:#000000;margin-top:1px;font-variant-numeric:tabular-nums;">
             No: ${escapeHtml(voucher.voucherNo)}
           </div>
-          <div style="font-size:10px;color:#475569;font-variant-numeric:tabular-nums;">
+          <div style="font-size:10.5px;color:#000000;font-weight:700;font-variant-numeric:tabular-nums;">
             Date: ${dateStr}
           </div>
         </div>
       </div>
 
       <!-- Teacher Details Grid -->
-      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
+      <div style="display:grid;grid-template-columns:1.5fr 1fr 0.75fr 0.9fr;gap:7px;background:#ffffff;border:1px solid #000000;border-radius:7px;padding:6px 9px;margin-bottom:7px;font-size:10.5px;">
         <div>
-          <div style="font-size:9px;color:#64748b;font-weight:600;">Teacher Name</div>
-          <div style="font-size:11.5px;color:#0f172a;font-weight:800;">${escapeHtml(voucher.staffName)}</div>
+          <div style="font-size:9.5px;color:#000000;font-weight:700;">Teacher Name</div>
+          <div style="font-size:12px;color:#000000;font-weight:800;">${escapeHtml(voucher.staffName)}</div>
         </div>
         <div>
-          <div style="font-size:9px;color:#64748b;font-weight:600;">Designation</div>
-          <div style="font-size:11px;color:#0f172a;font-weight:700;">${escapeHtml(voucher.designation || 'Teacher')}</div>
+          <div style="font-size:9.5px;color:#000000;font-weight:700;">Designation</div>
+          <div style="font-size:11.5px;color:#000000;font-weight:800;">${escapeHtml(voucher.designation || 'Teacher')}</div>
         </div>
         <div>
-          <div style="font-size:9px;color:#64748b;font-weight:600;">Year</div>
-          <div style="font-size:11px;color:#0f172a;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(voucher.session)}</div>
+          <div style="font-size:9.5px;color:#000000;font-weight:700;">Year</div>
+          <div style="font-size:11.5px;color:#000000;font-weight:800;font-variant-numeric:tabular-nums;">${escapeHtml(voucher.session)}</div>
         </div>
         <div>
-          <div style="font-size:9px;color:#64748b;font-weight:600;">Payment Method</div>
-          <div style="font-size:11px;color:#047857;font-weight:800;">${escapeHtml(voucher.paymentMethod)}</div>
+          <div style="font-size:9.5px;color:#000000;font-weight:700;">Payment Method</div>
+          <div style="font-size:11.5px;color:#047857;font-weight:800;">${escapeHtml(voucher.paymentMethod)}</div>
         </div>
       </div>
 
       <!-- Itemized Salary Table -->
-      <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:10.5px;margin-bottom:7px;">
+      <table style="width:100%;border-collapse:collapse;border:1px solid #000000;font-size:11px;margin-bottom:7px;">
         <thead>
           <tr style="background:#0B3B8C;color:#ffffff;">
-            <th style="padding:4px 8px;text-align:left;font-weight:700;width:34px;">SL</th>
-            <th style="padding:4px 8px;text-align:left;font-weight:700;">Payment Type / Purpose</th>
-            <th style="padding:4px 8px;text-align:left;font-weight:700;">Salary Month / Session</th>
-            <th style="padding:4px 8px;text-align:right;font-weight:700;">Amount (৳)</th>
+            <th style="padding:4px 8px;text-align:left;font-weight:800;width:34px;border:1px solid #000000;">SL</th>
+            <th style="padding:4px 8px;text-align:left;font-weight:800;border:1px solid #000000;">Payment Type / Purpose</th>
+            <th style="padding:4px 8px;text-align:left;font-weight:800;border:1px solid #000000;">Salary Month / Session</th>
+            <th style="padding:4px 8px;text-align:right;font-weight:800;border:1px solid #000000;">Amount (৳)</th>
           </tr>
         </thead>
         <tbody>
-          <tr style="background:#ffffff;border-bottom:1px solid #e2e8f0;">
-            <td style="padding:5px 8px;color:#475569;font-weight:600;width:34px;">01</td>
-            <td style="padding:5px 8px;color:#0f172a;font-weight:700;">${escapeHtml(voucher.paymentType)}</td>
-            <td style="padding:5px 8px;color:#475569;">${escapeHtml(voucher.month || voucher.session)}</td>
-            <td style="padding:5px 8px;text-align:right;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${paidAmount.toLocaleString()}</td>
+          <tr style="background:#ffffff;border-bottom:1px solid #000000;">
+            <td style="padding:5px 8px;color:#000000;font-weight:700;width:34px;border:1px solid #000000;">01</td>
+            <td style="padding:5px 8px;color:#000000;font-weight:800;border:1px solid #000000;">${escapeHtml(voucher.paymentType)}</td>
+            <td style="padding:5px 8px;color:#000000;font-weight:700;border:1px solid #000000;">${escapeHtml(voucher.month || voucher.session)}</td>
+            <td style="padding:5px 8px;text-align:right;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;border:1px solid #000000;">৳${paidAmount.toLocaleString()}</td>
           </tr>
         </tbody>
         <tfoot>
-          <tr style="background:#ecfdf5;border-top:2px solid #10b981;">
-            <td colspan="3" style="padding:5px 8px;font-weight:800;color:#065f46;">TOTAL PAID ON ${dateStr} (THIS RECEIPT)</td>
-            <td style="padding:5px 8px;text-align:right;font-size:12.5px;font-weight:800;color:#047857;font-variant-numeric:tabular-nums;">৳${paidAmount.toLocaleString()}</td>
+          <tr style="background:#ecfdf5;border-top:2px solid #000000;">
+            <td colspan="3" style="padding:5px 8px;font-weight:800;color:#000000;border:1px solid #000000;">TOTAL PAID ON ${dateStr} (THIS RECEIPT)</td>
+            <td style="padding:5px 8px;text-align:right;font-size:12.5px;font-weight:800;color:#047857;font-variant-numeric:tabular-nums;border:1px solid #000000;">৳${paidAmount.toLocaleString()}</td>
           </tr>
         </tfoot>
       </table>
 
       <!-- Balance Summary Strip -->
       <div style="display:grid;grid-template-columns:1.15fr 0.95fr 0.9fr 1fr;gap:5px;text-align:center;margin-bottom:6px;">
-        <div style="border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;padding:4px 5px;">
-          <div style="font-size:8.5px;color:#475569;font-weight:700;">Yearly Total Salary / বাৎসরিক মোট বেতন</div>
-          <div style="font-size:11.5px;color:#0f172a;font-weight:800;font-variant-numeric:tabular-nums;">৳${currentYearTotalSalary.toLocaleString()}</div>
+        <div style="border:1px solid #000000;border-radius:6px;background:#f8fafc;padding:4px 5px;">
+          <div style="font-size:9px;color:#000000;font-weight:800;">Yearly Total Salary / বাৎসরিক মোট বেতন</div>
+          <div style="font-size:12px;color:#000000;font-weight:800;font-variant-numeric:tabular-nums;">৳${currentYearTotalSalary.toLocaleString()}</div>
           ${
             carriedForward2026Due > 0
-              ? `<div style="font-size:8px;color:#b45309;font-weight:800;font-variant-numeric:tabular-nums;">+ Due 2026: ৳${carriedForward2026Due.toLocaleString()} (Tot ৳${totalPayable.toLocaleString()})</div>`
+              ? `<div style="font-size:8.5px;color:#92400e;font-weight:800;font-variant-numeric:tabular-nums;">+ Due 2026: ৳${carriedForward2026Due.toLocaleString()} (Tot ৳${totalPayable.toLocaleString()})</div>`
               : ''
           }
         </div>
-        <div style="border:1px solid #6ee7b7;border-radius:6px;background:#ecfdf5;padding:4px 5px;">
-          <div style="font-size:8.5px;color:#065f46;font-weight:700;">Paid Now (${dateStr})</div>
-          <div style="font-size:11.5px;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${paidAmount.toLocaleString()}</div>
+        <div style="border:1px solid #000000;border-radius:6px;background:#ecfdf5;padding:4px 5px;">
+          <div style="font-size:9px;color:#065f46;font-weight:800;">Paid Now (${dateStr})</div>
+          <div style="font-size:12px;color:#047857;font-weight:800;font-variant-numeric:tabular-nums;">৳${paidAmount.toLocaleString()}</div>
         </div>
-        <div style="border:1px solid #93c5fd;border-radius:6px;background:#eff6ff;padding:4px 5px;">
-          <div style="font-size:8.5px;color:#1e40af;font-weight:700;">Total Paid (মোট প্রদান)</div>
-          <div style="font-size:11.5px;color:#0B3B8C;font-weight:800;font-variant-numeric:tabular-nums;">৳${cumulativeTotalPaid.toLocaleString()}</div>
+        <div style="border:1px solid #000000;border-radius:6px;background:#eff6ff;padding:4px 5px;">
+          <div style="font-size:9px;color:#0B3B8C;font-weight:800;">Total Paid (মোট প্রদান)</div>
+          <div style="font-size:12px;color:#000000;font-weight:800;font-variant-numeric:tabular-nums;">৳${cumulativeTotalPaid.toLocaleString()}</div>
         </div>
-        <div style="border:1px solid ${remainingDue > 0 ? '#fda4af' : '#6ee7b7'};border-radius:6px;background:${remainingDue > 0 ? '#fff1f2' : '#ecfdf5'};padding:4px 5px;">
-          <div style="font-size:8.5px;color:${remainingDue > 0 ? '#be123c' : '#047857'};font-weight:700;">Remaining Due (অবশিষ্ট বকেয়া)</div>
+        <div style="border:1px solid #000000;border-radius:6px;background:${remainingDue > 0 ? '#fff1f2' : '#ecfdf5'};padding:4px 5px;">
+          <div style="font-size:9px;color:${remainingDue > 0 ? '#b91c1c' : '#047857'};font-weight:800;">Remaining Due (অবশিষ্ট বকেয়া)</div>
           ${remainingDueDisplay}
         </div>
       </div>
@@ -370,19 +370,19 @@ function buildSingleVoucherCopyMarkup(params: {
 
       ${
         voucher.notes
-          ? `<div style="font-size:9.5px;color:#475569;margin-bottom:5px;"><strong style="color:#0f172a;">Note:</strong> ${escapeHtml(voucher.notes)}</div>`
+          ? `<div style="font-size:10px;color:#000000;font-weight:600;margin-bottom:5px;"><strong style="color:#000000;">Note:</strong> ${escapeHtml(voucher.notes)}</div>`
           : ''
       }
 
       <!-- Signatures Footer -->
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:36px;padding-top:11px;text-align:center;font-size:10px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:36px;padding-top:11px;text-align:center;font-size:10.5px;">
         <div>
-          <div style="font-weight:700;color:#0f172a;margin-bottom:3px;min-height:16px;">${escapeHtml(voucher.staffName)}</div>
-          <div style="border-top:1px solid #64748b;padding-top:2px;color:#475569;font-weight:700;">Received By Teacher</div>
+          <div style="font-weight:800;color:#000000;margin-bottom:3px;min-height:16px;">${escapeHtml(voucher.staffName)}</div>
+          <div style="border-top:1px solid #000000;padding-top:2px;color:#000000;font-weight:800;">Received By Teacher</div>
         </div>
         <div>
           <div style="min-height:16px;">${signatureHtml}</div>
-          <div style="border-top:1px solid #0f172a;padding-top:2px;color:#0f172a;font-weight:800;">Headteacher: ${htName}</div>
+          <div style="border-top:1px solid #000000;padding-top:2px;color:#000000;font-weight:800;">Headteacher: ${htName}</div>
         </div>
       </div>
     </div>
@@ -403,7 +403,7 @@ export function buildDualCopySalaryVoucherElement(params: {
   wrapper.style.width = '794px';
   wrapper.style.boxSizing = 'border-box';
   wrapper.style.background = '#ffffff';
-  wrapper.style.color = '#0f172a';
+  wrapper.style.color = '#000000';
   wrapper.style.padding = '12px 18px';
   wrapper.style.fontFamily =
     '"Plus Jakarta Sans", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -427,9 +427,9 @@ export function buildDualCopySalaryVoucherElement(params: {
   wrapper.innerHTML = `
     ${officeCopyHtml}
     <div style="display:flex;align-items:center;gap:10px;margin:9px 0;">
-      <div style="flex:1;border-top:2px dashed #64748b;"></div>
-      <div style="font-size:9.5px;font-weight:800;color:#475569;letter-spacing:0.8px;white-space:nowrap;">✂ CUT HERE — OFFICE COPY / TEACHER COPY ✂</div>
-      <div style="flex:1;border-top:2px dashed #64748b;"></div>
+      <div style="flex:1;border-top:2px dashed #000000;"></div>
+      <div style="font-size:9.5px;font-weight:800;color:#000000;letter-spacing:0.8px;white-space:nowrap;">✂ CUT HERE — OFFICE COPY / TEACHER COPY ✂</div>
+      <div style="flex:1;border-top:2px dashed #000000;"></div>
     </div>
     ${teacherCopyHtml}
   `;
@@ -464,7 +464,7 @@ export async function downloadDualCopySalaryVoucherPdf(params: {
     multiPage: false,
     minCaptureWidth: 794,
     containerPaddingPx: 0,
-    scale: 2,
+    scale: 3,
     settleMs: 450,
     dialogTitle:
       language === 'bn'

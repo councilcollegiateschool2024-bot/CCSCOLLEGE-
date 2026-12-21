@@ -22,6 +22,8 @@ import {
   normalizeSubjectKey,
   parseSafeMarkNumber,
   resolveOfficialSubject,
+  resolvePreferredPhotoUrl,
+  sanitizePermanentPhotoUrl,
   scoreToGrade,
 } from './utils';
 import {
@@ -418,35 +420,68 @@ export function mergeCollectionRecordsById<
     const key = getKey(item);
     if (!key || deletedSet.has(key)) return;
     const prev = map.get(key);
+    const normalizeRecordPhoto = (rec: T): T => {
+      const r = rec as Record<string, unknown>;
+      if (!('avatarUrl' in r) && !('photoDataUrl' in r)) return rec;
+      const cleanPhoto = resolvePreferredPhotoUrl(r.photoDataUrl, r.avatarUrl);
+      if (cleanPhoto) {
+        if (r.avatarUrl === cleanPhoto && r.photoDataUrl === cleanPhoto) return rec;
+        return { ...rec, avatarUrl: cleanPhoto, photoDataUrl: cleanPhoto };
+      }
+      // Strip temporary blob: URLs so they never persist into Drive or local state
+      const rawAv = typeof r.avatarUrl === 'string' ? r.avatarUrl : '';
+      const rawPd = typeof r.photoDataUrl === 'string' ? r.photoDataUrl : '';
+      if (
+        (rawAv && !sanitizePermanentPhotoUrl(rawAv)) ||
+        (rawPd && !sanitizePermanentPhotoUrl(rawPd))
+      ) {
+        return { ...rec, avatarUrl: '', photoDataUrl: '' };
+      }
+      return rec;
+    };
+
+    const cleanItem = normalizeRecordPhoto(item);
     if (!prev) {
-      map.set(key, item);
+      map.set(key, cleanItem);
       return;
     }
     const prevTs = Math.max(toTimestampMs(prev.updatedAt), toTimestampMs(prev.createdAt));
-    const nextTs = Math.max(toTimestampMs(item.updatedAt), toTimestampMs(item.createdAt));
-    const preserveMediaOnTie = (winner: T, loser: T): T => {
+    const nextTs = Math.max(toTimestampMs(cleanItem.updatedAt), toTimestampMs(cleanItem.createdAt));
+
+    /**
+     * NEVER let an empty, null, undefined, or blob: photo on a newer or remote record
+     * wipe an existing valid permanent photo (`photoDataUrl` / `avatarUrl`) during sync/merge.
+     */
+    const preserveMediaAlways = (winner: T, loser: T): T => {
       const w = winner as Record<string, unknown>;
       const l = loser as Record<string, unknown>;
-      const needsAvatar = !w.avatarUrl && typeof l.avatarUrl === 'string' && l.avatarUrl.length > 0;
+      const winnerPhoto = resolvePreferredPhotoUrl(w.photoDataUrl, w.avatarUrl);
+      const loserPhoto = resolvePreferredPhotoUrl(l.photoDataUrl, l.avatarUrl);
+      const bestPhoto = winnerPhoto || loserPhoto;
+      const needsPhotoSync =
+        Boolean(bestPhoto) &&
+        (w.avatarUrl !== bestPhoto || w.photoDataUrl !== bestPhoto);
       const needsSig =
         !w.signatureDataUrl &&
         typeof l.signatureDataUrl === 'string' &&
         l.signatureDataUrl.length > 0;
-      if (!needsAvatar && !needsSig) return winner;
+      if (!needsPhotoSync && !needsSig) return winner;
       return {
         ...winner,
-        ...(needsAvatar ? { avatarUrl: l.avatarUrl } : {}),
+        ...(needsPhotoSync ? { avatarUrl: bestPhoto, photoDataUrl: bestPhoto } : {}),
         ...(needsSig ? { signatureDataUrl: l.signatureDataUrl } : {}),
       };
     };
 
     if (nextTs > prevTs) {
-      map.set(key, item);
-    } else if (nextTs === prevTs) {
+      map.set(key, preserveMediaAlways(cleanItem, prev));
+    } else if (nextTs < prevTs) {
+      map.set(key, preserveMediaAlways(prev, cleanItem));
+    } else {
       if ((isLocal && preferLocalOnTie) || (!isLocal && !preferLocalOnTie)) {
-        map.set(key, preserveMediaOnTie(item, prev));
+        map.set(key, preserveMediaAlways(cleanItem, prev));
       } else {
-        map.set(key, preserveMediaOnTie(prev, item));
+        map.set(key, preserveMediaAlways(prev, cleanItem));
       }
     }
   };

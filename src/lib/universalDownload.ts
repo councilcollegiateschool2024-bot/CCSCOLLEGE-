@@ -607,9 +607,10 @@ export async function renderImageDataUrlToA4PdfBlob(
     el.src = imageDataUrl;
   });
 
-  const a4W = orientation === 'landscape' ? 1754 : 1240;
-  const a4H = orientation === 'landscape' ? 1240 : 1754;
-  const margin = 36;
+  // High-DPI 300 DPI A4 canvas (2480x3508 portrait / 3508x2480 landscape) for razor-sharp print clarity
+  const a4W = orientation === 'landscape' ? 3508 : 2480;
+  const a4H = orientation === 'landscape' ? 2480 : 3508;
+  const margin = 56;
 
   const canvas = document.createElement('canvas');
   canvas.width = a4W;
@@ -622,7 +623,7 @@ export async function renderImageDataUrlToA4PdfBlob(
 
   const availW = a4W - margin * 2;
   const availH = a4H - margin * 2;
-  const ratio = Math.min(availW / img.width, availH / img.height);
+  const ratio = Math.min(availW / Math.max(1, img.width), availH / Math.max(1, img.height));
   const drawW = Math.round(img.width * ratio);
   const drawH = Math.round(img.height * ratio);
   const offsetX = Math.round((a4W - drawW) / 2);
@@ -632,8 +633,17 @@ export async function renderImageDataUrlToA4PdfBlob(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
 
-  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.95);
-  return buildSinglePageA4PdfBlobFromJpeg(jpegDataUrl, a4W, a4H, orientation);
+  try {
+    const pdf = new jsPDF(orientation === 'landscape' ? 'l' : 'p', 'mm', 'a4');
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const encoded = encodeCrispPdfCanvasImage(canvas);
+    pdf.addImage(encoded.dataUrl, encoded.format, 0, 0, pageW, pageH);
+    return pdf.output('blob');
+  } catch {
+    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.98);
+    return buildSinglePageA4PdfBlobFromJpeg(jpegDataUrl, a4W, a4H, orientation);
+  }
 }
 
 /**
@@ -1092,9 +1102,135 @@ function isJsPdfDoc(val: unknown): val is jsPDF {
   );
 }
 
+const MAX_LOSSLESS_PNG_CHARS_PER_PAGE = 7_500_000;
+
+/**
+ * Returns a crisp high-DPI html2canvas render scale (strictly minimum 3, capped at 3.5–4
+ * so printed A4 text and thin table borders are razor-sharp without causing WebView OOM).
+ */
+export function getHighDpiPdfScale(requestedScale?: number): number {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2;
+  const baseline = Math.max(3, Math.min(3.5, Math.ceil(dpr)));
+  if (typeof requestedScale === 'number' && Number.isFinite(requestedScale)) {
+    return Math.max(3, Math.min(4, requestedScale));
+  }
+  return baseline;
+}
+
+/**
+ * Encodes a captured PDF page canvas as lossless PNG (`image/png`) for razor-sharp text & borders,
+ * automatically falling back to JPEG quality `0.98` only if the PNG exceeds safe memory limits.
+ */
+export function encodeCrispPdfCanvasImage(
+  canvas: HTMLCanvasElement,
+  options?: { maxPngChars?: number }
+): { dataUrl: string; format: 'PNG' | 'JPEG' } {
+  const maxPngChars = options?.maxPngChars ?? MAX_LOSSLESS_PNG_CHARS_PER_PAGE;
+  try {
+    const pngDataUrl = canvas.toDataURL('image/png');
+    if (pngDataUrl && pngDataUrl.length <= maxPngChars) {
+      return { dataUrl: pngDataUrl, format: 'PNG' };
+    }
+  } catch {
+    // Fall through to 0.98 JPEG fallback
+  }
+  return {
+    dataUrl: canvas.toDataURL('image/jpeg', 0.98),
+    format: 'JPEG',
+  };
+}
+
+function parseRgbChannels(raw?: string | null): [number, number, number, number] | null {
+  if (!raw) return null;
+  const match = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  if (!match) return null;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  const a = match[4] !== undefined ? Number(match[4]) : 1;
+  if (![r, g, b, a].every(Number.isFinite)) return null;
+  return [r, g, b, a];
+}
+
+/**
+ * Sharpens text contrast, font weights, table gridlines, and logo watermark opacity inside
+ * an html2canvas cloned document so no printed PDF ever has faded gray text or disappearing borders.
+ */
+export function enhanceCrispPrintContrastForHtml2Canvas(
+  clonedDoc: Document,
+  root: HTMLElement
+): void {
+  const view = clonedDoc.defaultView;
+  if (!view) return;
+
+  const nodes: HTMLElement[] = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
+  for (const node of nodes) {
+    // 1. Keep centered school logo watermarks very subtle (0.07) so printed text stays dark & crisp
+    if (node.getAttribute('data-pdf-watermark') === 'true') {
+      node.style.opacity = '0.07';
+      continue;
+    }
+
+    const computed = view.getComputedStyle(node);
+    const tag = node.tagName;
+
+    // 2. Replace faded neutral gray/slate text with pure #000000 while preserving white-on-dark banners & colored badges
+    const textRgba = parseRgbChannels(computed.color);
+    if (textRgba) {
+      const [r, g, b, a] = textRgba;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = maxC - minC;
+      // Neutral dark/medium/light gray text (not near-white text on dark headers and not vivid red/green/navy)
+      if (a >= 0.45 && maxC <= 190 && chroma <= 42) {
+        node.style.color = '#000000';
+      }
+    }
+
+    // 3. Upgrade thin/regular body & table text to SemiBold (600) and headers/headings to Bold (700+)
+    const parsedWeight = parseInt(computed.fontWeight || '400', 10);
+    if (Number.isFinite(parsedWeight)) {
+      if (tag === 'TH' || tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'STRONG' || tag === 'B') {
+        if (parsedWeight < 700) {
+          node.style.fontWeight = '700';
+        }
+      } else if (parsedWeight < 600 && (tag === 'TD' || tag === 'P' || tag === 'SPAN' || tag === 'DIV' || tag === 'LI')) {
+        node.style.fontWeight = '600';
+      }
+    }
+
+    // 4. Sharpen faint gray borders on tables and table cells to crisp solid #000000
+    if (tag === 'TABLE' || tag === 'TH' || tag === 'TD') {
+      const inBorderlessInfoTable = Boolean(node.closest('.marksheet-info-table'));
+      if (!inBorderlessInfoTable) {
+        const sides = [
+          ['borderTopWidth', 'borderTopStyle', 'borderTopColor'],
+          ['borderRightWidth', 'borderRightStyle', 'borderRightColor'],
+          ['borderBottomWidth', 'borderBottomStyle', 'borderBottomColor'],
+          ['borderLeftWidth', 'borderLeftStyle', 'borderLeftColor'],
+        ] as const;
+        for (const [wProp, sProp, cProp] of sides) {
+          const widthPx = parseFloat(computed[wProp] || '0');
+          const styleVal = computed[sProp];
+          if (widthPx > 0 && styleVal && styleVal !== 'none') {
+            const bRgba = parseRgbChannels(computed[cProp]);
+            if (bRgba) {
+              const [r, g, b, a] = bRgba;
+              const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+              if (a >= 0.25 && chroma <= 45) {
+                node.style[cProp] = '#000000';
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 /**
  * Injects a targeted <style> reset into html2canvas's cloned document to counteract
- * Tailwind v4 Preflight's baseline text shift inside table cells and inline badges.
+ * Tailwind v4 Preflight's baseline text shift and enforce razor-sharp print typography.
  */
 export function injectPdfExportBaselineFix(clonedDoc: Document): void {
   if (clonedDoc.querySelector('style[data-pdf-export-baseline-fix="true"]')) {
@@ -1103,6 +1239,15 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
   const fixStyle = clonedDoc.createElement('style');
   fixStyle.setAttribute('data-pdf-export-baseline-fix', 'true');
   fixStyle.textContent = `
+    .pdf-crisp-print-root,
+    .pdf-crisp-print-root * {
+      -webkit-font-smoothing: antialiased !important;
+      -moz-osx-font-smoothing: grayscale !important;
+      text-rendering: geometricPrecision !important;
+    }
+    .pdf-crisp-print-root [data-pdf-watermark="true"] {
+      opacity: 0.07 !important;
+    }
     .pdf-export-root * {
       box-sizing: border-box !important;
     }
@@ -1130,7 +1275,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       line-height: 1.15 !important;
       padding-top: 2px !important;
       padding-bottom: 6px !important;
-      border: 1px solid #334155 !important;
+      border: 1px solid #000000 !important;
       overflow: visible !important;
       max-height: none !important;
     }
@@ -1141,6 +1286,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       line-height: 1.15 !important;
       padding-top: 3px !important;
       padding-bottom: 6px !important;
+      border: 1px solid #000000 !important;
     }
     .pdf-export-root.tabulation-print-page tbody tr {
       height: 24px !important;
@@ -1151,6 +1297,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       display: block !important;
       position: absolute !important;
       pointer-events: none !important;
+      opacity: 0.07 !important;
       z-index: 0 !important;
     }
     .pdf-export-root .marksheet-table,
@@ -1169,6 +1316,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       line-height: 1.1 !important;
       padding-top: 2px !important;
       padding-bottom: 9px !important;
+      border: 1px solid #000000 !important;
     }
     .pdf-export-root .marksheet-table tbody td,
     .pdf-export-root .marksheet-table tfoot td {
@@ -1177,6 +1325,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       line-height: 1.12 !important;
       padding-top: 2px !important;
       padding-bottom: 8px !important;
+      border: 1px solid #000000 !important;
     }
     .pdf-export-root .marksheet-grade-table th,
     .pdf-export-root .marksheet-grade-table td {
@@ -1185,7 +1334,7 @@ export function injectPdfExportBaselineFix(clonedDoc: Document): void {
       padding-top: 1px !important;
       padding-bottom: 5px !important;
       line-height: 1.1 !important;
-      border: 1px solid #CBD5E1 !important;
+      border: 1px solid #000000 !important;
     }
     .pdf-export-root .marksheet-info-table {
       border-collapse: collapse !important;
@@ -1248,7 +1397,7 @@ async function captureElementInOffscreenA4(
     settleMs?: number;
   } = {}
 ): Promise<HTMLCanvasElement> {
-  const scale = options.scale ?? 2;
+  const scale = getHighDpiPdfScale(options.scale);
   const targetWidth = options.targetWidth ?? 794;
   const containerPaddingPx = options.containerPaddingPx ?? 0;
   // Always allow at least 250ms + rAF after fonts & images load so the PDF is never blank
@@ -1276,6 +1425,7 @@ async function captureElementInOffscreenA4(
   offscreenHost.style.pointerEvents = 'none';
 
   const clonedEl = el.cloneNode(true) as HTMLElement;
+  clonedEl.classList.add('pdf-crisp-print-root');
   // Ensure cloned element fills the clean A4 container without scroll clipping or mobile width shrinkage
   clonedEl.style.width = '100%';
   clonedEl.style.maxWidth = '100%';
@@ -1286,6 +1436,7 @@ async function captureElementInOffscreenA4(
   clonedEl.style.opacity = '1';
   clonedEl.style.visibility = 'visible';
   clonedEl.style.backgroundColor = '#ffffff';
+  clonedEl.style.color = '#000000';
 
   // Copy canvas pixel contents if the source element contains any <canvas> (e.g., QR code canvases)
   const sourceCanvases = Array.from(el.querySelectorAll('canvas'));
@@ -1372,7 +1523,7 @@ async function captureElementInOffscreenA4(
         cell.style.overflow = 'visible';
         cell.style.maxHeight = 'none';
         cell.style.margin = '0';
-        cell.style.border = '1px solid #334155';
+        cell.style.border = '1px solid #000000';
         cell.style.verticalAlign = 'middle';
         cell.style.lineHeight = '1.15';
         cell.style.paddingTop = '3px';
@@ -1385,7 +1536,7 @@ async function captureElementInOffscreenA4(
         }
         if (cell.tagName === 'TH') {
           cell.style.fontWeight = '700';
-          if (!cell.style.color) cell.style.color = '#0f172a';
+          if (!cell.style.color) cell.style.color = '#000000';
           if (!cell.style.backgroundColor) cell.style.backgroundColor = '#f1f5f9';
         }
         if (cell.style.position === 'sticky') {
@@ -1461,11 +1612,8 @@ async function captureElementInOffscreenA4(
       onclone: (clonedDoc, clonedHost) => {
         sanitizeClonedDocumentStylesForHtml2Canvas(clonedDoc);
         sanitizeUnsupportedCssColorsForHtml2Canvas(clonedDoc, clonedHost);
-
-        // Override Tailwind Preflight baseline shift in html2canvas so table headers, cells, and summary badges sit dead-center vertically
-        if (isTabulationPage || isMarksheetPage || clonedHost.querySelector('.pdf-export-root')) {
-          injectPdfExportBaselineFix(clonedDoc);
-        }
+        injectPdfExportBaselineFix(clonedDoc);
+        enhanceCrispPrintContrastForHtml2Canvas(clonedDoc, clonedHost);
       },
     });
   } finally {
@@ -1491,10 +1639,10 @@ function addCanvasToA4Pdf(
     pdf.addPage();
   }
 
-  const imgData = canvas.toDataURL('image/jpeg', 0.94);
   const fullRenderHeight = (canvas.height * usableW) / Math.max(1, canvas.width);
 
   if (!multiPage || fullRenderHeight <= usableH + 1) {
+    const encoded = encodeCrispPdfCanvasImage(canvas);
     let renderW = usableW;
     let renderH = fullRenderHeight;
     let offsetX = marginMm;
@@ -1504,7 +1652,7 @@ function addCanvasToA4Pdf(
       renderW = (canvas.width * renderH) / Math.max(1, canvas.height);
       offsetX = (pageWidth - renderW) / 2;
     }
-    pdf.addImage(imgData, 'JPEG', offsetX, offsetY, renderW, renderH);
+    pdf.addImage(encoded.dataUrl, encoded.format, offsetX, offsetY, renderW, renderH);
     return;
   }
 
@@ -1526,9 +1674,10 @@ function addCanvasToA4Pdf(
         pdf.addPage();
       }
       const chunkMmH = (chunkH * usableW) / Math.max(1, canvas.width);
+      const sliceEncoded = encodeCrispPdfCanvasImage(sliceCanvas);
       pdf.addImage(
-        sliceCanvas.toDataURL('image/jpeg', 0.94),
-        'JPEG',
+        sliceEncoded.dataUrl,
+        sliceEncoded.format,
         marginMm,
         marginMm,
         usableW,
@@ -1731,7 +1880,7 @@ export async function exportDocumentToPDF(
 
   const orient = options.orientation || 'portrait';
   const targetWidth = options.minCaptureWidth ?? (orient === 'landscape' ? 1122 : 794);
-  const scale = options.scale ?? 2;
+  const scale = getHighDpiPdfScale(options.scale);
   const marginMm = options.marginMm ?? 0;
   const containerPaddingPx = options.containerPaddingPx ?? (marginMm === 0 ? 0 : 16);
 
@@ -1747,7 +1896,7 @@ export async function exportDocumentToPDF(
 
   let previewImage = '';
   try {
-    previewImage = canvas.toDataURL('image/jpeg', 0.94);
+    previewImage = encodeCrispPdfCanvasImage(canvas).dataUrl;
   } catch {
     previewImage = '';
   }
@@ -1772,7 +1921,7 @@ export async function downloadPDF(
   options: DownloadPDFOptions = {}
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const marginMm = options.marginMm ?? 8;
-  const scale = options.scale ?? 2;
+  const scale = getHighDpiPdfScale(options.scale);
   const dialogTitle = options.dialogTitle || 'Open or Save PDF';
 
   if (typeof elementOrDoc === 'string' || elementOrDoc instanceof HTMLElement) {
@@ -1849,7 +1998,7 @@ export async function downloadPDF(
       });
       addCanvasToA4Pdf(pdf, canvas, elMargin, false, i === 0);
       try {
-        pageImages.push(canvas.toDataURL('image/jpeg', 0.92));
+        pageImages.push(encodeCrispPdfCanvasImage(canvas).dataUrl);
       } catch {
         // Ignore preview image fallback failure
       }
@@ -1900,7 +2049,7 @@ export async function downloadMarksheetPdfFromElement(params: {
         marginMm: 0,
         minCaptureWidth: 794,
         containerPaddingPx: 0,
-        scale: 2,
+        scale: getHighDpiPdfScale(),
         multiPage: false,
         dialogTitle: 'Open or Save Marksheet PDF',
         externalPrintUrl: params.externalPrintUrl,

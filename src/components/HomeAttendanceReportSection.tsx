@@ -1523,7 +1523,7 @@ export const HomeAttendanceReportSection: React.FC = () => {
         orientation: 'portrait',
         marginMm: 6,
         multiPage: true,
-        scale: 2,
+        scale: 3,
         settleMs: 300,
         dialogTitle: `Attendance Report (${formatDateDMY(todayISO, 'en')})`,
       });

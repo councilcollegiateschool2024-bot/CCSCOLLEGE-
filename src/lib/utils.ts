@@ -154,6 +154,81 @@ export function isImageFileCandidate(file: File): boolean {
   return false;
 }
 
+/**
+ * Returns true ONLY for durable photo URLs (Base64 data:image/... or http/https/relative paths).
+ * Explicitly rejects empty strings, temporary blob: URLs, and invalid placeholders.
+ */
+export function isValidPermanentPhotoUrl(val?: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('blob:') || lower.startsWith('filesystem:') || lower === 'null' || lower === 'undefined') {
+    return false;
+  }
+  return (
+    lower.startsWith('data:image/') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    trimmed.startsWith('/')
+  );
+}
+
+/**
+ * Sanitizes any candidate avatar/photo string so temporary blob: URLs are NEVER saved into
+ * React state, localStorage, IndexedDB, Firestore, or Google Drive backups.
+ */
+export function sanitizePermanentPhotoUrl(val?: unknown): string {
+  if (!isValidPermanentPhotoUrl(val)) return '';
+  return String(val).trim();
+}
+
+/**
+ * Picks the first valid permanent photo URL across prioritized candidates.
+ * Used during sync/merge so an empty or blob: remote field NEVER wipes a valid local photo.
+ */
+export function resolvePreferredPhotoUrl(...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    const clean = sanitizePermanentPhotoUrl(candidate);
+    if (clean) return clean;
+  }
+  return '';
+}
+
+/**
+ * Strict ID-only avatar resolver (NEVER falls back to phone number, guardianPhone, roll, or name).
+ * Reads `photoDataUrl` first, then `avatarUrl`, then optional media map strictly keyed by `avatar_${id}` / `id`.
+ */
+export function getAvatarUrl(
+  record?: {
+    id?: string | null;
+    uid?: string | null;
+    photoDataUrl?: string | null;
+    avatarUrl?: string | null;
+  } | null,
+  mediaMap?: Record<string, { avatarUrl?: string; photoDataUrl?: string } | string | undefined> | null
+): string {
+  if (!record) return '';
+  const direct = resolvePreferredPhotoUrl(record.photoDataUrl, record.avatarUrl);
+  if (direct) return direct;
+  if (!mediaMap) return '';
+  const ids = [String(record.id || '').trim(), String(record.uid || '').trim()].filter(
+    (id) => Boolean(id) && !/^\+?\d{9,16}$/.test(id.replace(/[\s()-]/g, ''))
+  );
+  for (const id of ids) {
+    const prefixed = id.startsWith('avatar_') ? id : `avatar_${id}`;
+    const entry = mediaMap[prefixed] ?? mediaMap[id];
+    if (typeof entry === 'string') {
+      const clean = sanitizePermanentPhotoUrl(entry);
+      if (clean) return clean;
+    } else if (entry && typeof entry === 'object') {
+      const clean = resolvePreferredPhotoUrl(entry.photoDataUrl, entry.avatarUrl);
+      if (clean) return clean;
+    }
+  }
+  return '';
+}
+
 export function optimizeProfilePhotoFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file || file.size <= 0) {

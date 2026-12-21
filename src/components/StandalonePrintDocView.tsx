@@ -1097,7 +1097,7 @@ export const StandalonePrintDocView: React.FC<StandalonePrintDocViewProps> = ({ 
           {
             minCaptureWidth: 1120,
             containerPaddingPx: 0,
-            scale: 2,
+            scale: 3,
             settleMs: 250,
             directDownloadOnly: true,
             dialogTitle: docState.title,

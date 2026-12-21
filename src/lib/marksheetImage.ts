@@ -386,11 +386,15 @@ export async function renderMarksheetToPngDataUrl(
 ): Promise<string> {
   const W = 1600;
   const H = 2260;
+  const dpiScale = 1.5; // Crisp ~300 DPI (2400 x 3390 px)
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = Math.round(W * dpiScale);
+  canvas.height = Math.round(H * dpiScale);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const fontSans =
     language === 'bn'
@@ -413,7 +417,7 @@ export async function renderMarksheetToPngDataUrl(
     loadImageSafe(record.classTeacherSignature),
     loadImageSafe(record.studentAvatarUrl),
     QRCode.toDataURL(verifyUrl, {
-      width: 280,
+      width: 360,
       margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#000000', light: '#FFFFFF' },
@@ -425,10 +429,10 @@ export async function renderMarksheetToPngDataUrl(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
 
-  // Centered official school logo watermark (12% opacity, clearly visible behind marks table)
+  // Centered official school logo watermark (7% subtle opacity so marks stay razor-sharp)
   if (logoImg) {
     ctx.save();
-    ctx.globalAlpha = 0.12;
+    ctx.globalAlpha = 0.07;
     const wmSize = 564;
     ctx.drawImage(logoImg, (W - wmSize) / 2, H * 0.54 - wmSize / 2, wmSize, wmSize);
     ctx.restore();
@@ -663,18 +667,18 @@ export async function renderMarksheetToPngDataUrl(
     const row = infoRows[i];
     const rowY = y + 38 + i * 36;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#475569';
-    ctx.font = `600 18px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 18px ${fontSans}`;
     ctx.fillText(row.label, infoLabelX, rowY);
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#475569';
-    ctx.font = `700 18px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 18px ${fontSans}`;
     ctx.fillText(':', colonX, rowY);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = row.accent ? '#1B365D' : '#0F172A';
-    ctx.font = `${row.bold ? 'bold' : '600'} ${i === 0 ? 19 : 18}px ${fontSans}`;
+    ctx.fillStyle = row.accent ? '#1B365D' : '#000000';
+    ctx.font = `${row.bold ? '800' : '700'} ${i === 0 ? 19.5 : 18.5}px ${fontSans}`;
     const maxValW = i < 6 ? infoBoxW - 244 - photoW - 26 : infoBoxW - 248;
     ctx.fillText(truncateText(ctx, row.value, Math.max(160, maxValW)), infoValX, rowY);
   }
@@ -706,11 +710,11 @@ export async function renderMarksheetToPngDataUrl(
   const gCol3 = gradeBoxW - gCol1 - gCol2;
   ctx.fillStyle = '#EFF6FF';
   ctx.fillRect(gradeX, gsSubY, gradeBoxW, gsSubH);
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.25;
   ctx.strokeRect(gradeX, gsSubY, gradeBoxW, gsSubH);
 
-  ctx.fillStyle = '#1B365D';
+  ctx.fillStyle = '#000000';
   ctx.font = `bold 15px ${fontSans}`;
   ctx.fillText(tx(language, 'Marks %', 'নম্বর %'), gradeX + gCol1 / 2, gsSubY + 20);
   ctx.fillText(tx(language, 'Grade', 'গ্রেড'), gradeX + gCol1 + gCol2 / 2, gsSubY + 20);
@@ -731,8 +735,8 @@ export async function renderMarksheetToPngDataUrl(
     const rY = gsSubY + gsSubH + i * gsRowH;
     ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
     ctx.fillRect(gradeX, rY, gradeBoxW, gsRowH);
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.1;
     ctx.strokeRect(gradeX, rY, gradeBoxW, gsRowH);
 
     ctx.beginPath();
@@ -744,20 +748,20 @@ export async function renderMarksheetToPngDataUrl(
 
     const [gRange, gLabel, gPoint] = gradeScaleRows[i];
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#334155';
-    ctx.font = `500 15px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 15px ${fontSans}`;
     ctx.fillText(gRange, gradeX + gCol1 / 2, rY + gsRowH / 2 + 5);
 
-    ctx.fillStyle = gLabel === 'F' ? '#DC2626' : '#0F172A';
-    ctx.font = `bold 15px ${fontSans}`;
+    ctx.fillStyle = gLabel === 'F' ? '#B91C1C' : '#000000';
+    ctx.font = `800 15px ${fontSans}`;
     ctx.fillText(gLabel, gradeX + gCol1 + gCol2 / 2, rY + gsRowH / 2 + 5);
 
-    ctx.fillStyle = '#1B365D';
-    ctx.font = `bold 15px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 15px ${fontSans}`;
     ctx.fillText(gPoint, gradeX + gCol1 + gCol2 + gCol3 / 2, rY + gsRowH / 2 + 5);
   }
 
-  ctx.strokeStyle = '#1B365D';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.strokeRect(gradeX, y, gradeBoxW, boxH);
 
@@ -820,7 +824,7 @@ export async function renderMarksheetToPngDataUrl(
   const rowH = Math.min(58, Math.max(42, Math.floor(660 / Math.max(resolvedSubjects.length, 6))));
   for (let i = 0; i < resolvedSubjects.length; i++) {
     const sub = resolvedSubjects[i];
-    ctx.strokeStyle = '#94A3B8';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(tableX, y, tableW, rowH);
 
@@ -837,8 +841,8 @@ export async function renderMarksheetToPngDataUrl(
     for (let c = 0; c < colDefs.length; c++) {
       const col = colDefs[c];
       if (c > 0) {
-        ctx.strokeStyle = '#CBD5E1';
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(cellX, y);
         ctx.lineTo(cellX, y + rowH);
@@ -850,17 +854,13 @@ export async function renderMarksheetToPngDataUrl(
       const isObtained = c === 3;
       const isGp = c === 5;
       if (!sub.isAttempted && (isObtained || isGrade || isGp)) {
-        ctx.fillStyle = '#94A3B8';
+        ctx.fillStyle = '#000000';
       } else if (isGrade) {
-        ctx.fillStyle = sub.grade === 'F' ? '#DC2626' : '#047857';
-      } else if (isGp) {
-        ctx.fillStyle = '#1B365D';
-      } else if (c === 1 || isObtained) {
-        ctx.fillStyle = '#0F172A';
+        ctx.fillStyle = sub.grade === 'F' ? '#B91C1C' : '#047857';
       } else {
-        ctx.fillStyle = '#334155';
+        ctx.fillStyle = '#000000';
       }
-      ctx.font = `${c === 1 || isObtained || isGrade || isGp ? 'bold' : '500'} 20px ${fontSans}`;
+      ctx.font = `${c === 1 || isObtained || isGrade || isGp ? '800' : '700'} 20px ${fontSans}`;
       const textX = col.align === 'left' ? cellX + 20 : cellX + col.width / 2;
       ctx.fillText(truncateText(ctx, cells[c], col.width - 24), textX, y + rowH / 2 + 7);
       cellX += col.width;
@@ -870,37 +870,37 @@ export async function renderMarksheetToPngDataUrl(
 
   // Grand Total Row (translucent tint so watermark remains uninterrupted if near bottom edge)
   const sumH = 60;
-  ctx.fillStyle = 'rgba(239, 246, 255, 0.55)';
+  ctx.fillStyle = 'rgba(239, 246, 255, 0.72)';
   ctx.fillRect(tableX, y, tableW, sumH);
-  ctx.strokeStyle = '#1B365D';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.strokeRect(tableX, y, tableW, sumH);
 
   const labelSpanW = colDefs[0].width + colDefs[1].width;
   const totalCols = [
-    { x: tableX, w: labelSpanW, text: tx(language, 'Grand Total', 'সর্বমোট'), align: 'left' as const, color: '#1B365D' },
-    { x: tableX + labelSpanW, w: colDefs[2].width, text: fmtDigits(effectiveTotalMarks, language), align: 'center' as const, color: '#0F172A' },
-    { x: tableX + labelSpanW + colDefs[2].width, w: colDefs[3].width, text: fmtDigits(record.obtainedTotal, language), align: 'center' as const, color: '#1B365D' },
+    { x: tableX, w: labelSpanW, text: tx(language, 'Grand Total', 'সর্বমোট'), align: 'left' as const, color: '#000000' },
+    { x: tableX + labelSpanW, w: colDefs[2].width, text: fmtDigits(effectiveTotalMarks, language), align: 'center' as const, color: '#000000' },
+    { x: tableX + labelSpanW + colDefs[2].width, w: colDefs[3].width, text: fmtDigits(record.obtainedTotal, language), align: 'center' as const, color: '#000000' },
     {
       x: tableX + labelSpanW + colDefs[2].width + colDefs[3].width,
       w: colDefs[4].width,
       text: record.letterGrade,
       align: 'center' as const,
-      color: record.letterGrade === 'F' ? '#DC2626' : '#047857',
+      color: record.letterGrade === 'F' ? '#B91C1C' : '#047857',
     },
     {
       x: tableX + labelSpanW + colDefs[2].width + colDefs[3].width + colDefs[4].width,
       w: colDefs[5].width,
       text: fmtDigits(Number(record.gpa || 0).toFixed(2), language),
       align: 'center' as const,
-      color: '#1B365D',
+      color: '#000000',
     },
   ];
-  ctx.font = `bold 22px ${fontSans}`;
+  ctx.font = `800 22px ${fontSans}`;
   for (let i = 0; i < totalCols.length; i++) {
     const tc = totalCols[i];
     if (i > 0) {
-      ctx.strokeStyle = '#94A3B8';
+      ctx.strokeStyle = '#000000';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(tc.x, y);
@@ -956,7 +956,7 @@ export async function renderMarksheetToPngDataUrl(
   for (let i = 0; i < summaryItems.length; i++) {
     const sx = tableX + i * itemW;
     if (i > 0) {
-      ctx.strokeStyle = '#CBD5E1';
+      ctx.strokeStyle = '#000000';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(sx, y);
@@ -964,12 +964,12 @@ export async function renderMarksheetToPngDataUrl(
       ctx.stroke();
     }
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#475569';
-    ctx.font = `bold 15px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 15.5px ${fontSans}`;
     ctx.fillText(summaryItems[i].label, sx + itemW / 2, y + 32);
 
-    ctx.fillStyle = summaryItems[i].color;
-    ctx.font = `bold 24px ${fontSans}`;
+    ctx.fillStyle = summaryItems[i].color === '#0F172A' ? '#000000' : summaryItems[i].color;
+    ctx.font = `800 24px ${fontSans}`;
     ctx.fillText(
       truncateText(ctx, summaryItems[i].value, itemW - 18),
       sx + itemW / 2,
@@ -991,7 +991,7 @@ export async function renderMarksheetToPngDataUrl(
     const drawH = classTeacherSigImg.height * scale;
     ctx.drawImage(classTeacherSigImg, ctCenterX - drawW / 2, sigBaseY - drawH - 12, drawW, drawH);
   }
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(ctCenterX - 165, sigBaseY);
@@ -1003,18 +1003,18 @@ export async function renderMarksheetToPngDataUrl(
       ? record.classTeacherNameBn || record.classTeacherName || ''
       : record.classTeacherName || '';
   if (ctDisplayName) {
-    ctx.fillStyle = '#0F172A';
-    ctx.font = `bold 20px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 20px ${fontSans}`;
     ctx.fillText(truncateText(ctx, ctDisplayName, 320), ctCenterX, sigBaseY + 34);
-    ctx.fillStyle = '#475569';
-    ctx.font = `600 17px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 17px ${fontSans}`;
     ctx.fillText(tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক'), ctCenterX, sigBaseY + 62);
   } else {
-    ctx.fillStyle = '#0F172A';
-    ctx.font = `bold 20px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 20px ${fontSans}`;
     ctx.fillText(tx(language, 'Class Teacher', 'শ্রেণি শিক্ষক'), ctCenterX, sigBaseY + 34);
-    ctx.fillStyle = '#64748B';
-    ctx.font = `500 16px ${fontSans}`;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 16px ${fontSans}`;
     ctx.fillText(tx(language, 'Signature & Date', 'স্বাক্ষর ও তারিখ'), ctCenterX, sigBaseY + 60);
   }
 
@@ -1026,7 +1026,7 @@ export async function renderMarksheetToPngDataUrl(
   drawRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxW, qrBoxH, 16);
   ctx.fillStyle = '#F8FAFC';
   ctx.fill();
-  ctx.strokeStyle = '#1B365D';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.stroke();
 
@@ -1053,27 +1053,27 @@ export async function renderMarksheetToPngDataUrl(
     const qY = qrBoxY + 56;
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(qX - 6, qY - 6, qSize + 12, qSize + 12);
-    ctx.strokeStyle = '#CBD5E1';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(qX - 6, qY - 6, qSize + 12, qSize + 12);
     ctx.drawImage(qrImg, qX, qY, qSize, qSize);
   }
 
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `bold 16px ${fontSans}`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `800 16px ${fontSans}`;
   ctx.fillText(
     tx(language, 'Scan QR to Verify', 'যাচাই করতে QR স্ক্যান করুন'),
     W / 2,
     qrBoxY + 246
   );
 
-  ctx.fillStyle = '#334155';
-  ctx.font = `600 14px monospace`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `700 14px monospace`;
   ctx.fillText(`ID: ${record.id.slice(0, 20)}`, W / 2, qrBoxY + 270);
 
   const issuedStr = formatDateDMY(record.issuedAt || new Date(), language);
-  ctx.fillStyle = '#64748B';
-  ctx.font = `500 14px ${fontSans}`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `700 14px ${fontSans}`;
   ctx.fillText(
     `${tx(language, 'Issued', 'ইস্যুর তারিখ')}: ${issuedStr}`,
     W / 2,
@@ -1090,22 +1090,22 @@ export async function renderMarksheetToPngDataUrl(
     const drawH = sigImg.height * scale;
     ctx.drawImage(sigImg, htCenterX - drawW / 2, sigBaseY - drawH - 12, drawW, drawH);
   }
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(htCenterX - 190, sigBaseY);
   ctx.lineTo(htCenterX + 190, sigBaseY);
   ctx.stroke();
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `bold 20px ${fontSans}`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `800 20px ${fontSans}`;
   const htName =
     language === 'bn'
       ? record.headteacherNameBn || record.headteacherName || 'মোঃ সোহেল রানা'
       : record.headteacherName || 'Md. Sohel Rana';
   ctx.fillText(truncateText(ctx, htName, 360), htCenterX, sigBaseY + 34);
-  ctx.fillStyle = '#1B365D';
-  ctx.font = `600 16px ${fontSans}`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `700 16px ${fontSans}`;
   ctx.fillText(
     tx(language, 'Headteacher, Council Collegiate School and College', 'প্রধান শিক্ষক, কাউন্সিল কলেজিয়েট স্কুল এন্ড কলেজ'),
     htCenterX,
@@ -1114,8 +1114,8 @@ export async function renderMarksheetToPngDataUrl(
 
   // Bottom bar note
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = `500 15px ${fontSans}`;
+  ctx.fillStyle = '#000000';
+  ctx.font = `600 15px ${fontSans}`;
   ctx.fillText(
     tx(
       language,

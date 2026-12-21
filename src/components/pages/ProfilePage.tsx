@@ -227,6 +227,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
             </button>
           </div>
           <PersonalInfoSettingsSection
+            key={currentProfile?.uid || 'self-profile'}
             mode="both"
             initialTab="profile"
             onCancel={() => setIsEditing(false)}
@@ -249,7 +250,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onOpenPersonalSettings
     const stuFatherBn = currentProfile?.fatherNameBn || stu?.fatherNameBn || '';
     const stuMotherEn = currentProfile?.motherName || stu?.motherName || '';
     const stuMotherBn = currentProfile?.motherNameBn || stu?.motherNameBn || '';
-    const stuAvatar = currentProfile?.avatarUrl || stu?.avatarUrl || '';
+    const stuAvatar =
+      currentProfile?.photoDataUrl ||
+      currentProfile?.avatarUrl ||
+      stu?.photoDataUrl ||
+      stu?.avatarUrl ||
+      '';
     const stuBloodGroup = currentProfile?.bloodGroup || stu?.bloodGroup || '';
     const stuEmail =
       currentProfile?.email && !currentProfile.email.endsWith('@ccs.school')

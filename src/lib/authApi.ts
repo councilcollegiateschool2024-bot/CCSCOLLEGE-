@@ -39,10 +39,11 @@ import {
   deduplicateAndCanonicalizeResults,
   deduplicateStudentProfiles,
   findDuplicateClassSessionRollStudent,
-  findLinkedStudentsForProfile,
   formatDuplicateClassSessionRollError,
   getStudentRosterSlotKey,
   isSameExamBucket,
+  resolvePreferredPhotoUrl,
+  sanitizePermanentPhotoUrl,
   isSamePhoneNumber,
   mergeSubjectMarksList,
   normalizeClearedSubjectKey,
@@ -395,6 +396,7 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
     );
 
     if (!existing) {
+      const stuPhoto = resolvePreferredPhotoUrl(stu.photoDataUrl, stu.avatarUrl);
       store.users.push({
         id: expectedUid,
         uid: expectedUid,
@@ -414,7 +416,8 @@ function migrateAndSyncLocalStore(store: LocalStoreShape): {
         studentClass: stu.className || '',
         studentRoll: stu.rollNumber || '',
         gender: stu.gender || '',
-        avatarUrl: stu.avatarUrl || '',
+        avatarUrl: stuPhoto,
+        photoDataUrl: stuPhoto,
         signatureDataUrl: '',
         usingDefaultPassword: true,
         password: DEFAULT_LOCAL_PASSWORD,
@@ -544,28 +547,43 @@ function writeLocalStore(store: LocalStoreShape): void {
       };
       localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(compactStore));
     } catch {
-      // Second-tier fallback: strip base64 avatars ONLY from localStorage mirror (IndexedDB holds all photos permanently)
+      // Second-tier fallback: keep compact <95KB Base64 profile photos intact; strip only oversized payloads (>95KB) from localStorage mirror
       try {
         const ultraCompactStore: LocalStoreShape = {
           ...store,
-          users: (store.users || []).map((u) => ({
-            ...(stripBulkyDocPayloads(u as unknown as Record<string, unknown>) as unknown as UserProfile & { password: string }),
-            avatarUrl: u.avatarUrl && u.avatarUrl.length < 4096 ? u.avatarUrl : '',
-            signatureDataUrl: u.signatureDataUrl && u.signatureDataUrl.length < 4096 ? u.signatureDataUrl : '',
-          })),
-          staff: (store.staff || []).map((s) => ({
-            ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StaffMember),
-            avatarUrl: s.avatarUrl && s.avatarUrl.length < 4096 ? s.avatarUrl : '',
-            signatureDataUrl: s.signatureDataUrl && s.signatureDataUrl.length < 4096 ? s.signatureDataUrl : '',
-          })),
-          students: (store.students || []).map((s) => ({
-            ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StudentRecord),
-            avatarUrl: s.avatarUrl && s.avatarUrl.length < 4096 ? s.avatarUrl : '',
-          })),
+          users: (store.users || []).map((u) => {
+            const safeAv = resolvePreferredPhotoUrl(u.photoDataUrl, u.avatarUrl);
+            const keepAv = safeAv && safeAv.length < 120000 ? safeAv : '';
+            return {
+              ...(stripBulkyDocPayloads(u as unknown as Record<string, unknown>) as unknown as UserProfile & { password: string }),
+              avatarUrl: keepAv,
+              photoDataUrl: keepAv,
+              signatureDataUrl: u.signatureDataUrl && u.signatureDataUrl.length < 95000 ? u.signatureDataUrl : '',
+            };
+          }),
+          staff: (store.staff || []).map((s) => {
+            const safeAv = resolvePreferredPhotoUrl(s.photoDataUrl, s.avatarUrl);
+            const keepAv = safeAv && safeAv.length < 120000 ? safeAv : '';
+            return {
+              ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StaffMember),
+              avatarUrl: keepAv,
+              photoDataUrl: keepAv,
+              signatureDataUrl: s.signatureDataUrl && s.signatureDataUrl.length < 95000 ? s.signatureDataUrl : '',
+            };
+          }),
+          students: (store.students || []).map((s) => {
+            const safeAv = resolvePreferredPhotoUrl(s.photoDataUrl, s.avatarUrl);
+            const keepAv = safeAv && safeAv.length < 120000 ? safeAv : '';
+            return {
+              ...(stripBulkyDocPayloads(s as unknown as Record<string, unknown>) as unknown as StudentRecord),
+              avatarUrl: keepAv,
+              photoDataUrl: keepAv,
+            };
+          }),
         };
         localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(ultraCompactStore));
       } catch {
-        // IndexedDB permanent snapshot + profile media store still preserve all data safely
+        // IndexedDB permanent snapshot + per-ID `avatar_${id}` keys still preserve all photos safely
       }
     }
   }
@@ -575,28 +593,73 @@ function syncServerStateToLocalStore(data: ServerSchoolState): void {
   try {
     const existing = readLocalStore();
     const passwordMap = new Map<string, string>();
+    const existingUserPhotoMap = new Map<string, string>();
     for (const u of existing.users) {
       if (u.password && u.password.trim()) {
         if (u.uid) passwordMap.set(u.uid, u.password.trim());
         if (u.id) passwordMap.set(u.id, u.password.trim());
       }
+      const p = resolvePreferredPhotoUrl(u.photoDataUrl, u.avatarUrl);
+      if (p) {
+        if (u.uid) existingUserPhotoMap.set(u.uid, p);
+        if (u.id) existingUserPhotoMap.set(u.id, p);
+      }
+    }
+    const existingStudentPhotoMap = new Map<string, string>();
+    for (const s of existing.students) {
+      const p = resolvePreferredPhotoUrl(s.photoDataUrl, s.avatarUrl);
+      if (p && s.id) existingStudentPhotoMap.set(s.id, p);
+    }
+    const existingStaffPhotoMap = new Map<string, string>();
+    for (const m of existing.staff) {
+      const p = resolvePreferredPhotoUrl(m.photoDataUrl, m.avatarUrl);
+      if (p && m.id) existingStaffPhotoMap.set(m.id, p);
     }
     const hydratedUsers = (Array.isArray(data.users) && data.users.length > 0
       ? data.users
       : existing.users
     ).map((u) => {
       const savedPwd = passwordMap.get(u.uid) || passwordMap.get(u.id);
+      const preservedPhoto = resolvePreferredPhotoUrl(
+        u.photoDataUrl,
+        u.avatarUrl,
+        existingUserPhotoMap.get(u.uid),
+        existingUserPhotoMap.get(u.id)
+      );
       return {
         ...u,
+        ...(preservedPhoto ? { avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto } : {}),
         password: savedPwd || DEFAULT_LOCAL_PASSWORD,
       };
+    });
+    const hydratedStudents = (Array.isArray(data.students) ? data.students : existing.students).map((s) => {
+      const preservedPhoto = resolvePreferredPhotoUrl(
+        s.photoDataUrl,
+        s.avatarUrl,
+        existingStudentPhotoMap.get(s.id)
+      );
+      return preservedPhoto
+        ? { ...s, avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto }
+        : s;
+    });
+    const hydratedStaff = (
+      Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff
+    ).map((m) => {
+      const preservedPhoto = resolvePreferredPhotoUrl(
+        m.photoDataUrl,
+        m.avatarUrl,
+        existingStaffPhotoMap.get(m.id)
+      );
+      return preservedPhoto
+        ? { ...m, avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto }
+        : m;
     });
     const nextStore: LocalStoreShape = {
       ...existing,
       settings: (data.settings as Record<string, unknown>) || existing.settings,
       users: hydratedUsers,
-      students: Array.isArray(data.students) ? data.students : existing.students,
-      staff: Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff,
+      students: hydratedStudents,
+      staff: hydratedStaff,
       attendance: Array.isArray(data.attendance) ? data.attendance : existing.attendance,
       notices: Array.isArray(data.notices) ? data.notices : existing.notices,
       admissions: Array.isArray(data.admissions) ? data.admissions : existing.admissions,
@@ -639,11 +702,27 @@ export function mirrorMergedSnapshotToLocalAuthStore(data: Partial<ServerSchoolS
   try {
     const existing = readLocalStore();
     const passwordMap = new Map<string, string>();
+    const existingUserPhotoMap = new Map<string, string>();
     for (const u of existing.users) {
       if (u.password && u.password.trim()) {
         if (u.uid) passwordMap.set(u.uid, u.password.trim());
         if (u.id) passwordMap.set(u.id, u.password.trim());
       }
+      const p = resolvePreferredPhotoUrl(u.photoDataUrl, u.avatarUrl);
+      if (p) {
+        if (u.uid) existingUserPhotoMap.set(u.uid, p);
+        if (u.id) existingUserPhotoMap.set(u.id, p);
+      }
+    }
+    const existingStudentPhotoMap = new Map<string, string>();
+    for (const s of existing.students) {
+      const p = resolvePreferredPhotoUrl(s.photoDataUrl, s.avatarUrl);
+      if (p && s.id) existingStudentPhotoMap.set(s.id, p);
+    }
+    const existingStaffPhotoMap = new Map<string, string>();
+    for (const m of existing.staff) {
+      const p = resolvePreferredPhotoUrl(m.photoDataUrl, m.avatarUrl);
+      if (p && m.id) existingStaffPhotoMap.set(m.id, p);
     }
     const hydratedUsers =
       Array.isArray(data.users) && data.users.length > 0
@@ -654,9 +733,41 @@ export function mirrorMergedSnapshotToLocalAuthStore(data: Partial<ServerSchoolS
               passwordMap.get(u.uid) ||
               passwordMap.get(u.id) ||
               DEFAULT_LOCAL_PASSWORD;
-            return { ...u, password: savedPwd };
+            const preservedPhoto = resolvePreferredPhotoUrl(
+              u.photoDataUrl,
+              u.avatarUrl,
+              existingUserPhotoMap.get(u.uid),
+              existingUserPhotoMap.get(u.id)
+            );
+            return {
+              ...u,
+              ...(preservedPhoto ? { avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto } : {}),
+              password: savedPwd,
+            };
           })
         : existing.users;
+    const hydratedStudents = (Array.isArray(data.students) ? data.students : existing.students).map((s) => {
+      const preservedPhoto = resolvePreferredPhotoUrl(
+        s.photoDataUrl,
+        s.avatarUrl,
+        existingStudentPhotoMap.get(s.id)
+      );
+      return preservedPhoto
+        ? { ...s, avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto }
+        : s;
+    });
+    const hydratedStaff = (
+      Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff
+    ).map((m) => {
+      const preservedPhoto = resolvePreferredPhotoUrl(
+        m.photoDataUrl,
+        m.avatarUrl,
+        existingStaffPhotoMap.get(m.id)
+      );
+      return preservedPhoto
+        ? { ...m, avatarUrl: preservedPhoto, photoDataUrl: preservedPhoto }
+        : m;
+    });
     const nextStore: LocalStoreShape = {
       ...existing,
       settings:
@@ -664,8 +775,8 @@ export function mirrorMergedSnapshotToLocalAuthStore(data: Partial<ServerSchoolS
           ? { ...existing.settings, ...(data.settings as Record<string, unknown>) }
           : existing.settings,
       users: hydratedUsers,
-      students: Array.isArray(data.students) ? data.students : existing.students,
-      staff: Array.isArray(data.staff) && data.staff.length > 0 ? data.staff : existing.staff,
+      students: hydratedStudents,
+      staff: hydratedStaff,
       attendance: Array.isArray(data.attendance) ? data.attendance : existing.attendance,
       notices: Array.isArray(data.notices) ? data.notices : existing.notices,
       admissions: Array.isArray(data.admissions) ? data.admissions : existing.admissions,
@@ -763,18 +874,30 @@ function buildLocalSiblingSummary(
   students: StudentRecord[]
 ): SiblingAccountSummary {
   if (u.role !== 'student') {
+    const staffPhoto = resolvePreferredPhotoUrl(u.photoDataUrl, u.avatarUrl);
     return {
       uid: u.uid,
       role: u.role,
       designation: u.designation || '',
       fullName: u.fullName,
       fullNameBn: u.fullNameBn,
-      avatarUrl: u.avatarUrl,
+      avatarUrl: staffPhoto,
+      photoDataUrl: staffPhoto,
       normalizedPhone: u.normalizedPhone || '',
       status: u.status,
     };
   }
-  const linked = findLinkedStudentsForProfile(u, students)[0];
+  const directStuId = String(u.linkedStudentId || '').trim();
+  const linked = students.find((s) => {
+    const expectedUid = `usr_stu_${String(s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+    return directStuId ? s.id === directStuId : u.uid === expectedUid || u.id === expectedUid;
+  });
+  const stuPhoto = resolvePreferredPhotoUrl(
+    linked?.photoDataUrl,
+    linked?.avatarUrl,
+    u.photoDataUrl,
+    u.avatarUrl
+  );
   return {
     uid: u.uid,
     studentId: linked?.id || u.linkedStudentId,
@@ -785,7 +908,8 @@ function buildLocalSiblingSummary(
     section: linked?.section || '',
     rollNumber: linked?.rollNumber || u.studentRoll,
     gender: linked?.gender || u.gender,
-    avatarUrl: linked?.avatarUrl || u.avatarUrl,
+    avatarUrl: stuPhoto,
+    photoDataUrl: stuPhoto,
     fatherName: linked?.fatherName || u.fatherName,
     motherName: linked?.motherName || u.motherName,
     normalizedPhone: u.normalizedPhone || '',
@@ -1446,9 +1570,23 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const nextCode = String(rest.phoneCode ?? existingUser.phoneCode ?? '+880');
         const nextNum = String(rest.phoneNumber ?? existingUser.phoneNumber ?? '');
         const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        const rawPhotoPatch =
+          rest.photoDataUrl !== undefined ? rest.photoDataUrl : rest.avatarUrl;
+        const hasPhotoPatch = rest.photoDataUrl !== undefined || rest.avatarUrl !== undefined;
+        const sanitizedPhoto = hasPhotoPatch
+          ? rawPhotoPatch === ''
+            ? ''
+            : sanitizePermanentPhotoUrl(rawPhotoPatch)
+          : resolvePreferredPhotoUrl(existingUser.photoDataUrl, existingUser.avatarUrl);
+        const finalPhoto =
+          hasPhotoPatch && rawPhotoPatch !== '' && !sanitizedPhoto
+            ? resolvePreferredPhotoUrl(existingUser.photoDataUrl, existingUser.avatarUrl)
+            : sanitizedPhoto;
         const updatedUser: UserProfile & { password?: string } = {
           ...existingUser,
           ...rest,
+          avatarUrl: finalPhoto,
+          photoDataUrl: finalPhoto,
           phoneCode: nextCode,
           phoneNumber: nextNum,
           normalizedPhone: nextNorm,
@@ -1460,11 +1598,14 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         store.users[idx] = updatedUser;
 
         if (existingUser.role === 'student') {
+          // Strict 1:1 unique studentId / usr_stu_<id> match ONLY — NEVER match by phone or name
           const directStuId = String(existingUser.linkedStudentId || '').trim();
-          const linkedStu = findLinkedStudentsForProfile(existingUser, store.students)[0] || null;
-          const targetStuId = directStuId || linkedStu?.id || '';
           store.students = store.students.map((stu) => {
-            if (!targetStuId || stu.id !== targetStuId) return stu;
+            const expectedUid = `usr_stu_${String(stu.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+            const matches = directStuId
+              ? stu.id === directStuId
+              : existingUser.uid === expectedUid || existingUser.id === expectedUid;
+            if (!matches) return stu;
             return {
               ...stu,
               fullName: updatedUser.fullName || stu.fullName,
@@ -1483,7 +1624,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
               ...(updatedUser.sameAsPresentAddress !== undefined
                 ? { sameAsPresentAddress: updatedUser.sameAsPresentAddress }
                 : {}),
-              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              ...(hasPhotoPatch ? { avatarUrl: finalPhoto, photoDataUrl: finalPhoto } : {}),
               phoneCode: nextCode,
               phoneNumber: nextNum,
               normalizedPhone: nextNorm,
@@ -1559,9 +1700,23 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const nextCode = String(rest.phoneCode ?? existingUser.phoneCode ?? '+880');
         const nextNum = String(rest.phoneNumber ?? existingUser.phoneNumber ?? '');
         const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        const rawPhotoPatch =
+          rest.photoDataUrl !== undefined ? rest.photoDataUrl : rest.avatarUrl;
+        const hasPhotoPatch = rest.photoDataUrl !== undefined || rest.avatarUrl !== undefined;
+        const sanitizedPhoto = hasPhotoPatch
+          ? rawPhotoPatch === ''
+            ? ''
+            : sanitizePermanentPhotoUrl(rawPhotoPatch)
+          : resolvePreferredPhotoUrl(existingUser.photoDataUrl, existingUser.avatarUrl);
+        const finalPhoto =
+          hasPhotoPatch && rawPhotoPatch !== '' && !sanitizedPhoto
+            ? resolvePreferredPhotoUrl(existingUser.photoDataUrl, existingUser.avatarUrl)
+            : sanitizedPhoto;
         const updatedUser: UserProfile & { password?: string } = {
           ...existingUser,
           ...rest,
+          avatarUrl: finalPhoto,
+          photoDataUrl: finalPhoto,
           phoneCode: nextCode,
           phoneNumber: nextNum,
           normalizedPhone: nextNorm,
@@ -1603,7 +1758,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
               ...(updatedUser.sameAsPresentAddress !== undefined
                 ? { sameAsPresentAddress: updatedUser.sameAsPresentAddress }
                 : {}),
-              ...(updatedUser.avatarUrl !== undefined ? { avatarUrl: updatedUser.avatarUrl } : {}),
+              ...(hasPhotoPatch ? { avatarUrl: finalPhoto, photoDataUrl: finalPhoto } : {}),
               phoneCode: nextCode,
               phoneNumber: nextNum,
               normalizedPhone: nextNorm,
@@ -1779,9 +1934,24 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         const nextCode = String(patch.phoneCode ?? existing.phoneCode ?? '+880');
         const nextNum = String(patch.phoneNumber ?? existing.phoneNumber ?? '');
         const nextNorm = nextNum ? normBdPhone(nextCode, nextNum) : prevNorm;
+        const rawStuPhotoPatch =
+          patch.photoDataUrl !== undefined ? patch.photoDataUrl : patch.avatarUrl;
+        const hasStuPhotoPatch =
+          patch.photoDataUrl !== undefined || patch.avatarUrl !== undefined;
+        const sanitizedStuPhoto = hasStuPhotoPatch
+          ? rawStuPhotoPatch === ''
+            ? ''
+            : sanitizePermanentPhotoUrl(rawStuPhotoPatch)
+          : resolvePreferredPhotoUrl(existing.photoDataUrl, existing.avatarUrl);
+        const finalStuPhoto =
+          hasStuPhotoPatch && rawStuPhotoPatch !== '' && !sanitizedStuPhoto
+            ? resolvePreferredPhotoUrl(existing.photoDataUrl, existing.avatarUrl)
+            : sanitizedStuPhoto;
         const updatedStu: StudentRecord = {
           ...existing,
           ...(patch as Partial<StudentRecord>),
+          avatarUrl: finalStuPhoto,
+          photoDataUrl: finalStuPhoto,
           phoneCode: nextCode,
           phoneNumber: nextNum,
           normalizedPhone: nextNorm,
@@ -1813,7 +1983,7 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
             phoneCode: nextCode,
             phoneNumber: nextNum,
             normalizedPhone: nextNorm,
-            ...(patch.avatarUrl !== undefined ? { avatarUrl: String(patch.avatarUrl) } : {}),
+            ...(hasStuPhotoPatch ? { avatarUrl: finalStuPhoto, photoDataUrl: finalStuPhoto } : {}),
             updatedAt: now,
           };
         });
@@ -2546,7 +2716,12 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
           fatherNameBn: adm.fatherNameBn,
           motherName: adm.motherName,
           motherNameBn: adm.motherNameBn,
-          ...(adm.studentPhotoUrl ? { avatarUrl: adm.studentPhotoUrl } : {}),
+          ...(adm.studentPhotoUrl && sanitizePermanentPhotoUrl(adm.studentPhotoUrl)
+            ? {
+                avatarUrl: sanitizePermanentPhotoUrl(adm.studentPhotoUrl),
+                photoDataUrl: sanitizePermanentPhotoUrl(adm.studentPhotoUrl),
+              }
+            : {}),
           className: adm.appliedClass,
           section: assignedSection,
           rollNumber: assignedRoll,
@@ -2586,10 +2761,14 @@ export async function runSchoolActionApi<T = { ok: boolean; record?: unknown }>(
         };
         store.students.push(enrolledStudent);
 
-        if (adm.studentPhotoUrl && adm.normalizedPhone) {
+        // Strictly update ONLY this newly enrolled student's own login account (NEVER match siblings by phone!)
+        const expectedEnrolledUid = `usr_stu_${stuId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}`;
+        const cleanAdmissionPhoto = sanitizePermanentPhotoUrl(adm.studentPhotoUrl);
+        if (cleanAdmissionPhoto) {
           store.users = store.users.map((u) =>
-            isSamePhone(u.normalizedPhone, adm.normalizedPhone) && u.role === 'student'
-              ? { ...u, avatarUrl: adm.studentPhotoUrl, updatedAt: now }
+            u.role === 'student' &&
+            (u.linkedStudentId === stuId || u.uid === expectedEnrolledUid || u.id === expectedEnrolledUid)
+              ? { ...u, avatarUrl: cleanAdmissionPhoto, photoDataUrl: cleanAdmissionPhoto, updatedAt: now }
               : u
           );
         }

@@ -7794,11 +7794,11 @@ export const EconomicAccountPage: React.FC = () => {
                 <React.Fragment key={copySpec.label}>
                   {copyIdx === 1 && (
                     <div className="flex items-center gap-2 py-1">
-                      <div className="flex-1 border-t-2 border-dashed border-slate-400" />
-                      <span className="text-[10px] font-extrabold text-slate-500 tracking-wider whitespace-nowrap">
+                      <div className="flex-1 border-t-2 border-dashed border-[#000000]" />
+                      <span className="text-[10px] font-extrabold text-[#000000] tracking-wider whitespace-nowrap">
                         ✂ CUT HERE — OFFICE COPY / STUDENT COPY ✂
                       </span>
-                      <div className="flex-1 border-t-2 border-dashed border-slate-400" />
+                      <div className="flex-1 border-t-2 border-dashed border-[#000000]" />
                     </div>
                   )}
                   <div
@@ -7822,14 +7822,14 @@ export const EconomicAccountPage: React.FC = () => {
                         width: '280px',
                         height: '280px',
                         objectFit: 'contain',
-                        opacity: 0.12,
+                        opacity: 0.07,
                         pointerEvents: 'none',
                         zIndex: 0,
                       }}
                     />
                     <div className="relative z-10 space-y-3" style={{ position: 'relative', zIndex: 10 }}>
                     {/* School Codes & Copy Label */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#000000]">
                       <span>School Code: {settings.schoolCode || '491957'}</span>
                       <span
                         className={`px-2.5 py-0.5 rounded text-[10px] font-extrabold text-white tracking-wider ${copySpec.badgeCls}`}

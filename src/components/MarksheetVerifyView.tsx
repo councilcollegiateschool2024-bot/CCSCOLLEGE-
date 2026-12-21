@@ -563,7 +563,12 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
           ref={sheetRef}
           data-verified-marksheet-root="true"
           data-marksheet-page="true"
-          className="pdf-export-root relative bg-[#FFFFFF] text-[#0F172A] w-[794px] min-w-[794px] mx-auto p-5 box-border shadow-xl"
+          className="pdf-export-root pdf-crisp-print-root relative bg-[#FFFFFF] text-[#000000] w-[794px] min-w-[794px] mx-auto p-5 box-border shadow-xl"
+          style={{
+            WebkitFontSmoothing: 'antialiased',
+            MozOsxFontSmoothing: 'grayscale',
+            textRendering: 'geometricPrecision',
+          }}
         >
           {/* Outer Navy & Inner Gold Frame */}
           <div className="relative border-[2.5px] border-[#1B365D] p-[3px] bg-[#FFFFFF]">
@@ -594,7 +599,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                 width: '280px',
                 height: '280px',
                 objectFit: 'contain',
-                opacity: 0.12,
+                opacity: 0.07,
                 pointerEvents: 'none',
                 zIndex: 0,
               }}
@@ -602,14 +607,14 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
             {/* Subtle Diagonal Green "VERIFIED OFFICIAL COPY" Watermark Stamp */}
             <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden">
-              <div className="-rotate-24 border-[5px] border-[#059669]/25 rounded-2xl px-8 py-4 text-center bg-[#ECFDF5]/20">
-                <p className="text-3xl sm:text-4xl font-black tracking-[0.18em] text-[#059669]/25 leading-none">
+              <div className="-rotate-24 border-[4px] border-[#059669]/15 rounded-2xl px-8 py-4 text-center bg-[#ECFDF5]/10">
+                <p className="text-3xl sm:text-4xl font-black tracking-[0.18em] text-[#059669]/15 leading-none">
                   VERIFIED OFFICIAL COPY
                 </p>
-                <p className="text-xs font-extrabold tracking-[0.22em] text-[#047857]/25 mt-1.5 uppercase">
+                <p className="text-xs font-extrabold tracking-[0.22em] text-[#047857]/15 mt-1.5 uppercase">
                   COUNCIL COLLEGIATE SCHOOL AND COLLEGE
                 </p>
-                <p className="text-[10px] font-bold font-mono-num tracking-[0.14em] text-[#047857]/25 mt-1">
+                <p className="text-[10px] font-bold font-mono-num tracking-[0.14em] text-[#047857]/15 mt-1">
                   ID: {record.id}
                 </p>
               </div>
@@ -651,8 +656,8 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                 <>
                   {/* 1. Official Top Header */}
                   <div className="relative z-20 pb-2.5 border-b-2 border-[#1B365D]">
-                    <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#E2E8F0] text-[11px]">
-                      <span className="font-mono-num font-bold text-[#1B365D]">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#000000] text-[11px]">
+                      <span className="font-mono-num font-extrabold text-[#000000]">
                         School Code: {schoolCode}
                       </span>
                       <div
@@ -660,7 +665,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                           display: 'table',
                           height: '20px',
                           backgroundColor: '#ECFDF5',
-                          border: '1px solid #10B981',
+                          border: '1px solid #047857',
                           borderRadius: '4px',
                         }}
                       >
@@ -695,7 +700,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                           VERIFIED OFFICIAL COPY
                         </div>
                       </div>
-                      <span className="font-mono-num font-bold text-[#1B365D]">
+                      <span className="font-mono-num font-extrabold text-[#000000]">
                         EMIS Code: {emisCode}
                       </span>
                     </div>
@@ -722,7 +727,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             record.schoolName || 'COUNCIL COLLEGIATE SCHOOL AND COLLEGE'
                           ).toUpperCase()}
                         </h1>
-                        <p className="text-[11px] font-semibold text-[#334155] mt-0.5 leading-snug">
+                        <p className="text-[11.5px] font-bold text-[#000000] mt-0.5 leading-snug">
                           Council Bazar, Ranishankail, Thakurgaon | ESTD-{estdYear}
                         </p>
                       </div>
@@ -770,9 +775,9 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
                   {/* 2. Student Information Grid (Borderless Colon-Aligned Table + Passport Photo) & Compact Grade Scale */}
                   <div className="relative z-20 grid grid-cols-[1fr_202px] gap-2.5 items-stretch">
-                    <div className="bg-transparent border border-[#94A3B8] rounded-md px-3 py-2 flex items-start justify-between gap-2.5">
+                    <div className="bg-transparent border border-[#000000] rounded-md px-3 py-2 flex items-start justify-between gap-2.5">
                       <table
-                        className="marksheet-info-table flex-1 min-w-0 border-collapse text-[11px]"
+                        className="marksheet-info-table flex-1 min-w-0 border-collapse text-[11.5px]"
                         style={{ width: '100%', borderCollapse: 'collapse', border: 'none' }}
                       >
                         <tbody>
@@ -789,8 +794,8 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                                   paddingTop: '1px',
                                   paddingBottom: '3px',
                                   whiteSpace: 'nowrap',
-                                  color: '#475569',
-                                  fontWeight: 600,
+                                  color: '#000000',
+                                  fontWeight: 700,
                                 }}
                               >
                                 {row.label}
@@ -806,8 +811,8 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                                   verticalAlign: 'middle',
                                   paddingTop: '1px',
                                   paddingBottom: '3px',
-                                  color: '#475569',
-                                  fontWeight: 700,
+                                  color: '#000000',
+                                  fontWeight: 800,
                                 }}
                               >
                                 :
@@ -819,9 +824,9 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                                   verticalAlign: 'middle',
                                   paddingTop: '1px',
                                   paddingBottom: '3px',
-                                  color: row.accent ? '#1B365D' : '#0F172A',
-                                  fontWeight: row.bold ? 800 : 600,
-                                  fontSize: row.label === 'Student Name' ? '12px' : '11px',
+                                  color: row.accent ? '#1B365D' : '#000000',
+                                  fontWeight: row.bold ? 800 : 700,
+                                  fontSize: row.label === 'Student Name' ? '12.5px' : '11.5px',
                                 }}
                               >
                                 {row.value}
@@ -834,7 +839,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       {/* Passport Photo Box */}
                       <div
                         data-keep-overflow-hidden="true"
-                        className="w-[74px] h-[90px] border-2 border-[#1B365D] rounded overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 mt-0.5"
+                        className="w-[74px] h-[90px] border-2 border-[#000000] rounded overflow-hidden bg-[#FFFFFF] flex items-center justify-center shrink-0 mt-0.5"
                       >
                         {resolvedStudentPhoto ? (
                           <img
@@ -848,7 +853,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             className="w-full h-full object-cover object-top"
                           />
                         ) : (
-                          <div className="text-center text-[#94A3B8] text-[9px] p-1 flex flex-col items-center justify-center">
+                          <div className="text-center text-[#000000] font-bold text-[9.5px] p-1 flex flex-col items-center justify-center">
                             <User className="w-5 h-5 mb-0.5" />
                             <span>PHOTO</span>
                           </div>
@@ -857,7 +862,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                     </div>
 
                     {/* Compact Grading Scale */}
-                    <div className="border border-[#1B365D] rounded-md overflow-hidden bg-[#FFFFFF]/95 flex flex-col">
+                    <div className="border border-[#000000] rounded-md overflow-hidden bg-[#FFFFFF] flex flex-col">
                       <div
                         style={{
                           display: 'table',
@@ -886,16 +891,16 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                           Grading Scale
                         </div>
                       </div>
-                      <table className="marksheet-grade-table w-full text-[9.5px] border-collapse flex-1">
+                      <table className="marksheet-grade-table w-full text-[10px] border-collapse flex-1">
                         <thead>
-                          <tr className="bg-[#EFF6FF] text-[#1B365D] font-bold">
-                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                          <tr className="bg-[#EFF6FF] text-[#000000] font-extrabold">
+                            <th className="border border-[#000000] px-1 py-0.5 text-center">
                               Marks %
                             </th>
-                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                            <th className="border border-[#000000] px-1 py-0.5 text-center">
                               Grade
                             </th>
-                            <th className="border border-[#CBD5E1] px-1 py-0.5 text-center">
+                            <th className="border border-[#000000] px-1 py-0.5 text-center">
                               GP
                             </th>
                           </tr>
@@ -906,17 +911,17 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                               key={row.grade}
                               className={idx % 2 === 0 ? 'bg-[#FFFFFF]' : 'bg-[#F8FAFC]'}
                             >
-                              <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num text-[#334155]">
+                              <td className="border border-[#000000] px-1 py-0.5 text-center font-mono-num font-bold text-[#000000]">
                                 {row.minPercent}-{row.maxPercent}
                               </td>
                               <td
-                                className={`border border-[#CBD5E1] px-1 py-0.5 text-center font-extrabold ${
-                                  row.grade === 'F' ? 'text-[#DC2626]' : 'text-[#0F172A]'
+                                className={`border border-[#000000] px-1 py-0.5 text-center font-extrabold ${
+                                  row.grade === 'F' ? 'text-[#B91C1C]' : 'text-[#000000]'
                                 }`}
                               >
                                 {row.grade}
                               </td>
-                              <td className="border border-[#CBD5E1] px-1 py-0.5 text-center font-mono-num font-bold text-[#1B365D]">
+                              <td className="border border-[#000000] px-1 py-0.5 text-center font-mono-num font-extrabold text-[#000000]">
                                 {row.gpa.toFixed(2)}
                               </td>
                             </tr>
@@ -929,13 +934,13 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                   {/* 3. Formal 6-Column Marks Table (All Active Class Subjects | NO Written/Oral/Practical Columns) */}
                   <div className="relative z-20" style={{ position: 'relative', zIndex: 10 }}>
                     <table
-                      className="marksheet-table w-full text-[11.5px] border-collapse border border-[#334155]"
+                      className="marksheet-table w-full text-[12px] border-collapse border border-[#000000]"
                       style={{ backgroundColor: 'transparent' }}
                     >
                       <thead>
                         <tr className="bg-[#1B365D] text-[#FFFFFF] font-extrabold">
                           <th
-                            className="border border-[#334155] px-2 text-center w-[44px]"
+                            className="border border-[#000000] px-2 text-center w-[44px]"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -951,7 +956,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             SL
                           </th>
                           <th
-                            className="marksheet-subject-cell border border-[#334155] px-3 text-left"
+                            className="marksheet-subject-cell border border-[#000000] px-3 text-left"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -967,7 +972,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             Subject Name
                           </th>
                           <th
-                            className="border border-[#334155] px-2 text-center w-[90px]"
+                            className="border border-[#000000] px-2 text-center w-[90px]"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -983,7 +988,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             Full Marks
                           </th>
                           <th
-                            className="border border-[#334155] px-2 text-center w-[112px]"
+                            className="border border-[#000000] px-2 text-center w-[112px]"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -999,7 +1004,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             Obtained Marks
                           </th>
                           <th
-                            className="border border-[#334155] px-2 text-center w-[94px]"
+                            className="border border-[#000000] px-2 text-center w-[94px]"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -1015,7 +1020,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             Letter Grade
                           </th>
                           <th
-                            className="border border-[#334155] px-2 text-center w-[94px]"
+                            className="border border-[#000000] px-2 text-center w-[94px]"
                             style={{
                               display: 'table-cell',
                               verticalAlign: 'middle',
@@ -1039,35 +1044,33 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             style={{ backgroundColor: 'transparent' }}
                           >
                             <td
-                              className={`border border-[#94A3B8] px-2 ${
+                              className={`border border-[#000000] px-2 ${
                                 compactRow ? 'py-1' : 'py-1.5'
-                              } text-center font-mono-num font-semibold text-[#334155]`}
+                              } text-center font-mono-num font-bold text-[#000000]`}
                               style={{ backgroundColor: 'transparent' }}
                             >
                               {idx + 1}
                             </td>
                             <td
-                              className={`marksheet-subject-cell border border-[#94A3B8] px-3 ${
+                              className={`marksheet-subject-cell border border-[#000000] px-3 ${
                                 compactRow ? 'py-1' : 'py-1.5'
-                              } text-left font-bold text-[#0F172A]`}
+                              } text-left font-bold text-[#000000]`}
                               style={{ textAlign: 'left', backgroundColor: 'transparent' }}
                             >
                               {sub.subject}
                             </td>
                             <td
-                              className={`border border-[#94A3B8] px-2 ${
+                              className={`border border-[#000000] px-2 ${
                                 compactRow ? 'py-1' : 'py-1.5'
-                              } text-center font-mono-num text-[#334155]`}
+                              } text-center font-mono-num font-bold text-[#000000]`}
                               style={{ backgroundColor: 'transparent' }}
                             >
                               {sub.fullMarks}
                             </td>
                             <td
-                              className={`border border-[#94A3B8] px-2 ${
+                              className={`border border-[#000000] px-2 ${
                                 compactRow ? 'py-1' : 'py-1.5'
-                              } text-center font-mono-num font-extrabold ${
-                                sub.isAttempted ? 'text-[#0F172A]' : 'text-[#94A3B8]'
-                              }`}
+                              } text-center font-mono-num font-extrabold text-[#000000]`}
                               style={{ backgroundColor: 'transparent' }}
                             >
                               {sub.isAttempted && sub.obtainedMarks !== null
@@ -1075,13 +1078,13 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                                 : '—'}
                             </td>
                             <td
-                              className={`border border-[#94A3B8] px-2 ${
+                              className={`border border-[#000000] px-2 ${
                                 compactRow ? 'py-1' : 'py-1.5'
                               } text-center font-extrabold ${
                                 !sub.isAttempted
-                                  ? 'text-[#94A3B8]'
+                                  ? 'text-[#000000]'
                                   : sub.grade === 'F'
-                                    ? 'text-[#DC2626]'
+                                    ? 'text-[#B91C1C]'
                                     : 'text-[#047857]'
                               }`}
                               style={{ backgroundColor: 'transparent' }}
@@ -1089,11 +1092,9 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                               {sub.isAttempted ? sub.grade : '—'}
                             </td>
                             <td
-                              className={`border border-[#94A3B8] px-2 ${
+                              className={`border border-[#000000] px-2 ${
                                 compactRow ? 'py-1' : 'py-1.5'
-                              } text-center font-mono-num font-bold ${
-                                sub.isAttempted ? 'text-[#1B365D]' : 'text-[#94A3B8]'
-                              }`}
+                              } text-center font-mono-num font-extrabold text-[#000000]`}
                               style={{ backgroundColor: 'transparent' }}
                             >
                               {sub.isAttempted && sub.gpa !== null ? sub.gpa.toFixed(2) : '—'}
@@ -1103,30 +1104,30 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                       </tbody>
                       <tfoot>
                         <tr
-                          className="font-extrabold text-[#0F172A]"
-                          style={{ backgroundColor: 'rgba(239, 246, 255, 0.55)' }}
+                          className="font-extrabold text-[#000000]"
+                          style={{ backgroundColor: 'rgba(239, 246, 255, 0.72)' }}
                         >
                           <td
                             colSpan={2}
-                            className="marksheet-subject-cell border border-[#334155] px-3 py-1.5 text-left text-[#1B365D]"
+                            className="marksheet-subject-cell border border-[#000000] px-3 py-1.5 text-left text-[#000000]"
                             style={{ textAlign: 'left' }}
                           >
                             Grand Total
                           </td>
-                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num">
+                          <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                             {effectiveTotalMarks}
                           </td>
-                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                          <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                             {record.obtainedTotal}
                           </td>
                           <td
-                            className={`border border-[#334155] px-2 py-1.5 text-center ${
-                              isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                            className={`border border-[#000000] px-2 py-1.5 text-center ${
+                              isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                             }`}
                           >
                             {record.letterGrade}
                           </td>
-                          <td className="border border-[#334155] px-2 py-1.5 text-center font-mono-num text-[#1B365D]">
+                          <td className="border border-[#000000] px-2 py-1.5 text-center font-mono-num text-[#000000]">
                             {Number(record.gpa || 0).toFixed(2)}
                           </td>
                         </tr>
@@ -1135,62 +1136,62 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                   </div>
 
                   {/* 4. Academic Result Summary Strip */}
-                  <div className="relative z-20 grid grid-cols-5 border border-[#1B365D] rounded-md overflow-hidden bg-[#F8FAFC] divide-x divide-[#CBD5E1] text-center">
+                  <div className="relative z-20 grid grid-cols-5 border border-[#000000] rounded-md overflow-hidden bg-[#F8FAFC] divide-x divide-[#000000] text-center">
                     <div className="px-2 pt-1.5 pb-2">
-                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                         Total Marks
                       </span>
-                      <span className="block text-[12.5px] font-extrabold font-mono-num text-[#0F172A] mt-0.5 leading-tight">
+                      <span className="block text-[13px] font-black font-mono-num text-[#000000] mt-0.5 leading-tight">
                         {record.obtainedTotal} / {effectiveTotalMarks}
                       </span>
                     </div>
                     <div className="px-2 pt-1.5 pb-2">
-                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                         GPA
                       </span>
-                      <span className="block text-[12.5px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                      <span className="block text-[13px] font-black font-mono-num text-[#1B365D] mt-0.5 leading-tight">
                         {Number(record.gpa || 0).toFixed(2)}
                       </span>
                     </div>
                     <div className="px-2 pt-1.5 pb-2">
-                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                         Final Grade
                       </span>
                       <span
-                        className={`block text-[12.5px] font-extrabold mt-0.5 leading-tight ${
-                          isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                        className={`block text-[13px] font-black mt-0.5 leading-tight ${
+                          isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                         }`}
                       >
                         {record.letterGrade}
                       </span>
                     </div>
                     <div className="px-2 pt-1.5 pb-2">
-                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                         Result Status
                       </span>
                       <span
-                        className={`block text-[11.5px] font-black tracking-wide mt-0.5 leading-tight ${
-                          isPassed ? 'text-[#047857]' : 'text-[#DC2626]'
+                        className={`block text-[12px] font-black tracking-wide mt-0.5 leading-tight ${
+                          isPassed ? 'text-[#047857]' : 'text-[#B91C1C]'
                         }`}
                       >
                         {isPassed ? 'PASSED' : 'FAILED'}
                       </span>
                     </div>
                     <div className="px-2 pt-1.5 pb-2">
-                      <span className="block text-[9.5px] font-bold uppercase tracking-wide text-[#475569] leading-tight">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wide text-[#000000] leading-tight">
                         Merit Position
                       </span>
-                      <span className="block text-[12px] font-extrabold font-mono-num text-[#1B365D] mt-0.5 leading-tight">
+                      <span className="block text-[12.5px] font-black font-mono-num text-[#1B365D] mt-0.5 leading-tight">
                         {meritLabel}
                       </span>
                     </div>
                   </div>
 
                   {/* 5. Footer: Class Teacher Signature (Left) — Verified QR Seal (Center) — Headteacher Signature (Right) */}
-                  <div className="relative z-20 pt-3 grid grid-cols-[1fr_176px_1fr] items-end gap-3 text-xs border-t border-[#CBD5E1] mt-1">
+                  <div className="relative z-20 pt-3 grid grid-cols-[1fr_176px_1fr] items-end gap-3 text-xs border-t border-[#000000] mt-1">
                     {/* Left: Class Teacher Signature */}
                     <div className="flex flex-col items-start text-center">
-                      <div className="w-48 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                      <div className="w-48 border-b border-[#000000] h-10 flex items-end justify-center pb-1">
                         {record.classTeacherSignature ? (
                           <img
                             src={record.classTeacherSignature}
@@ -1203,24 +1204,24 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             className="max-h-9 object-contain"
                           />
                         ) : ctDisplayName ? (
-                          <span className="italic text-[#1B365D] text-xs font-semibold">
+                          <span className="italic text-[#1B365D] text-xs font-bold">
                             {ctDisplayName}
                           </span>
                         ) : null}
                       </div>
                       <div className="w-48 text-center mt-1">
                         {ctDisplayName && (
-                          <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                          <p className="font-extrabold text-[#000000] text-[11.5px] leading-tight">
                             {ctDisplayName}
                           </p>
                         )}
-                        <p className="font-semibold text-[#475569] text-[10.5px]">Class Teacher</p>
+                        <p className="font-bold text-[#000000] text-[10.5px]">Class Teacher</p>
                       </div>
                     </div>
 
                     {/* Center: Authentic Verified QR Seal */}
                     <div className="flex justify-center">
-                      <div className="flex flex-col items-center text-center bg-[#ECFDF5] border border-[#10B981] rounded-lg px-3 py-1.5">
+                      <div className="flex flex-col items-center text-center bg-[#ECFDF5] border border-[#047857] rounded-lg px-3 py-1.5">
                         <div
                           style={{
                             display: 'table',
@@ -1265,10 +1266,10 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                           <img
                             src={qrDataUrl}
                             alt="Verified Marksheet QR Code"
-                            className="w-[66px] h-[66px] rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
+                            className="w-[66px] h-[66px] rounded border border-[#000000] bg-[#FFFFFF] p-0.5"
                           />
                         )}
-                        <p className="text-[8.5px] font-mono-num font-semibold text-[#065F46] mt-1 leading-tight">
+                        <p className="text-[9px] font-mono-num font-bold text-[#000000] mt-1 leading-tight">
                           {record.issuedAt ? `${formatDateDMY(record.issuedAt, 'en')} · ` : ''}
                           ID: {record.id.slice(0, 14)}
                         </p>
@@ -1277,7 +1278,7 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
 
                     {/* Right: Headteacher Signature */}
                     <div className="flex flex-col items-end text-center">
-                      <div className="w-56 border-b border-[#0F172A] h-10 flex items-end justify-center pb-1">
+                      <div className="w-56 border-b border-[#000000] h-10 flex items-end justify-center pb-1">
                         {record.headteacherSignature ? (
                           <img
                             src={record.headteacherSignature}
@@ -1290,16 +1291,16 @@ export const MarksheetVerifyView: React.FC<MarksheetVerifyViewProps> = ({
                             className="max-h-9 object-contain"
                           />
                         ) : (
-                          <span className="italic text-[#1B365D] text-xs font-semibold">
+                          <span className="italic text-[#1B365D] text-xs font-bold">
                             {htDisplayName}
                           </span>
                         )}
                       </div>
                       <div className="w-56 text-center mt-1">
-                        <p className="font-bold text-[#0F172A] text-[11.5px] leading-tight">
+                        <p className="font-extrabold text-[#000000] text-[11.5px] leading-tight">
                           {htDisplayName}
                         </p>
-                        <p className="font-semibold text-[#475569] text-[10px] leading-tight mt-0.5">
+                        <p className="font-bold text-[#000000] text-[10px] leading-tight mt-0.5">
                           Headteacher, Council Collegiate School and College
                         </p>
                       </div>

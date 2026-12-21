@@ -42,6 +42,7 @@ import {
   findDuplicateClassSessionRollStudent,
   formatDuplicateClassSessionRollError,
   formatTitleCaseName,
+  getAvatarUrl,
   getEducationYearOptions,
   isImageFileCandidate,
   isStudentActiveEnrolled,
@@ -255,7 +256,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       presentAddress: normPresent,
       permanentAddress: normPerm,
       sameAsPresentAddress: sameAddr,
-      avatarUrl: cloned.avatarUrl || '',
+      avatarUrl: getAvatarUrl(cloned),
       identityDocType: cloned.identityDocType || 'birth_certificate',
       identityDoc: cloned.identityDoc ? { ...cloned.identityDoc } : null,
       fatherNidDoc: cloned.fatherNidDoc ? { ...cloned.fatherNidDoc } : null,
@@ -435,8 +436,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       // Show immediate preview in form state
       setForm((p) => ({ ...p, avatarUrl: optimized }));
       if (targetStudentId && canDirectEdit) {
-        // Persist compressed 300x300 JPEG strictly under this unique student.id
-        await updateStudent(targetStudentId, { avatarUrl: optimized });
+        // Persist compressed 300x300 JPEG strictly under this unique student.id (both photoDataUrl & avatarUrl)
+        await updateStudent(targetStudentId, { avatarUrl: optimized, photoDataUrl: optimized });
       } else {
         pushToast(
           'success',
@@ -574,6 +575,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
     const payload = {
       ...restForm,
+      photoDataUrl: restForm.avatarUrl || '',
       fullName: normalizedFullName,
       fatherName: normalizedFatherName,
       motherName: normalizedMotherName,
@@ -893,6 +895,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
           {/* Edit Student Form (Direct student creation disabled) */}
           {showForm && Boolean(editingId) && (canDirectEdit || isTeacherApprovalEditMode) && (
             <form
+              key={editingId}
               onSubmit={handleSubmit}
               className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.08)] p-5 space-y-4"
             >
@@ -928,6 +931,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
               <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F7F8FA] border border-[#E4E6EB]">
                 {form.avatarUrl ? (
                   <img
+                    key={`edit-avatar-${editingId || 'new'}`}
                     src={form.avatarUrl}
                     alt={form.fullName || 'Student'}
                     loading="lazy"
@@ -993,7 +997,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                         setForm((p) => ({ ...p, avatarUrl: '' }));
                         setPhotoError('');
                         if (editingId && canDirectEdit) {
-                          await updateStudent(editingId, { avatarUrl: '' }).catch(() => {});
+                          await updateStudent(editingId, { avatarUrl: '', photoDataUrl: '' }).catch(() => {});
                         }
                       }}
                       className="text-xs font-semibold text-[#E41E3F] hover:underline disabled:opacity-60"
@@ -1566,19 +1570,23 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                           <span className="w-9 h-9 rounded-xl bg-[#E7F3FF] text-[#1877F2] font-mono-num font-extrabold text-xs flex items-center justify-center">
                             {fmtDigits(paddedRoll, language)}
                           </span>
-                          {s.avatarUrl ? (
-                            <img
-                              src={s.avatarUrl}
-                              alt={primaryName}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-11 h-11 rounded-full object-cover border border-[#E4E6EB]"
-                            />
-                          ) : (
-                            <div className="w-11 h-11 rounded-full bg-slate-100 text-[#050505] flex items-center justify-center font-bold text-base">
-                              {(primaryName || 'S').charAt(0).toUpperCase()}
-                            </div>
-                          )}
+                          {(() => {
+                            const studentPhoto = getAvatarUrl(s);
+                            return studentPhoto ? (
+                              <img
+                                key={`student-photo-${s.id}`}
+                                src={studentPhoto}
+                                alt={primaryName}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-11 h-11 rounded-full object-cover border border-[#E4E6EB]"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-full bg-slate-100 text-[#050505] flex items-center justify-center font-bold text-base">
+                                {(primaryName || 'S').charAt(0).toUpperCase()}
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="min-w-0">

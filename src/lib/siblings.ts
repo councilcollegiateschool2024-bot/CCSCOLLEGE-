@@ -1,5 +1,5 @@
 import type { SiblingAccountSummary, StudentRecord } from '../types';
-import { isSamePhoneNumber, normalizePhone } from './utils';
+import { getAvatarUrl, isSamePhoneNumber, normalizePhone, resolvePreferredPhotoUrl } from './utils';
 
 export interface LinkedSiblingInfo {
   id: string;
@@ -11,6 +11,7 @@ export interface LinkedSiblingInfo {
   rollNumber: string;
   gender?: string;
   avatarUrl?: string;
+  photoDataUrl?: string;
   fatherName?: string;
   motherName?: string;
   relationEn: 'Brother' | 'Sister' | 'Sibling';
@@ -89,6 +90,7 @@ export function findSiblingsForStudent(
     const motherMatches = Boolean(targetMother && otherMother && targetMother === otherMother);
     const { relationEn, relationBn } = getSiblingRelationFromGender(other.gender);
 
+    const resolvedPhoto = getAvatarUrl(other);
     byId.set(other.id, {
       id: other.id,
       fullName: other.fullName,
@@ -97,7 +99,8 @@ export function findSiblingsForStudent(
       section: other.section || '',
       rollNumber: other.rollNumber || '',
       gender: other.gender || '',
-      avatarUrl: other.avatarUrl || '',
+      avatarUrl: resolvedPhoto,
+      photoDataUrl: resolvedPhoto,
       fatherName: other.fatherName,
       motherName: other.motherName,
       relationEn,
@@ -117,6 +120,7 @@ export function findSiblingsForStudent(
       const fatherMatches = Boolean(targetFather && otherFather && targetFather === otherFather);
       const motherMatches = Boolean(targetMother && otherMother && targetMother === otherMother);
       const { relationEn, relationBn } = getSiblingRelationFromGender(fam.gender);
+      const famPhoto = resolvePreferredPhotoUrl(fam.photoDataUrl, fam.avatarUrl);
       byId.set(famId, {
         id: famId,
         uid: fam.uid,
@@ -126,7 +130,8 @@ export function findSiblingsForStudent(
         section: fam.section || '',
         rollNumber: fam.rollNumber || '',
         gender: fam.gender || '',
-        avatarUrl: fam.avatarUrl || '',
+        avatarUrl: famPhoto,
+        photoDataUrl: famPhoto,
         fatherName: fam.fatherName,
         motherName: fam.motherName,
         relationEn,
@@ -137,6 +142,66 @@ export function findSiblingsForStudent(
   }
 
   return Array.from(byId.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+/**
+ * Returns ONLY lightweight sibling student ID strings (never mutable object references).
+ */
+export function getSiblingIdsForStudent(
+  target: {
+    id: string;
+    normalizedPhone?: string;
+    phoneCode?: string;
+    phoneNumber?: string;
+    fatherName?: string;
+    motherName?: string;
+  },
+  allStudents: StudentRecord[]
+): string[] {
+  return findSiblingsForStudent(target, allStudents).map((s) => s.id);
+}
+
+/**
+ * Resolves fresh, read-only sibling display info strictly by ID from the main `students` array.
+ */
+export function resolveSiblingsByIds(
+  targetId: string,
+  siblingIds: string[] | undefined,
+  allStudents: StudentRecord[]
+): LinkedSiblingInfo[] {
+  if (!Array.isArray(siblingIds) || siblingIds.length === 0) return [];
+  const byId = new Map<string, StudentRecord>();
+  for (const s of allStudents) {
+    if (s && s.id) byId.set(s.id, s);
+  }
+  const result: LinkedSiblingInfo[] = [];
+  const seen = new Set<string>();
+  for (const rawId of siblingIds) {
+    const sid = String(rawId || '').trim();
+    if (!sid || sid === targetId || seen.has(sid)) continue;
+    seen.add(sid);
+    const stu = byId.get(sid);
+    if (!stu || stu.status === 'left' || stu.status === 'alumni') continue;
+    const { relationEn, relationBn } = getSiblingRelationFromGender(stu.gender);
+    const resolvedPhoto = getAvatarUrl(stu);
+    result.push({
+      id: stu.id,
+      fullName: stu.fullName,
+      fullNameBn: stu.fullNameBn,
+      className: stu.className || '',
+      section: stu.section || '',
+      rollNumber: stu.rollNumber || '',
+      gender: stu.gender || '',
+      avatarUrl: resolvedPhoto,
+      photoDataUrl: resolvedPhoto,
+      fatherName: stu.fatherName,
+      motherName: stu.motherName,
+      relationEn,
+      relationBn,
+      confirmedByParents: true,
+    });
+  }
+  return result.sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
 /**

@@ -19,7 +19,11 @@ import type {
   UploadedDocumentFile,
   UserProfile,
 } from '../types';
-import { normalizeMarkSystemConfig } from './utils';
+import {
+  normalizeMarkSystemConfig,
+  resolvePreferredPhotoUrl,
+  sanitizePermanentPhotoUrl,
+} from './utils';
 
 const MARK_SYSTEM_LS_KEY = 'ccs_mark_system_config_v1';
 const EXAM_RESULTS_LS_KEY = 'ccs_exam_results_cache_v1';
@@ -65,6 +69,7 @@ export interface PermanentSchoolSnapshot {
 
 export interface PermanentProfileMediaEntry {
   avatarUrl?: string;
+  photoDataUrl?: string;
   signatureDataUrl?: string;
   identityDoc?: UploadedDocumentFile | null;
   fatherNidDoc?: UploadedDocumentFile | null;
@@ -148,6 +153,97 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
       tx.onerror = () => resolve();
     } catch {
       resolve();
+    }
+  });
+}
+
+async function idbDelete(key: string): Promise<void> {
+  const db = await openPermanentIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Direct per-entity IndexedDB avatar storage under key `avatar_${entityId}`.
+ * Immune to localStorage 5MB quota limits and strictly keyed by unique ID (never phone/name).
+ */
+export async function saveAvatarToIndexedDb(
+  entityId: string,
+  photoDataUrl: string
+): Promise<boolean> {
+  const storageKey = getAvatarMediaStorageKey(entityId);
+  if (!storageKey) return false;
+  const cleanPhoto = sanitizePermanentPhotoUrl(photoDataUrl);
+  try {
+    if (!cleanPhoto) {
+      await idbDelete(storageKey);
+      return true;
+    }
+    await idbSet(storageKey, cleanPhoto);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getAvatarFromIndexedDb(entityId: string): Promise<string> {
+  const storageKey = getAvatarMediaStorageKey(entityId);
+  if (!storageKey) return '';
+  try {
+    const val = await idbGet<string>(storageKey);
+    return sanitizePermanentPhotoUrl(val);
+  } catch {
+    return '';
+  }
+}
+
+export async function deleteAvatarFromIndexedDb(entityId: string): Promise<void> {
+  const storageKey = getAvatarMediaStorageKey(entityId);
+  if (!storageKey) return;
+  try {
+    await idbDelete(storageKey);
+  } catch {
+    // Ignore non-fatal IDB delete errors
+  }
+}
+
+export async function getAllAvatarsFromIndexedDb(): Promise<Record<string, string>> {
+  const db = await openPermanentIdb();
+  if (!db) return {};
+  return new Promise((resolve) => {
+    const result: Record<string, string> = {};
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(result);
+          return;
+        }
+        const keyStr = String(cursor.key || '');
+        if (keyStr.startsWith('avatar_')) {
+          const clean = sanitizePermanentPhotoUrl(cursor.value);
+          if (clean) {
+            result[keyStr] = clean;
+          }
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve(result);
+    } catch {
+      resolve(result);
     }
   });
 }
@@ -299,35 +395,50 @@ export async function persistSchoolSnapshotLocally(
           d && d.dataUrl && d.dataUrl.length < 30000 ? d : d ? { ...d, dataUrl: '' } : null;
         const compact: PermanentSchoolSnapshot = {
           ...payload,
-          staff: (payload.staff || []).map((m) => ({
-            ...m,
-            avatarUrl: m.avatarUrl && m.avatarUrl.length < 180000 ? m.avatarUrl : '',
-            signatureDataUrl: m.signatureDataUrl && m.signatureDataUrl.length < 180000 ? m.signatureDataUrl : '',
-            identityDoc: stripDoc(m.identityDoc),
-            nidDocuments: (m.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
-            academicCertificates: (m.academicCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
-            trainingCertificates: (m.trainingCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
-          })),
-          students: (payload.students || []).map((s) => ({
-            ...s,
-            avatarUrl: s.avatarUrl && s.avatarUrl.length < 180000 ? s.avatarUrl : '',
-            identityDoc: stripDoc(s.identityDoc),
-            fatherNidDoc: stripDoc(s.fatherNidDoc),
-            motherNidDoc: stripDoc(s.motherNidDoc),
-            nidDocuments: (s.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
-          })),
-          users: (payload.users || []).map((u) => ({
-            ...u,
-            avatarUrl: u.avatarUrl && u.avatarUrl.length < 180000 ? u.avatarUrl : '',
-            signatureDataUrl:
-              u.signatureDataUrl && u.signatureDataUrl.length < 180000 ? u.signatureDataUrl : '',
-            identityDoc: stripDoc(u.identityDoc),
-            fatherNidDoc: stripDoc(u.fatherNidDoc),
-            motherNidDoc: stripDoc(u.motherNidDoc),
-            nidDocuments: (u.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
-            academicCertificates: (u.academicCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
-            trainingCertificates: (u.trainingCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
-          })),
+          staff: (payload.staff || []).map((m) => {
+            const safePhoto = resolvePreferredPhotoUrl(m.photoDataUrl, m.avatarUrl);
+            const keepPhoto = safePhoto && safePhoto.length < 180000 ? safePhoto : '';
+            return {
+              ...m,
+              avatarUrl: keepPhoto,
+              photoDataUrl: keepPhoto,
+              signatureDataUrl: m.signatureDataUrl && m.signatureDataUrl.length < 180000 ? m.signatureDataUrl : '',
+              identityDoc: stripDoc(m.identityDoc),
+              nidDocuments: (m.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
+              academicCertificates: (m.academicCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
+              trainingCertificates: (m.trainingCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
+            };
+          }),
+          students: (payload.students || []).map((s) => {
+            const safePhoto = resolvePreferredPhotoUrl(s.photoDataUrl, s.avatarUrl);
+            const keepPhoto = safePhoto && safePhoto.length < 180000 ? safePhoto : '';
+            return {
+              ...s,
+              avatarUrl: keepPhoto,
+              photoDataUrl: keepPhoto,
+              identityDoc: stripDoc(s.identityDoc),
+              fatherNidDoc: stripDoc(s.fatherNidDoc),
+              motherNidDoc: stripDoc(s.motherNidDoc),
+              nidDocuments: (s.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
+            };
+          }),
+          users: (payload.users || []).map((u) => {
+            const safePhoto = resolvePreferredPhotoUrl(u.photoDataUrl, u.avatarUrl);
+            const keepPhoto = safePhoto && safePhoto.length < 180000 ? safePhoto : '';
+            return {
+              ...u,
+              avatarUrl: keepPhoto,
+              photoDataUrl: keepPhoto,
+              signatureDataUrl:
+                u.signatureDataUrl && u.signatureDataUrl.length < 180000 ? u.signatureDataUrl : '',
+              identityDoc: stripDoc(u.identityDoc),
+              fatherNidDoc: stripDoc(u.fatherNidDoc),
+              motherNidDoc: stripDoc(u.motherNidDoc),
+              nidDocuments: (u.nidDocuments || []).map((d) => ({ ...d, dataUrl: '' })),
+              academicCertificates: (u.academicCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
+              trainingCertificates: (u.trainingCertificates || []).map((d) => ({ ...d, dataUrl: '' })),
+            };
+          }),
         };
         window.localStorage.setItem(FULL_SNAPSHOT_LS_KEY, JSON.stringify(compact));
       } catch {
@@ -356,23 +467,39 @@ export async function getIndexedDbProfileMedia(): Promise<PermanentProfileMediaM
 
 export async function getMergedProfileMediaAsync(): Promise<PermanentProfileMediaMap> {
   const lsMap = getLocalProfileMediaSync();
-  const idbMap = (await getIndexedDbProfileMedia().catch(() => null)) || {};
+  const [idbMap, directAvatars] = await Promise.all([
+    getIndexedDbProfileMedia().catch(() => null),
+    getAllAvatarsFromIndexedDb().catch(() => ({} as Record<string, string>)),
+  ]);
+  const safeIdbMap = idbMap || {};
   const merged: PermanentProfileMediaMap = { ...lsMap };
-  for (const [uid, idbEntry] of Object.entries(idbMap)) {
+  for (const [uid, idbEntry] of Object.entries(safeIdbMap)) {
     if (!idbEntry) continue;
     const lsEntry = merged[uid];
     if (!lsEntry) {
-      merged[uid] = idbEntry;
+      const cleanPhoto = resolvePreferredPhotoUrl(idbEntry.photoDataUrl, idbEntry.avatarUrl);
+      merged[uid] = {
+        ...idbEntry,
+        ...(cleanPhoto ? { avatarUrl: cleanPhoto, photoDataUrl: cleanPhoto } : {}),
+      };
       continue;
     }
     const idbTs = idbEntry.updatedAt ? Date.parse(idbEntry.updatedAt) || 0 : 0;
     const lsTs = lsEntry.updatedAt ? Date.parse(lsEntry.updatedAt) || 0 : 0;
+    const idbPhoto = resolvePreferredPhotoUrl(idbEntry.photoDataUrl, idbEntry.avatarUrl);
+    const lsPhoto = resolvePreferredPhotoUrl(lsEntry.photoDataUrl, lsEntry.avatarUrl);
+    // Preserve non-empty permanent photo across IndexedDB & localStorage unless explicitly empty on both
+    const bestPhoto =
+      idbTs >= lsTs
+        ? idbPhoto || lsPhoto
+        : lsPhoto || idbPhoto;
     merged[uid] =
       idbTs >= lsTs
         ? {
             ...lsEntry,
             ...idbEntry,
-            avatarUrl: idbEntry.avatarUrl !== undefined ? idbEntry.avatarUrl : lsEntry.avatarUrl,
+            avatarUrl: bestPhoto || (idbEntry.avatarUrl === '' && lsEntry.avatarUrl === '' ? '' : undefined),
+            photoDataUrl: bestPhoto || undefined,
             signatureDataUrl:
               idbEntry.signatureDataUrl !== undefined
                 ? idbEntry.signatureDataUrl
@@ -381,12 +508,27 @@ export async function getMergedProfileMediaAsync(): Promise<PermanentProfileMedi
         : {
             ...idbEntry,
             ...lsEntry,
-            avatarUrl: lsEntry.avatarUrl !== undefined ? lsEntry.avatarUrl : idbEntry.avatarUrl,
+            avatarUrl: bestPhoto || (lsEntry.avatarUrl === '' && idbEntry.avatarUrl === '' ? '' : undefined),
+            photoDataUrl: bestPhoto || undefined,
             signatureDataUrl:
               lsEntry.signatureDataUrl !== undefined
                 ? lsEntry.signatureDataUrl
                 : idbEntry.signatureDataUrl,
           };
+  }
+  // Merge dedicated per-ID IndexedDB `avatar_${id}` entries (always authoritative fallback if bulk map was truncated)
+  for (const [avatarKey, photoDataUrl] of Object.entries(directAvatars)) {
+    const cleanPhoto = sanitizePermanentPhotoUrl(photoDataUrl);
+    if (!cleanPhoto) continue;
+    const existingEntry = merged[avatarKey];
+    const existingPhoto = resolvePreferredPhotoUrl(existingEntry?.photoDataUrl, existingEntry?.avatarUrl);
+    if (!existingPhoto) {
+      merged[avatarKey] = {
+        ...(existingEntry || { updatedAt: new Date().toISOString() }),
+        avatarUrl: cleanPhoto,
+        photoDataUrl: cleanPhoto,
+      };
+    }
   }
   return merged;
 }
@@ -419,6 +561,7 @@ export async function persistProfileMediaLocally(
   uid: string,
   media: {
     avatarUrl?: string;
+    photoDataUrl?: string;
     signatureDataUrl?: string;
     identityDoc?: UploadedDocumentFile | null;
     fatherNidDoc?: UploadedDocumentFile | null;
@@ -433,8 +576,24 @@ export async function persistProfileMediaLocally(
   if (!storageKey) return { savedToLocalStorage: false, savedToIndexedDb: false };
   const existing = await getMergedProfileMediaAsync();
   const prev = existing[storageKey] || existing[cleanId] || { updatedAt: '' };
+  const hasExplicitPhotoPatch =
+    media.photoDataUrl !== undefined || media.avatarUrl !== undefined;
+  const rawNextPhoto =
+    media.photoDataUrl !== undefined ? media.photoDataUrl : media.avatarUrl;
+  const sanitizedNextPhoto = hasExplicitPhotoPatch
+    ? rawNextPhoto === ''
+      ? ''
+      : sanitizePermanentPhotoUrl(rawNextPhoto)
+    : resolvePreferredPhotoUrl(prev.photoDataUrl, prev.avatarUrl);
+  // If caller passed an invalid/blob URL (non-empty string that failed sanitization), keep previous valid photo
+  const finalPhoto =
+    hasExplicitPhotoPatch && rawNextPhoto !== '' && !sanitizedNextPhoto
+      ? resolvePreferredPhotoUrl(prev.photoDataUrl, prev.avatarUrl)
+      : sanitizedNextPhoto;
+
   const nextEntry: PermanentProfileMediaEntry = {
-    avatarUrl: media.avatarUrl !== undefined ? media.avatarUrl : prev.avatarUrl,
+    avatarUrl: finalPhoto,
+    photoDataUrl: finalPhoto,
     signatureDataUrl:
       media.signatureDataUrl !== undefined ? media.signatureDataUrl : prev.signatureDataUrl,
     identityDoc: media.identityDoc !== undefined ? media.identityDoc : prev.identityDoc,
@@ -470,8 +629,10 @@ export async function persistProfileMediaLocally(
       try {
         const avatarsOnly: PermanentProfileMediaMap = {};
         for (const [k, entry] of Object.entries(nextMap)) {
+          const safeAv = resolvePreferredPhotoUrl(entry.photoDataUrl, entry.avatarUrl);
           avatarsOnly[k] = {
-            avatarUrl: entry.avatarUrl,
+            avatarUrl: safeAv,
+            photoDataUrl: safeAv,
             signatureDataUrl: entry.signatureDataUrl,
             updatedAt: entry.updatedAt,
           };
@@ -487,6 +648,13 @@ export async function persistProfileMediaLocally(
 
   let savedToIndexedDb = false;
   try {
+    // 1) Write dedicated per-ID IndexedDB key `avatar_${id}` (primary durable photo store)
+    if (hasExplicitPhotoPatch) {
+      await saveAvatarToIndexedDb(cleanId, finalPhoto);
+    } else if (finalPhoto) {
+      await saveAvatarToIndexedDb(cleanId, finalPhoto);
+    }
+    // 2) Write bulk media map for signatures & documents
     await idbSet(IDB_PROFILE_MEDIA_KEY, nextMap);
     savedToIndexedDb = true;
   } catch {
@@ -500,6 +668,11 @@ export async function saveProfilePhotoLocally(
   entityIds: string | string[],
   avatarUrl: string
 ): Promise<{ ok: boolean; savedToLocalStorage: boolean; savedToIndexedDb: boolean }> {
+  const cleanPhoto = avatarUrl === '' ? '' : sanitizePermanentPhotoUrl(avatarUrl);
+  // Reject non-empty temporary blob: URLs completely
+  if (avatarUrl !== '' && !cleanPhoto) {
+    return { ok: false, savedToLocalStorage: false, savedToIndexedDb: false };
+  }
   const ids = Array.from(
     new Set(
       (Array.isArray(entityIds) ? entityIds : [entityIds])
@@ -513,7 +686,10 @@ export async function saveProfilePhotoLocally(
   let anyLs = false;
   let anyIdb = false;
   for (const id of ids) {
-    const res = await persistProfileMediaLocally(id, { avatarUrl });
+    const res = await persistProfileMediaLocally(id, {
+      avatarUrl: cleanPhoto,
+      photoDataUrl: cleanPhoto,
+    });
     if (res.savedToLocalStorage) anyLs = true;
     if (res.savedToIndexedDb) anyIdb = true;
   }
