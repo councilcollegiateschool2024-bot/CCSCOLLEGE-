@@ -49,6 +49,7 @@ public class MainActivity extends BridgeActivity {
     private static final int LOCATION_PERMISSION_REQUEST_CODE = 1002;
 
     private boolean usingLocalFallback = false;
+    private boolean locationPermissionRequestInFlight = false;
     private PermissionRequest pendingWebPermissionRequest = null;
     private String pendingGeoOrigin = null;
     private GeolocationPermissions.Callback pendingGeoCallback = null;
@@ -140,6 +141,7 @@ public class MainActivity extends BridgeActivity {
         });
 
         loadLatestPortal(webView);
+        requestLocationPermissionOnLaunch();
     }
 
     private class AndroidDownloadBridge {
@@ -305,16 +307,7 @@ public class MainActivity extends BridgeActivity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        boolean hasFine = ContextCompat.checkSelfPermission(
-                            MainActivity.this,
-                            Manifest.permission.ACCESS_FINE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED;
-                        boolean hasCoarse = ContextCompat.checkSelfPermission(
-                            MainActivity.this,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED;
-
-                        if (hasFine || hasCoarse) {
+                        if (hasLocationPermission()) {
                             callback.invoke(origin, true, false);
                         } else {
                             if (pendingGeoCallback != null) {
@@ -322,14 +315,17 @@ public class MainActivity extends BridgeActivity {
                             }
                             pendingGeoOrigin = origin;
                             pendingGeoCallback = callback;
-                            ActivityCompat.requestPermissions(
-                                MainActivity.this,
-                                new String[]{
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                },
-                                LOCATION_PERMISSION_REQUEST_CODE
-                            );
+                            if (!locationPermissionRequestInFlight) {
+                                locationPermissionRequestInFlight = true;
+                                ActivityCompat.requestPermissions(
+                                    MainActivity.this,
+                                    new String[]{
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    },
+                                    LOCATION_PERMISSION_REQUEST_CODE
+                                );
+                            }
                         }
                     }
                 });
@@ -411,18 +407,73 @@ public class MainActivity extends BridgeActivity {
                 pendingWebPermissionRequest.deny();
             }
             pendingWebPermissionRequest = null;
-        } else if (requestCode == LOCATION_PERMISSION_REQUEST_CODE && pendingGeoCallback != null) {
-            boolean granted = false;
-            for (int result : grantResults) {
-                if (result == PackageManager.PERMISSION_GRANTED) {
-                    granted = true;
-                    break;
+        } else if (requestCode == LOCATION_PERMISSION_REQUEST_CODE) {
+            locationPermissionRequestInFlight = false;
+            boolean granted = hasLocationPermission();
+            if (!granted) {
+                for (int result : grantResults) {
+                    if (result == PackageManager.PERMISSION_GRANTED) {
+                        granted = true;
+                        break;
+                    }
                 }
             }
-            pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
-            pendingGeoOrigin = null;
-            pendingGeoCallback = null;
+            if (pendingGeoCallback != null) {
+                pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
+                pendingGeoOrigin = null;
+                pendingGeoCallback = null;
+            }
+            if (granted) {
+                notifyWebViewLocationPermissionGranted();
+            }
         }
+    }
+
+    private boolean hasLocationPermission() {
+        boolean hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED;
+        boolean hasCoarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED;
+        return hasFine || hasCoarse;
+    }
+
+    private void requestLocationPermissionOnLaunch() {
+        if (hasLocationPermission() || locationPermissionRequestInFlight) {
+            return;
+        }
+        locationPermissionRequestInFlight = true;
+        ActivityCompat.requestPermissions(
+            this,
+            new String[]{
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            },
+            LOCATION_PERMISSION_REQUEST_CODE
+        );
+    }
+
+    private void notifyWebViewLocationPermissionGranted() {
+        Bridge currentBridge = getBridge();
+        if (currentBridge == null) {
+            return;
+        }
+        final WebView webView = currentBridge.getWebView();
+        if (webView == null) {
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('ccsc-location-permission-granted'));",
+                    null
+                );
+            }
+        });
     }
 
     @Override
@@ -433,6 +484,9 @@ public class MainActivity extends BridgeActivity {
             WebView webView = currentBridge.getWebView();
             if (isNetworkAvailable() && usingLocalFallback) {
                 loadLatestPortal(webView);
+            }
+            if (hasLocationPermission()) {
+                notifyWebViewLocationPermissionGranted();
             }
         }
     }

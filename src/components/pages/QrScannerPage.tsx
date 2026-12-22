@@ -48,10 +48,14 @@ import {
   parseTimeToMinutes,
 } from '../../lib/utils';
 import {
+  formatLiveGpsActiveBn,
+  formatLiveGpsActiveEn,
   normalizeCampusRadiusMeters,
+  snapshotToLiveGeofenceResult,
   verifyLiveCampusGeofence,
   type LiveGeofenceCheckResult,
 } from '../../lib/geofence';
+import { useLiveCampusGps } from '../../lib/useLiveCampusGps';
 import type { MarksheetVerificationRecord } from '../../types';
 import { BypassPresentModal } from '../BypassPresentModal';
 import { MarksheetVerifyView } from '../MarksheetVerifyView';
@@ -186,11 +190,44 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
   const todayHolidayInfo = getSchoolHolidayInfoForDate(getTodayISO(), settings);
   const isTimeUpNow = cutoffState.isPastCutoff && !todayHolidayInfo.isHoliday;
 
-  useEffect(() => {
-    setGpsStatus({ state: 'idle' });
-  }, [settings.schoolLat, settings.schoolLng, geofenceRadius]);
+  const { snapshot: liveGps, retryWatch: retryLiveGps } = useLiveCampusGps({
+    enabled: mode === 'scanner' && !isStudent,
+    schoolLat: settings.schoolLat,
+    schoolLng: settings.schoolLng,
+    allowedRadiusMeters: geofenceRadius,
+  });
 
-  const probeCampusGeofence = async (): Promise<LiveGeofenceCheckResult> => {
+  useEffect(() => {
+    if (mode !== 'scanner' || isStudent) {
+      setGpsStatus({ state: 'idle' });
+      return;
+    }
+    setGpsStatus({
+      state: liveGps.state,
+      distanceMeters: liveGps.distanceMeters,
+      shortReasonEn: liveGps.shortReasonEn,
+      shortReasonBn: liveGps.shortReasonBn,
+      detailEn: liveGps.detailEn,
+      detailBn: liveGps.detailBn,
+    });
+  }, [liveGps, mode, isStudent]);
+
+  const probeCampusGeofence = async (forceFresh = false): Promise<LiveGeofenceCheckResult> => {
+    if (!forceFresh) {
+      const freshLiveGeo = snapshotToLiveGeofenceResult(liveGps);
+      if (freshLiveGeo && freshLiveGeo.ok) {
+        setGpsStatus({
+          state: 'inside',
+          distanceMeters: freshLiveGeo.distanceMeters,
+          shortReasonEn: formatLiveGpsActiveEn(freshLiveGeo.distanceMeters),
+          shortReasonBn: formatLiveGpsActiveBn(freshLiveGeo.distanceMeters),
+        });
+        return freshLiveGeo;
+      }
+    } else {
+      retryLiveGps();
+    }
+
     setVerifyingGps(true);
     setGpsStatus({ state: 'checking' });
     try {
@@ -203,8 +240,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         setGpsStatus({
           state: 'inside',
           distanceMeters: result.distanceMeters,
-          shortReasonEn: result.badgeEn,
-          shortReasonBn: result.badgeBn,
+          shortReasonEn: formatLiveGpsActiveEn(result.distanceMeters),
+          shortReasonBn: formatLiveGpsActiveBn(result.distanceMeters),
         });
       } else if (result.reason === 'OUTSIDE_CAMPUS') {
         setGpsStatus({
@@ -1524,8 +1561,8 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               <button
                 type="button"
                 disabled={verifyingGps}
-                onClick={() => void probeCampusGeofence()}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                onClick={() => void probeCampusGeofence(true)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   gpsStatus.state === 'outside' || gpsStatus.state === 'unavailable'
                     ? 'bg-rose-100 border-rose-300 text-rose-800'
                     : gpsStatus.state === 'inside'
@@ -1533,19 +1570,19 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
                       : 'bg-white/90 border-emerald-300 text-emerald-800 hover:bg-white'
                 }`}
               >
-                {verifyingGps ? (
+                {verifyingGps || gpsStatus.state === 'checking' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : gpsStatus.state === 'inside' ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                 ) : (
                   <MapPin className="w-3.5 h-3.5" />
                 )}
-                {verifyingGps
-                  ? tx(language, 'Checking GPS...', 'GPS যাচাই হচ্ছে...')
+                {verifyingGps || gpsStatus.state === 'checking'
+                  ? tx(language, 'Locking Live GPS...', 'লাইভ GPS সংযুক্ত হচ্ছে...')
                   : gpsStatus.state === 'inside'
-                    ? tx(
-                        language,
-                        `Inside Campus (${gpsStatus.distanceMeters ?? 0}m)`,
-                        `ক্যাম্পাসের ভেতরে (${fmtDigits(gpsStatus.distanceMeters ?? 0, 'bn')} মি.)`
-                      )
+                    ? language === 'bn'
+                      ? formatLiveGpsActiveBn(gpsStatus.distanceMeters ?? 0)
+                      : formatLiveGpsActiveEn(gpsStatus.distanceMeters ?? 0)
                     : gpsStatus.state === 'outside'
                       ? tx(
                           language,
@@ -1609,7 +1646,7 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               </div>
               <button
                 type="button"
-                onClick={() => void probeCampusGeofence()}
+                onClick={() => void probeCampusGeofence(true)}
                 className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
               >
                 <RefreshCw className="w-3.5 h-3.5" />

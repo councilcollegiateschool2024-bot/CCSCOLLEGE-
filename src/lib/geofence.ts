@@ -523,3 +523,343 @@ export async function verifyLiveCampusGeofence(
     badgeBn: formatInsideCampusBadgeBn(evaluation.distanceMeters),
   };
 }
+
+export const LIVE_GPS_FRESH_WINDOW_MS = 15000;
+export const LOCATION_PERMISSION_GRANTED_EVENT = 'ccsc-location-permission-granted';
+
+export interface LiveGpsWatchSnapshot {
+  state: 'checking' | 'inside' | 'outside' | 'unavailable';
+  mode: 'high' | 'standard';
+  lat?: number;
+  lng?: number;
+  accuracyMeters?: number;
+  distanceMeters?: number;
+  allowedRadiusMeters: number;
+  updatedAtMs?: number;
+  reason?: LiveGeofenceFailureReason;
+  badgeEn?: string;
+  badgeBn?: string;
+  shortReasonEn?: string;
+  shortReasonBn?: string;
+  headlineEn?: string;
+  headlineBn?: string;
+  detailEn?: string;
+  detailBn?: string;
+}
+
+export function formatLiveGpsActiveEn(distanceMeters: number): string {
+  return `Live GPS Active — ${Math.max(0, Math.round(distanceMeters))}m from Campus`;
+}
+
+export function formatLiveGpsActiveBn(distanceMeters: number): string {
+  return `লাইভ GPS সক্রিয় — ক্যাম্পাস থেকে ${toBanglaDigits(Math.max(0, Math.round(distanceMeters)))} মি.`;
+}
+
+/**
+ * Converts a fresh, locked live GPS watcher snapshot into a verified LiveGeofenceCheckResult
+ * so QR scanning and Self Check-In work instantaneously while inside campus bounds.
+ * Returns null if the snapshot is stale, missing, or outside campus.
+ */
+export function snapshotToLiveGeofenceResult(
+  snapshot: LiveGpsWatchSnapshot | null | undefined,
+  maxAgeMs = LIVE_GPS_FRESH_WINDOW_MS
+): LiveGeofenceCheckResult | null {
+  if (!snapshot || snapshot.state !== 'inside') return null;
+  if (
+    typeof snapshot.lat !== 'number' ||
+    typeof snapshot.lng !== 'number' ||
+    typeof snapshot.distanceMeters !== 'number' ||
+    typeof snapshot.updatedAtMs !== 'number'
+  ) {
+    return null;
+  }
+  if (!isValidGpsCoordinate(snapshot.lat, snapshot.lng)) return null;
+  if (Date.now() - snapshot.updatedAtMs > maxAgeMs) return null;
+
+  return {
+    ok: true,
+    inside: true,
+    lat: snapshot.lat,
+    lng: snapshot.lng,
+    accuracyMeters: typeof snapshot.accuracyMeters === 'number' ? snapshot.accuracyMeters : 0,
+    distanceMeters: snapshot.distanceMeters,
+    allowedRadiusMeters: snapshot.allowedRadiusMeters,
+    badgeEn: formatInsideCampusBadgeEn(snapshot.distanceMeters),
+    badgeBn: formatInsideCampusBadgeBn(snapshot.distanceMeters),
+  };
+}
+
+/**
+ * Starts continuous live GPS tracking with watchPosition:
+ * - First pass: High Accuracy ({ enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 })
+ * - Automatic fallback on timeout / indoor unavailability: Standard Accuracy ({ enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 })
+ * - Automatically restarts if Android native permission is granted or user returns from Settings.
+ * - Always cleans up via navigator.geolocation.clearWatch when the returned cleanup function is called.
+ */
+export function startLiveCampusGpsWatch(params: {
+  schoolLat: unknown;
+  schoolLng: unknown;
+  allowedRadiusMeters: unknown;
+  onUpdate: (snapshot: LiveGpsWatchSnapshot) => void;
+}): () => void {
+  const { schoolLat, schoolLng, onUpdate } = params;
+  const allowedRadiusMeters = normalizeCampusRadiusMeters(params.allowedRadiusMeters);
+
+  if (!isValidGpsCoordinate(schoolLat, schoolLng)) {
+    onUpdate({
+      state: 'unavailable',
+      mode: 'high',
+      allowedRadiusMeters,
+      reason: 'CAMPUS_NOT_CONFIGURED',
+      shortReasonEn: 'Campus GPS not set',
+      shortReasonBn: 'ক্যাম্পাস GPS সেট করা নেই',
+      headlineEn: 'School Campus Location Not Set',
+      headlineBn: 'স্কুল ক্যাম্পাসের অবস্থান নির্ধারিত নয়',
+      detailEn:
+        'School campus GPS coordinates are not configured. Please ask the Headteacher (Md. Sohel Rana) to lock the campus location in Settings -> School Campus / Geofence.',
+      detailBn:
+        'স্কুল ক্যাম্পাসের জিপিএস অবস্থান নির্ধারিত হয়নি। অনুগ্রহ করে প্রধান শিক্ষককে (মোঃ সোহেল রানা) সেটিংস থেকে ক্যাম্পাস লোকেশন সেট করতে বলুন।',
+    });
+    return () => {};
+  }
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    onUpdate({
+      state: 'unavailable',
+      mode: 'high',
+      allowedRadiusMeters,
+      reason: 'GPS_UNSUPPORTED',
+      shortReasonEn: 'Device GPS is unavailable',
+      shortReasonBn: 'ডিভাইসে জিপিএস সমর্থিত নয়',
+      headlineEn: 'Location / GPS Unavailable',
+      headlineBn: 'লোকেশন / জিপিএস পাওয়া যায়নি',
+      detailEn:
+        'Your browser or device does not support GPS location. Please enable device Location/GPS on a supported browser or mobile app and try again.',
+      detailBn:
+        'এই ব্রাউজার বা ডিভাইসে জিপিএস লোকেশন সমর্থিত নয়। অনুগ্রহ করে ডিভাইসের লোকেশন/জিপিএস চালু করে সমর্থিত ব্রাউজার বা মোবাইল অ্যাপে আবার চেষ্টা করুন।',
+    });
+    return () => {};
+  }
+
+  let stopped = false;
+  let watchId: number | null = null;
+  let currentMode: 'high' | 'standard' = 'high';
+  let lastValidFixAtMs = 0;
+  let lastState: LiveGpsWatchSnapshot['state'] = 'checking';
+
+  const emit = (snapshot: LiveGpsWatchSnapshot) => {
+    if (stopped) return;
+    lastState = snapshot.state;
+    onUpdate(snapshot);
+  };
+
+  const clearActiveWatch = () => {
+    if (watchId !== null) {
+      try {
+        navigator.geolocation.clearWatch(watchId);
+      } catch {
+        // Ignore clearWatch errors on WebView teardown
+      }
+      watchId = null;
+    }
+  };
+
+  const beginWatch = (mode: 'high' | 'standard') => {
+    if (stopped) return;
+    clearActiveWatch();
+    currentMode = mode;
+
+    if (lastValidFixAtMs === 0) {
+      emit({
+        state: 'checking',
+        mode,
+        allowedRadiusMeters,
+      });
+    }
+
+    const options = mode === 'high' ? HIGH_ACCURACY_GPS_OPTIONS : STANDARD_ACCURACY_GPS_OPTIONS;
+
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (stopped) return;
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          if (!isValidGpsCoordinate(lat, lng)) return;
+
+          const accuracyMeters = Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : 0;
+          const updatedAtMs = Date.now();
+          lastValidFixAtMs = updatedAtMs;
+
+          const evaluation = evaluateCampusGeofence(
+            lat,
+            lng,
+            schoolLat,
+            schoolLng,
+            allowedRadiusMeters
+          );
+
+          if (evaluation.withinGeofence) {
+            const activeEn = formatLiveGpsActiveEn(evaluation.distanceMeters);
+            const activeBn = formatLiveGpsActiveBn(evaluation.distanceMeters);
+            emit({
+              state: 'inside',
+              mode: currentMode,
+              lat,
+              lng,
+              accuracyMeters,
+              distanceMeters: evaluation.distanceMeters,
+              allowedRadiusMeters: evaluation.allowedRadiusMeters,
+              updatedAtMs,
+              badgeEn: activeEn,
+              badgeBn: activeBn,
+              shortReasonEn: activeEn,
+              shortReasonBn: activeBn,
+            });
+          } else {
+            emit({
+              state: 'outside',
+              mode: currentMode,
+              lat,
+              lng,
+              accuracyMeters,
+              distanceMeters: evaluation.distanceMeters,
+              allowedRadiusMeters: evaluation.allowedRadiusMeters,
+              updatedAtMs,
+              reason: 'OUTSIDE_CAMPUS',
+              shortReasonEn: `Outside Campus (${evaluation.distanceMeters}m away)`,
+              shortReasonBn: `ক্যাম্পাসের বাইরে (${toBanglaDigits(evaluation.distanceMeters)} মি. দূরে)`,
+              headlineEn: 'Outside School Campus',
+              headlineBn: 'বিদ্যালয় ক্যাম্পাসের বাইরে',
+              detailEn: evaluation.messageEn,
+              detailBn: evaluation.messageBn,
+            });
+          }
+        },
+        (err) => {
+          if (stopped) return;
+
+          // Code 1: Explicit permission denial — wait for native grant event or manual retry
+          if (err && err.code === 1) {
+            clearActiveWatch();
+            emit({
+              state: 'unavailable',
+              mode: currentMode,
+              allowedRadiusMeters,
+              reason: 'GPS_PERMISSION_DENIED',
+              shortReasonEn: 'Location permission denied',
+              shortReasonBn: 'লোকেশন অনুমতি বাতিল',
+              headlineEn: 'Location permission denied',
+              headlineBn: 'লোকেশন অনুমতি বাতিল করা হয়েছে',
+              detailEn:
+                'Location permission denied. Please allow Location access for this app in your phone or browser settings, turn on GPS, and tap Retry.',
+              detailBn:
+                'লোকেশন অনুমতি বাতিল করা হয়েছে। অনুগ্রহ করে ফোন বা ব্রাউজার সেটিংস থেকে এই অ্যাপের লোকেশন অনুমতি চালু করুন, জিপিএস অন করুন এবং আবার চেষ্টা করুন।',
+            });
+            return;
+          }
+
+          // Code 2 (unavailable) or Code 3 (timeout) during High Accuracy pass -> switch seamlessly to Standard Accuracy
+          if (currentMode === 'high') {
+            beginWatch('standard');
+            return;
+          }
+
+          // Avoid flickering away a recent valid lock on transient indoor timeouts
+          if (lastValidFixAtMs > 0 && Date.now() - lastValidFixAtMs <= 30000) {
+            return;
+          }
+
+          if (err && err.code === 3) {
+            emit({
+              state: 'unavailable',
+              mode: currentMode,
+              allowedRadiusMeters,
+              reason: 'GPS_TIMEOUT',
+              shortReasonEn: 'Device GPS is turned off',
+              shortReasonBn: 'ডিভাইসের GPS বন্ধ বা সিগন্যাল নেই',
+              headlineEn: 'Device GPS is turned off or timed out',
+              headlineBn: 'ডিভাইসের জিপিএস বন্ধ অথবা সময় শেষ',
+              detailEn:
+                'Unable to read your location after high-accuracy and standard-accuracy attempts. Please make sure device Location/GPS is turned ON and tap Retry.',
+              detailBn:
+                'হাই-অ্যাকিউরেসি ও স্ট্যান্ডার্ড উভয় চেষ্টায় লোকেশন পাওয়া যায়নি। অনুগ্রহ করে আপনার ফোনের লোকেশন/জিপিএস চালু আছে কিনা নিশ্চিত করে আবার চেষ্টা করুন।',
+            });
+          } else {
+            emit({
+              state: 'unavailable',
+              mode: currentMode,
+              allowedRadiusMeters,
+              reason: 'GPS_UNAVAILABLE',
+              shortReasonEn: 'Device GPS is turned off',
+              shortReasonBn: 'ডিভাইসের GPS বন্ধ আছে',
+              headlineEn: 'Device GPS is turned off',
+              headlineBn: 'ডিভাইসের জিপিএস বন্ধ আছে',
+              detailEn:
+                'Device GPS is turned off or location signal is unavailable. Please turn on your phone Location/GPS and tap Retry.',
+              detailBn:
+                'ডিভাইসের জিপিএস বন্ধ আছে অথবা লোকেশন সিগন্যাল পাওয়া যাচ্ছে না। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস চালু করে আবার চেষ্টা করুন।',
+            });
+          }
+        },
+        options
+      );
+    } catch {
+      emit({
+        state: 'unavailable',
+        mode: currentMode,
+        allowedRadiusMeters,
+        reason: 'GPS_UNAVAILABLE',
+        shortReasonEn: 'Device GPS is turned off',
+        shortReasonBn: 'ডিভাইসের GPS বন্ধ আছে',
+        headlineEn: 'Device GPS is turned off',
+        headlineBn: 'ডিভাইসের জিপিএস বন্ধ আছে',
+        detailEn:
+          'Device GPS is turned off or location signal is unavailable. Please turn on your phone Location/GPS and tap Retry.',
+        detailBn:
+          'ডিভাইসের জিপিএস বন্ধ আছে অথবা লোকেশন সিগন্যাল পাওয়া যাচ্ছে না। অনুগ্রহ করে ফোনের লোকেশন/জিপিএস চালু করে আবার চেষ্টা করুন।',
+      });
+    }
+  };
+
+  const handlePermissionGranted = () => {
+    if (stopped) return;
+    if (watchId === null || lastState === 'unavailable') {
+      lastValidFixAtMs = 0;
+      beginWatch('high');
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (stopped) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (watchId === null || lastState === 'unavailable') {
+        lastValidFixAtMs = 0;
+        beginWatch('high');
+      }
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(LOCATION_PERMISSION_GRANTED_EVENT, handlePermissionGranted);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
+  beginWatch('high');
+
+  return () => {
+    stopped = true;
+    clearActiveWatch();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(LOCATION_PERMISSION_GRANTED_EVENT, handlePermissionGranted);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+  };
+}
+

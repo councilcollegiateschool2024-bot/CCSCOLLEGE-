@@ -12,9 +12,13 @@ import {
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import {
+  formatLiveGpsActiveBn,
+  formatLiveGpsActiveEn,
   normalizeCampusRadiusMeters,
+  snapshotToLiveGeofenceResult,
   verifyLiveCampusGeofence,
 } from '../lib/geofence';
+import { useLiveCampusGps } from '../lib/useLiveCampusGps';
 import { getSchoolHolidayInfoForDate } from '../lib/governmentHolidays';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../lib/i18n';
 import { findLinkedStaffForUser } from '../lib/performance';
@@ -82,6 +86,14 @@ export const CampusSelfCheckInCard: React.FC = () => {
     [settings, liveHHMM]
   );
   const isTimeUpNow = cutoffState.isPastCutoff && !todayHolidayInfo.isHoliday;
+  const canUseCard = Boolean(authUser && (!isStudent || linkedStudent));
+
+  const { snapshot: liveGps, retryWatch: retryLiveGps } = useLiveCampusGps({
+    enabled: canUseCard,
+    schoolLat: settings.schoolLat,
+    schoolLng: settings.schoolLng,
+    allowedRadiusMeters: geofenceRadius,
+  });
 
   const matchedStaff = useMemo(() => {
     if (isStudent || !authUser) return null;
@@ -196,13 +208,17 @@ export const CampusSelfCheckInCard: React.FC = () => {
 
     setCheckingGps(true);
     try {
-      const geo = await verifyLiveCampusGeofence(
-        settings.schoolLat,
-        settings.schoolLng,
-        geofenceRadius
-      );
+      const freshLiveGeo = snapshotToLiveGeofenceResult(liveGps);
+      const geo =
+        freshLiveGeo ??
+        (await verifyLiveCampusGeofence(
+          settings.schoolLat,
+          settings.schoolLng,
+          geofenceRadius
+        ));
 
       if (!geo.ok) {
+        retryLiveGps();
         presentFeedback({
           outcome: 'error',
           headlineEn: geo.headlineEn,
@@ -313,12 +329,16 @@ export const CampusSelfCheckInCard: React.FC = () => {
     const nowDisplay = formatTime12h(nowHHMM, language);
     setCheckingGps(true);
     try {
-      const geo = await verifyLiveCampusGeofence(
-        settings.schoolLat,
-        settings.schoolLng,
-        geofenceRadius
-      );
+      const freshLiveGeo = snapshotToLiveGeofenceResult(liveGps);
+      const geo =
+        freshLiveGeo ??
+        (await verifyLiveCampusGeofence(
+          settings.schoolLat,
+          settings.schoolLng,
+          geofenceRadius
+        ));
       if (!geo.ok) {
+        retryLiveGps();
         presentFeedback({
           outcome: 'error',
           headlineEn: geo.headlineEn,
@@ -385,10 +405,34 @@ export const CampusSelfCheckInCard: React.FC = () => {
               <span className="px-2 py-0.5 rounded-md bg-[#F0F2F5] text-[#050505] text-[10px] font-bold font-mono tabular-nums">
                 {tx(
                   language,
-                  `Radius ≤ ${geofenceRadius}m`,
-                  `সীমা ≤ ${fmtDigits(geofenceRadius, 'bn')} মি.`
+                  `Geofence: ${geofenceRadius}m`,
+                  `জিওফেন্স: ${fmtDigits(geofenceRadius, 'bn')} মি.`
                 )}
               </span>
+              {liveGps.state === 'inside' ? (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  {language === 'bn'
+                    ? formatLiveGpsActiveBn(liveGps.distanceMeters ?? 0)
+                    : formatLiveGpsActiveEn(liveGps.distanceMeters ?? 0)}
+                </span>
+              ) : liveGps.state === 'checking' ? (
+                <span className="px-2 py-0.5 rounded-md bg-[#E7F3FF] border border-[#D8E5FA] text-[#1877F2] text-[10px] font-bold inline-flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                  {tx(language, 'Locking Live GPS...', 'লাইভ GPS সংযুক্ত হচ্ছে...')}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={retryLiveGps}
+                  className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3 shrink-0" />
+                  {language === 'bn'
+                    ? `${liveGps.shortReasonBn || 'GPS পাওয়া যায়নি'} · আবার চেষ্টা`
+                    : `${liveGps.shortReasonEn || 'GPS Unavailable'} · Retry`}
+                </button>
+              )}
             </div>
             <p className="text-xs text-[#65676B] mt-0.5 leading-relaxed">
               {alreadyCheckedIn && todayRecord
@@ -559,6 +603,7 @@ export const CampusSelfCheckInCard: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setShowOverlay(false);
+                    retryLiveGps();
                     void handleSelfCheckIn();
                   }}
                   className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-md"
