@@ -41,12 +41,14 @@ import {
   evaluateAttendanceCutoffState,
   formatMinutesTo12h,
   formatTime12h,
+  getAvatarUrl,
   getCurrentHHMM,
   getOfficialPrintableMeta,
   getTodayISO,
   isSamePhoneNumber,
   parseTimeToMinutes,
 } from '../../lib/utils';
+import { getLocalProfileMediaSync } from '../../lib/markSystemStorage';
 import {
   formatLiveGpsActiveBn,
   formatLiveGpsActiveEn,
@@ -57,6 +59,7 @@ import {
 } from '../../lib/geofence';
 import { useLiveCampusGps } from '../../lib/useLiveCampusGps';
 import type { MarksheetVerificationRecord } from '../../types';
+import { AttendanceSuccessModal } from '../AttendanceSuccessModal';
 import { BypassPresentModal } from '../BypassPresentModal';
 import { MarksheetVerifyView } from '../MarksheetVerifyView';
 import { TodayHolidayBanner } from '../TodayHolidayBanner';
@@ -89,9 +92,14 @@ interface QrScanFeedback {
   detailBn?: string;
   campusBadgeEn?: string;
   campusBadgeBn?: string;
+  entityId?: string;
+  photoUrl?: string;
+  isStudentTarget?: boolean;
   personName?: string;
   personIdOrRoll?: string;
+  rollOrIdValue?: string;
   classOrRole?: string;
+  attendanceStatus?: 'present' | 'late';
   statusLabelEn?: string;
   statusLabelBn?: string;
   scanTime?: string;
@@ -388,9 +396,14 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
     }
   }, [isTimeUpNow, cameraActive, marksheetVerifyCameraMode]);
 
-  // Clean auto-reset countdown for the prominent visual feedback overlay so scanners never get stuck
+  // Clean auto-reset countdown for error / read-only overlays (success uses AttendanceSuccessModal's 4s timer)
   useEffect(() => {
-    if (!showFeedbackOverlay || !scanFeedback || verifiedMarksheetModal) {
+    if (
+      !showFeedbackOverlay ||
+      !scanFeedback ||
+      verifiedMarksheetModal ||
+      scanFeedback.outcome === 'success'
+    ) {
       setAutoResetSeconds(null);
       return;
     }
@@ -771,35 +784,35 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         });
         const statusWordEn = markStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = markStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
+        const studentClassAndSection = `${localizeClassName(matchedStudent.className, language)} · ${tx(language, 'Section', 'শাখা')} ${matchedStudent.section || 'A'}`;
+        const studentRollFormatted = fmtDigits(matchedStudent.rollNumber, language);
+        const studentPhoto = getAvatarUrl(matchedStudent, getLocalProfileMediaSync());
         presentScanFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Recorded Successfully',
-          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
+          headlineEn: 'SUCCESSFUL',
+          headlineBn: 'সফল হয়েছে',
           detailEn:
             markStatus === 'late'
-              ? `${matchedStudent.fullName} · ${classLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}) · ${geoCheck.badgeEn}.`
-              : `${matchedStudent.fullName} · ${classLabel} · Marked Present on time at ${nowTimeDisplayEn} · ${geoCheck.badgeEn}.`,
+              ? `${matchedStudent.fullName} · ${studentClassAndSection} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}) · ${geoCheck.badgeEn}.`
+              : `${matchedStudent.fullName} · ${studentClassAndSection} · Marked Present on time at ${nowTimeDisplayEn} · ${geoCheck.badgeEn}.`,
           detailBn:
             markStatus === 'late'
-              ? `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে) · ${geoCheck.badgeBn}।`
-              : `${displayName} · ${classLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে · ${geoCheck.badgeBn}।`,
+              ? `${displayName} · ${studentClassAndSection} · ${nowTimeDisplayBn} সময়ে বিলম্ব হিসেবে সংরক্ষিত হয়েছে (${lateDisplayBn}-এর পরে) · ${geoCheck.badgeBn}।`
+              : `${displayName} · ${studentClassAndSection} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে · ${geoCheck.badgeBn}।`,
           campusBadgeEn: geoCheck.badgeEn,
           campusBadgeBn: geoCheck.badgeBn,
+          entityId: matchedStudent.id,
+          photoUrl: studentPhoto,
+          isStudentTarget: true,
           personName: displayName,
           personIdOrRoll: idOrRollLabel,
-          classOrRole: classLabel,
+          rollOrIdValue: studentRollFormatted,
+          classOrRole: studentClassAndSection,
+          attendanceStatus: markStatus,
           statusLabelEn: statusWordEn,
           statusLabelBn: statusWordBn,
           scanTime: nowTimeDisplay,
         });
-        pushToast(
-          'success',
-          tx(
-            language,
-            `Attendance Recorded Successfully: ${matchedStudent.fullName} (${statusWordEn} · ${geoCheck.badgeEn})`,
-            `হাজিরা সফল: ${displayName} (${statusWordBn} · ${geoCheck.badgeBn})`
-          )
-        );
         return;
       }
 
@@ -902,10 +915,11 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         );
         const statusWordEn = staffStatus === 'late' ? 'Late' : 'Present';
         const statusWordBn = staffStatus === 'late' ? 'বিলম্ব (উপস্থিত)' : 'উপস্থিত';
+        const staffPhoto = getAvatarUrl(matchedStaff, getLocalProfileMediaSync());
         presentScanFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Recorded Successfully',
-          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
+          headlineEn: 'SUCCESSFUL',
+          headlineBn: 'সফল হয়েছে',
           detailEn:
             staffStatus === 'late'
               ? `${matchedStaff.fullName} · ${roleLabel} · Marked Late at ${nowTimeDisplayEn} (after ${lateDisplayEn}) · ${geoCheck.badgeEn}.`
@@ -916,21 +930,18 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
               : `${staffName} · ${roleLabel} · ${nowTimeDisplayBn} সময়ে সঠিক সময়ে উপস্থিত হিসেবে সংরক্ষিত হয়েছে · ${geoCheck.badgeBn}।`,
           campusBadgeEn: geoCheck.badgeEn,
           campusBadgeBn: geoCheck.badgeBn,
+          entityId: matchedStaff.id,
+          photoUrl: staffPhoto,
+          isStudentTarget: false,
           personName: staffName,
           personIdOrRoll: staffIdLabel,
+          rollOrIdValue: matchedStaff.id,
           classOrRole: roleLabel,
+          attendanceStatus: staffStatus,
           statusLabelEn: statusWordEn,
           statusLabelBn: statusWordBn,
           scanTime: nowTimeDisplay,
         });
-        pushToast(
-          'success',
-          tx(
-            language,
-            `Attendance Recorded Successfully: ${matchedStaff.fullName} (${statusWordEn} · ${geoCheck.badgeEn})`,
-            `হাজিরা সফল: ${staffName} (${statusWordBn} · ${geoCheck.badgeBn})`
-          )
-        );
       }
     } catch (err) {
       const errMsg =
@@ -1998,8 +2009,41 @@ export const QrScannerPage: React.FC<QrScannerPageProps> = ({ defaultMode = 'sca
         </div>
       )}
 
-      {/* Prominent Full-Visibility QR Scan Result Overlay (Green Checkmark vs. Red Cross) */}
-      {showFeedbackOverlay && scanFeedback && !verifiedMarksheetModal && (
+      {/* Large High-Visibility SUCCESSFUL Attendance Modal (with 120x120 photo & 4s auto-dismiss) */}
+      {showFeedbackOverlay && scanFeedback && scanFeedback.outcome === 'success' && !verifiedMarksheetModal && (
+        <AttendanceSuccessModal
+          open={true}
+          language={language}
+          entityId={scanFeedback.entityId}
+          photoUrl={scanFeedback.photoUrl}
+          personName={scanFeedback.personName || 'Member'}
+          isStudent={Boolean(scanFeedback.isStudentTarget)}
+          classOrRole={scanFeedback.classOrRole}
+          rollOrId={scanFeedback.rollOrIdValue || scanFeedback.personIdOrRoll}
+          checkInTime={scanFeedback.scanTime}
+          status={scanFeedback.attendanceStatus || 'present'}
+          campusBadge={language === 'bn' ? scanFeedback.campusBadgeBn : scanFeedback.campusBadgeEn}
+          primaryLabelEn="Scan Next"
+          primaryLabelBn="পরবর্তী স্ক্যান (Scan Next)"
+          showScanIcon={true}
+          autoDismissSeconds={4}
+          onPrimaryAction={() => {
+            setShowFeedbackOverlay(false);
+            setScanFeedback(null);
+            processingScanRef.current = false;
+            if (!isTimeUpNow) {
+              void handleConfirmCameraPermission();
+            }
+          }}
+          onClose={() => {
+            setShowFeedbackOverlay(false);
+            processingScanRef.current = false;
+          }}
+        />
+      )}
+
+      {/* Prominent Full-Visibility QR Scan Error / Read-Only Overlay */}
+      {showFeedbackOverlay && scanFeedback && scanFeedback.outcome !== 'success' && !verifiedMarksheetModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
           role="dialog"

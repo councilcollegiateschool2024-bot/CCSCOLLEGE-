@@ -7672,30 +7672,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
       const nowTime = getCurrentHHMM();
-      const notifyStudentAttendance = (recordedTime: string) => {
-        // Never send push or in-app bell notifications when marked Absent (keep only in Attendance Reports & Absence Call List)
-        if (status === 'absent') return;
-        const contacts = resolveStudentTargetContacts(student);
-        const statusLabel =
-          status === 'present'
-            ? 'On Time'
-            : status === 'late'
-              ? 'Late'
-              : 'On Leave';
-        triggerNotification({
-          title: `Attendance Recorded: ${student.fullName}`,
-          message:
-            status === 'present' || status === 'late'
-              ? `Attendance Recorded: ${student.fullName} checked in at ${recordedTime} (${statusLabel}).`
-              : `Attendance Recorded: ${student.fullName} marked ${statusLabel} on ${formatDateDMY(date, 'en')}.`,
-          type: 'attendance',
-          targetUserIds: contacts.targetUserIds,
-          targetPhones: contacts.targetPhones,
-          actionTab: 'attendance',
-          referenceId: `${date}_${student.id}`,
-          relatedEntityType: 'attendance',
-        });
-      };
 
       if (isMobileMode) {
         await runSchoolActionApi('markStudentAttendance', {
@@ -7709,7 +7685,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...(verifiedGeo || {}),
         });
         await refreshServerState();
-        notifyStudentAttendance(nowTime);
         return;
       }
       const existing = attendance.find(
@@ -7728,7 +7703,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 : {}),
             updatedAt: serverTimestamp(),
           });
-          notifyStudentAttendance(effectiveTime || nowTime);
           if (status === 'late') {
             void triggerThreeDayLateAlarmFirestore(
               'student',
@@ -7762,7 +7736,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        notifyStudentAttendance(nowTime);
         if (status === 'late') {
           void triggerThreeDayLateAlarmFirestore(
             'student',
@@ -7782,11 +7755,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authUser,
       isMobileMode,
       refreshServerState,
-      resolveStudentTargetContacts,
       settings.geofenceRadiusMeters,
       settings.schoolLat,
       settings.schoolLng,
-      triggerNotification,
       triggerThreeDayLateAlarmFirestore,
     ]
   );
@@ -7831,21 +7802,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? 'late'
           : 'present';
 
-      const notifyStaffAttendanceAlert = () => {
-        // Only alert for Late arrivals; never send bell notifications when marked Absent (past cutoff)
-        if (isLate && !isPastCutoff) {
-          triggerNotification({
-            title: `Attendance Alert: ${memberName} marked Late`,
-            message: `Attendance Alert: ${memberName} checked in at ${formatTime12h(inTime)} and was marked Late.`,
-            type: 'attendance',
-            targetRoles: ['headteacher', 'admin'],
-            actionTab: 'attendance',
-            referenceId: buildAttendanceDocId(date, memberId),
-            relatedEntityType: 'attendance',
-          });
-        }
-      };
-
       if (isMobileMode) {
         await runSchoolActionApi('markStaffCheckIn', {
           date,
@@ -7860,8 +7816,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           withinGeofence: verifiedWithinGeofence,
         });
         await refreshServerState();
-        notifyStaffAttendanceAlert();
-        pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
         return;
       }
       const existing = attendance.find(
@@ -7879,8 +7833,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             withinGeofence: verifiedWithinGeofence,
             updatedAt: serverTimestamp(),
           });
-          pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
-          notifyStaffAttendanceAlert();
           if (isLate) {
             void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
           }
@@ -7912,8 +7864,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', `Checked in at ${formatTime12h(inTime)} · Inside Campus (${verifiedDistance}m)`);
-        notifyStaffAttendanceAlert();
         if (isLate) {
           void triggerThreeDayLateAlarmFirestore('staff', memberId, memberName, date, inTime);
         }
@@ -7925,10 +7875,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       attendance,
       authUser,
       isMobileMode,
-      pushToast,
       refreshServerState,
       settings,
-      triggerNotification,
       triggerThreeDayLateAlarmFirestore,
     ]
   );

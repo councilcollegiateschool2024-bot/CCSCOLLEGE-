@@ -591,6 +591,7 @@ const OFFICIAL_SUBJECTS_SERVER = [
   { code: '150', name: 'Bangladesh and Global Studies' },
   { code: '111', name: 'Islam and Moral Education', isReligion: true },
   { code: '112', name: 'Hindu Religion', isReligion: true },
+  { code: '114', name: 'Christian Religion and Moral Education', isReligion: true },
   { code: '155', name: 'General Knowledge' },
   { code: '139', name: 'Arabic' },
   { code: '148', name: 'Drawing' },
@@ -775,6 +776,9 @@ function resolveOfficialSubjectServer(
       lower.includes('বিজিএস')
     ) {
       return { code: '150', name: 'Bangladesh and Global Studies', matched: true };
+    }
+    if (compactAlpha.includes('christian') || lower.includes('খ্রিস্ট') || lower.includes('খ্রিষ্ট')) {
+      return { code: '114', name: 'Christian Religion and Moral Education', matched: true };
     }
     if (compactAlpha.includes('hindu') || lower.includes('হিন্দু') || lower.includes('সনাতন')) {
       return { code: '112', name: 'Hindu Religion', matched: true };

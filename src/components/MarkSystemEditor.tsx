@@ -633,8 +633,8 @@ export const MarkSystemEditor: React.FC<MarkSystemEditorProps> = ({
           <span className="text-[#1877F2]">
             {tx(
               language,
-              `${activeCount} of 11`,
-              `১১টির মধ্যে ${fmtDigits(activeCount, 'bn')}টি`
+              `${activeCount} of ${classRules.length}`,
+              `${fmtDigits(classRules.length, 'bn')}টির মধ্যে ${fmtDigits(activeCount, 'bn')}টি`
             )}
           </span>{' '}
           {tx(language, 'official subjects enabled', 'অফিসিয়াল বিষয় সক্রিয়')}

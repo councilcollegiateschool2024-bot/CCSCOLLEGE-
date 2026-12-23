@@ -777,6 +777,7 @@ export interface TabulationSubjectColumn {
 export interface OfficialSubjectDef {
   code: string;
   name: string;
+  shortName?: string;
   isReligion?: boolean;
 }
 
@@ -1188,6 +1189,12 @@ export const OFFICIAL_SUBJECTS: readonly OfficialSubjectDef[] = [
   { code: '150', name: 'Bangladesh and Global Studies' },
   { code: '111', name: 'Islam and Moral Education', isReligion: true },
   { code: '112', name: 'Hindu Religion', isReligion: true },
+  {
+    code: '114',
+    name: 'Christian Religion and Moral Education',
+    shortName: 'Christian Religion',
+    isReligion: true,
+  },
   { code: '155', name: 'General Knowledge' },
   { code: '139', name: 'Arabic' },
   { code: '148', name: 'Drawing' },

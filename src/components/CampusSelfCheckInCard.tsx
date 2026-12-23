@@ -22,14 +22,17 @@ import { useLiveCampusGps } from '../lib/useLiveCampusGps';
 import { getSchoolHolidayInfoForDate } from '../lib/governmentHolidays';
 import { fmtDigits, localizeClassName, localizeRole, localizeStatus, tx } from '../lib/i18n';
 import { findLinkedStaffForUser } from '../lib/performance';
+import { getLocalProfileMediaSync } from '../lib/markSystemStorage';
 import {
   evaluateAttendanceCutoffState,
   formatMinutesTo12h,
   formatTime12h,
+  getAvatarUrl,
   getCurrentHHMM,
   getTodayISO,
   parseTimeToMinutes,
 } from '../lib/utils';
+import { AttendanceSuccessModal } from './AttendanceSuccessModal';
 
 interface SelfCheckFeedback {
   outcome: 'success' | 'error';
@@ -39,8 +42,13 @@ interface SelfCheckFeedback {
   detailBn: string;
   campusBadgeEn?: string;
   campusBadgeBn?: string;
+  entityId?: string;
+  photoUrl?: string;
+  isStudentTarget?: boolean;
   personName?: string;
   subLabel?: string;
+  rollOrId?: string;
+  attendanceStatus?: 'present' | 'late' | 'checked_out';
   statusLabelEn?: string;
   statusLabelBn?: string;
   timeDisplay?: string;
@@ -247,29 +255,28 @@ export const CampusSelfCheckInCard: React.FC = () => {
           language === 'bn'
             ? linkedStudent.fullNameBn || linkedStudent.fullName
             : linkedStudent.fullName;
-        const subLabel = `${localizeClassName(linkedStudent.className, language)} · ${tx(language, 'Roll', 'রোল')} ${fmtDigits(linkedStudent.rollNumber, language)}`;
+        const classAndSection = `${localizeClassName(linkedStudent.className, language)} · ${tx(language, 'Section', 'শাখা')} ${linkedStudent.section || 'A'}`;
+        const studentRoll = fmtDigits(linkedStudent.rollNumber, language);
+        const studentPhoto = getAvatarUrl(linkedStudent, getLocalProfileMediaSync());
         presentFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Recorded Successfully',
-          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
+          headlineEn: 'SUCCESSFUL',
+          headlineBn: 'সফল হয়েছে',
           detailEn: `${linkedStudent.fullName} · Marked ${statusWordEn} at ${nowDisplayEn} · ${geo.badgeEn}.`,
           detailBn: `${displayName} · ${nowDisplayBn} সময়ে ${statusWordBn} হিসেবে সংরক্ষিত হয়েছে · ${geo.badgeBn}।`,
           campusBadgeEn: geo.badgeEn,
           campusBadgeBn: geo.badgeBn,
+          entityId: linkedStudent.id,
+          photoUrl: studentPhoto,
+          isStudentTarget: true,
           personName: displayName,
-          subLabel,
+          subLabel: classAndSection,
+          rollOrId: studentRoll,
+          attendanceStatus: markStatus,
           statusLabelEn: statusWordEn,
           statusLabelBn: statusWordBn,
           timeDisplay: nowDisplay,
         });
-        pushToast(
-          'success',
-          tx(
-            language,
-            `Attendance Recorded Successfully · ${geo.badgeEn}`,
-            `হাজিরা সফলভাবে সংরক্ষিত হয়েছে · ${geo.badgeBn}`
-          )
-        );
       } else {
         const staffId = matchedStaff?.id || authUser.uid;
         const staffNameEn = matchedStaff?.fullName || currentProfile?.fullName || authUser.displayName || 'Staff Member';
@@ -285,16 +292,29 @@ export const CampusSelfCheckInCard: React.FC = () => {
           true
         );
         const roleLabel = localizeRole(staffRole, language);
+        const staffPhoto = getAvatarUrl(
+          matchedStaff || {
+            id: staffId,
+            photoDataUrl: currentProfile?.photoDataUrl,
+            avatarUrl: currentProfile?.avatarUrl,
+          },
+          getLocalProfileMediaSync()
+        );
         presentFeedback({
           outcome: 'success',
-          headlineEn: 'Attendance Recorded Successfully',
-          headlineBn: 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে',
+          headlineEn: 'SUCCESSFUL',
+          headlineBn: 'সফল হয়েছে',
           detailEn: `${staffNameEn} · Marked ${statusWordEn} at ${nowDisplayEn} · ${geo.badgeEn}.`,
           detailBn: `${staffNameBn} · ${nowDisplayBn} সময়ে ${statusWordBn} হিসেবে সংরক্ষিত হয়েছে · ${geo.badgeBn}।`,
           campusBadgeEn: geo.badgeEn,
           campusBadgeBn: geo.badgeBn,
+          entityId: staffId,
+          photoUrl: staffPhoto,
+          isStudentTarget: false,
           personName: language === 'bn' ? staffNameBn : staffNameEn,
           subLabel: roleLabel,
+          rollOrId: staffId,
+          attendanceStatus: markStatus,
           statusLabelEn: statusWordEn,
           statusLabelBn: statusWordBn,
           timeDisplay: nowDisplay,
@@ -351,18 +371,33 @@ export const CampusSelfCheckInCard: React.FC = () => {
         return;
       }
       await markStaffCheckOut(todayRecord, geo.lat, geo.lng, geo.distanceMeters, true);
+      const staffId = matchedStaff?.id || authUser?.uid || '';
+      const staffPhoto = getAvatarUrl(
+        matchedStaff || {
+          id: staffId,
+          photoDataUrl: currentProfile?.photoDataUrl,
+          avatarUrl: currentProfile?.avatarUrl,
+        },
+        getLocalProfileMediaSync()
+      );
       presentFeedback({
         outcome: 'success',
-        headlineEn: 'Campus Check-Out Recorded',
-        headlineBn: 'ক্যাম্পাস প্রস্থান (Check-Out) সংরক্ষিত হয়েছে',
+        headlineEn: 'SUCCESSFUL',
+        headlineBn: 'সফল হয়েছে',
         detailEn: `Checked out at ${formatTime12h(nowHHMM, 'en')} · ${geo.badgeEn}.`,
         detailBn: `${formatTime12h(nowHHMM, 'bn')} সময়ে প্রস্থান সংরক্ষিত হয়েছে · ${geo.badgeBn}।`,
         campusBadgeEn: geo.badgeEn,
         campusBadgeBn: geo.badgeBn,
+        entityId: staffId,
+        photoUrl: staffPhoto,
+        isStudentTarget: false,
         personName:
           language === 'bn'
-            ? matchedStaff?.fullNameBn || currentProfile?.fullNameBn || currentProfile?.fullName
-            : matchedStaff?.fullName || currentProfile?.fullName,
+            ? matchedStaff?.fullNameBn || currentProfile?.fullNameBn || currentProfile?.fullName || 'Staff Member'
+            : matchedStaff?.fullName || currentProfile?.fullName || 'Staff Member',
+        subLabel: localizeRole(matchedStaff?.roleType || effectiveRole, language),
+        rollOrId: staffId,
+        attendanceStatus: 'checked_out',
         statusLabelEn: 'Checked Out',
         statusLabelBn: 'প্রস্থান সম্পন্ন',
         timeDisplay: nowDisplay,
@@ -500,8 +535,30 @@ export const CampusSelfCheckInCard: React.FC = () => {
         </div>
       </div>
 
-      {/* Large Visual Feedback Overlay (Green Checkmark vs. Red Cross + Exact Campus Distance / Reason) */}
-      {showOverlay && feedback && (
+      {/* Large High-Visibility SUCCESSFUL Attendance Modal (with 120x120 photo & 4s auto-dismiss) */}
+      {showOverlay && feedback && feedback.outcome === 'success' && (
+        <AttendanceSuccessModal
+          open={true}
+          language={language}
+          entityId={feedback.entityId}
+          photoUrl={feedback.photoUrl}
+          personName={feedback.personName || currentProfile?.fullName || 'Member'}
+          isStudent={Boolean(feedback.isStudentTarget)}
+          classOrRole={feedback.subLabel}
+          rollOrId={feedback.rollOrId}
+          checkInTime={feedback.timeDisplay}
+          status={feedback.attendanceStatus || 'present'}
+          campusBadge={language === 'bn' ? feedback.campusBadgeBn : feedback.campusBadgeEn}
+          primaryLabelEn="OK"
+          primaryLabelBn="ঠিক আছে (OK)"
+          autoDismissSeconds={4}
+          onPrimaryAction={() => setShowOverlay(false)}
+          onClose={() => setShowOverlay(false)}
+        />
+      )}
+
+      {/* Large Visual Error Overlay (Red Cross + Exact Campus Distance / Reason) */}
+      {showOverlay && feedback && feedback.outcome === 'error' && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
           role="dialog"

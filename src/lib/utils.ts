@@ -1376,7 +1376,10 @@ function matchOfficialSubjectExactOrAlias(
   const compactNoSpace = lower.replace(/[^a-z0-9\u0980-\u09ff]/g, '');
 
   const exact = OFFICIAL_SUBJECTS.find(
-    (s) => s.code === clean || s.name.toLowerCase() === lower
+    (s) =>
+      s.code === clean ||
+      s.name.toLowerCase() === lower ||
+      (s.shortName ? s.shortName.toLowerCase() === lower : false)
   );
   if (exact) return exact;
 
@@ -1395,19 +1398,28 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('সমাজ') ||
     lower.includes('বিজিএস')
   ) {
-    return OFFICIAL_SUBJECTS[4];
+    return findOfficialSubjectByCode('150');
   }
 
-  // 2. Hindu Religion and Moral Education (112) — MUST run BEFORE Islam / Moral (111)
+  // 2. Christian Religion and Moral Education (114) — MUST run BEFORE Islam / Moral (111)
+  if (
+    compactAlpha.includes('christian') ||
+    lower.includes('খ্রিস্ট') ||
+    lower.includes('খ্রিষ্ট')
+  ) {
+    return findOfficialSubjectByCode('114');
+  }
+
+  // 3. Hindu Religion and Moral Education (112) — MUST run BEFORE Islam / Moral (111)
   if (
     compactAlpha.includes('hindu') ||
     lower.includes('হিন্দু') ||
     lower.includes('সনাতন')
   ) {
-    return OFFICIAL_SUBJECTS[6];
+    return findOfficialSubjectByCode('112');
   }
 
-  // 3. Islam and Moral Education (111)
+  // 4. Islam and Moral Education (111)
   if (
     compactAlpha.includes('islam') ||
     compactAlpha.includes('islamic') ||
@@ -1417,10 +1429,10 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('ইসলাম') ||
     lower.includes('ধর্ম ও নৈতিক')
   ) {
-    return OFFICIAL_SUBJECTS[5];
+    return findOfficialSubjectByCode('111');
   }
 
-  // 4. General Knowledge (151) — MUST run BEFORE Science (127)
+  // 5. General Knowledge (155) — MUST run BEFORE Science (127)
   if (
     compactNoSpace === 'gk' ||
     /\bgk\b/.test(compactAlpha) ||
@@ -1429,10 +1441,10 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('সাধারণ জ্ঞান') ||
     lower.includes('সাধারন জ্ঞান')
   ) {
-    return OFFICIAL_SUBJECTS[7];
+    return findOfficialSubjectByCode('155');
   }
 
-  // 5. Drawing (153) — MUST run BEFORE Math (so 'অঙ্কন' never collides with 'অঙ্ক')
+  // 6. Drawing (148) — MUST run BEFORE Math (so 'অঙ্কন' never collides with 'অঙ্ক')
   if (
     compactAlpha.includes('draw') ||
     /\bart(s)?\b/.test(compactAlpha) ||
@@ -1442,19 +1454,19 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('আঁকা') ||
     lower.includes('চারু')
   ) {
-    return OFFICIAL_SUBJECTS[9];
+    return findOfficialSubjectByCode('148');
   }
 
-  // 6. Bangla (101)
+  // 7. Bangla (101)
   if (
     compactAlpha.includes('bangla') ||
     compactAlpha.includes('bengali') ||
     lower.includes('বাংলা')
   ) {
-    return OFFICIAL_SUBJECTS[0];
+    return findOfficialSubjectByCode('101');
   }
 
-  // 7. English (107)
+  // 8. English (107)
   if (
     compactAlpha.includes('english') ||
     compactAlpha === 'eng' ||
@@ -1462,10 +1474,10 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('ইংরেজি') ||
     lower.includes('ইংরেজী')
   ) {
-    return OFFICIAL_SUBJECTS[1];
+    return findOfficialSubjectByCode('107');
   }
 
-  // 8. Mathematics (109)
+  // 9. Mathematics (109)
   if (
     compactAlpha.includes('math') ||
     compactAlpha.includes('arithmetic') ||
@@ -1474,28 +1486,28 @@ function matchOfficialSubjectExactOrAlias(
     lower === 'অঙ্ক' ||
     lower === 'অংক'
   ) {
-    return OFFICIAL_SUBJECTS[2];
+    return findOfficialSubjectByCode('109');
   }
 
-  // 9. Science (127)
+  // 10. Science (127)
   if (
     compactAlpha.includes('science') ||
     lower.includes('বিজ্ঞান')
   ) {
-    return OFFICIAL_SUBJECTS[3];
+    return findOfficialSubjectByCode('127');
   }
 
-  // 10. Arabic (152)
+  // 11. Arabic (139)
   if (
     compactAlpha.includes('arabic') ||
     compactAlpha === 'arbi' ||
     lower.includes('আরবি') ||
     lower.includes('আরবী')
   ) {
-    return OFFICIAL_SUBJECTS[8];
+    return findOfficialSubjectByCode('139');
   }
 
-  // 11. Computer (154)
+  // 12. Computer (154)
   if (
     compactAlpha.includes('comp') ||
     compactNoSpace === 'ict' ||
@@ -1505,7 +1517,7 @@ function matchOfficialSubjectExactOrAlias(
     lower.includes('আইসিটি') ||
     lower.includes('তথ্য ও যোগাযোগ')
   ) {
-    return OFFICIAL_SUBJECTS[10];
+    return findOfficialSubjectByCode('154');
   }
 
   return null;

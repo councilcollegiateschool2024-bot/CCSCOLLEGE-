@@ -230,6 +230,7 @@ function formatCompactTabulationHeader(name: string, isReligion?: boolean): stri
   if (
     lower.includes('islam') ||
     lower.includes('hindu') ||
+    lower.includes('christian') ||
     lower.includes('religion') ||
     lower.includes('moral education')
   ) {
